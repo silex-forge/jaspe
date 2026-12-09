@@ -2,6 +2,9 @@
 //! `jaspe-raster`), à quatre positions horizontales sous le pixel, et
 //! cache borné en octets à éviction du moins récemment servi.
 
+// Tailles, positions et contours non fiables : arithmétique vérifiée.
+#![deny(clippy::arithmetic_side_effects)]
+
 use alloc::collections::BTreeMap;
 
 use jaspe_geom::{Fixed, Point, PointF};
@@ -71,9 +74,10 @@ impl GlyphImage {
 /// (au quart le plus proche ; 4/4 passe au pixel suivant).
 #[must_use]
 pub const fn split_subpixel(x: Fixed) -> (i32, u8) {
-    let q = (x.raw() + 32) >> 6; // quarts de pixel, arrondis
+    // Quarts de pixel, arrondis, en 64 bits : i32::MAX + 32 déborderait.
+    let q = (x.raw() as i64).saturating_add(32) >> 6;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    (q >> 2, (q & 3) as u8)
+    ((q >> 2) as i32, (q & 3) as u8)
 }
 
 /// Contour transmis au rastériseur : unités → 1/256 px, y renversé,
@@ -88,8 +92,12 @@ struct ToRaster<'r> {
 
 impl ToRaster<'_> {
     fn point(&self, x: i32, y: i32) -> PointF {
-        let sx = (i64::from(x) * self.num).div_euclid(self.den) + self.dx;
-        let sy = (-i64::from(y) * self.num).div_euclid(self.den) + self.dy;
+        let sx = (i64::from(x).saturating_mul(self.num))
+            .div_euclid(self.den)
+            .saturating_add(self.dx);
+        let sy = (i64::from(y).saturating_neg().saturating_mul(self.num))
+            .div_euclid(self.den)
+            .saturating_add(self.dy);
         // Bornés par la taille maximale et les coordonnées vérifiées.
         let c = |v: i64| Fixed::from_raw(i32::try_from(v).unwrap_or(0));
         PointF::new(c(sx), c(sy))
@@ -143,16 +151,28 @@ pub fn rasterize(
     };
     let num = i64::from(px_per_em.raw());
     let den = i64::from(font.units_per_em());
-    let shift = i64::from(subpixel) * 64;
-    let px = |v: i64| (v * num).div_euclid(den);
+    let shift = i64::from(subpixel).saturating_mul(64);
+    let px = |v: i64| v.saturating_mul(num).div_euclid(den);
     // Englobant en pixels, une marge d'un pixel absorbe l'imprécision de
     // l'englobant déclaré.
-    let left = (px(i64::from(b.x_min)) + shift).div_euclid(256) - 1;
-    let right = (px(i64::from(b.x_max)) + shift + 255).div_euclid(256) + 1;
-    let top = px(-i64::from(b.y_max)).div_euclid(256) - 1;
-    let bottom = (px(-i64::from(b.y_min)) + 255).div_euclid(256) + 1;
-    let (w, h) = (right - left, bottom - top);
-    let lim = i64::from(MAX_PX_PER_EM) * 4;
+    let left = px(i64::from(b.x_min))
+        .saturating_add(shift)
+        .div_euclid(256)
+        .saturating_sub(1);
+    let right = px(i64::from(b.x_max))
+        .saturating_add(shift)
+        .saturating_add(255)
+        .div_euclid(256)
+        .saturating_add(1);
+    let top = px(i64::from(b.y_max).saturating_neg())
+        .div_euclid(256)
+        .saturating_sub(1);
+    let bottom = px(i64::from(b.y_min).saturating_neg())
+        .saturating_add(255)
+        .div_euclid(256)
+        .saturating_add(1);
+    let (w, h) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    let lim = i64::from(MAX_PX_PER_EM).saturating_mul(4);
     if w <= 0 || h <= 0 || w > lim || h > lim {
         return Err(FontError::BadGlyph);
     }
@@ -161,8 +181,8 @@ pub fn rasterize(
         raster: &mut raster,
         num,
         den,
-        dx: shift - left * 256,
-        dy: -top * 256,
+        dx: shift.saturating_sub(left.saturating_mul(256)),
+        dy: top.saturating_mul(256).saturating_neg(),
     };
     if recorded.0.is_empty() {
         font.outline(g, &mut sink)?;
@@ -276,7 +296,7 @@ impl GlyphCache {
     }
 
     fn cost(img: Option<&GlyphImage>) -> usize {
-        ENTRY_OVERHEAD + img.map_or(0, GlyphImage::bytes)
+        ENTRY_OVERHEAD.saturating_add(img.map_or(0, GlyphImage::bytes))
     }
 
     /// Glyphe rendu au premier appel puis resservi ; les moins récemment
@@ -304,7 +324,7 @@ impl GlyphCache {
             size: px_per_em.raw(),
             subpixel,
         };
-        self.tick += 1;
+        self.tick = self.tick.wrapping_add(1);
         let tick = self.tick;
         if let Some(entry) = self.entries.get_mut(&key) {
             self.order.remove(&entry.0);
@@ -313,15 +333,15 @@ impl GlyphCache {
         } else {
             let img = rasterize(font, g, px_per_em, subpixel)?;
             let cost = Self::cost(img.as_ref());
-            while self.used + cost > self.budget {
+            while self.used.saturating_add(cost) > self.budget {
                 let Some((_, old)) = self.order.pop_first() else {
                     break;
                 };
                 if let Some((_, gone)) = self.entries.remove(&old) {
-                    self.used -= Self::cost(gone.as_ref());
+                    self.used = self.used.saturating_sub(Self::cost(gone.as_ref()));
                 }
             }
-            self.used += cost;
+            self.used = self.used.saturating_add(cost);
             self.entries.insert(key, (tick, img));
             self.order.insert(tick, key);
         }

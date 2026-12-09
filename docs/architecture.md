@@ -287,6 +287,7 @@ Conséquence : avec un fond en surface cliente, le `desktop` dépasse seul son p
 | analyse VT (`silex-term`) | sortie d'un programme quelconque | grille toujours valide |
 | catalogues `.ftl` des applications | fournis par l'application | aucune panique, arguments inconnus refusés |
 | polices (lecteur et mise en forme de `jaspe-text`) | **entrées hostiles** (décision du 9 décembre 2026) : une application pourra fournir ses propres polices | aucune panique ni boucle sur polices mutées ; travail borné par la taille du texte et de la police, compté |
+| positions et tailles de mise en page (`Style::size`, `Layout::line_height`, origine du dessin, métriques verticales des polices) | champs publics, 430 000 lignes, ascendante de −32 768 unités, origine en `i32::MIN` | taille ramenée à 0..=512 px et interligne à 0..=4 096 px (`MAX_LINE_HEIGHT`) ; positions saturées aux bornes du 24.8 (8 388 607 px : les lignes au-delà s'empilent à la borne, jamais de valeur enroulée) ; `clippy::arithmetic_side_effects` interdit dans `paragraph.rs` et `glyph.rs` ; `tests/overflow.rs` |
 | atlas d'icônes, `.tokens` | fichiers de `resources` | en-tête et sommes vérifiés, refus propre |
 | `jaspe-svg-subset` (construction) | SVG recopiés | élément inconnu → erreur nommant l'icône |
 | images (aperçus, plus tard) | fichiers de l'utilisateur | hors étape 6 (miniatures exclues, É6 2) |

@@ -83,6 +83,12 @@ impl Fixed {
         self.0 >> Self::FRAC_BITS
     }
 
+    /// Entier le plus proche (moitié vers +∞), sans débordement.
+    #[must_use]
+    pub const fn round(self) -> i32 {
+        clamp_i32(((self.0 as i64).saturating_add(0x80)) >> Self::FRAC_BITS)
+    }
+
     /// Partie entière par excès (vers +∞).
     #[must_use]
     pub const fn ceil(self) -> i32 {

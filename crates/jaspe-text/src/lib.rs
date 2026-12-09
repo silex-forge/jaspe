@@ -47,7 +47,9 @@ pub use glyph::{
     DEFAULT_GLYPH_CACHE_BYTES, GlyphCache, GlyphImage, MAX_PX_PER_EM, SUBPIXELS, rasterize,
     split_subpixel,
 };
-pub use paragraph::{Align, Arrow, Caret, Highlight, Layout, Line, Paragraph, measure};
+pub use paragraph::{
+    Align, Arrow, Caret, Highlight, Layout, Line, MAX_LINE_HEIGHT, Paragraph, measure,
+};
 pub use shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes, shape_with};
 pub use work::{Exhausted, Work};
 

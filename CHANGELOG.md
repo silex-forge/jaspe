@@ -2,6 +2,19 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.18.2 — 2026-12-09 · « Positions saturées »
+
+Corrige le constat I4 de la relecture n° 1 (débordements d'entiers : panique en debug, valeurs enroulées en release).
+
+- **`Fixed::round`** (`jaspe-geom`) : entier le plus proche, moitié vers +∞, calculé en 64 bits et saturé.
+- **Ligne de base** arrondie par `Fixed::round` : après 430 000 lignes de 20 px, `top` sature à 8 388 607 px et la ligne de base reste dans sa ligne, au lieu de s'enrouler à −2 147 483 648.
+- **`split_subpixel`** en 64 bits : `split_subpixel(Fixed(i32::MAX))` vaut (8 388 608, 0) au lieu de paniquer ou de rendre −8 388 608.
+- **Dessin** : stylo, décalages et cadres des glyphes manquants saturés ; un glyphe hors du plan 24.8 n'est pas dessiné.
+- **Champs publics bornés** à la mise en page : `Style::size` ramenée à 0..=512 px (`MAX_PX_PER_EM`, ce que le rastériseur accepte), `Layout::line_height` à 0..=4 096 px (nouvelle constante `MAX_LINE_HEIGHT`) ; `Paragraph::style` rend le style borné.
+- **`#![deny(clippy::arithmetic_side_effects)]`** dans `paragraph.rs` et `glyph.rs` (mise en page, dessin, rastérisation des glyphes et cache) : 48 opérations réécrites en saturé ou en `abs_diff`. Le reste de `jaspe-text` (lecteurs de tables : décalages `usize` lus dans une police bornée par sa longueur) et `jaspe-raster` gardent l'arithmétique vérifiée par les tests et Miri ; l'interdiction de tout le crate est l'objet de la version suivante.
+- **Tests** (`tests/overflow.rs`, cas de la relecture repris) : 430 000 sauts de ligne, interligne de `i32::MAX / 2`, taille et interligne extrêmes ou négatifs, dessin aux origines `i32::MIN` et `i32::MAX`, police forgée à ascendante de −32 768 unités, bords de `split_subpixel` et de `Fixed::round`.
+- **Mutations** : ligne de base enroulée, `split_subpixel` en 32 bits, taille non bornée, interligne non borné, tuées ; cadre de glyphe manquant à hauteur enroulée **équivalente** (elle ne peut s'enrouler que si la ligne de base est saturée à `i32::MIN`, où le cadre, de hauteur nulle ou négative, n'est de toute façon pas dessiné).
+
 ## 0.18.1 — 2026-12-09 · « HVAR borné »
 
 Corrige le constat C3 de la relecture n° 1 et la part `HVAR` de M7.

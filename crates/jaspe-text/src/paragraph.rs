@@ -24,6 +24,10 @@
 //! au bout de la ligne dans le sens du paragraphe ; une sélection logique
 //! donne une plage visuelle par morceau contigu ([`Paragraph::selection`]).
 
+// Positions et tailles viennent d'appelants et de polices non fiables : toute
+// opération arithmétique est vérifiée, saturée ou prouvée sans débordement.
+#![deny(clippy::arithmetic_side_effects)]
+
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -32,7 +36,7 @@ use jaspe_raster::{Canvas, Color};
 
 use crate::Font;
 use crate::bidi::{self, BidiParagraph, Direction};
-use crate::glyph::{GlyphCache, split_subpixel};
+use crate::glyph::{GlyphCache, MAX_PX_PER_EM, split_subpixel};
 use crate::shape::{FontCache, GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_cached};
 use crate::unicode::{self, CharClass};
 use crate::work::{Exhausted, Work};
@@ -48,6 +52,11 @@ pub enum Align {
     /// Côté fin.
     End,
 }
+
+/// Interligne maximal (pixels) : au-delà, [`Layout::line_height`] est
+/// ramené à cette valeur (de même, [`Style::size`] est ramenée à
+/// 0..=[`MAX_PX_PER_EM`] px).
+pub const MAX_LINE_HEIGHT: i32 = 8 * MAX_PX_PER_EM;
 
 /// Contraintes de mise en page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,7 +196,7 @@ fn char_before(text: &[u8], at: usize) -> Option<char> {
     let start = (at.saturating_sub(4)..at)
         .rev()
         .find(|&s| text.get(s).is_some_and(|b| b & 0xC0 != 0x80))?;
-    char_at(text, start).filter(|c| start + c.len_utf8() == at)
+    char_at(text, start).filter(|c| start.saturating_add(c.len_utf8()) == at)
 }
 
 fn is_space(c: char) -> bool {
@@ -210,7 +219,8 @@ fn break_before(text: &[u8], at: usize) -> bool {
         return true;
     }
     if matches!(p, '-' | '\u{2010}' | '\u{2013}') {
-        return char_before(text, at - p.len_utf8()).is_some_and(char::is_alphanumeric);
+        return char_before(text, at.saturating_sub(p.len_utf8()))
+            .is_some_and(char::is_alphanumeric);
     }
     false
 }
@@ -232,11 +242,11 @@ fn hard_lines(text: &[u8]) -> Vec<(usize, usize, usize)> {
             _ => 0,
         };
         if len > 0 {
-            out.push((start, i, i + len));
-            start = i + len;
-            i += len;
+            out.push((start, i, i.saturating_add(len)));
+            start = i.saturating_add(len);
+            i = start;
         } else {
-            i += 1;
+            i = i.saturating_add(1);
         }
     }
     out.push((start, text.len(), text.len()));
@@ -255,7 +265,9 @@ fn wrap(
     work: &mut Work,
 ) -> Vec<(Range<usize>, Option<usize>)> {
     let boundary = |k: usize| {
-        k == 0 || glyphs.get(k).map(|g| g.cluster) != glyphs.get(k - 1).map(|g| g.cluster)
+        k == 0
+            || glyphs.get(k).map(|g| g.cluster)
+                != glyphs.get(k.saturating_sub(1)).map(|g| g.cluster)
     };
     let cluster = |k: usize| glyphs.get(k).map_or(0, |g| g.cluster as usize);
     let space = |k: usize| char_at(text, cluster(k)).is_some_and(is_space);
@@ -270,9 +282,9 @@ fn wrap(
         if boundary(k) && char_at(text, cluster(k)) == Some('\u{2028}') {
             // Séparateur de ligne : coupure obligatoire, glyphe écarté.
             lines.push((start..k, Some(cluster(k))));
-            let mut next = k + 1;
+            let mut next = k.saturating_add(1);
             while next < glyphs.len() && !boundary(next) {
-                next += 1;
+                next = next.saturating_add(1);
             }
             (start, k, width, last_opp, last_boundary) = (next, next, Fixed::ZERO, None, None);
             continue;
@@ -300,7 +312,7 @@ fn wrap(
             }
         }
         width = with;
-        k += 1;
+        k = k.saturating_add(1);
     }
     lines.push((start..glyphs.len(), None));
     lines
@@ -321,11 +333,16 @@ fn decode(text: &[u8]) -> Vec<(char, usize)> {
     let mut out = Vec::new();
     let mut at = 0usize;
     for chunk in text.utf8_chunks() {
-        out.extend(chunk.valid().char_indices().map(|(i, c)| (c, at + i)));
-        at += chunk.valid().len();
+        out.extend(
+            chunk
+                .valid()
+                .char_indices()
+                .map(|(i, c)| (c, at.saturating_add(i))),
+        );
+        at = at.saturating_add(chunk.valid().len());
         if !chunk.invalid().is_empty() {
             out.push(('\u{FFFD}', at));
-            at += chunk.invalid().len();
+            at = at.saturating_add(chunk.invalid().len());
         }
     }
     out
@@ -349,9 +366,9 @@ fn shape_levels(
     let mut i = 0usize;
     while i < chars.len() {
         let level = levels.get(i).copied().unwrap_or(0);
-        let mut j = i + 1;
+        let mut j = i.saturating_add(1);
         while j < chars.len() && levels.get(j).copied().unwrap_or(0) == level {
-            j += 1;
+            j = j.saturating_add(1);
         }
         let from = chars.get(i).map_or(seg.len(), |c| c.1);
         let to = chars.get(j).map_or(seg.len(), |c| c.1);
@@ -362,8 +379,8 @@ fn shape_levels(
                 if m.len_utf8() != c.len_utf8() {
                     continue;
                 }
-                let at = at - from;
-                if let Some(dst) = run.get_mut(at..at + c.len_utf8()) {
+                let at = at.saturating_sub(from);
+                if let Some(dst) = run.get_mut(at..at.saturating_add(c.len_utf8())) {
                     m.encode_utf8(dst);
                 }
             }
@@ -388,8 +405,10 @@ fn visual(glyphs: Vec<ShapedGlyph>, levels: &[u8]) -> (Vec<ShapedGlyph>, Vec<u8>
     let mut groups: Vec<Range<usize>> = Vec::new();
     for (k, g) in glyphs.iter().enumerate() {
         match groups.last_mut() {
-            Some(r) if glyphs.get(r.start).is_some_and(|f| f.cluster == g.cluster) => r.end = k + 1,
-            _ => groups.push(k..k + 1),
+            Some(r) if glyphs.get(r.start).is_some_and(|f| f.cluster == g.cluster) => {
+                r.end = k.saturating_add(1)
+            }
+            _ => groups.push(k..k.saturating_add(1)),
         }
     }
     let group_levels: Vec<u8> = groups
@@ -413,7 +432,7 @@ fn visible_width(glyphs: &[ShapedGlyph], text: &[u8]) -> Fixed {
     let end = glyphs
         .iter()
         .rposition(|g| !char_at(text, g.cluster as usize).is_some_and(is_space))
-        .map_or(0, |i| i + 1);
+        .map_or(0, |i| i.saturating_add(1));
     sum(glyphs.get(..end).unwrap_or_default())
 }
 
@@ -449,6 +468,21 @@ impl Paragraph {
         layout: &Layout,
         work: &mut Work,
     ) -> Self {
+        // Champs publics non vérifiés ailleurs : bornés ici.
+        let style = &Style {
+            size: style
+                .size
+                .max(Fixed::ZERO)
+                .min(Fixed::from_int(MAX_PX_PER_EM)),
+            ..*style
+        };
+        let layout = &Layout {
+            line_height: layout
+                .line_height
+                .max(Fixed::ZERO)
+                .min(Fixed::from_int(MAX_LINE_HEIGHT)),
+            ..*layout
+        };
         let mut caches: Vec<FontCache> = (0..fonts.len().min(MAX_FONTS))
             .map(|_| FontCache::default())
             .collect();
@@ -470,7 +504,7 @@ impl Paragraph {
             // Indice du caractère qui contient l'octet `b` du texte.
             let char_of = |b: usize| {
                 chars
-                    .partition_point(|c| c.1 + start <= b)
+                    .partition_point(|c| c.1.saturating_add(start) <= b)
                     .saturating_sub(1)
             };
             let mut glyphs =
@@ -487,10 +521,10 @@ impl Paragraph {
                     break;
                 }
                 let first = glyphs.get(r.start).map_or(start, |g| g.cluster as usize);
-                let last = if n + 1 == count {
+                let last = if n.saturating_add(1) == count {
                     next
                 } else if let Some(ls) = forced {
-                    ls + '\u{2028}'.len_utf8()
+                    ls.saturating_add('\u{2028}'.len_utf8())
                 } else {
                     glyphs.get(r.end).map_or(end, |g| g.cluster as usize)
                 };
@@ -498,7 +532,9 @@ impl Paragraph {
                 let line_glyphs = glyphs.get(r).unwrap_or_default().to_vec();
                 // L1 sur les caractères de la ligne.
                 let a = if chars.is_empty() { 0 } else { char_of(first) };
-                let b = chars.partition_point(|c| c.1 + start < forced.unwrap_or(last).min(end));
+                let b = chars.partition_point(|c| {
+                    c.1.saturating_add(start) < forced.unwrap_or(last).min(end)
+                });
                 let line_levels = bidi.line_levels(a..b.max(a));
                 let levels = line_glyphs
                     .iter()
@@ -512,7 +548,11 @@ impl Paragraph {
                     levels,
                     level,
                     text: first.min(last)..last,
-                    end_stop: if n + 1 == count { Some(end) } else { forced },
+                    end_stop: if n.saturating_add(1) == count {
+                        Some(end)
+                    } else {
+                        forced
+                    },
                 });
             }
         }
@@ -544,10 +584,10 @@ impl Paragraph {
             let v = f.vmetrics();
             let scale = |u: i32| {
                 let den = i64::from(f.units_per_em());
-                let n = i64::from(u) * i64::from(style.size.raw());
+                let n = i64::from(u).saturating_mul(i64::from(style.size.raw()));
                 Fixed::from_raw(i32::try_from(n.div_euclid(den)).unwrap_or(0))
             };
-            (scale(v.ascender), scale(-v.descender))
+            (scale(v.ascender), scale(v.descender.saturating_neg()))
         });
         let natural = Fixed::from_int(asc.saturating_add(desc).ceil());
         let height = layout.line_height.max(natural);
@@ -578,7 +618,7 @@ impl Paragraph {
             let base = top
                 .saturating_add(Fixed::from_raw(inner.raw() / 2))
                 .saturating_add(asc);
-            let baseline = Fixed::from_int((base.raw() + 128) >> 8);
+            let baseline = Fixed::from_int(base.round());
             let from = glyphs.len();
             work.spend(r.glyphs.len());
             let (g, l) = visual(r.glyphs, &r.levels);
@@ -615,6 +655,12 @@ impl Paragraph {
     #[must_use]
     pub fn glyphs(&self) -> &[ShapedGlyph] {
         &self.glyphs
+    }
+
+    /// Style de mise en forme (taille bornée à 0..=[`MAX_PX_PER_EM`] px).
+    #[must_use]
+    pub const fn style(&self) -> &Style {
+        &self.style
     }
 
     /// Lignes.
@@ -762,7 +808,7 @@ impl Paragraph {
             .or_else(|| {
                 pos.iter()
                     .enumerate()
-                    .min_by_key(|(_, (x, _))| (i64::from(x.raw()) - i64::from(from.x.raw())).abs())
+                    .min_by_key(|(_, (x, _))| i64::from(x.raw()).abs_diff(i64::from(from.x.raw())))
                     .map(|(k, _)| k)
             });
         let Some(k) = k else { return from };
@@ -887,10 +933,10 @@ impl Paragraph {
         let Some(line) = self.lines.get(n) else {
             return 0;
         };
-        let mut best: Option<(i64, usize)> = None;
+        let mut best: Option<(u64, usize)> = None;
         for (edge, idx) in self.edges(n) {
             let Some(idx) = idx else { continue };
-            let d = (i64::from(x.raw()) - i64::from(edge.raw())).abs();
+            let d = i64::from(x.raw()).abs_diff(i64::from(edge.raw()));
             if best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, idx));
             }
@@ -946,14 +992,18 @@ impl Paragraph {
         color: Color,
         missing: Color,
     ) {
-        let base_x = i64::from(origin.x) * 256;
+        let base_x = i64::from(origin.x).saturating_mul(256);
         for line in &self.lines {
-            let mut pen = base_x + i64::from(line.pen.raw());
+            let mut pen = base_x.saturating_add(i64::from(line.pen.raw()));
             let y = origin.y.saturating_add(line.baseline.floor());
             for g in self.glyphs.get(line.glyphs.clone()).unwrap_or_default() {
-                let gx = pen + i64::from(g.x_offset.raw());
-                let fx = Fixed::from_raw(i32::try_from(gx).unwrap_or(0));
-                let gy = y.saturating_add((g.y_offset.raw() + 128) >> 8);
+                let gx = pen.saturating_add(i64::from(g.x_offset.raw()));
+                let Ok(fx) = i32::try_from(gx).map(Fixed::from_raw) else {
+                    // Hors du plan 24.8 : rien à dessiner.
+                    pen = pen.saturating_add(i64::from(g.advance.raw()));
+                    continue;
+                };
+                let gy = y.saturating_add(g.y_offset.round());
                 match g.kind {
                     GlyphKind::Glyph(id) => {
                         let (px, sub) = split_subpixel(fx);
@@ -972,7 +1022,7 @@ impl Paragraph {
                     }
                     GlyphKind::Blank => {}
                 }
-                pen += i64::from(g.advance.raw());
+                pen = pen.saturating_add(i64::from(g.advance.raw()));
             }
         }
     }
@@ -987,19 +1037,20 @@ impl Paragraph {
         adv: Fixed,
         color: Color,
     ) {
-        let px = |v: Fixed| (v.raw() + 128) >> 8;
-        let x0 = px(x).saturating_add(1);
-        let x1 = px(x.saturating_add(adv)).saturating_sub(1);
+        let x0 = x.round().saturating_add(1);
+        let x1 = x.saturating_add(adv).round().saturating_sub(1);
         let y1 = baseline;
-        let y0 = baseline.saturating_sub((self.style.size.raw() * 7 / 10 + 128) >> 8);
-        if x1 - x0 < 2 || y1 - y0 < 2 {
+        let tall = i64::from(self.style.size.raw()).saturating_mul(7) / 10;
+        let tall = Fixed::from_raw(i32::try_from(tall).unwrap_or(i32::MAX));
+        let y0 = baseline.saturating_sub(tall.round());
+        if x1.saturating_sub(x0) < 2 || y1.saturating_sub(y0) < 2 {
             return;
         }
         for r in [
-            Rect::from_ltrb(x0, y0, x1, y0 + 1),
-            Rect::from_ltrb(x0, y1 - 1, x1, y1),
-            Rect::from_ltrb(x0, y0, x0 + 1, y1),
-            Rect::from_ltrb(x1 - 1, y0, x1, y1),
+            Rect::from_ltrb(x0, y0, x1, y0.saturating_add(1)),
+            Rect::from_ltrb(x0, y1.saturating_sub(1), x1, y1),
+            Rect::from_ltrb(x0, y0, x0.saturating_add(1), y1),
+            Rect::from_ltrb(x1.saturating_sub(1), y0, x1, y1),
         ] {
             canvas.fill_rect(r, color);
         }
@@ -1052,7 +1103,7 @@ fn ellipsize(
     }
     let at = glyphs.last().map_or(0, |g| {
         let c = g.cluster as usize;
-        c + char_at(text, c).map_or(1, char::len_utf8)
+        c.saturating_add(char_at(text, c).map_or(1, char::len_utf8))
     });
     let at = u32::try_from(at).unwrap_or(u32::MAX);
     // Les points de suspension prennent le sens du paragraphe.

@@ -1,6 +1,6 @@
 [package]
 name = "silex-text"
-description = "Texte de Silex : lecture durcie des polices TrueType (cmap, head, hhea, hmtx, maxp, loca, glyf, kern, GPOS minimal), contours des glyphes, rastérisation en masques à quatre positions sous le pixel, cache de glyphes borné"
+description = "Texte de Silex : lecture durcie des polices TrueType (cmap, head, hhea, hmtx, maxp, loca, glyf, kern, GPOS minimal), contours des glyphes, rastérisation en masques à quatre positions sous le pixel, cache de glyphes borné, mise en forme simple (GSUB, marques GPOS, repli) et paragraphes mis en page"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

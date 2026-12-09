@@ -9,9 +9,12 @@
 //! [`MAX_COMPOSITE_DEPTH`] fois, travail borné par [`MAX_OUTLINE_WORK`]),
 //! `kerning` lit le GPOS (paires, formats 1 et 2) ou la table `kern`.
 //!
+//! Mise en forme simple (`shape`) : repli par grappe, GSUB minimal,
+//! crénage, attache des marques ; paragraphes mis en page (`Paragraph`).
+//!
 //! Non pris en charge : contours cubiques (CFF, « OTTO » refusé), axes
 //! variables (`gvar` : seule l'instance par défaut est lue), placement
-//! par points des composites, autres fonctions du GPOS.
+//! par points des composites, bidirectionnel, écritures complexes.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -20,8 +23,14 @@ extern crate alloc;
 mod cmap;
 mod glyf;
 mod glyph;
+mod gsub;
 mod kern;
+mod mark;
+mod otl;
+mod paragraph;
 mod read;
+mod shape;
+pub mod unicode;
 
 use cmap::Cmap;
 use kern::Kerning;
@@ -32,6 +41,8 @@ pub use glyph::{
     DEFAULT_GLYPH_CACHE_BYTES, GlyphCache, GlyphImage, MAX_PX_PER_EM, SUBPIXELS, rasterize,
     split_subpixel,
 };
+pub use paragraph::{Align, Caret, Layout, Line, Paragraph, measure};
+pub use shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes};
 
 /// Nombre maximal de tables lues dans l'en-tête.
 const MAX_TABLES: usize = 64;
@@ -118,6 +129,9 @@ pub struct Font<'a> {
     cmap: Cmap<'a>,
     vmetrics: VMetrics,
     kerning: Kerning<'a>,
+    gsub: Option<&'a [u8]>,
+    gpos: Option<&'a [u8]>,
+    gdef: otl::Gdef<'a>,
 }
 
 /// Table de l'en-tête : (étiquette, données).
@@ -157,10 +171,11 @@ impl<'a> Font<'a> {
     /// [`FontError`] si les données ne sont pas une police TrueType
     /// cohérente.
     pub fn parse(data: &'a [u8]) -> Result<Self, FontError> {
-        let mut found: [Option<&'a [u8]>; 9] = [None; 9];
-        const TAGS: [&[u8; 4]; 9] = [
+        const TAGS: [&[u8; 4]; 11] = [
             b"head", b"hhea", b"maxp", b"hmtx", b"loca", b"glyf", b"cmap", b"GPOS", b"kern",
+            b"GSUB", b"GDEF",
         ];
+        let mut found: [Option<&'a [u8]>; TAGS.len()] = [None; TAGS.len()];
         for (tag, t) in tables(data)? {
             if let Some(slot) = TAGS
                 .iter()
@@ -227,6 +242,9 @@ impl<'a> Font<'a> {
             cmap: Cmap::parse(cmap).ok_or(bad)?,
             vmetrics,
             kerning: Kerning::new(found[7], found[8]),
+            gsub: found[9],
+            gpos: found[7],
+            gdef: otl::Gdef::new(found[10]),
         };
         // `loca` : n + 1 entrées croissantes, la dernière dans `glyf`.
         let mut prev = 0usize;

@@ -6,6 +6,7 @@
 
 use alloc::vec::Vec;
 
+use crate::otl::{class, coverage};
 use crate::read::{bsearch, off16, sub, u16_at, u32_at};
 
 /// Bornes de la lecture du GPOS : recherches et sous-tables gardées.
@@ -150,60 +151,6 @@ fn x_advance(g: &[u8], format: u16, at: usize) -> Option<i32> {
     }
     let skip = 2 * (format & 0x0003).count_ones() as usize;
     Some(i32::from(u16_at(g, at + skip)?.cast_signed()))
-}
-
-/// Index de couverture de `glyph` (formats 1 et 2).
-fn coverage(g: &[u8], at: usize, glyph: u16) -> Option<usize> {
-    let n = usize::from(u16_at(g, at + 2)?);
-    match u16_at(g, at)? {
-        1 => bsearch(n, u32::from(glyph), |i| {
-            u16_at(g, at + 4 + 2 * i).map(u32::from)
-        }),
-        2 => {
-            let i = range(g, at + 4, n, glyph)?;
-            let rec = at + 4 + 6 * i;
-            let start = u16_at(g, rec)?;
-            let first = usize::from(u16_at(g, rec + 4)?);
-            first.checked_add(usize::from(glyph - start))
-        }
-        _ => None,
-    }
-}
-
-/// Plage (début, fin, valeur ; 6 octets) qui contient `glyph`.
-fn range(g: &[u8], at: usize, n: usize, glyph: u16) -> Option<usize> {
-    let (mut lo, mut hi) = (0usize, n);
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if u16_at(g, at + 6 * mid + 2)? < glyph {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    (lo < n && u16_at(g, at + 6 * lo)? <= glyph).then_some(lo)
-}
-
-/// Classe de `glyph` (0 par défaut).
-fn class(g: &[u8], at: usize, glyph: u16) -> Option<u16> {
-    match u16_at(g, at)? {
-        1 => {
-            let start = u16_at(g, at + 2)?;
-            let n = u16_at(g, at + 4)?;
-            match glyph.checked_sub(start) {
-                Some(i) if i < n => u16_at(g, at + 6 + 2 * usize::from(i)),
-                _ => Some(0),
-            }
-        }
-        2 => {
-            let n = usize::from(u16_at(g, at + 2)?);
-            Some(match range(g, at + 4, n, glyph) {
-                Some(i) => u16_at(g, at + 4 + 6 * i + 4)?,
-                None => 0,
-            })
-        }
-        _ => None,
-    }
 }
 
 /// Ajustement d'une sous-table de paires si elle s'applique à (l, r).

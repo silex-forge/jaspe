@@ -7,6 +7,8 @@
     clippy::cast_possible_wrap
 )]
 
+pub mod otl;
+
 use silex_text::OutlineSink;
 
 /// Glyphe de test.

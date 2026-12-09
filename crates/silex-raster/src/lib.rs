@@ -29,7 +29,7 @@ mod stroke;
 mod surface;
 
 pub use canvas::{Canvas, CanvasError, Pixels};
-pub use color::{Color, blend};
+pub use color::{Color, blend, blend_premultiplied};
 pub use curve::{DEFAULT_TOLERANCE, MAX_CURVE_SEGMENTS, flatten_cubic, flatten_quad};
 pub use path::{FillRule, Rasterizer};
 pub use stroke::{LineCap, LineJoin, StrokeStyle};

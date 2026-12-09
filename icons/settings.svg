@@ -1,0 +1,6 @@
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Réglages : roue dentée taillée, moyeu clair, axe. -->
+  <polygon points="26.0 9.1 28.7 4.6 34.4 6.9 33.1 12.1 35.9 14.9 41.1 13.6 43.4 19.3 38.9 22.0 38.9 26.0 43.4 28.7 41.1 34.4 35.9 33.1 33.1 35.9 34.4 41.1 28.7 43.4 26.0 38.9 22.0 38.9 19.3 43.4 13.6 41.1 14.9 35.9 12.1 33.1 6.9 34.4 4.6 28.7 9.1 26.0 9.1 22.0 4.6 19.3 6.9 13.6 12.1 14.9 14.9 12.1 13.6 6.9 19.3 4.6 22.0 9.1" fill="#2F88FF" stroke="black" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="24" cy="24" r="7" fill="#43CCF8"/>
+  <circle cx="24" cy="24" r="2" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,6 @@
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Terminal : fenêtre à pans, écran clair, invite et curseur. -->
+  <path d="M4 9L7 6H41L44 9V39L41 42H7L4 39Z" fill="#2F88FF" stroke="black" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M9 13H39V37H9Z" fill="#43CCF8"/>
+  <path d="M15 20L20 25L15 30M24 31H32" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

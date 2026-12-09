@@ -1,6 +1,6 @@
 # Boîte à outils graphique de Silex (`ui/`)
 
-**État : 0.8.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.9.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
 
 Cet espace de travail Cargo est séparé de celui de la racine (son propre `Cargo.toml`, `Cargo.lock`, version et `CHANGELOG.md`). La chaîne de compilation est celle de `rust-toolchain.toml` à la racine du dépôt ; Miri passe par la chaîne nocturne figée `nightly-2026-12-06`.
 
@@ -9,10 +9,13 @@ Cet espace de travail Cargo est séparé de celui de la racine (son propre `Carg
 | Crate | Rôle |
 |---|---|
 | `silex-geom` | géométrie entière en pixels physiques (`Point`, `Size`, `Rect` demi-ouvert à vide canonique, miroir), virgule fixe 24.8 (`Fixed`, `PointF`), plages de rangée et rectangles à pans à 45° en escalier exact (`Span`, `PanRect`), région de dégâts bornée à 16 rectangles (`Region`), échelle entière (`Scale`) ; arithmétique saturée vérifiée par `clippy::arithmetic_side_effects` |
-| `silex-raster` | rastériseur processeur : `Canvas` sur tampon BGRA/BGRX emprunté (pas et hauteur vérifiés, au plus 16 384 px de côté), rognage rectangle ou à pans ; aplats, pans à 45°, contours, strate (seule la bande visible est écrite), mélange exact par couverture dans l'espace sRGB encodé, masques A8 teintés, copie de bloc ; polygones quelconques anticrénelés par couverture exacte (`Rasterizer`, règles non nulle et pair-impair, rendu par tuiles identique au rendu entier) ; courbes de Bézier quadratiques et cubiques (`quad_to`, `cubic_to`, `flatten_quad`, `flatten_cubic`) aplaties en entiers à une tolérance en 1/256 px (1/16 px par défaut), au plus 256 segments par courbe ; traits (`stroke_polyline`, `StrokeStyle`, jointures en pointe à limite, rondes ou en biseau, bouts plats, ronds ou carrés) convertis en polygones à remplir en non nul ; `Surface` et `Mask` possédés |
+| `silex-icons` | icônes : atlas binaire compact (`encode` à la construction, `Atlas::parse` vérifie tout au chargement : en-tête, index trié et contigu, chaque icône relue, bornes des valeurs), rendu (`render`) aux tailles de la charte 16, 24, 32, 48, 64 × 1 ou × 2 (20 px refusée, comme dans la charte), trait ramené à des pixels entiers par le facteur de trait des jetons (1, 2, 2, 4, 4 px), segments droits alignés sur la grille (bord de pixel ou milieu selon la parité du trait), couches peintes dans l'ordre en quatre poids (emplacements A à D, somme ≤ 255), teinte prémultipliée multicolore (`Paint::from_palette` : `icone_encre`, `icone_1`, `icone_2`, `icone_3`) ou « trait » d'une couleur (A et C seulement, obligatoire sous 24 px), cache borné en octets à éviction du moins récent (`IconCache`) |
+| `silex-raster` | rastériseur processeur : `Canvas` sur tampon BGRA/BGRX emprunté (pas et hauteur vérifiés, au plus 16 384 px de côté), rognage rectangle ou à pans ; aplats, pans à 45°, contours, strate (seule la bande visible est écrite), mélange exact par couverture dans l'espace sRGB encodé, masques A8 teintés, copie de bloc, pose d'images prémultipliées (`blend_premultiplied`) ; polygones quelconques anticrénelés par couverture exacte (`Rasterizer`, règles non nulle et pair-impair, rendu par tuiles identique au rendu entier) ; courbes de Bézier quadratiques et cubiques (`quad_to`, `cubic_to`, `flatten_quad`, `flatten_cubic`) aplaties en entiers à une tolérance en 1/256 px (1/16 px par défaut), au plus 256 segments par courbe ; traits (`stroke_polyline`, `StrokeStyle`, jointures en pointe à limite, rondes ou en biseau, bouts plats, ronds ou carrés) convertis en polygones à remplir en non nul ; `Surface` et `Mask` possédés |
 | `silex-svg-subset` | lecteur durci du sous-ensemble SVG des icônes, pour la construction (hôte) : `svg`, `g`, `path` (`M L H V C S Q T A Z` absolues et relatives), `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, attributs de remplissage et de trait hérités, transformations `matrix`/`translate`/`scale`/`rotate` ; les quatre couleurs gabarits d'IconPark donnent les emplacements A à D (charte 5.1) ; tout le reste est refusé avec son décalage ; lecture itérative, entrée (64 Kio), profondeur (16), éléments (512), couches (256) et sommets (16 384) bornés ; rend des contours aplatis en 24.8 (1/64 d'unité près), sommets des segments droits horizontaux ou verticaux marqués pour l'alignement sur la grille |
 | `silex-theme` | jetons de `docs/design/desktop/tokens.toml` lus à la compilation (`build.rs`, lecteur TOML réduit, aucune dépendance) : `Scheme`, `Theme`, `AppPalette` typée par schéma et thème, mesures entières (`space`, `stroke`, `pan`, `strate`, `height`, `text`) ; `cadre_systeme` seulement dans `SystemPalette` (fonctionnalité `system`, réservée au compositeur et au sélecteur) ; contrastes WCAG AA des couples de la charte vérifiés par les tests |
 | `silex-testkit` | outils de test maison (jamais embarqués) : générateur SplitMix64 à graine rejouable (`SILEX_SEED`), FNV-1a 64, images PGM/PPM en texte, comparaison aux références de `tests/ref/` |
+
+Le jeu d'icônes d'origine de Silex est dans `icons/` (dossier, fichier, terminal, réglages, réseau, fermer, réduire, agrandir, recherche) : des SVG dessinés pour Silex sur la grille de 48 unités d'IconPark, trait de 4, coins à pans, avec les quatre couleurs gabarits (A `black`, B `#2F88FF`, C `white`, D `#43CCF8`) ; aucun dessin tiers n'y est recopié. Les planches de référence `tests/ref/icons_*.ppm` les montrent à 48 px (Étincelle sombre), 24 px (Malachite clair) et 16 px en forme trait.
 
 ## Vérifier
 
@@ -30,6 +33,12 @@ cargo test --release -p silex-raster --test bench -- --ignored --nocapture --tes
 ```
 
 Mesures d'un fil (hôte, 1920 × 1080, 0.4.0) : aplat plein écran 0,18 ms ; fenêtre type 1040 × 720 avec strate, pans, contour et 40 contrôles 0,21 ms ; copie de bloc plein écran 0,33 ms ; 8 000 glyphes 9 × 13 teintés 2,3 ms ; étoile anticrénelée de 1 000 px 0,48 ms ; masque d'icône 48 × 48 (64 côtés) 4 µs. Budget de l'architecture : fenêtre pleine en texte dense < 6 ms sur un fil.
+
+```sh
+cargo test --release -p silex-icons --test bench -- --ignored --nocapture
+```
+
+Icônes (hôte, un fil, 0.9.0) : lecture SVG des 9 icônes 31 µs ; atlas de 2 459 octets vérifié en 2,7 µs ; rendu froid des 9 icônes 0,19 ms à 24 px, 0,32 ms à 48 px, 0,42 ms à 64 px ; 100 icônes de 24 px posées depuis le cache 74 µs.
 
 ## Règles
 

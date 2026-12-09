@@ -1,0 +1,6 @@
+<svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Dossier de Silex : dos à pans (corps), feuille claire (cœur), ligne (trait intérieur). -->
+  <path d="M4 9L7 6H18L23 11H41L44 14V39L41 42H7L4 39Z" fill="#2F88FF" stroke="black" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M10 18H38V36H10Z" fill="#43CCF8"/>
+  <path d="M16 27H32" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

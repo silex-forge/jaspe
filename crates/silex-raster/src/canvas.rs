@@ -347,6 +347,28 @@ impl<'a> Canvas<'a> {
     /// Copie de bloc : la partie `src_rect` de `src` posée avec son coin
     /// haut gauche en `at`, dans le rognage (pixels opaques recopiés).
     pub fn blit(&mut self, src: &Pixels<'_>, src_rect: Rect, at: Point) {
+        self.blit_with(src, src_rect, at, <[u32]>::copy_from_slice);
+    }
+
+    /// Comme [`blit`](Self::blit), mais `src` est prémultipliée (icône
+    /// teintée) et posée par [`blend_premultiplied`](crate::blend_premultiplied).
+    pub fn blend_premultiplied(&mut self, src: &Pixels<'_>, src_rect: Rect, at: Point) {
+        self.blit_with(src, src_rect, at, |dst, from| {
+            for (d, &s) in dst.iter_mut().zip(from) {
+                *d = crate::blend_premultiplied(*d, s);
+            }
+        });
+    }
+
+    /// Parcours commun des copies de bloc : `f(destination, source)` sur
+    /// chaque morceau visible de rangée.
+    fn blit_with(
+        &mut self,
+        src: &Pixels<'_>,
+        src_rect: Rect,
+        at: Point,
+        mut f: impl FnMut(&mut [u32], &[u32]),
+    ) {
         let sr = src_rect.intersect(&src.bounds());
         if sr.is_empty() {
             return;
@@ -381,7 +403,7 @@ impl<'a> Canvas<'a> {
             let from = src.row(src_row);
             let px = self.slice(row, s);
             let n = px.len();
-            px.copy_from_slice(&from[src_x..src_x + n]);
+            f(px, &from[src_x..src_x + n]);
         }
     }
 }

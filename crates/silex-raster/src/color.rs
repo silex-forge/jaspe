@@ -88,3 +88,23 @@ pub const fn blend(dst: u32, src: Color, alpha: u8) -> u32 {
         }
     }
 }
+
+/// Pose le pixel prémultiplié `src` (`0xAARRGGBB`, canaux déjà multipliés
+/// par l'alpha) sur `dst` : `s + round(d·(255 − α) / 255)` par canal,
+/// saturé à 255 (une source mal prémultipliée ne s'enroule pas). Le
+/// résultat est opaque. Sert aux icônes teintées, dont les quatre couleurs
+/// se partagent des bords anticrénelés.
+#[inline]
+#[must_use]
+pub const fn blend_premultiplied(dst: u32, src: u32) -> u32 {
+    let ia = 255 - (src >> 24);
+    let d = div255_pair((dst & 0x00ff_00ff) * ia) | (div255_pair(((dst >> 8) & 0xff) * ia) << 8);
+    let mut out = 0xff00_0000;
+    let mut shift = 0;
+    while shift < 24 {
+        let c = ((src >> shift) & 0xff) + ((d >> shift) & 0xff);
+        out |= (if c > 255 { 255 } else { c }) << shift;
+        shift += 8;
+    }
+    out
+}

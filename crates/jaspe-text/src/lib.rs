@@ -154,6 +154,9 @@ pub struct Font<'a> {
     gdef: otl::Gdef<'a>,
     var: Option<var::Var<'a>>,
     coords: [i16; var::MAX_AXES],
+    /// Facteurs des régions de `HVAR` de l'instance (calculés par
+    /// [`Font::with_variation`]) ; `None` : pas de `HVAR` utilisable.
+    hvar_scalars: Option<alloc::vec::Vec<i64>>,
 }
 
 /// Table de l'en-tête : (étiquette, données).
@@ -269,6 +272,7 @@ impl<'a> Font<'a> {
             gdef: otl::Gdef::new(found[10]),
             var: var::Var::new(found[11], found[12], found[13], found[14]),
             coords: [0; var::MAX_AXES],
+            hvar_scalars: None,
         };
         // `loca` : n + 1 entrées croissantes, la dernière dans `glyf`.
         let mut prev = 0usize;
@@ -307,6 +311,7 @@ impl<'a> Font<'a> {
         {
             *slot = c;
         }
+        f.hvar_scalars = f.var.and_then(|v| v.hvar_scalars(f.coords()));
         f
     }
 
@@ -363,20 +368,57 @@ impl<'a> Font<'a> {
         }
         let i = usize::from(g.0.min(self.metrics - 1));
         let base = u16_at(self.hmtx, 4 * i).unwrap_or(0);
-        let Some(v) = self.var.as_ref() else {
+        if self.var.is_none() {
             return base;
-        };
+        }
         let coords = self.coords();
         if coords.iter().all(|&c| c == 0) {
             return base;
         }
-        let delta = if v.has_hvar() {
-            v.hvar_delta(coords, g.0).unwrap_or(0)
-        } else {
-            self.phantom_delta(g).unwrap_or(0)
+        let delta = match self.hvar_item(g) {
+            Some((outer, inner, _)) => self.hvar_item_delta(outer, inner),
+            None if self.hvar_scalars.is_some() => 0,
+            None => self.phantom_delta(g).unwrap_or(0),
         };
-        let adv = i64::from(base) + var::round_delta(delta);
+        Self::with_delta(base, delta)
+    }
+
+    /// Avance de base plus un écart (16.16).
+    fn with_delta(base: u16, delta: i64) -> u16 {
+        let adv = i64::from(base).saturating_add(var::round_delta(delta));
         u16::try_from(adv.max(0)).unwrap_or(u16::MAX)
+    }
+
+    /// Avance de base (unités) : `hmtx` seul.
+    pub(crate) fn base_advance(&self, g: GlyphId) -> u16 {
+        if g.0 >= self.glyphs {
+            return 0;
+        }
+        let i = usize::from(g.0.min(self.metrics.saturating_sub(1)));
+        u16_at(self.hmtx, 4 * i).unwrap_or(0)
+    }
+
+    /// Élément de `HVAR` du glyphe pour cette instance (externe, interne,
+    /// références de région de sa ligne), si `HVAR` sert.
+    pub(crate) fn hvar_item(&self, g: GlyphId) -> Option<(usize, usize, usize)> {
+        self.hvar_scalars.as_ref()?;
+        if g.0 >= self.glyphs || self.coords().iter().all(|&c| c == 0) {
+            return None;
+        }
+        self.var.as_ref()?.hvar_item(g.0)
+    }
+
+    /// Écart (16.16) d'un élément de `HVAR` pour cette instance.
+    pub(crate) fn hvar_item_delta(&self, outer: usize, inner: usize) -> i64 {
+        match (self.var.as_ref(), self.hvar_scalars.as_ref()) {
+            (Some(v), Some(s)) => v.hvar_item_delta(outer, inner, s).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// Avance d'un glyphe dont l'écart `HVAR` est connu.
+    pub(crate) fn advance_with(&self, g: GlyphId, delta: i64) -> u16 {
+        Self::with_delta(self.base_advance(g), delta)
     }
 
     /// Écart d'avance par les points fantômes de `gvar` (16.16).

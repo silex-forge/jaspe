@@ -225,16 +225,46 @@ impl<'a> Var<'a> {
         Ok(out)
     }
 
-    pub const fn has_hvar(&self) -> bool {
-        self.hvar.is_some()
-    }
-
     pub const fn has_gvar(&self) -> bool {
         self.gvar.is_some()
     }
 
-    /// Écart d'avance (16.16) par `HVAR`.
-    pub fn hvar_delta(&self, coords: &[i16], gid: u16) -> Option<i64> {
+    /// Facteurs (16.16) de toutes les régions de `HVAR` aux coordonnées
+    /// `coords`, calculés une fois par instance : régions × axes pas, tous
+    /// lus dans la police. `None` si la liste de régions n'a pas autant
+    /// d'axes que `fvar` (la spécification l'exige ; la table est alors
+    /// ignorée).
+    pub fn hvar_scalars(&self, coords: &[i16]) -> Option<Vec<i64>> {
+        let h = self.hvar?;
+        let store = usize::try_from(u32_at(h, 4)?).ok()?;
+        if u16_at(h, store)? != 1 {
+            return None;
+        }
+        let regions = store.checked_add(usize::try_from(u32_at(h, store + 2)?).ok()?)?;
+        let axes = usize::from(u16_at(h, regions)?);
+        let count = usize::from(u16_at(h, regions + 2)?);
+        if axes != self.axis_count || axes != coords.len() {
+            return None;
+        }
+        sub(h, regions + 4, count.checked_mul(axes)?.checked_mul(6)?)?;
+        let mut out = Vec::with_capacity(count);
+        for r in 0..count {
+            let base = regions + 4 + r * axes * 6;
+            out.push(region_scalar(coords, axes, |i| {
+                let a = base + i * 6;
+                Some((
+                    i32::from(i16_at(h, a)?),
+                    i32::from(i16_at(h, a + 2)?),
+                    i32::from(i16_at(h, a + 4)?),
+                ))
+            }));
+        }
+        Some(out)
+    }
+
+    /// Élément du magasin de `HVAR` du glyphe `gid` : (externe, interne,
+    /// nombre de régions de sa ligne).
+    pub fn hvar_item(&self, gid: u16) -> Option<(usize, usize, usize)> {
         let h = self.hvar?;
         let store = usize::try_from(u32_at(h, 4)?).ok()?;
         let map = usize::try_from(u32_at(h, 8)?).ok()?;
@@ -243,7 +273,20 @@ impl<'a> Var<'a> {
         } else {
             delta_set_index(h, map, gid)?
         };
-        item_delta(h, store, outer, inner, coords)
+        if outer >= usize::from(u16_at(h, store + 6)?) {
+            return None;
+        }
+        let ivd = store.checked_add(usize::try_from(u32_at(h, store + 8 + 4 * outer)?).ok()?)?;
+        Some((outer, inner, usize::from(u16_at(h, ivd + 4)?)))
+    }
+
+    /// Écart d'avance (16.16) de l'élément (`outer`, `inner`), avec les
+    /// facteurs de [`Var::hvar_scalars`] : un pas par région de la ligne,
+    /// au plus une par région de la liste.
+    pub fn hvar_item_delta(&self, outer: usize, inner: usize, scalars: &[i64]) -> Option<i64> {
+        let h = self.hvar?;
+        let store = usize::try_from(u32_at(h, 4)?).ok()?;
+        item_delta(h, store, outer, inner, scalars)
     }
 }
 
@@ -310,24 +353,23 @@ fn region_scalar(
     s
 }
 
-/// Écart d'un élément du magasin de variations (16.16).
-fn item_delta(h: &[u8], store: usize, outer: usize, inner: usize, coords: &[i16]) -> Option<i64> {
+/// Écart d'un élément du magasin de variations (16.16), facteurs de
+/// régions donnés : une ligne a au plus autant de références que la liste
+/// a de régions.
+fn item_delta(h: &[u8], store: usize, outer: usize, inner: usize, scalars: &[i64]) -> Option<i64> {
     if u16_at(h, store)? != 1 {
         return None;
     }
-    let regions = store.checked_add(usize::try_from(u32_at(h, store + 2)?).ok()?)?;
     if outer >= usize::from(u16_at(h, store + 6)?) {
         return None;
     }
     let ivd = store.checked_add(usize::try_from(u32_at(h, store + 8 + 4 * outer)?).ok()?)?;
-    let axes = usize::from(u16_at(h, regions)?);
-    let region_count = usize::from(u16_at(h, regions + 2)?);
     let items = usize::from(u16_at(h, ivd)?);
     let words = u16_at(h, ivd + 2)?;
     let long = words & 0x8000 != 0;
     let word_count = usize::from(words & 0x7FFF);
     let rc = usize::from(u16_at(h, ivd + 4)?);
-    if inner >= items || word_count > rc {
+    if inner >= items || word_count > rc || rc > scalars.len() {
         return None;
     }
     let (wide, narrow) = if long { (4, 2) } else { (2, 1) };
@@ -343,19 +385,7 @@ fn item_delta(h: &[u8], store: usize, outer: usize, inner: usize, coords: &[i16]
             _ => i64::from(u8_at(h, at)?.cast_signed()),
         };
         at += size;
-        let r = usize::from(u16_at(h, ivd + 6 + 2 * k)?);
-        if r >= region_count {
-            return None;
-        }
-        let base = regions + 4 + r * axes * 6;
-        let s = region_scalar(coords, axes, |i| {
-            let a = base + i * 6;
-            Some((
-                i32::from(i16_at(h, a)?),
-                i32::from(i16_at(h, a + 2)?),
-                i32::from(i16_at(h, a + 4)?),
-            ))
-        });
+        let s = *scalars.get(usize::from(u16_at(h, ivd + 6 + 2 * k)?))?;
         total = total.checked_add(d.checked_mul(s)?)?;
     }
     Some(total)

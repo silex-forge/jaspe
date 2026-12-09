@@ -378,3 +378,141 @@ fn fallback_marks_measure_each_glyph_once() {
         8,
     );
 }
+
+// ------------------------------------------------------------- C3 : HVAR
+
+const WGHT: [u8; 4] = *b"wght";
+
+/// `HVAR` : `regions` régions de `axes` axes neutres (facteur 1), une
+/// ligne de `rc` références (à la région `k % regions`) par élément,
+/// chaque écart valant 1.
+fn hvar(axes: u16, regions: u16, rc: u16, items: u16) -> Vec<u8> {
+    hvar_mapped(axes, regions, rc, items, 0)
+}
+
+/// Comme [`hvar`], avec une table de correspondance qui envoie les
+/// `mapped` premiers glyphes sur l'élément (0, 0).
+fn hvar_mapped(axes: u16, regions: u16, rc: u16, items: u16, mapped: u16) -> Vec<u8> {
+    let mut s: Vec<u8> = Vec::new();
+    let p16 = |s: &mut Vec<u8>, v: u16| s.extend_from_slice(&v.to_be_bytes());
+    let p32 = |s: &mut Vec<u8>, v: u32| s.extend_from_slice(&v.to_be_bytes());
+    p16(&mut s, 1);
+    p16(&mut s, 0);
+    p32(&mut s, 20);
+    p32(&mut s, 0);
+    p32(&mut s, 0);
+    p32(&mut s, 0);
+    let region_rel = 12u32;
+    let ivd_rel = region_rel + 4 + u32::from(axes) * u32::from(regions) * 6;
+    p16(&mut s, 1);
+    p32(&mut s, region_rel);
+    p16(&mut s, 1);
+    p32(&mut s, ivd_rel);
+    p16(&mut s, axes);
+    p16(&mut s, regions);
+    s.extend(std::iter::repeat_n(
+        0u8,
+        usize::from(axes) * usize::from(regions) * 6,
+    ));
+    p16(&mut s, items);
+    p16(&mut s, 0);
+    p16(&mut s, rc);
+    for k in 0..rc {
+        p16(&mut s, k % regions.max(1));
+    }
+    s.extend(std::iter::repeat_n(
+        1u8,
+        usize::from(rc) * usize::from(items),
+    ));
+    if mapped > 0 {
+        let at = s.len() as u32;
+        s[8..12].copy_from_slice(&at.to_be_bytes());
+        // Format 0, entrées d'un octet, un bit d'indice interne.
+        s.extend_from_slice(&[0, 0]);
+        s.extend_from_slice(&mapped.to_be_bytes());
+        s.extend(std::iter::repeat_n(0u8, usize::from(mapped)));
+    }
+    s
+}
+
+fn hvar_font(table: Vec<u8>, glyphs: u16) -> Vec<u8> {
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 500 });
+    for k in 1..glyphs {
+        fb.glyph(Glyph::Simple {
+            contours: square(),
+            advance: 300,
+        });
+        fb.map(char::from_u32(0x4E00 + u32::from(k)).unwrap(), k);
+    }
+    fb.table(*b"fvar", common::var::fvar(&[(WGHT, 100, 400, 700)]));
+    fb.table(*b"HVAR", table);
+    fb.build()
+}
+
+#[test]
+fn incoherent_hvar_is_ignored() {
+    // Cas de la relecture : autant d'axes de région que de références, une
+    // seule région ; `fvar` n'a qu'un axe.
+    let data = hvar_font(hvar(n(4_096) as u16, 1, n(4_096) as u16, 4), 2);
+    let f = Font::parse(&data).unwrap().with_variation(WGHT, 700);
+    assert_eq!(
+        f.advance(jaspe_text::GlyphId(1)),
+        300,
+        "axes ≠ fvar : HVAR ignorée"
+    );
+    let data = hvar_font(hvar(2, 1, 1, 4), 2);
+    let f = Font::parse(&data).unwrap().with_variation(WGHT, 700);
+    assert_eq!(
+        f.advance(jaspe_text::GlyphId(1)),
+        300,
+        "deux axes de région, un dans fvar"
+    );
+    // Un axe, mais plus de références que de régions.
+    let data = hvar_font(hvar(1, 1, n(4_096) as u16, 4), 2);
+    let f = Font::parse(&data).unwrap().with_variation(WGHT, 700);
+    assert_eq!(
+        f.advance(jaspe_text::GlyphId(1)),
+        300,
+        "références > régions"
+    );
+    // Une ligne cohérente s'applique : trois régions, trois écarts de 1.
+    let data = hvar_font(hvar(1, 3, 3, 4), 2);
+    let f = Font::parse(&data).unwrap().with_variation(WGHT, 700);
+    assert_eq!(f.advance(jaspe_text::GlyphId(1)), 303);
+}
+
+#[test]
+fn hvar_rows_are_read_once_per_item() {
+    // G glyphes distincts, tous envoyés par la table de correspondance sur
+    // le même élément, dont la ligne a R références : la ligne est lue une
+    // fois par appel (R + G pas), pas une fois par glyphe (R × G). G et R
+    // quadruplent ensemble.
+    let (g, r) = (n(256) as u16, n(1_024) as u16);
+    let fonts: Vec<Vec<u8>> = [1u16, 4]
+        .iter()
+        .map(|&k| hvar_font(hvar_mapped(1, r * k, r * k, 1, g * k + 1), g * k + 1))
+        .collect();
+    let text = |k: u16| -> String {
+        (1..=u32::from(g * k))
+            .map(|i| char::from_u32(0x4E00 + i).unwrap())
+            .collect()
+    };
+    assert_linear(
+        "C3 HVAR, G glyphes × R références",
+        |k| fonts[usize::from(k == 4)].len() + text(k as u16).len(),
+        |k| {
+            let f = [Font::parse(&fonts[usize::from(k == 4)])
+                .unwrap()
+                .with_variation(WGHT, 700)];
+            shape_spent(&f, &text(k as u16))
+        },
+        64,
+    );
+    let f = [Font::parse(&fonts[0]).unwrap().with_variation(WGHT, 700)];
+    let out = jaspe_text::shape(&f, &text(1), &Style::new(1000));
+    assert!(
+        out.iter()
+            .all(|x| x.advance == Fixed::from_int(300 + i32::from(r)))
+    );
+}

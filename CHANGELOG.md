@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.18.1 — 2026-12-09 · « HVAR borné »
+
+Corrige le constat C3 de la relecture n° 1 et la part `HVAR` de M7.
+
+- **`HVAR`** : la liste de régions est refusée (table ignorée, avance par les points fantômes de `gvar` s'il y en a) si son nombre d'axes diffère de celui de `fvar`, comme l'exige la spécification ; une ligne qui a plus de références que la liste n'a de régions est refusée.
+- **Facteurs des régions** calculés une fois par instance, dans `Font::with_variation` (régions × axes pas, tous lus dans la police), au lieu de l'être à chaque référence de chaque appel `advance`.
+- **Mise en forme** : l'écart d'un élément du magasin est lu une fois par appel et par élément, payé à la longueur de sa ligne dans le budget ; des glyphes qui partagent un élément ne le relisent pas.
+- **Tests** : cas de la relecture (4 096 axes de région, une région ; 4 096 références à une seule région) ignorés, avance inchangée ; G glyphes envoyés sur un même élément de R références, G et R quadruplés ensemble : pas × 4,00 (R × G en donnerait 16).
+- **Mutations** tuées : axes de région différents de `fvar` acceptés, références plus nombreuses que les régions acceptées, écart relu à chaque glyphe.
+- `docs/architecture.md` (Bornes de travail) à jour.
+
 ## 0.18.0 — 2026-12-09 · « Bornes de travail du texte »
 
 Corrige les constats C1, C2, I1, I2, I3, M1, M4 et une partie de M7 de la relecture indépendante n° 1 (commit `5822660`). La CI de 0.16.1 est restée rouge (job Miri tué par SIGPIPE, voir 0.17.0) : **v0.16.1 n'est pas taguée** ; la première version taguée après 0.14.0 est la première dont la CI est verte.

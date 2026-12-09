@@ -306,6 +306,7 @@ Le texte et les polices sont des entrées hostiles : leur coût doit être prouv
 | séparateurs de paragraphe (classe B, U+001C à U+001E compris) | un paragraphe dur par séparateur, niveau du paragraphe lu une fois par ligne (I2, M4) | `paragraph_separators_cost_linear_work` |
 | élision d'une ligne longue | largeur tenue à jour à chaque grappe retirée (I3) | `ellipsis_costs_linear_work` |
 | `max_lines` sur un long texte | rien n'est mis en page au-delà de `max_lines` + 1 lignes (M7) | `lines_past_max_lines_are_not_laid_out` |
+| `HVAR` (avances d'une instance variable) | liste de régions refusée si son nombre d'axes diffère de `fvar`, ligne refusée si elle a plus de références que de régions ; facteurs des régions calculés une fois par instance (`with_variation`, régions × axes, lus dans la police) ; écart d'un élément lu une fois par appel (R + G pas, et non R × G) (C3) | `incoherent_hvar_is_ignored`, `hvar_rows_are_read_once_per_item` |
 | texte courant, deux polices de la charte | linéaire, environ 37 pas par octet | `nominal_text_cost` |
 
 **`silex-comp-core` sur l'hôte** : scénarios rejoués sur une horloge simulée — une application tente de focaliser pendant une demande, clique avant 500 ms, colle sans geste, empile 100 `commit` dans une trame ; l'automate doit refuser.

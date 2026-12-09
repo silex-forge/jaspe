@@ -216,6 +216,7 @@ const OUTLINE_COST: usize = 64;
 pub(crate) struct FontCache {
     lookups: Vec<([u8; 4], Vec<u16>, Vec<u16>)>,
     advances: BTreeMap<u16, u16>,
+    items: BTreeMap<(usize, usize), i64>,
     bounds: BTreeMap<u16, Option<Bounds>>,
 }
 
@@ -224,8 +225,23 @@ impl FontCache {
         if let Some(&a) = self.advances.get(&g) {
             return a;
         }
-        work.spend(OUTLINE_COST);
-        let a = font.advance(GlyphId(g));
+        let a = if let Some((outer, inner, rc)) = font.hvar_item(GlyphId(g)) {
+            // `HVAR` : un écart par élément distinct, payé à la longueur de
+            // sa ligne (lue dans la police).
+            let delta = if let Some(&d) = self.items.get(&(outer, inner)) {
+                d
+            } else {
+                work.spend(rc.saturating_add(1));
+                let d = font.hvar_item_delta(outer, inner);
+                self.items.insert((outer, inner), d);
+                d
+            };
+            work.spend(1);
+            font.advance_with(GlyphId(g), delta)
+        } else {
+            work.spend(OUTLINE_COST);
+            font.advance(GlyphId(g))
+        };
         self.advances.insert(g, a);
         a
     }

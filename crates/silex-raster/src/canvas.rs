@@ -317,6 +317,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Remplit le chemin de `raster` en `color`, anticrénelé par couverture
+    /// exacte, dans le rognage (rectangle et pans).
+    pub fn fill_path(
+        &mut self,
+        raster: &mut crate::Rasterizer,
+        rule: crate::FillRule,
+        color: Color,
+    ) {
+        let clip = self.clip.rect.intersect(&self.bounds());
+        raster.render(clip, rule, |x, y, cov| self.blend_span(x, y, cov, color));
+    }
+
     /// Pose un masque de couverture (glyphe, icône) teinté de `color`, coin
     /// haut gauche en `at`.
     pub fn blend_mask(&mut self, mask: &crate::MaskView<'_>, at: Point, color: Color) {

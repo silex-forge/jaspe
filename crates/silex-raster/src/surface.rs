@@ -125,6 +125,26 @@ impl Mask {
         &mut self.data
     }
 
+    /// Remplace le masque par la couverture du chemin de `raster`
+    /// (pré-rastérisation des icônes et des glyphes).
+    pub fn fill_path(&mut self, raster: &mut crate::Rasterizer, rule: crate::FillRule) {
+        self.data.fill(0);
+        let width = self.width as usize;
+        #[allow(clippy::cast_possible_wrap)]
+        let bounds = Rect::from_ltrb(0, 0, self.width as i32, self.height as i32);
+        let data = &mut self.data;
+        raster.render(bounds, rule, |x, y, cov| {
+            // `render` ne rend que dans `bounds` : x, y ≥ 0.
+            let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+                return;
+            };
+            let start = y * width + x;
+            if let Some(dst) = data.get_mut(start..start + cov.len()) {
+                dst.copy_from_slice(cov);
+            }
+        });
+    }
+
     /// Vue en lecture.
     #[must_use]
     pub fn view(&self) -> MaskView<'_> {

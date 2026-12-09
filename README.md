@@ -1,6 +1,6 @@
 # Boîte à outils graphique de Silex (`ui/`)
 
-**État : 0.3.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.4.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
 
 Cet espace de travail Cargo est séparé de celui de la racine (son propre `Cargo.toml`, `Cargo.lock`, version et `CHANGELOG.md`). La chaîne de compilation est celle de `rust-toolchain.toml` à la racine du dépôt ; Miri passe par la chaîne nocturne figée `nightly-2026-12-06`.
 
@@ -9,7 +9,7 @@ Cet espace de travail Cargo est séparé de celui de la racine (son propre `Carg
 | Crate | Rôle |
 |---|---|
 | `silex-geom` | géométrie entière en pixels physiques (`Point`, `Size`, `Rect` demi-ouvert à vide canonique, miroir), virgule fixe 24.8 (`Fixed`, `PointF`), plages de rangée et rectangles à pans à 45° en escalier exact (`Span`, `PanRect`), région de dégâts bornée à 16 rectangles (`Region`), échelle entière (`Scale`) ; arithmétique saturée vérifiée par `clippy::arithmetic_side_effects` |
-| `silex-raster` | rastériseur processeur : `Canvas` sur tampon BGRA/BGRX emprunté (pas et hauteur vérifiés, au plus 16 384 px de côté), rognage rectangle ou à pans ; aplats, pans à 45°, contours, strate (seule la bande visible est écrite), mélange exact par couverture dans l'espace sRGB encodé, masques A8 teintés, copie de bloc ; `Surface` et `Mask` possédés |
+| `silex-raster` | rastériseur processeur : `Canvas` sur tampon BGRA/BGRX emprunté (pas et hauteur vérifiés, au plus 16 384 px de côté), rognage rectangle ou à pans ; aplats, pans à 45°, contours, strate (seule la bande visible est écrite), mélange exact par couverture dans l'espace sRGB encodé, masques A8 teintés, copie de bloc ; polygones quelconques anticrénelés par couverture exacte (`Rasterizer`, règles non nulle et pair-impair, rendu par tuiles identique au rendu entier) ; `Surface` et `Mask` possédés |
 | `silex-testkit` | outils de test maison (jamais embarqués) : générateur SplitMix64 à graine rejouable (`SILEX_SEED`), FNV-1a 64, images PGM/PPM en texte, comparaison aux références de `tests/ref/` |
 
 ## Vérifier
@@ -20,6 +20,14 @@ ui/check.sh --no-miri  # sans Miri, pour itérer
 ```
 
 Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`.
+
+## Mesurer
+
+```sh
+cargo test --release -p silex-raster --test bench -- --ignored --nocapture --test-threads 1
+```
+
+Mesures d'un fil (hôte, 1920 × 1080, 0.4.0) : aplat plein écran 0,18 ms ; fenêtre type 1040 × 720 avec strate, pans, contour et 40 contrôles 0,21 ms ; copie de bloc plein écran 0,33 ms ; 8 000 glyphes 9 × 13 teintés 2,3 ms ; étoile anticrénelée de 1 000 px 0,48 ms ; masque d'icône 48 × 48 (64 côtés) 4 µs. Budget de l'architecture : fenêtre pleine en texte dense < 6 ms sur un fil.
 
 ## Règles
 

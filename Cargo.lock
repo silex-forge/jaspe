@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "silex-geom"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "silex-testkit",
 ]
 
 [[package]]
 name = "silex-raster"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "silex-geom",
  "silex-testkit",
@@ -19,4 +19,4 @@ dependencies = [
 
 [[package]]
 name = "silex-testkit"
-version = "0.3.0"
+version = "0.4.0"

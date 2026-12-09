@@ -1,5 +1,14 @@
 # Journal des versions de la boîte à outils graphique (`ui/`)
 
+## 0.4.0 — 2026-12-09 · « Polygones anticrénelés par couverture exacte »
+
+- `Rasterizer` : contours polygonaux quelconques (`move_to`, `line_to`, `close`, `polygon`) en virgule fixe 24.8, rendus par accumulation de couverture signée par rangée (cellules `cover`/`area`, en entiers) ; règles non nulle et pair-impair (`FillRule`) ; couverture arrondie sur 8 bits.
+- Intersections calculées toujours par la même formule, arrondie vers −∞ : le rendu par tuiles ou par bandes est identique octet pour octet au rendu entier, et les arêtes partagées d'un pavage s'annulent exactement.
+- Entrées hostiles : sommets ramenés dans ±2²⁸ (1/256 px), produits en `i64`, travail borné par le rognage (ce qui est à gauche est replié sur la première colonne), accumulateurs qui s'enroulent au lieu de déborder ; tampons réutilisés, aucune allocation après le premier rendu d'une taille donnée.
+- `Canvas::fill_path` (mélange par couverture, rognage rectangle et pans) et `Mask::fill_path` (pré-rastérisation de masques).
+- Tests : cas exacts (carré aligné, bords à mi-pixel = 128), indépendance de l'orientation, somme des couvertures = aire, pavage = 255 partout, translation entière exacte, symétrie miroir, monotonie, tuiles = rendu entier, rognage à pans respecté, fuzzing structuré sur polygones hostiles (coordonnées extrêmes, sommets confondus, auto-intersections, contours ouverts) ; références relues `tests/ref/aa_triangle.pgm`, `aa_star_nonzero.pgm`, `aa_star_evenodd.pgm`.
+- Banc chronométré ignoré par défaut (`tests/bench.rs`) : aplat plein écran 1920 × 1080 en 0,18 ms, fenêtre type en 0,21 ms, 8 000 glyphes teintés en 2,3 ms, sur un fil.
+
 ## 0.3.0 — 2026-12-09 · « Surface, aplats et formes de la charte »
 
 - `silex-raster` (`no_std` + `alloc`, sans `unsafe`) : `Canvas` sur un tampon de pixels emprunté `0xAARRGGBB` (BGRA/BGRX en mémoire, celui du tampon de trame), largeur, hauteur et pas vérifiés (`CanvasError`), au plus 16 384 px de côté ; le remplissage de fin de rangée n'est jamais écrit.

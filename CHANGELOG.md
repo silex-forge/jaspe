@@ -1,5 +1,13 @@
 # Journal des versions de la boîte à outils graphique (`ui/`)
 
+## 0.5.0 — 2026-12-09 · « Jetons de thème typés »
+
+- `silex-theme` (`no_std`, sans `unsafe`, sans dépendance) : `build.rs` lit `docs/design/desktop/tokens.toml` (lecteur TOML réduit : tables, chaînes, entiers, listes d'une ligne ; `SILEX_TOKENS` pour un autre fichier) et génère des constantes typées ; toute incohérence (couleur mal formée, clés différentes d'un thème ou d'un schéma à l'autre, nom en double) fait échouer la compilation.
+- `Scheme` (six schémas, nom affiché), `Theme` (sombre, clair), `AppPalette` (base neutre, états, schéma) par `app_palette(schéma, thème)` ; couleurs `Rgb` opaques, converties en mot du rastériseur par `argb()`.
+- Mesures entières en px à 1× : `space`, `stroke`, `pan`, `strate`, `height`, `text`.
+- Séparation vérifiée par le compilateur : `AppPalette` n'a pas `cadre_systeme` (test `compile_fail`) ; `SystemPalette` et `system_palette` n'existent qu'avec la fonctionnalité `system`, testée à part par `ui/check.sh`.
+- Tests : valeurs lues conformes au fichier, formule de contraste WCAG recoupée avec les mesures de la charte (14,63 et 10,91), 22 couples de la charte 2.6 au-dessus de leur seuil AA (4,5:1 ou 3:1) pour les 6 schémas × 2 thèmes.
+
 ## 0.4.0 — 2026-12-09 · « Polygones anticrénelés par couverture exacte »
 
 - `Rasterizer` : contours polygonaux quelconques (`move_to`, `line_to`, `close`, `polygon`) en virgule fixe 24.8, rendus par accumulation de couverture signée par rangée (cellules `cover`/`area`, en entiers) ; règles non nulle et pair-impair (`FillRule`) ; couverture arrondie sur 8 bits.

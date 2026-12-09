@@ -25,6 +25,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 step "cargo test"
 cargo test --workspace
 
+# La palette système (`cadre_systeme`) n'existe que sous la fonctionnalité
+# `system` : on la teste à part, sans l'activer pour le reste de l'espace.
+step "cargo test -p silex-theme --features system"
+cargo test -p silex-theme --features system
+
 if [[ "${1:-}" == "--no-miri" ]]; then
     step "Miri sauté (--no-miri)"
 elif cargo "+${MIRI_TOOLCHAIN}" miri --version >/dev/null 2>&1; then

@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "silex-geom"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "silex-testkit",
 ]
 
 [[package]]
 name = "silex-icons"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "silex-geom",
  "silex-raster",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "silex-raster"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "silex-geom",
  "silex-testkit",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "silex-svg-subset"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "silex-geom",
  "silex-raster",
@@ -39,8 +39,15 @@ dependencies = [
 
 [[package]]
 name = "silex-testkit"
-version = "0.9.0"
+version = "0.10.0"
+
+[[package]]
+name = "silex-text"
+version = "0.10.0"
+dependencies = [
+ "silex-testkit",
+]
 
 [[package]]
 name = "silex-theme"
-version = "0.9.0"
+version = "0.10.0"

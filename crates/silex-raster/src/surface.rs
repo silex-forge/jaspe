@@ -1,0 +1,188 @@
+//! Tampons possédés : surface de pixels et masque de couverture.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use silex_geom::Rect;
+
+use crate::canvas::{Canvas, CanvasError, Pixels, check_dims};
+use crate::color::Color;
+
+/// Surface de pixels possédée, sans remplissage de rangée.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Surface {
+    px: Vec<u32>,
+    width: u32,
+    height: u32,
+}
+
+impl Surface {
+    /// Surface `width × height` remplie de `fill`.
+    ///
+    /// # Errors
+    /// [`CanvasError::TooLarge`] au-delà de [`Canvas::MAX_DIM`].
+    pub fn new(width: u32, height: u32, fill: Color) -> Result<Self, CanvasError> {
+        check_dims(usize::MAX, width, height, width as usize)?;
+        Ok(Self {
+            px: vec![fill.argb(); width as usize * height as usize],
+            width,
+            height,
+        })
+    }
+
+    /// Largeur.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Hauteur.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Rectangle `(0, 0, width, height)`.
+    #[must_use]
+    #[allow(clippy::cast_possible_wrap)]
+    pub const fn bounds(&self) -> Rect {
+        Rect::from_ltrb(0, 0, self.width as i32, self.height as i32)
+    }
+
+    /// Pixel `(x, y)`, ou `None` hors de la surface.
+    #[must_use]
+    pub fn pixel(&self, x: i32, y: i32) -> Option<u32> {
+        let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.px
+            .get(y as usize * self.width as usize + x as usize)
+            .copied()
+    }
+
+    /// Pixels bruts, rangée par rangée.
+    #[must_use]
+    pub fn data(&self) -> &[u32] {
+        &self.px
+    }
+
+    /// Surface de dessin (rognage = la surface entière).
+    pub fn canvas(&mut self) -> Canvas<'_> {
+        Canvas::from_checked(&mut self.px, self.width, self.height, self.width as usize)
+    }
+
+    /// Lecture seule.
+    #[must_use]
+    pub fn pixels(&self) -> Pixels<'_> {
+        Pixels::new(&self.px, self.width, self.height, self.width as usize)
+            .unwrap_or_else(|_| unreachable!("dimensions vérifiées à la construction"))
+    }
+}
+
+/// Masque de couverture possédé (A8 : un octet par pixel, 0 à 255).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mask {
+    data: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+impl Mask {
+    /// Masque `width × height` nul.
+    ///
+    /// # Errors
+    /// [`CanvasError::TooLarge`] au-delà de [`Canvas::MAX_DIM`].
+    pub fn new(width: u32, height: u32) -> Result<Self, CanvasError> {
+        check_dims(usize::MAX, width, height, width as usize)?;
+        Ok(Self {
+            data: vec![0; width as usize * height as usize],
+            width,
+            height,
+        })
+    }
+
+    /// Largeur.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Hauteur.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Octets, rangée par rangée.
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Octets modifiables.
+    pub fn data_mut(&mut self) -> &mut [u8] {
+        &mut self.data
+    }
+
+    /// Vue en lecture.
+    #[must_use]
+    pub fn view(&self) -> MaskView<'_> {
+        MaskView {
+            data: &self.data,
+            width: self.width,
+            height: self.height,
+            stride: self.width as usize,
+        }
+    }
+}
+
+/// Vue en lecture sur un masque de couverture (dans un atlas, par exemple).
+#[derive(Clone, Copy, Debug)]
+pub struct MaskView<'a> {
+    data: &'a [u8],
+    width: u32,
+    height: u32,
+    stride: usize,
+}
+
+impl<'a> MaskView<'a> {
+    /// Vue sur `data`, `width × height`, `stride` octets par rangée.
+    ///
+    /// # Errors
+    /// Comme [`Canvas::new`].
+    pub const fn new(
+        data: &'a [u8],
+        width: u32,
+        height: u32,
+        stride: usize,
+    ) -> Result<Self, CanvasError> {
+        match check_dims(data.len(), width, height, stride) {
+            Ok(()) => Ok(Self {
+                data,
+                width,
+                height,
+                stride,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Largeur.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Hauteur.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Rangée `y` (`y < height`), largeur exacte.
+    pub(crate) fn row(&self, y: usize) -> &'a [u8] {
+        let start = y * self.stride;
+        &self.data[start..start + self.width as usize]
+    }
+}

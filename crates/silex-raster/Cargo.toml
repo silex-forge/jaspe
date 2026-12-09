@@ -1,0 +1,17 @@
+[package]
+name = "silex-raster"
+description = "Rastériseur processeur de la boîte à outils de Silex : surface BGRA, aplats, pans, strate, couverture anticrénelée, copie de bloc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+silex-geom = { path = "../silex-geom" }
+
+[dev-dependencies]
+silex-testkit = { path = "../silex-testkit" }
+
+[lints]
+workspace = true

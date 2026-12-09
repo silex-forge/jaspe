@@ -1,6 +1,6 @@
 # Boîte à outils graphique de Silex (`ui/`)
 
-**État : 0.2.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.3.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
 
 Cet espace de travail Cargo est séparé de celui de la racine (son propre `Cargo.toml`, `Cargo.lock`, version et `CHANGELOG.md`). La chaîne de compilation est celle de `rust-toolchain.toml` à la racine du dépôt ; Miri passe par la chaîne nocturne figée `nightly-2026-12-06`.
 
@@ -9,6 +9,7 @@ Cet espace de travail Cargo est séparé de celui de la racine (son propre `Carg
 | Crate | Rôle |
 |---|---|
 | `silex-geom` | géométrie entière en pixels physiques (`Point`, `Size`, `Rect` demi-ouvert à vide canonique, miroir), virgule fixe 24.8 (`Fixed`, `PointF`), plages de rangée et rectangles à pans à 45° en escalier exact (`Span`, `PanRect`), région de dégâts bornée à 16 rectangles (`Region`), échelle entière (`Scale`) ; arithmétique saturée vérifiée par `clippy::arithmetic_side_effects` |
+| `silex-raster` | rastériseur processeur : `Canvas` sur tampon BGRA/BGRX emprunté (pas et hauteur vérifiés, au plus 16 384 px de côté), rognage rectangle ou à pans ; aplats, pans à 45°, contours, strate (seule la bande visible est écrite), mélange exact par couverture dans l'espace sRGB encodé, masques A8 teintés, copie de bloc ; `Surface` et `Mask` possédés |
 | `silex-testkit` | outils de test maison (jamais embarqués) : générateur SplitMix64 à graine rejouable (`SILEX_SEED`), FNV-1a 64, images PGM/PPM en texte, comparaison aux références de `tests/ref/` |
 
 ## Vérifier

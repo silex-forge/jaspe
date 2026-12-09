@@ -1,5 +1,14 @@
 # Journal des versions de la boîte à outils graphique (`ui/`)
 
+## 0.3.0 — 2026-12-09 · « Surface, aplats et formes de la charte »
+
+- `silex-raster` (`no_std` + `alloc`, sans `unsafe`) : `Canvas` sur un tampon de pixels emprunté `0xAARRGGBB` (BGRA/BGRX en mémoire, celui du tampon de trame), largeur, hauteur et pas vérifiés (`CanvasError`), au plus 16 384 px de côté ; le remplissage de fin de rangée n'est jamais écrit.
+- Rognage par `PanRect` : rectangle ou forme à pans de la surface parente.
+- Aplats rectangulaires et à pans en escalier exact, contour d'épaisseur entière (forme privée de sa forme intérieure, chaque pixel écrit une fois), strate dont seule la bande que la surface laisse visible est écrite (identique au peintre complet, vérifié).
+- Mélange par couverture `blend` exactement arrondi, deux canaux à la fois, dans l'espace sRGB encodé (choix justifié dans le module `color`) ; `blend_span`, masques A8 teintés (`Mask`, `MaskView`, `blend_mask`) ; copie de bloc rognée (`blit`, `Pixels`).
+- Toutes les boucles bornées par la surface ; aucune allocation pendant le dessin.
+- Tests : modèles naïfs pixel par pixel sous rognages aléatoires, mélange comparé à la formule exacte, entrées hostiles (aucune panique, rien hors du rognage), images de référence relues `tests/ref/pan_stairs.ppm` (pans de 2, 4, 6) et `tests/ref/charter_shapes.ppm` (fenêtre, bouton, menu de la charte).
+
 ## 0.2.0 — 2026-12-09 · « Géométrie »
 
 - `silex-geom` (`no_std`, sans `unsafe`, sans allocation) : `Point`, `Size`, `Rect` demi-ouvert dont tout résultat vide est `Rect::EMPTY` (intersection, union, inclusion, décalage et retrait saturés, miroir horizontal involutif dans un conteneur).

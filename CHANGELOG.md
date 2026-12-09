@@ -1,5 +1,13 @@
 # Journal des versions de la boîte à outils graphique (`ui/`)
 
+## 0.7.0 — 2026-12-09 · « Traits, jointures et bouts »
+
+- `silex-raster` : `Rasterizer::stroke_polyline(points, closed, &StrokeStyle)` ; `StrokeStyle { width, join, cap, miter_limit }`, `LineJoin` (`Miter`, `Round`, `Bevel`), `LineCap` (`Butt`, `Round`, `Square`), sémantique de SVG (limite de pointe, point isolé dessiné seulement avec des bouts ronds ou carrés).
+- Méthode : le trait est l'union de pièces toutes orientées dans le sens positif (un rectangle par segment, une pièce par jointure du côté extérieur du virage, une par bout, disques en quatre cubiques aplaties), rendue en non nul ; aucune intersection ni contour décalé à calculer, couverture exacte. Coût accepté : plus d'arêtes qu'un contour décalé, sans importance pour des icônes rastérisées une fois par taille.
+- Entiers seulement : normales par racine entière, arrondies symétriquement (trait inversé ou en miroir = mêmes pièces) ; pointe et test de limite en `i128` ; coordonnées ramenées dans ±2²⁸, limite de pointe dans `1..=1 000`.
+- Tests : trait plat = rectangle exact, bout carré (+ w/2 de chaque côté), bout rond (+ πr²), point isolé (disque, carré, rien), anneau carré en pointe exact (24² − 16²), biseau (− 2 px² par coin), coins ronds entre les deux, retour au biseau au-delà de la limite, points alignés ou confondus sans effet (y compris en pair-impair : aucune pièce superflue), traits inversés et en miroir égaux à ±2, fuzzing structuré (épaisseurs, limites et points hostiles) sans panique ni écriture hors du rognage ; référence relue `tests/ref/aa_strokes.pgm`.
+- Mutations tuées : côté extérieur inversé, limite de pointe ignorée, pointe remplacée par un biseau, jointure ajoutée entre segments alignés, bout carré tourné, points confondus gardés, jointure de fermeture oubliée, orientation non corrigée, arrondi symétrique → par défaut, constante du cercle faussée, bout de départ oublié. Deux gardes sans effet observable retirées du code plutôt que testées (aire nulle, plafond d'épaisseur : les produits tiennent en `i128`).
+
 ## 0.6.0 — 2026-12-09 · « Courbes de Bézier »
 
 - `silex-raster` : `Rasterizer::quad_to` et `cubic_to` (et leurs variantes `_within` à tolérance choisie), fonctions libres `flatten_quad` et `flatten_cubic` réutilisables hors du rastériseur (préparation des icônes).

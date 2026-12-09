@@ -2,8 +2,10 @@
 //! positions du curseur, test de position, dessin.
 //!
 //! Règles de coupure (simples, pas toute l'UAX 14) :
-//! - coupure obligatoire sur U+000A, U+000D (et CR LF), U+0085, U+2028 et
-//!   U+2029 ;
+//! - paragraphe dur (et paragraphe bidirectionnel) à chaque séparateur de
+//!   classe B : U+000A, U+000D (et CR LF), U+001C à U+001E, U+0085 et
+//!   U+2029 ; U+2028 (classe WS) coupe la ligne sans ouvrir de
+//!   paragraphe ;
 //! - coupure permise avant un caractère qui n'est pas une espace et qui
 //!   suit une espace sécable (Zs hors U+00A0, U+2007 et U+202F, ou une
 //!   tabulation), un U+200B, ou un trait d'union (U+002D, U+2010, U+2013)
@@ -31,8 +33,9 @@ use jaspe_raster::{Canvas, Color};
 use crate::Font;
 use crate::bidi::{self, BidiParagraph, Direction};
 use crate::glyph::{GlyphCache, split_subpixel};
-use crate::shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes};
+use crate::shape::{FontCache, GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_cached};
 use crate::unicode::{self, CharClass};
+use crate::work::{Exhausted, Work};
 
 /// Alignement des lignes (début et fin suivent le sens de lecture).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -212,7 +215,10 @@ fn break_before(text: &[u8], at: usize) -> bool {
     false
 }
 
-/// Paragraphes durs : (début, fin du contenu, début du suivant).
+/// Paragraphes durs, coupés sur les séparateurs de paragraphe (classe
+/// bidirectionnelle B : U+000A, U+000D et CR LF, U+001C à U+001E, U+0085,
+/// U+2029) : (début, fin du contenu, début du suivant). U+2028 (classe WS)
+/// coupe la ligne sans ouvrir de paragraphe (`wrap`).
 fn hard_lines(text: &[u8]) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
     let mut start = 0usize;
@@ -220,9 +226,9 @@ fn hard_lines(text: &[u8]) -> Vec<(usize, usize, usize)> {
     while i < text.len() {
         let len = match text.get(i..) {
             Some([b'\r', b'\n', ..]) => 2,
-            Some([b'\n' | b'\r', ..]) => 1,
+            Some([b'\n' | b'\r' | 0x1C..=0x1E, ..]) => 1,
             Some([0xC2, 0x85, ..]) => 2,
-            Some([0xE2, 0x80, 0xA8 | 0xA9, ..]) => 3,
+            Some([0xE2, 0x80, 0xA9, ..]) => 3,
             _ => 0,
         };
         if len > 0 {
@@ -237,8 +243,17 @@ fn hard_lines(text: &[u8]) -> Vec<(usize, usize, usize)> {
     out
 }
 
-/// Découpe des glyphes d'un paragraphe dur en lignes (plages de glyphes).
-fn wrap(glyphs: &[ShapedGlyph], text: &[u8], max: Option<Fixed>) -> Vec<Range<usize>> {
+/// Découpe des glyphes d'un paragraphe en lignes : (plage de glyphes,
+/// octet d'un séparateur de ligne U+2028 qui la finit). Un glyphe est
+/// regardé au plus deux fois (une ligne coupée reprend à sa coupure, qui
+/// suit la dernière occasion ou frontière de grappe vue) : un pas de
+/// `work` par regard. Une grappe plus large que la ligne y reste entière.
+fn wrap(
+    glyphs: &[ShapedGlyph],
+    text: &[u8],
+    max: Option<Fixed>,
+    work: &mut Work,
+) -> Vec<(Range<usize>, Option<usize>)> {
     let boundary = |k: usize| {
         k == 0 || glyphs.get(k).map(|g| g.cluster) != glyphs.get(k - 1).map(|g| g.cluster)
     };
@@ -249,9 +264,24 @@ fn wrap(glyphs: &[ShapedGlyph], text: &[u8], max: Option<Fixed>) -> Vec<Range<us
     let (mut start, mut k) = (0usize, 0usize);
     let mut width = Fixed::ZERO;
     let mut last_opp: Option<usize> = None;
+    let mut last_boundary: Option<usize> = None;
     while k < glyphs.len() {
-        if k > start && boundary(k) && break_before(text, cluster(k)) {
-            last_opp = Some(k);
+        work.spend(1);
+        if boundary(k) && char_at(text, cluster(k)) == Some('\u{2028}') {
+            // Séparateur de ligne : coupure obligatoire, glyphe écarté.
+            lines.push((start..k, Some(cluster(k))));
+            let mut next = k + 1;
+            while next < glyphs.len() && !boundary(next) {
+                next += 1;
+            }
+            (start, k, width, last_opp, last_boundary) = (next, next, Fixed::ZERO, None, None);
+            continue;
+        }
+        if k > start && boundary(k) {
+            last_boundary = Some(k);
+            if break_before(text, cluster(k)) {
+                last_opp = Some(k);
+            }
         }
         let with = width.saturating_add(adv(k));
         if let Some(m) = max
@@ -261,18 +291,18 @@ fn wrap(glyphs: &[ShapedGlyph], text: &[u8], max: Option<Fixed>) -> Vec<Range<us
         {
             let at = match last_opp {
                 Some(o) if o > start => Some(o),
-                _ => (start + 1..=k).rev().find(|&b| boundary(b)),
+                _ => last_boundary.filter(|&b| b > start),
             };
             if let Some(at) = at {
-                lines.push(start..at);
-                (start, k, width, last_opp) = (at, at, Fixed::ZERO, None);
+                lines.push((start..at, None));
+                (start, k, width, last_opp, last_boundary) = (at, at, Fixed::ZERO, None, None);
                 continue;
             }
         }
         width = with;
         k += 1;
     }
-    lines.push(start..glyphs.len());
+    lines.push((start..glyphs.len(), None));
     lines
 }
 
@@ -309,9 +339,11 @@ fn shape_levels(
     chars: &[(char, usize)],
     levels: &[u8],
     style: &Style,
+    work: &mut Work,
+    caches: &mut [FontCache],
 ) -> Vec<ShapedGlyph> {
     if levels.iter().all(|&l| l == 0) {
-        return shape_bytes(fonts, seg, style);
+        return shape_cached(fonts, seg, style, work, caches);
     }
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -338,7 +370,7 @@ fn shape_levels(
         }
         let base = u32::try_from(from).unwrap_or(u32::MAX);
         out.extend(
-            shape_bytes(fonts, &run, style)
+            shape_cached(fonts, &run, style, work, caches)
                 .into_iter()
                 .map(|g| ShapedGlyph {
                     cluster: g.cluster.saturating_add(base),
@@ -387,15 +419,52 @@ fn visible_width(glyphs: &[ShapedGlyph], text: &[u8]) -> Fixed {
 
 impl Paragraph {
     /// Met en forme et en page `text` (UTF-8 ; séquences invalides →
-    /// U+FFFD) avec la pile `fonts`.
+    /// U+FFFD) avec la pile `fonts`, dans le budget [`Work::for_text`]
+    /// (s'il s'épuise, mise en forme dégradée : [`Paragraph::with_work`] le
+    /// dit).
     #[must_use]
     pub fn new(fonts: &[Font<'_>], text: &[u8], style: &Style, layout: &Layout) -> Self {
+        Self::build(fonts, text, style, layout, &mut Work::for_text(text.len()))
+    }
+
+    /// Comme [`Paragraph::new`], dans le budget `work`.
+    ///
+    /// # Errors
+    /// [`Exhausted`] si le budget est dépassé.
+    pub fn with_work(
+        fonts: &[Font<'_>],
+        text: &[u8],
+        style: &Style,
+        layout: &Layout,
+        work: &mut Work,
+    ) -> Result<Self, Exhausted> {
+        let p = Self::build(fonts, text, style, layout, work);
+        work.check().map(|()| p)
+    }
+
+    fn build(
+        fonts: &[Font<'_>],
+        text: &[u8],
+        style: &Style,
+        layout: &Layout,
+        work: &mut Work,
+    ) -> Self {
+        let mut caches: Vec<FontCache> = (0..fonts.len().min(MAX_FONTS))
+            .map(|_| FontCache::default())
+            .collect();
+        // Au-delà de `max_lines` + 1 lignes, le reste n'est pas mis en page.
+        let enough = layout.max_lines.map(|m| m.max(1).saturating_add(1));
+        work.spend(text.len());
         // Lignes logiques : (glyphes, plage de texte).
         let mut raw: Vec<Raw> = Vec::new();
         for (start, end, next) in hard_lines(text) {
+            if enough.is_some_and(|e| raw.len() >= e) {
+                break;
+            }
             let seg = text.get(start..end).unwrap_or_default();
             let chars = decode(seg);
             let scalars: Vec<char> = chars.iter().map(|c| c.0).collect();
+            work.spend(scalars.len());
             let bidi = BidiParagraph::new(&scalars, layout.direction);
             let level = bidi.paragraph_level(0);
             // Indice du caractère qui contient l'octet `b` du texte.
@@ -404,25 +473,32 @@ impl Paragraph {
                     .partition_point(|c| c.1 + start <= b)
                     .saturating_sub(1)
             };
-            let mut glyphs = shape_levels(fonts, seg, &chars, bidi.levels(), style);
+            let mut glyphs =
+                shape_levels(fonts, seg, &chars, bidi.levels(), style, work, &mut caches);
             for g in &mut glyphs {
                 g.cluster = g
                     .cluster
                     .saturating_add(u32::try_from(start).unwrap_or(u32::MAX));
             }
-            let ranges = wrap(&glyphs, text, layout.max_width);
+            let ranges = wrap(&glyphs, text, layout.max_width, work);
             let count = ranges.len();
-            for (n, r) in ranges.into_iter().enumerate() {
+            for (n, (r, forced)) in ranges.into_iter().enumerate() {
+                if enough.is_some_and(|e| raw.len() >= e) {
+                    break;
+                }
                 let first = glyphs.get(r.start).map_or(start, |g| g.cluster as usize);
                 let last = if n + 1 == count {
                     next
+                } else if let Some(ls) = forced {
+                    ls + '\u{2028}'.len_utf8()
                 } else {
                     glyphs.get(r.end).map_or(end, |g| g.cluster as usize)
                 };
+                work.spend(r.len());
                 let line_glyphs = glyphs.get(r).unwrap_or_default().to_vec();
                 // L1 sur les caractères de la ligne.
                 let a = if chars.is_empty() { 0 } else { char_of(first) };
-                let b = chars.partition_point(|c| c.1 + start < last.min(end));
+                let b = chars.partition_point(|c| c.1 + start < forced.unwrap_or(last).min(end));
                 let line_levels = bidi.line_levels(a..b.max(a));
                 let levels = line_glyphs
                     .iter()
@@ -436,7 +512,7 @@ impl Paragraph {
                     levels,
                     level,
                     text: first.min(last)..last,
-                    end_stop: (n + 1 == count).then_some(end),
+                    end_stop: if n + 1 == count { Some(end) } else { forced },
                 });
             }
         }
@@ -446,13 +522,13 @@ impl Paragraph {
         {
             raw.truncate(max_lines.max(1));
             if let Some(last) = raw.last_mut() {
-                ellipsize(fonts, style, text, last, layout.max_width);
+                ellipsize(fonts, style, text, last, layout.max_width, work);
                 last.text.end = text.len();
                 last.end_stop = Some(text.len());
             }
             ellipsized = true;
         }
-        Self::place(raw, fonts, style, layout, text, ellipsized)
+        Self::place(raw, fonts, style, layout, text, ellipsized, work)
     }
 
     fn place(
@@ -462,6 +538,7 @@ impl Paragraph {
         layout: &Layout,
         text: &[u8],
         ellipsized: bool,
+        work: &mut Work,
     ) -> Self {
         let (asc, desc) = fonts.first().map_or((style.size, Fixed::ZERO), |f| {
             let v = f.vmetrics();
@@ -503,6 +580,7 @@ impl Paragraph {
                 .saturating_add(asc);
             let baseline = Fixed::from_int((base.raw() + 128) >> 8);
             let from = glyphs.len();
+            work.spend(r.glyphs.len());
             let (g, l) = visual(r.glyphs, &r.levels);
             glyphs.extend(g);
             levels.extend(l);
@@ -930,31 +1008,46 @@ impl Paragraph {
 
 /// Élide la ligne : grappes retirées par la fin (espaces de fin
 /// comprises) jusqu'à ce que la ligne et « … » tiennent dans `max`.
-fn ellipsize(fonts: &[Font<'_>], style: &Style, text: &[u8], line: &mut Raw, max: Option<Fixed>) {
+fn ellipsize(
+    fonts: &[Font<'_>],
+    style: &Style,
+    text: &[u8],
+    line: &mut Raw,
+    max: Option<Fixed>,
+    work: &mut Work,
+) {
     let Raw { glyphs, levels, .. } = line;
     let mut dots = shape(fonts, "\u{2026}", style);
     if dots.iter().any(|g| matches!(g.kind, GlyphKind::Missing(_))) {
         dots = shape(fonts, "...", style);
     }
     let dots_w = sum(&dots);
-    let fits =
-        |g: &[ShapedGlyph]| max.is_none_or(|m| visible_width(g, text).saturating_add(dots_w) <= m);
+    // Largeur tenue à jour à chaque glyphe retiré : un pas par glyphe.
+    let mut width = sum(glyphs);
+    work.spend(glyphs.len());
+    let mut pop = |glyphs: &mut Vec<ShapedGlyph>, levels: &mut Vec<u8>, width: &mut Fixed| {
+        work.spend(1);
+        if let Some(g) = glyphs.pop() {
+            *width = width.saturating_sub(g.advance);
+        }
+        levels.pop();
+    };
     loop {
-        // Espaces de fin retirées d'abord : « mot… » et non « mot … ».
+        // Espaces de fin retirées d'abord : « mot… » et non « mot … » ;
+        // il ne reste alors aucune espace de fin, et la largeur visible est
+        // la somme.
         while glyphs
             .last()
             .is_some_and(|g| char_at(text, g.cluster as usize).is_some_and(is_space))
         {
-            glyphs.pop();
-            levels.pop();
+            pop(glyphs, levels, &mut width);
         }
-        if glyphs.is_empty() || fits(glyphs) {
+        if glyphs.is_empty() || max.is_none_or(|m| width.saturating_add(dots_w) <= m) {
             break;
         }
         let last = glyphs.last().map_or(0, |g| g.cluster);
         while glyphs.last().is_some_and(|g| g.cluster == last) {
-            glyphs.pop();
-            levels.pop();
+            pop(glyphs, levels, &mut width);
         }
     }
     let at = glyphs.last().map_or(0, |g| {

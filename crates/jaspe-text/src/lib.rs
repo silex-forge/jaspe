@@ -36,6 +36,7 @@ mod read;
 mod shape;
 pub mod unicode;
 mod var;
+mod work;
 
 use cmap::Cmap;
 use kern::Kerning;
@@ -47,7 +48,8 @@ pub use glyph::{
     split_subpixel,
 };
 pub use paragraph::{Align, Arrow, Caret, Highlight, Layout, Line, Paragraph, measure};
-pub use shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes};
+pub use shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes, shape_with};
+pub use work::{Exhausted, Work};
 
 /// Nombre maximal de tables lues dans l'en-tête.
 const MAX_TABLES: usize = 64;

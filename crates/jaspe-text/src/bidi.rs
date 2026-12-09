@@ -665,9 +665,10 @@ impl BidiParagraph {
     /// Niveau du paragraphe qui contient l'indice `i` (le dernier au-delà).
     #[must_use]
     pub fn paragraph_level(&self, i: usize) -> u8 {
+        // Paragraphes triés par fin : recherche dichotomique.
+        let k = self.paragraphs.partition_point(|&(end, _)| end <= i);
         self.paragraphs
-            .iter()
-            .find(|&&(end, _)| i < end)
+            .get(k)
             .or(self.paragraphs.last())
             .map_or(0, |&(_, l)| l)
     }
@@ -686,9 +687,10 @@ impl BidiParagraph {
         let start = range.start.min(end);
         let mut out = self.levels[start..end].to_vec();
         let mut trailing = true;
+        // Une ligne est dans un seul paragraphe : son niveau, une fois.
+        let para = self.paragraph_level(start);
         for i in (start..end).rev() {
             let c = self.classes[i];
-            let para = self.paragraph_level(i);
             match c {
                 S | B => {
                     out[i - start] = para;

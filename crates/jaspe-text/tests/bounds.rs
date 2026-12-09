@@ -1,0 +1,380 @@
+//! Bornes de travail : les cas de la relecture n° 1 (entrées hostiles qui
+//! étaient quadratiques), mesurés par le compteur de pas de [`Work`] et
+//! non par l'horloge. Chaque cas est pris à deux tailles au moins : quatre
+//! fois plus d'entrée doit coûter au plus 4,5 fois plus de pas (un coût
+//! quadratique en coûterait seize).
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+
+mod common;
+
+use common::{FontBuilder, Glyph, otl};
+use jaspe_geom::Fixed;
+use jaspe_text::{Font, Layout, Paragraph, Style, Work, shape_with};
+
+const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
+const MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono[wght].ttf");
+
+/// Petit facteur sous Miri, où chaque pas coûte cher.
+fn n(v: usize) -> usize {
+    if cfg!(miri) { (v / 64).max(8) } else { v }
+}
+
+fn shape_spent(fonts: &[Font<'_>], text: &str) -> u64 {
+    let mut w = Work::for_text(text.len());
+    let r = shape_with(fonts, text.as_bytes(), &Style::new(16), &mut w);
+    assert!(r.is_ok(), "budget par défaut épuisé : {} pas", w.spent());
+    w.spent()
+}
+
+fn para_spent(fonts: &[Font<'_>], text: &str, layout: &Layout) -> u64 {
+    let mut w = Work::for_text(text.len());
+    let r = Paragraph::with_work(fonts, text.as_bytes(), &Style::new(16), layout, &mut w);
+    assert!(r.is_ok(), "budget par défaut épuisé : {} pas", w.spent());
+    w.spent()
+}
+
+/// `cost(k)` pour k = 1 puis 4 : croissance au plus linéaire, et au plus
+/// `per_byte` pas par octet d'entrée.
+fn assert_linear(
+    name: &str,
+    size: impl Fn(usize) -> usize,
+    cost: impl Fn(usize) -> u64,
+    per_byte: u64,
+) {
+    let (a, b) = (cost(1), cost(4));
+    let (sa, sb) = (size(1), size(4));
+    eprintln!(
+        "{name} : {sa} o → {a} pas ; {sb} o → {b} pas (×{:.2})",
+        b as f64 / a as f64
+    );
+    assert!(
+        b * 2 <= a * 9,
+        "{name} : ×{:.2} pour ×4 d'entrée",
+        b as f64 / a as f64
+    );
+    assert!(
+        b <= per_byte * sb as u64 + Work::BASE,
+        "{name} : {b} pas pour {sb} o"
+    );
+}
+
+fn marks(base: &str, mark: char, count: usize) -> String {
+    let mut s = String::from(base);
+    s.extend(std::iter::repeat_n(mark, count));
+    s
+}
+
+// --------------------------------------------------------- C1 : GPOS mark
+
+fn square() -> Vec<Vec<(i16, i16, bool)>> {
+    vec![vec![
+        (0, 0, true),
+        (100, 0, true),
+        (100, 100, true),
+        (0, 100, true),
+    ]]
+}
+
+/// Une base et une marque, une recherche `mark` (type 4).
+fn gpos_mark_font() -> Vec<u8> {
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 500 });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 300,
+    });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 0,
+    });
+    fb.map('a', 1);
+    fb.map('\u{301}', 2);
+    let mb = otl::mark_base(&[(2, 0, 50, 0)], &[(1, vec![Some((50, 100))])], 1);
+    fb.table(
+        *b"GPOS",
+        otl::table(&[(b"mark", vec![0])], &[otl::lookup(4, vec![mb])], None),
+    );
+    fb.build()
+}
+
+#[test]
+fn stacked_marks_attach_in_linear_work() {
+    let data = gpos_mark_font();
+    let f = [Font::parse(&data).unwrap()];
+    let base = n(16_000);
+    assert_linear(
+        "C1 police forgée, a + N × U+0301",
+        |k| 1 + 2 * base * k,
+        |k| shape_spent(&f, &marks("a", '\u{301}', base * k)),
+        64,
+    );
+    // Toutes les marques sont attachées à la même base.
+    let text = marks("a", '\u{301}', 50);
+    let g = jaspe_text::shape(&f, &text, &Style::new(16));
+    assert!(
+        g[1..]
+            .iter()
+            .all(|x| x.x_offset == g[1].x_offset && x.y_offset == g[1].y_offset)
+    );
+    for (name, bytes) in [("Atkinson", ATKINSON), ("JetBrains Mono", MONO)] {
+        let real = Font::parse(bytes).unwrap();
+        for w in [400, 600] {
+            let f = [real.with_weight(w)];
+            assert_linear(
+                &format!("C1 {name} {w}, a + N × U+0301"),
+                |k| 1 + 2 * base * k,
+                |k| shape_spent(&f, &marks("a", '\u{301}', base * k)),
+                256,
+            );
+        }
+    }
+}
+
+// ------------------------------------------------- C2 : GSUB, glyphes sautés
+
+/// Ligature de `k` entrées qui partagent la même table (second composant
+/// jamais présent) ; la recherche saute les marques.
+fn shared_ligatures(k: u16) -> Vec<u8> {
+    let mut s: Vec<u8> = Vec::new();
+    let p = |s: &mut Vec<u8>, v: u16| s.extend_from_slice(&v.to_be_bytes());
+    let lig_rel = 2 + 2 * u32::from(k);
+    let cov = 8 + lig_rel + 6;
+    p(&mut s, 1);
+    p(&mut s, cov as u16);
+    p(&mut s, 1);
+    p(&mut s, 8);
+    p(&mut s, k);
+    for _ in 0..k {
+        p(&mut s, lig_rel as u16);
+    }
+    p(&mut s, 1);
+    p(&mut s, 2);
+    p(&mut s, 3);
+    p(&mut s, 1);
+    p(&mut s, 1);
+    p(&mut s, 1);
+    s
+}
+
+fn ligature_font(k: u16) -> Vec<u8> {
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 500 });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 300,
+    });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 0,
+    });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 300,
+    });
+    fb.map('a', 1);
+    fb.map('\u{301}', 2);
+    let mut l = otl::lookup(4, vec![shared_ligatures(k)]);
+    l.flag = 0x0008;
+    fb.table(*b"GSUB", otl::table(&[(b"liga", vec![0])], &[l], None));
+    fb.table(*b"GDEF", otl::gdef(&[(1, 1), (2, 3), (3, 1)], &[]));
+    fb.build()
+}
+
+#[test]
+fn skipped_glyphs_cost_one_step_each() {
+    let base = n(2_000);
+    let fonts: Vec<Vec<u8>> = [1, 4]
+        .iter()
+        .map(|&k| ligature_font((base * k).min(30_000) as u16))
+        .collect();
+    assert_linear(
+        "C2 K ligatures × N marques sautées",
+        |k| fonts[usize::from(k == 4)].len() + 1 + 2 * base * k,
+        |k| {
+            let f = [Font::parse(&fonts[usize::from(k == 4)]).unwrap()];
+            shape_spent(&f, &marks("a", '\u{301}', base * k))
+        },
+        64,
+    );
+}
+
+// ------------------------------------------- M1 : substitution multiple
+
+fn multiple_font() -> Vec<u8> {
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 500 });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 300,
+    });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 300,
+    });
+    fb.map('a', 1);
+    let m = otl::multiple(&[(1, vec![2, 2])]);
+    fb.table(
+        *b"GSUB",
+        otl::table(&[(b"ccmp", vec![0])], &[otl::lookup(2, vec![m])], None),
+    );
+    fb.build()
+}
+
+#[test]
+fn multiple_substitution_is_linear_and_bounded() {
+    let data = multiple_font();
+    let f = [Font::parse(&data).unwrap()];
+    let base = n(8_000);
+    assert_linear(
+        "M1 1 → 2 sur toute la suite",
+        |k| base * k,
+        |k| shape_spent(&f, &"a".repeat(base * k)),
+        64,
+    );
+    // Au-delà de 65 536 glyphes, la substitution reste appliquée (borne
+    // relative à l'entrée).
+    if !cfg!(miri) {
+        let g = jaspe_text::shape(&f, &"a".repeat(40_000), &Style::new(14));
+        assert_eq!(g.len(), 80_000);
+    }
+}
+
+/// Un budget trop petit se dit par une erreur typée ; le résultat de la
+/// variante sans budget reste cohérent.
+#[test]
+fn exhausted_budget_is_a_typed_error() {
+    let data = ligature_font(8_000);
+    let f = [Font::parse(&data).unwrap()];
+    let text = marks("a", '\u{301}', 100);
+    let mut w = Work::new(1_000);
+    let e = shape_with(&f, text.as_bytes(), &Style::new(16), &mut w).unwrap_err();
+    assert!(e.spent > e.limit && e.limit == 1_000);
+    assert!(w.is_exhausted());
+    let mut l = Layout::new(20);
+    l.max_width = Some(Fixed::from_int(100));
+    let mut w = Work::new(10);
+    assert!(Paragraph::with_work(&f, text.as_bytes(), &Style::new(16), &l, &mut w).is_err());
+    let mut w = Work::for_text(text.len());
+    assert!(Paragraph::with_work(&f, text.as_bytes(), &Style::new(16), &l, &mut w).is_ok());
+}
+
+// --------------------------------------------- texte courant (cas nominal)
+
+#[test]
+fn nominal_text_cost() {
+    let unit = "Le texte décide de la taille : il passe à la ligne, écrit les marques, \
+                cite Жук et Ωμέγα, et 1 000 octets. ffi fl -> == ";
+    let fonts = [Font::parse(ATKINSON).unwrap(), Font::parse(MONO).unwrap()];
+    let reps = n(64);
+    let mut l = Layout::new(20);
+    l.max_width = Some(Fixed::from_int(400));
+    assert_linear(
+        "texte courant, paragraphe de 400 px",
+        |k| unit.len() * reps * k,
+        |k| para_spent(&fonts, &unit.repeat(reps * k), &l),
+        256,
+    );
+}
+
+// ------------------------------------------------------------ paragraphes
+
+#[test]
+fn giant_cluster_wraps_in_linear_work() {
+    // I1 : une base suivie de N marques Mc (une seule grappe), 100 px.
+    let f = [Font::parse(ATKINSON).unwrap()];
+    let mut l = Layout::new(20);
+    l.max_width = Some(Fixed::from_int(100));
+    let base = n(5_000);
+    assert_linear(
+        "I1 grappe géante, a + N × U+0903",
+        |k| 1 + 3 * base * k,
+        |k| para_spent(&f, &marks("a", '\u{903}', base * k), &l),
+        256,
+    );
+    // La grappe reste entière, sur une seule ligne.
+    let p = Paragraph::new(
+        &f,
+        marks("a", '\u{903}', 40).as_bytes(),
+        &Style::new(16),
+        &l,
+    );
+    assert_eq!(p.lines().len(), 1);
+}
+
+#[test]
+fn paragraph_separators_cost_linear_work() {
+    // I2 : U+001C (classe B) répété.
+    let f = [Font::parse(ATKINSON).unwrap()];
+    let base = n(5_000);
+    assert_linear(
+        "I2 « a U+001C » × N",
+        |k| 2 * base * k,
+        |k| para_spent(&f, &"a\u{1C}".repeat(base * k), &Layout::new(20)),
+        256,
+    );
+}
+
+#[test]
+fn ellipsis_costs_linear_work() {
+    // I3 : une ligne de N caractères sans chasse à élider.
+    let f = [Font::parse(ATKINSON).unwrap()];
+    let mut l = Layout::new(20);
+    l.max_lines = Some(1);
+    l.max_width = Some(Fixed::from_int(62));
+    let base = n(5_000);
+    let text = |k: usize| format!("WWWW{}\nb", "\u{2060}".repeat(base * k));
+    assert_linear(
+        "I3 élision, WWWW + N × U+2060",
+        |k| text(k).len(),
+        |k| para_spent(&f, &text(k), &l),
+        256,
+    );
+    let p = Paragraph::new(&f, text(1).as_bytes(), &Style::new(16), &l);
+    assert!(p.is_ellipsized());
+    assert!(p.lines()[0].width <= Fixed::from_int(62));
+}
+
+#[test]
+fn lines_past_max_lines_are_not_laid_out() {
+    // M7 : un texte de N lignes limité à deux lignes coûte autant qu'une
+    // ligne de plus, pas autant que N.
+    let f = [Font::parse(ATKINSON).unwrap()];
+    let mut l = Layout::new(20);
+    l.max_lines = Some(2);
+    let short = para_spent(&f, &"abc\n".repeat(4), &l);
+    let long = para_spent(&f, &"abc\n".repeat(n(4_000)), &l);
+    // Restent le décodage et la recherche des séparateurs, linéaires et
+    // d'un pas par octet chacun.
+    assert!(long <= short + 3 * 4 * n(4_000) as u64, "{short} → {long}");
+}
+
+#[test]
+fn fallback_marks_measure_each_glyph_once() {
+    // Sans GPOS : chaque marque est centrée sur sa base, dont l'englobant
+    // n'est calculé qu'une fois.
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 500 });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 300,
+    });
+    fb.glyph(Glyph::Simple {
+        contours: square(),
+        advance: 0,
+    });
+    fb.map('a', 1);
+    fb.map('\u{301}', 2);
+    let data = fb.build();
+    let f = [Font::parse(&data).unwrap()];
+    let base = n(8_000);
+    assert_linear(
+        "M7 marques de repli, a + N × U+0301",
+        |k| 1 + 2 * base * k,
+        |k| shape_spent(&f, &marks("a", '\u{301}', base * k)),
+        8,
+    );
+}

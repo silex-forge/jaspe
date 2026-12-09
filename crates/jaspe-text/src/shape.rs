@@ -16,6 +16,7 @@
 //!    glyphes qui ne sont pas des marques, attache des marques (GPOS
 //!    `mark`, `mkmk`) ou, à défaut, marque centrée sur sa base.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use jaspe_geom::Fixed;
@@ -24,7 +25,8 @@ use crate::gsub::{self, Info};
 use crate::mark::{self, Attach};
 use crate::otl::{self, CLASS_MARK};
 use crate::unicode::{self, CharClass};
-use crate::{Font, GlyphId};
+use crate::work::{Exhausted, Work};
+use crate::{Bounds, Font, GlyphId};
 
 /// Nombre maximal de polices dans une pile de repli.
 pub const MAX_FONTS: usize = 16;
@@ -174,7 +176,9 @@ fn to_px(units: i64, upem: u16, size: Fixed) -> Fixed {
     Fixed::from_raw(i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX }))
 }
 
-/// Met en forme `text` avec la pile `fonts` (première police d'abord).
+/// Met en forme `text` avec la pile `fonts` (première police d'abord),
+/// dans le budget [`Work::for_text`] ; s'il s'épuise, la mise en forme est
+/// dégradée (substitutions et attaches arrêtées) : [`shape_with`] le dit.
 #[must_use]
 pub fn shape(fonts: &[Font<'_>], text: &str, style: &Style) -> Vec<ShapedGlyph> {
     shape_bytes(fonts, text.as_bytes(), style)
@@ -184,6 +188,105 @@ pub fn shape(fonts: &[Font<'_>], text: &str, style: &Style) -> Vec<ShapedGlyph> 
 /// invalide devient U+FFFD.
 #[must_use]
 pub fn shape_bytes(fonts: &[Font<'_>], text: &[u8], style: &Style) -> Vec<ShapedGlyph> {
+    shape_work(fonts, text, style, &mut Work::for_text(text.len()))
+}
+
+/// Comme [`shape_bytes`], dans le budget `work` (ses pas dépensés restent
+/// lisibles après l'appel).
+///
+/// # Errors
+/// [`Exhausted`] si le budget est dépassé.
+pub fn shape_with(
+    fonts: &[Font<'_>],
+    text: &[u8],
+    style: &Style,
+    work: &mut Work,
+) -> Result<Vec<ShapedGlyph>, Exhausted> {
+    let out = shape_work(fonts, text, style, work);
+    work.check().map(|()| out)
+}
+
+/// Pas comptés pour un contour ou une avance variable calculés.
+const OUTLINE_COST: usize = 64;
+
+/// Caches d'une police le temps d'un appel : recherches par écriture,
+/// avances et englobants par glyphe (une instance variable les calcule
+/// par `gvar` ou `HVAR`, au plus une fois par glyphe distinct).
+#[derive(Default)]
+pub(crate) struct FontCache {
+    lookups: Vec<([u8; 4], Vec<u16>, Vec<u16>)>,
+    advances: BTreeMap<u16, u16>,
+    bounds: BTreeMap<u16, Option<Bounds>>,
+}
+
+impl FontCache {
+    fn advance(&mut self, font: &Font<'_>, g: u16, work: &mut Work) -> u16 {
+        if let Some(&a) = self.advances.get(&g) {
+            return a;
+        }
+        work.spend(OUTLINE_COST);
+        let a = font.advance(GlyphId(g));
+        self.advances.insert(g, a);
+        a
+    }
+
+    fn bounds(&mut self, font: &Font<'_>, g: u16, work: &mut Work) -> Option<Bounds> {
+        if let Some(&b) = self.bounds.get(&g) {
+            return b;
+        }
+        // Un contour entier (jusqu'à `MAX_OUTLINE_WORK` points) : payé
+        // forfaitairement, une fois par glyphe distinct.
+        work.spend(OUTLINE_COST);
+        let b = font.bounds(GlyphId(g)).ok().flatten();
+        self.bounds.insert(g, b);
+        b
+    }
+
+    /// Recherches GSUB et GPOS de l'écriture `script`.
+    fn lookups(&mut self, font: &Font<'_>, script: [u8; 4], tabular: bool) -> (Vec<u16>, Vec<u16>) {
+        if let Some((_, a, b)) = self.lookups.iter().find(|x| x.0 == script) {
+            return (a.clone(), b.clone());
+        }
+        let features: &[[u8; 4]] = if tabular {
+            &GSUB_TABULAR
+        } else {
+            &GSUB_FEATURES
+        };
+        let gsub = font
+            .gsub
+            .and_then(|t| otl::feature_lookups(t, script, features))
+            .unwrap_or_default();
+        let gpos = font
+            .gpos
+            .and_then(|t| otl::feature_lookups(t, script, &GPOS_MARKS))
+            .unwrap_or_default();
+        self.lookups.push((script, gsub.clone(), gpos.clone()));
+        (gsub, gpos)
+    }
+}
+
+pub(crate) fn shape_work(
+    fonts: &[Font<'_>],
+    text: &[u8],
+    style: &Style,
+    work: &mut Work,
+) -> Vec<ShapedGlyph> {
+    let mut caches: Vec<FontCache> = (0..fonts.len().min(MAX_FONTS))
+        .map(|_| FontCache::default())
+        .collect();
+    shape_cached(fonts, text, style, work, &mut caches)
+}
+
+/// Comme [`shape_work`], avec des caches par police partagés entre appels
+/// (les suites de niveau d'un paragraphe).
+pub(crate) fn shape_cached(
+    fonts: &[Font<'_>],
+    text: &[u8],
+    style: &Style,
+    work: &mut Work,
+    caches: &mut [FontCache],
+) -> Vec<ShapedGlyph> {
+    work.spend(text.len());
     let chars = decode(text);
     let items = items(fonts, &chars);
     let mut out = Vec::with_capacity(items.len());
@@ -198,13 +301,17 @@ pub fn shape_bytes(fonts: &[Font<'_>], text: &[u8], style: &Style) -> Vec<Shaped
                 {
                     j += 1;
                 }
-                if let Some(font) = fonts.get(usize::from(fi)) {
+                if let (Some(font), Some(cache)) =
+                    (fonts.get(usize::from(fi)), caches.get_mut(usize::from(fi)))
+                {
                     shape_run(
                         font,
                         fi,
                         items.get(i..j).unwrap_or_default(),
                         style,
                         &mut out,
+                        work,
+                        cache,
                     );
                 }
                 i = j;
@@ -260,13 +367,17 @@ const GSUB_FEATURES: [[u8; 4]; 3] = [*b"ccmp", *b"rlig", *b"liga"];
 const GSUB_TABULAR: [[u8; 4]; 4] = [*b"ccmp", *b"rlig", *b"liga", *b"tnum"];
 const GPOS_MARKS: [[u8; 4]; 2] = [*b"mark", *b"mkmk"];
 
-/// Budget de travail d'une suite de `n` glyphes.
-fn budget(n: usize) -> usize {
-    n.saturating_mul(512).saturating_add(1 << 16)
-}
-
 /// Met en forme une suite de glyphes d'une même police.
-fn shape_run(font: &Font<'_>, fi: u8, items: &[Item], style: &Style, out: &mut Vec<ShapedGlyph>) {
+#[allow(clippy::too_many_arguments)]
+fn shape_run(
+    font: &Font<'_>,
+    fi: u8,
+    items: &[Item],
+    style: &Style,
+    out: &mut Vec<ShapedGlyph>,
+    work: &mut Work,
+    cache: &mut FontCache,
+) {
     let script = items
         .iter()
         .find_map(|it| unicode::script(it.c))
@@ -283,19 +394,15 @@ fn shape_run(font: &Font<'_>, fi: u8, items: &[Item], style: &Style, out: &mut V
         })
         .collect();
     let gdef = font.gdef;
+    let (gsub_lookups, gpos_lookups) = cache.lookups(font, script, style.tabular);
     if let Some(t) = font.gsub {
-        let features: &[[u8; 4]] = if style.tabular {
-            &GSUB_TABULAR
-        } else {
-            &GSUB_FEATURES
-        };
-        let lookups = otl::feature_lookups(t, script, features).unwrap_or_default();
         let mut ctx = gsub::Ctx {
             table: t,
             gdef: &gdef,
-            work: budget(buf.len()),
+            cap: gsub::buffer_cap(buf.len()),
+            work,
         };
-        gsub::apply(&mut ctx, &lookups, &mut buf);
+        gsub::apply(&mut ctx, &gsub_lookups, &mut buf);
     }
     let glyphs: Vec<u16> = buf.iter().map(|x| x.glyph).collect();
     let marks: Vec<bool> = buf
@@ -310,17 +417,15 @@ fn shape_run(font: &Font<'_>, fi: u8, items: &[Item], style: &Style, out: &mut V
         .collect();
     let is_mark = |i: usize| marks.get(i).copied().unwrap_or(false);
     // Avances (unités) : les marques n'avancent pas.
-    let mut adv: Vec<i64> = glyphs
-        .iter()
-        .enumerate()
-        .map(|(i, &g)| {
-            if is_mark(i) {
-                0
-            } else {
-                i64::from(font.advance(GlyphId(g)))
-            }
-        })
-        .collect();
+    work.spend(glyphs.len());
+    let mut adv: Vec<i64> = Vec::with_capacity(glyphs.len());
+    for (i, &g) in glyphs.iter().enumerate() {
+        adv.push(if is_mark(i) {
+            0
+        } else {
+            i64::from(cache.advance(font, g, work))
+        });
+    }
     // Crénage entre glyphes qui ne sont pas des marques.
     let bases: Vec<usize> = (0..glyphs.len()).filter(|&i| !is_mark(i)).collect();
     for w in bases.windows(2) {
@@ -334,19 +439,17 @@ fn shape_run(font: &Font<'_>, fi: u8, items: &[Item], style: &Style, out: &mut V
     // Attache des marques.
     let mut attach: Vec<Option<Attach>> = alloc::vec![None; glyphs.len()];
     if let Some(t) = font.gpos {
-        let lookups = otl::feature_lookups(t, script, &GPOS_MARKS).unwrap_or_default();
-        let mut work = budget(glyphs.len());
         mark::position(
             t,
             &gdef,
-            &lookups,
+            &gpos_lookups,
             &glyphs,
             &is_mark,
             &mut attach,
-            &mut work,
+            work,
         );
     }
-    fallback_marks(font, &glyphs, &is_mark, &mut attach);
+    fallback_marks(font, &glyphs, &is_mark, &mut attach, work, cache);
     // Positions : origine de la marque = origine de sa base + attache.
     let mut pen = 0i64;
     let mut pens = Vec::with_capacity(glyphs.len());
@@ -388,6 +491,8 @@ fn fallback_marks(
     glyphs: &[u16],
     is_mark: &dyn Fn(usize) -> bool,
     attach: &mut [Option<Attach>],
+    work: &mut Work,
+    cache: &mut FontCache,
 ) {
     let mut base = None;
     for (i, &g) in glyphs.iter().enumerate() {
@@ -402,7 +507,8 @@ fn fallback_marks(
             continue;
         }
         let bg = glyphs.get(b).copied().unwrap_or(0);
-        if let (Ok(Some(bb)), Ok(Some(mb))) = (font.bounds(GlyphId(bg)), font.bounds(GlyphId(g))) {
+        work.spend(1);
+        if let (Some(bb), Some(mb)) = (cache.bounds(font, bg, work), cache.bounds(font, g, work)) {
             let center = |a: i32, b: i32| (i64::from(a) + i64::from(b)).div_euclid(2);
             let dx = center(bb.x_min, bb.x_max) - center(mb.x_min, mb.x_max);
             *slot = Some(Attach {

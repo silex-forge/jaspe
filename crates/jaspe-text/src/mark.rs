@@ -5,8 +5,9 @@
 //! ligature (type 5) ne sont pas lues : le repli de la mise en forme
 //! s'applique alors.
 
-use crate::otl::{CLASS_MARK, Gdef, Lookup, coverage, lookup};
+use crate::otl::{CLASS_MARK, Gdef, coverage, lookup};
 use crate::read::{i16_at, off16, u16_at};
+use crate::work::Work;
 
 /// Type d'extension de GPOS.
 const EXTENSION: u16 = 9;
@@ -69,7 +70,10 @@ fn attach(t: &[u8], s: usize, mark: u16, base: u16) -> Option<(i32, i32)> {
 /// Applique les recherches de marques `lookups` à `glyphs` ; `is_mark`
 /// dit si un glyphe est une marque (GDEF, sinon Unicode). Les attaches
 /// trouvées sont écrites dans `out` (une recherche plus tardive
-/// l'emporte). `work` borne le travail total.
+/// l'emporte). Une seule passe avant par recherche : la base d'une marque
+/// est la dernière base vue (type 4), ou le dernier glyphe non sauté s'il
+/// est une marque (type 6). Chaque glyphe coûte `1 + sous-tables` pas de
+/// `work` ; au-delà du budget, les attaches s'arrêtent.
 pub fn position(
     gpos: &[u8],
     gdef: &Gdef<'_>,
@@ -77,7 +81,7 @@ pub fn position(
     glyphs: &[u16],
     is_mark: &dyn Fn(usize) -> bool,
     out: &mut [Option<Attach>],
-    work: &mut usize,
+    work: &mut Work,
 ) {
     for &index in lookups {
         let Some(l) = lookup(gpos, index, EXTENSION) else {
@@ -86,52 +90,43 @@ pub fn position(
         if l.kind != 4 && l.kind != 6 {
             continue;
         }
+        // Dernière base, dernier glyphe non sauté (avant `i`).
+        let mut last_base: Option<usize> = None;
+        let mut last_kept: Option<usize> = None;
         for (i, &g) in glyphs.iter().enumerate() {
-            let Some(w) = work.checked_sub(1 + l.subtables.len()) else {
+            if !work.spend(l.subtables.len().saturating_add(1)) {
                 return;
-            };
-            *work = w;
-            if !is_mark(i) || l.skips(gdef, g) {
-                continue;
             }
-            let Some(base) = find_base(&l, gdef, glyphs, is_mark, i) else {
-                continue;
-            };
-            let Some(&bg) = glyphs.get(base) else {
-                continue;
-            };
-            let found = l.subtables.iter().find_map(|&s| attach(gpos, s, g, bg));
-            if let (Some((dx, dy)), Some(slot)) = (found, out.get_mut(i)) {
-                *slot = Some(Attach { base, dx, dy });
+            let mark = is_mark(i);
+            let skipped = l.skips(gdef, g);
+            if mark && !skipped {
+                let base = if l.kind == 4 {
+                    last_base
+                } else {
+                    last_kept.filter(|&j| {
+                        let jg = glyphs.get(j).copied().unwrap_or(0);
+                        if gdef.has_classes() {
+                            gdef.glyph_class(jg) == CLASS_MARK
+                        } else {
+                            is_mark(j)
+                        }
+                    })
+                };
+                if let Some(base) = base
+                    && let Some(&bg) = glyphs.get(base)
+                {
+                    let found = l.subtables.iter().find_map(|&s| attach(gpos, s, g, bg));
+                    if let (Some((dx, dy)), Some(slot)) = (found, out.get_mut(i)) {
+                        *slot = Some(Attach { base, dx, dy });
+                    }
+                }
             }
-        }
-    }
-}
-
-/// Base de la marque `i` : la base précédente, marques sautées (type 4),
-/// ou la marque précédente non sautée (type 6).
-fn find_base(
-    l: &Lookup,
-    gdef: &Gdef<'_>,
-    glyphs: &[u16],
-    is_mark: &dyn Fn(usize) -> bool,
-    i: usize,
-) -> Option<usize> {
-    let mut j = i;
-    loop {
-        j = j.checked_sub(1)?;
-        let g = *glyphs.get(j)?;
-        if l.kind == 4 {
-            if !is_mark(j) {
-                return Some(j);
+            if !mark {
+                last_base = Some(i);
             }
-        } else if !l.skips(gdef, g) {
-            let mark = if gdef.has_classes() {
-                gdef.glyph_class(g) == CLASS_MARK
-            } else {
-                is_mark(j)
-            };
-            return mark.then_some(j);
+            if !skipped {
+                last_kept = Some(i);
+            }
         }
     }
 }

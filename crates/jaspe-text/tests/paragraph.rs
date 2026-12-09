@@ -712,3 +712,27 @@ fn visual_caret_walk_matches_reference() {
     }
     jaspe_testkit::assert_digest("text_caret_walk", &out);
 }
+
+#[test]
+fn paragraph_separators_follow_bidi_class_b() {
+    // U+001C à U+001E coupent le paragraphe (classe B) : le second est
+    // droite-à-gauche à lui seul.
+    for sep in ['\u{1C}', '\u{1D}', '\u{1E}'] {
+        let t = format!("ab{sep}אב");
+        let p = para(&t, None);
+        assert_eq!(p.lines().len(), 2, "{sep:?}");
+        assert_eq!((p.lines()[0].level, p.lines()[1].level), (0, 1));
+    }
+    // U+2028 (classe WS) coupe la ligne sans ouvrir de paragraphe : la
+    // seconde ligne garde le sens du premier fort.
+    let t = "ab\u{2028}אב";
+    let p = para(t, None);
+    assert_eq!(p.lines().len(), 2);
+    assert_eq!((p.lines()[0].level, p.lines()[1].level), (0, 0));
+    assert_eq!(p.lines()[0].end_stop, Some(2));
+    assert_eq!(p.lines()[1].text, 5..t.len());
+    assert_eq!(p.caret(2).line, 0);
+    assert_eq!(p.caret(5).line, 1);
+    // Le séparateur ne se dessine pas.
+    assert!(p.glyphs().iter().all(|g| g.cluster != 2));
+}

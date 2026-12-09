@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "silex-geom"
+version = "0.2.0"
+dependencies = [
+ "silex-testkit",
+]
+
+[[package]]
 name = "silex-testkit"
-version = "0.1.0"
+version = "0.2.0"

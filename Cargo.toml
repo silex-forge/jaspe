@@ -1,0 +1,35 @@
+# Espace de travail de la boîte à outils graphique de Silex (rendu processeur).
+# Séparé de l'espace racine : ses crates sont pures (`no_std` + `alloc`),
+# testées sur l'hôte, et n'ont aucune dépendance tierce.
+[workspace]
+resolver = "3"
+members = [
+    "crates/silex-testkit",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.96"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+cast_possible_wrap = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+
+# Les bancs de mesure se lancent en `--release` ; les tests de l'hôte gardent
+# les vérifications de débordement pour que toute arithmétique fautive panique
+# pendant le fuzzing structuré au lieu de boucler en silence.
+[profile.test]
+overflow-checks = true
+
+[profile.release]
+debug = 1

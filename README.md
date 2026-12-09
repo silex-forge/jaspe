@@ -1,0 +1,27 @@
+# Boîte à outils graphique de Silex (`ui/`)
+
+**État : 0.1.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
+
+Cet espace de travail Cargo est séparé de celui de la racine (son propre `Cargo.toml`, `Cargo.lock`, version et `CHANGELOG.md`). La chaîne de compilation est celle de `rust-toolchain.toml` à la racine du dépôt ; Miri passe par la chaîne nocturne figée `nightly-2026-12-06`.
+
+## Crates
+
+| Crate | Rôle |
+|---|---|
+| `silex-testkit` | outils de test maison (jamais embarqués) : générateur SplitMix64 à graine rejouable (`SILEX_SEED`), FNV-1a 64, images PGM/PPM en texte, comparaison aux références de `tests/ref/` |
+
+## Vérifier
+
+```sh
+ui/check.sh            # fmt --check, clippy -D warnings, tests, Miri
+ui/check.sh --no-miri  # sans Miri, pour itérer
+```
+
+Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`.
+
+## Règles
+
+- `#![forbid(unsafe_code)]` dans chaque crate (et `unsafe_code = "forbid"` dans les lints de l'espace) ; un `unsafe` futur devra être isolé dans un module dédié et justifié bloc par bloc.
+- `#![no_std]` + `alloc` pour tout ce qui sera embarqué ; `std` seulement dans les tests et dans `silex-testkit`.
+- Entrées hostiles : toute valeur donne un résultat défini, jamais de panique ; les tests tournent avec les vérifications de débordement.
+- Images de référence : `SILEX_BLESS=1 cargo test` les régénère dans `tests/ref/` ; une différence écrit l'image obtenue dans `target/raster-diff/`. Les relire avant de les verser.

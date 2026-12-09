@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.14.1 — 2026-12-09 · « Miri en parallèle »
+
+- **`check.sh`** : Miri passe test par test, chacun dans son propre processus, `MIRI_JOBS` à la fois (8 par défaut), après une compilation commune (`--no-run`) ; les tests de documentation passent aussi. La liste vient de `--list` sous Miri, les huit tests les plus lents sont affichés, et le journal de chaque échec est montré. Sur la machine de travail, Miri passe d'environ 25 min (sur un seul fil) à **5 min 25** ; `check.sh` complet tient sous 10 min.
+- **Mesure, avant** : les plus lents sous Miri étaient `charter_scale_matches_reference` (plus de 20 min à lui seul : six lignes dont quatre à la graisse 600, variations `gvar` interprétées), `icon_sheets_match_reference` (296 s), `weights_never_exceed_full_coverage` (223 s), `text_lines_match_reference` (105 s), `square_strokes_land_on_whole_pixels_at_every_size` (41 s).
+- **Tailles réduites sous `cfg(miri)`, sans perdre de chemin** :
+  - `charter_scale_matches_reference` est ignoré sous Miri : le dessin de paragraphe passe par `text_lines_match_reference` et `paragraph_matches_reference`, la graisse 600 par `weight_600_is_wider_and_darker` ;
+  - `icon_sheets_match_reference` ne compare sous Miri que la planche de 16 px au trait ; les formes multicolores sont couvertes par les tests de couches et de poids ;
+  - `weights_never_exceed_full_coverage` ne rend qu'à 24 px sous Miri (la pose est la même à toutes les tailles) ;
+  - `square_strokes_land_on_whole_pixels_at_every_size` garde toutes les tailles, l'échelle 2 seulement à 16 px.
+- **Intégration continue** : le travail Miri passe `MIRI_JOBS=4` (exécuteurs à 4 cœurs) et son délai tombe de 75 à 40 min.
+
 ## 0.14.0 — 2026-12-09 · « Jaspe : la boîte à outils graphique devient un projet à part »
 
 - **Renommage** : les sept crates `silex-*` deviennent `jaspe-*`. Le renommage touche les paquets, les dossiers (`git mv`, historique gardé), les dépendances, les chemins `use` et `check.sh`. Les variables d'environnement deviennent `JASPE_SEED`, `JASPE_BLESS` et `JASPE_TOKENS`, et la signature de l'atlas d'icônes passe à `JPIC`. Le mot « Silex » ne désigne plus que le système d'exploitation.

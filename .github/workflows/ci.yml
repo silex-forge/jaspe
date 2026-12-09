@@ -40,9 +40,9 @@ jobs:
   miri:
     name: Miri
     runs-on: ubuntu-latest
-    # Miri tourne pour l'essentiel sur un seul fil : environ 25 min en local,
-    # check.sh complet en 27 min à froid ; marge pour un exécuteur plus lent.
-    timeout-minutes: 75
+    # check.sh lance un processus Miri par test, MIRI_JOBS à la fois (les
+    # exécuteurs ont 4 cœurs) ; le test le plus lent fixe la durée.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Chaîne nocturne et Miri
@@ -52,4 +52,5 @@ jobs:
       - name: ./check.sh --miri-only
         env:
           REQUIRE_MIRI: "1"
+          MIRI_JOBS: "4"
         run: ./check.sh --miri-only

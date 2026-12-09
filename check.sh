@@ -4,7 +4,8 @@
 #         ./check.sh --no-miri    (sans Miri, pour itérer vite)
 #         ./check.sh --miri-only  (Miri seul)
 # REQUIRE_MIRI=1 : échec si la chaîne de Miri manque (au lieu de sauter).
-# Compilation bornée à 8 tâches par défaut (CARGO_BUILD_JOBS pour changer).
+# Compilation bornée à 8 tâches par défaut (CARGO_BUILD_JOBS pour changer) ;
+# Miri, 8 tests à la fois (MIRI_JOBS pour changer).
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -39,13 +40,76 @@ if [[ "$MODE" != "--miri-only" ]]; then
     cargo test -p jaspe-theme --features system
 fi
 
+# Miri interprète sur un seul fil : chaque test passe dans son propre
+# processus, MIRI_JOBS à la fois (8 par défaut), après une compilation
+# commune. Les durées des tests les plus lents sont affichées à la fin.
+miri() {
+    export MIRIFLAGS="${MIRIFLAGS:-} -Zmiri-disable-isolation"
+    local cargo=(cargo "+${MIRI_TOOLCHAIN}" miri test --quiet)
+    local jobs="${MIRI_JOBS:-8}" dir pkg t name target
+    local work
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' RETURN
+    "${cargo[@]}" --workspace --no-run
+    # Liste des tests : paquet, cible, nom (vide pour les tests de doc).
+    for dir in crates/*/; do
+        pkg="$(basename "$dir")"
+        local targets=()
+        [[ -f "${dir}src/lib.rs" ]] && targets+=("--lib")
+        for t in "${dir}"tests/*.rs; do
+            [[ -f "$t" ]] && targets+=("--test=$(basename "$t" .rs)")
+        done
+        for target in "${targets[@]}"; do
+            "${cargo[@]}" -p "$pkg" "$target" -- --list --format terse 2>/dev/null \
+                | sed -n 's/: test$//p' \
+                | while IFS= read -r name; do
+                    printf '%s\t%s\t%s\n' "$pkg" "$target" "$name"
+                done >>"$work/list"
+        done
+        [[ -f "${dir}src/lib.rs" ]] && printf '%s\t--doc\t\n' "$pkg" >>"$work/list"
+    done
+    run_one() {
+        local start=$SECONDS log
+        log="$work/$(printf '%s' "$1$2$3" | tr -c 'A-Za-z0-9_' '_').log"
+        if [[ -n "$3" ]]; then
+            "${cargo[@]}" -p "$1" "$2" -- --exact "$3" >"$log" 2>&1 || {
+                echo "$1 $2 $3" >>"$work/failed"
+                return
+            }
+        else
+            "${cargo[@]}" -p "$1" "$2" >"$log" 2>&1 || {
+                echo "$1 $2" >>"$work/failed"
+                return
+            }
+        fi
+        echo "$((SECONDS - start)) s  $1 $2 $3" >>"$work/times"
+    }
+    echo "$(wc -l <"$work/list") tests sous Miri, $jobs à la fois"
+    while IFS=$'\t' read -r pkg target name; do
+        while (($(jobs -rp | wc -l) >= jobs)); do
+            wait -n || true
+        done
+        run_one "$pkg" "$target" "$name" &
+    done <"$work/list"
+    wait
+    echo "Les plus lents :"
+    sort -rn "$work/times" | head -n 8
+    if [[ -s "$work/failed" ]]; then
+        echo "Échecs sous Miri :" >&2
+        while IFS= read -r f; do
+            echo "--- $f" >&2
+            tail -n 40 "$work/$(printf '%s' "${f// /}" | tr -c 'A-Za-z0-9_' '_').log" >&2 || true
+        done <"$work/failed"
+        return 1
+    fi
+}
+
 if [[ "$MODE" == "--no-miri" ]]; then
     step "Miri sauté (--no-miri)"
 elif cargo "+${MIRI_TOOLCHAIN}" miri --version >/dev/null 2>&1; then
-    step "cargo +${MIRI_TOOLCHAIN} miri test"
+    step "cargo +${MIRI_TOOLCHAIN} miri test (un processus par test)"
     # Isolation levée : les tests d'images de référence lisent `tests/ref/`.
-    MIRIFLAGS="${MIRIFLAGS:-} -Zmiri-disable-isolation" \
-        cargo "+${MIRI_TOOLCHAIN}" miri test --workspace
+    miri
 elif [[ "${REQUIRE_MIRI:-0}" == "1" || "$MODE" == "--miri-only" ]]; then
     echo "Miri absent pour ${MIRI_TOOLCHAIN} alors qu'il est exigé" >&2
     exit 1

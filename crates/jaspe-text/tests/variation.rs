@@ -523,6 +523,10 @@ fn weight_600_is_wider_and_darker() {
 
 /// Échelle de la charte (3.2) aux graisses 400 et 600, clair sur sombre.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "six lignes dont quatre à 600 : trop lent sous Miri ; dessin couvert par text_lines, variation par weight_600_is_wider_and_darker"
+)]
 fn charter_scale_matches_reference() {
     use jaspe_geom::Point;
     use jaspe_raster::{Color, Surface};

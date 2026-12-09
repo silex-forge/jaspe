@@ -241,7 +241,14 @@ fn narrow_view_boxes_are_centered() {
 fn square_strokes_land_on_whole_pixels_at_every_size() {
     let icon = svg(r#"<path d="M4 4H44V44H4Z" stroke="black" stroke-width="4"/>"#);
     for size in IconSize::ALL {
-        for scale in [1, 2] {
+        // Sous Miri, l'échelle 2 n'est vérifiée qu'à 16 px (le plus coûteux
+        // est le nombre de pixels).
+        let scales: &[u32] = if cfg!(miri) && size != IconSize::S16 {
+            &[1]
+        } else {
+            &[1, 2]
+        };
+        for &scale in scales {
             let img = render(&icon, size, scale, &Paint::Line(RED)).unwrap();
             let px = size.px() * scale;
             assert_eq!(img.size(), px);
@@ -332,7 +339,11 @@ fn weights_never_exceed_full_coverage() {
     // valide), donc la pose ne sature jamais.
     let white = Paint::Color([Color::rgb(255, 255, 255); 4]);
     for (name, icon) in icons() {
-        for size in IconSize::ALL.into_iter().filter(|s| s.allows_color()) {
+        // Sous Miri, une seule taille : la pose est la même à toutes.
+        let sizes = IconSize::ALL
+            .into_iter()
+            .filter(|s| s.allows_color() && (!cfg!(miri) || *s == IconSize::S24));
+        for size in sizes {
             let img = render(&icon, size, 1, &white).unwrap();
             for &p in img.data() {
                 let a = p >> 24;
@@ -454,14 +465,19 @@ fn icon_sheets_match_reference() {
     let dark = app_palette(Scheme::Etincelle, Theme::Dark);
     let light = app_palette(Scheme::Malachite, Theme::Light);
     let bg = |p: &jaspe_theme::AppPalette| Color::from_argb(p.surface.argb());
-    assert_reference(
-        "icons_48_etincelle_sombre",
-        &sheet(IconSize::S48, &Paint::from_palette(&dark), bg(&dark)),
-    );
-    assert_reference(
-        "icons_24_malachite_clair",
-        &sheet(IconSize::S24, &Paint::from_palette(&light), bg(&light)),
-    );
+    // Sous Miri (cinq minutes pour les trois planches), seule la planche de
+    // 16 px passe ; les formes multicolores y sont couvertes par les tests
+    // de couches et de poids.
+    if !cfg!(miri) {
+        assert_reference(
+            "icons_48_etincelle_sombre",
+            &sheet(IconSize::S48, &Paint::from_palette(&dark), bg(&dark)),
+        );
+        assert_reference(
+            "icons_24_malachite_clair",
+            &sheet(IconSize::S24, &Paint::from_palette(&light), bg(&light)),
+        );
+    }
     let text = Color::from_argb(dark.texte.argb());
     assert_reference(
         "icons_16_trait",

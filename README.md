@@ -6,7 +6,7 @@ Silex est un système d'exploitation écrit en Rust. Il est découpé en projets
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le compositeur, la session et les applications du bureau restent dans Silex et s'appuieront sur ces crates.
 
-**État : 0.14.0, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.14.1, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## État, crate par crate
 
@@ -52,7 +52,7 @@ La chaîne stable vient de `rust-toolchain.toml` (1.96.0, avec rustfmt et clippy
 rustup toolchain install nightly-2026-12-06 --component miri rust-src
 ```
 
-Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`. L'intégration continue (`.github/workflows/ci.yml`) lance les mêmes étapes.
+Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`. Miri n'interprète que sur un fil : après une compilation commune, chaque test passe dans son propre processus, 8 à la fois (`MIRI_JOBS`), et les plus lents sont affichés. Sur la machine de travail (16 cœurs), Miri prend 5 min 25 au lieu d'environ 25, et `check.sh` complet moins de 10 min. L'intégration continue (`.github/workflows/ci.yml`) lance les mêmes étapes.
 
 Images de référence : `JASPE_BLESS=1 cargo test` les régénère. Une différence écrit l'image obtenue dans `target/raster-diff/`. Il faut les relire avant de les verser.
 

@@ -108,6 +108,84 @@ fn general() -> Vec<u32> {
     pack(&v)
 }
 
+/// Classes bidirectionnelles, dans l'ordre de `bidi::BidiClass`.
+const BIDI_CLASSES: [(&str, &str); 23] = [
+    ("L", "Left_To_Right"),
+    ("R", "Right_To_Left"),
+    ("AL", "Arabic_Letter"),
+    ("EN", "European_Number"),
+    ("ES", "European_Separator"),
+    ("ET", "European_Terminator"),
+    ("AN", "Arabic_Number"),
+    ("CS", "Common_Separator"),
+    ("NSM", "Nonspacing_Mark"),
+    ("BN", "Boundary_Neutral"),
+    ("B", "Paragraph_Separator"),
+    ("S", "Segment_Separator"),
+    ("WS", "White_Space"),
+    ("ON", "Other_Neutral"),
+    ("LRE", "Left_To_Right_Embedding"),
+    ("LRO", "Left_To_Right_Override"),
+    ("RLE", "Right_To_Left_Embedding"),
+    ("RLO", "Right_To_Left_Override"),
+    ("PDF", "Pop_Directional_Format"),
+    ("LRI", "Left_To_Right_Isolate"),
+    ("RLI", "Right_To_Left_Isolate"),
+    ("FSI", "First_Strong_Isolate"),
+    ("PDI", "Pop_Directional_Isolate"),
+];
+
+fn bidi_class(name: &str, line: &str) -> u8 {
+    let i = BIDI_CLASSES
+        .iter()
+        .position(|(s, l)| *s == name || *l == name)
+        .unwrap_or_else(|| panic!("classe bidirectionnelle inconnue : {line}"));
+    u8::try_from(i).expect("23 classes")
+}
+
+/// Classes bidirectionnelles : valeurs par défaut des lignes `@missing`
+/// (dans l'ordre, les plus précises en dernier), puis les données.
+fn bidi() -> Vec<u32> {
+    let text = read("DerivedBidiClass.txt");
+    let mut v = vec![0u8; END as usize];
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("# @missing:") {
+            let (r, name) = rest
+                .split_once(';')
+                .unwrap_or_else(|| panic!("ligne mal formée : {line}"));
+            let (a, b) = range(r.trim(), line);
+            let c = bidi_class(name.trim(), line);
+            v[a as usize..b as usize].fill(c);
+        }
+    }
+    for (a, b, name) in records(&text) {
+        let c = bidi_class(&name, &name);
+        v[a as usize..b as usize].fill(c);
+    }
+    pack(&v)
+}
+
+/// Paires `point de code ; point de code` (sans plage), triées.
+fn pairs(name: &str) -> Vec<(u32, u32, String)> {
+    let mut out = Vec::new();
+    for line in read(name).lines() {
+        let data = line.split('#').next().unwrap_or("").trim();
+        if data.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = data.split(';').map(str::trim).collect();
+        assert!(f.len() >= 2, "ligne mal formée : {line}");
+        out.push((
+            hex(f[0], line),
+            hex(f[1], line),
+            f.get(2).copied().unwrap_or("").to_string(),
+        ));
+    }
+    out.sort_unstable();
+    assert!(out.windows(2).all(|w| w[0].0 < w[1].0), "{name} : doublon");
+    out
+}
+
 fn main() {
     let mut out = String::new();
     writeln!(
@@ -121,6 +199,49 @@ fn main() {
         "Classes générales réduites, en débuts de plages empaquetés.",
         &general(),
     );
+    emit(
+        &mut out,
+        "BIDI",
+        "Classes bidirectionnelles (ordre de `BidiClass`), en débuts de plages empaquetés.",
+        &bidi(),
+    );
+    let mirrors = pairs("BidiMirroring.txt");
+    writeln!(
+        out,
+        "/// Glyphes miroirs (Bidi_Mirroring_Glyph) : (point de code, miroir), triés."
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "pub static MIRRORS: [(u32, u32); {}] = [",
+        mirrors.len()
+    )
+    .unwrap();
+    for (a, b, _) in &mirrors {
+        writeln!(out, "    (0x{a:04X}, 0x{b:04X}),").unwrap();
+    }
+    writeln!(out, "];").unwrap();
+    let brackets = pairs("BidiBrackets.txt");
+    writeln!(
+        out,
+        "/// Paires de crochets (Bidi_Paired_Bracket) : (point de code, paire, ouvrant), triés."
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "pub static BRACKETS: [(u32, u32, bool); {}] = [",
+        brackets.len()
+    )
+    .unwrap();
+    for (a, b, t) in &brackets {
+        let open = match t.as_str() {
+            "o" => true,
+            "c" => false,
+            _ => panic!("BidiBrackets.txt : type inconnu {t}"),
+        };
+        writeln!(out, "    (0x{a:04X}, 0x{b:04X}, {open}),").unwrap();
+    }
+    writeln!(out, "];").unwrap();
     let dest = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("unicode_tables.rs");
     std::fs::write(&dest, out).unwrap_or_else(|e| panic!("{}: {e}", dest.display()));
     println!("cargo:rerun-if-changed=build.rs");

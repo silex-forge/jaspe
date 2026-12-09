@@ -29,7 +29,7 @@ La piste préalable **6.0 sur l'hôte** (Q 18) est devenue le projet Jaspe ; l'�
 
 | Tâche | Tests d'abord |
 |---|---|
-| Mise en forme maison par paliers (D 1) : latin, grec, cyrillique (fait), puis bidirectionnel UAX #9, puis arabe ; aucune dépendance tierce | `BidiTest.txt` et `BidiCharacterTest.txt` d'Unicode ; formes contextuelles arabes |
+| Mise en forme maison par paliers (D 1) : latin, grec, cyrillique (fait), bidirectionnel UAX #9 (fait : 100 % des deux fichiers de conformité), puis arabe ; aucune dépendance tierce | `BidiTest.txt` et `BidiCharacterTest.txt` d'Unicode ; formes contextuelles arabes |
 | `jaspe-text` : magasin de polices, cache de mise en forme | « fi » → ligature ; « é » composé = précomposé ; mot arabe en ordre visuel attendu |
 | bidi, isolats, retrait des contrôles du texte non fiable | U+202E retiré ; texte cité ne retourne pas la phrase hôte |
 | repli par caractère, glyphe manquant, espaces fines | cadre hexadécimal pour un point de code absent ; U+202F = 0,2 em |

@@ -34,6 +34,11 @@ jobs:
             ~/.cargo/git
             target
           key: check-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Fichiers de conformité d'Unicode (BidiTest, BidiCharacterTest)
+        uses: actions/cache@v4
+        with:
+          path: third_party/unicode/tests
+          key: unicode-tests-${{ hashFiles('third_party/unicode/recuperer-tests-bidi.sh') }}
       - name: ./check.sh --no-miri
         run: ./check.sh --no-miri
 

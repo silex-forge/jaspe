@@ -2,6 +2,18 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.16.0 — 2026-12-09 · « Bidirectionnel UAX #9 »
+
+- **`jaspe_text::bidi`** (nouveau module), l'algorithme bidirectionnel d'Unicode, maison et complet :
+  - paragraphes (P1 à P3), niveaux explicites, forçages et isolats (X1 à X10), profondeur bornée à 125 avec les compteurs de débordement de BD2 ;
+  - types faibles (W1 à W7), crochets appariés (N0 : pile de 63, équivalence canonique de U+2329 et U+232A, marques qui suivent un crochet), neutres (N1, N2), niveaux implicites (I1, I2) ;
+  - par ligne, L1 (séparateurs et blancs de fin au niveau du paragraphe) et L2 (`visual_order`, `reorder_levels`) ; miroirs (L4) par `mirror`.
+  Travail et mémoire linéaires ; aucune entrée ne fait paniquer (classes et points de code tirés au hasard, 300 isolats et 200 plongements imbriqués).
+- **Conformité : 100 %** de `BidiTest.txt` (770 241 cas) et de `BidiCharacterTest.txt` (91 707 cas) d'Unicode 18.0.0. Les deux fichiers (15 Mo) ne sont pas versés : `third_party/unicode/recuperer-tests-bidi.sh` les récupère et vérifie leurs sommes SHA-256 ; `check.sh` le lance, l'intégration continue garde les fichiers en cache. Tables tirées de `DerivedBidiClass.txt` (lignes `@missing` comprises), `BidiMirroring.txt` et `BidiBrackets.txt`, versés dans `third_party/unicode/` (licence Unicode V3).
+- **Paragraphes** : `Layout::direction` (automatique par défaut) ; mise en forme par suite de niveau avec miroirs aux niveaux impairs ; lignes réordonnées par grappes, `glyphs()` dans l'ordre visuel ; `Line::level` et `Line::pen` ; alignement de début et de fin selon le sens du paragraphe ; curseur sur le bord d'attaque, fin de ligne au bout dans le sens du paragraphe ; `hit` par le bord de grappe le plus proche ; `Paragraph::selection` → `Highlight` (plages visuelles d'une sélection logique, plusieurs en texte mixte) ; « … » au bout de la ligne dans le sens du paragraphe. Le texte d'un seul sens gauche-à-droite garde exactement le même rendu (images de référence inchangées).
+- **Mutations** tuées : niveau impair suivant, W4, W5, W7, contexte de N0, pile de 63, marques après crochet, L1, borne de profondeur, équivalence canonique, eos après un isolat, BD16 limité aux ON, arrêt de BD16 à la pile pleine ; ordre visuel, alignement, `pen`, bord d'attaque, fin de ligne, clic, miroirs, sens des points de suspension. Survivante, équivalente : W1 (une marque après un isolat devient ON ou prend le type de l'isolat, neutres l'un comme l'autre).
+- `README.md`, `docs/architecture.md`, `docs/plans.md` à jour.
+
 ## 0.15.0 — 2026-12-09 · « Les 73 icônes IconPark, trichromes »
 
 - **`jaspe-svg-subset`** :

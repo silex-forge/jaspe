@@ -1,3 +1,4 @@
 /target/
 __pycache__/
 *.pyc
+/third_party/unicode/tests/

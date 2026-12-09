@@ -1,6 +1,6 @@
 [package]
 name = "jaspe-text"
-description = "Texte de Jaspe : lecture durcie des polices TrueType (cmap, head, hhea, hmtx, maxp, loca, glyf, kern, GPOS minimal), contours des glyphes, rastérisation en masques à quatre positions sous le pixel, polices variables (fvar, avar, gvar, HVAR), cache de glyphes borné, mise en forme simple (GSUB, marques GPOS, repli) et paragraphes mis en page"
+description = "Texte de Jaspe : lecture durcie des polices TrueType (cmap, head, hhea, hmtx, maxp, loca, glyf, kern, GPOS minimal), contours des glyphes, rastérisation en masques à quatre positions sous le pixel, polices variables (fvar, avar, gvar, HVAR), cache de glyphes borné, mise en forme simple (GSUB, marques GPOS, repli), bidirectionnel UAX #9 et paragraphes mis en page"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

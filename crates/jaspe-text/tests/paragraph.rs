@@ -9,6 +9,7 @@
 use jaspe_geom::{Fixed, Point};
 use jaspe_raster::{Color, Surface};
 use jaspe_testkit::{Pnm, PnmKind, Rng, assert_reference};
+use jaspe_text::bidi::Direction;
 use jaspe_text::{
     Align, DEFAULT_GLYPH_CACHE_BYTES, Font, GlyphCache, GlyphKind, Layout, Paragraph, Style,
     measure,
@@ -306,4 +307,143 @@ fn paragraph_matches_reference() {
         out.data[i] = (px >> 8) as u8;
     }
     assert_reference("text_paragraph", &out);
+}
+
+// ------------------------------------------------------- bidirectionnel
+
+fn clusters(p: &Paragraph, line: usize) -> Vec<u32> {
+    let l = &p.lines()[line];
+    let mut out: Vec<u32> = Vec::new();
+    for g in &p.glyphs()[l.glyphs.clone()] {
+        if out.last() != Some(&g.cluster) {
+            out.push(g.cluster);
+        }
+    }
+    out
+}
+
+fn with_dir(text: &str, max: Option<i32>, dir: Direction) -> Paragraph {
+    let (s, mut l) = body(max);
+    l.direction = dir;
+    Paragraph::new(&fonts(), text.as_bytes(), &s, &l)
+}
+
+#[test]
+fn right_to_left_runs_are_drawn_in_visual_order() {
+    // « ab אבג cd » : א en 3, ב en 5, ג en 7 (deux octets chacun).
+    let p = para("ab אבג cd", None);
+    assert_eq!(clusters(&p, 0), [0, 1, 2, 7, 5, 3, 9, 10, 11]);
+    assert_eq!(p.lines()[0].level, 0);
+    // Paragraphe automatique : le premier fort est hébreu.
+    let p = para("אבג ab", None);
+    assert_eq!(p.lines()[0].level, 1);
+    assert_eq!(clusters(&p, 0), [7, 8, 6, 4, 2, 0]);
+}
+
+#[test]
+fn right_to_left_paragraphs_align_their_start_to_the_right() {
+    let p = with_dir("אבג", Some(200), Direction::Auto);
+    let l = &p.lines()[0];
+    assert_eq!(l.x.saturating_add(l.width), Fixed::from_int(200));
+    let (s, mut lay) = body(Some(200));
+    lay.align = Align::End;
+    let end = Paragraph::new(&fonts(), "אבג".as_bytes(), &s, &lay);
+    assert_eq!(end.lines()[0].x, Fixed::ZERO);
+    // Forcé à gauche-à-droite : début à gauche.
+    let p = with_dir("אבג", Some(200), Direction::Ltr);
+    assert_eq!(p.lines()[0].x, Fixed::ZERO);
+}
+
+#[test]
+fn trailing_spaces_of_a_right_to_left_line_do_not_push_it() {
+    let p = with_dir("אבג  ", Some(200), Direction::Rtl);
+    let l = &p.lines()[0];
+    assert_eq!(l.x.saturating_add(l.width), Fixed::from_int(200));
+    assert!(l.pen < l.x, "les espaces de fin sont à gauche");
+}
+
+#[test]
+fn caret_sits_on_the_leading_edge_in_right_to_left_text() {
+    let t = "אבג";
+    let p = with_dir(t, None, Direction::Rtl);
+    let w = p.lines()[0].width;
+    let l = &p.lines()[0];
+    assert_eq!(p.caret(0).x, l.x.saturating_add(w), "début : bord droit");
+    assert_eq!(p.caret(t.len()).x, l.x, "fin : bord gauche");
+    assert!(p.caret(2).x < p.caret(0).x);
+    assert!(p.caret(4).x < p.caret(2).x);
+}
+
+#[test]
+fn hit_and_caret_agree_in_mixed_text() {
+    for (t, dir) in [
+        ("ab אבג cd", Direction::Ltr),
+        ("אבג 123 abc", Direction::Auto),
+        ("x (אב) y", Direction::Rtl),
+        ("שלום world שלום", Direction::Auto),
+    ] {
+        let p = with_dir(t, Some(120), dir);
+        for i in (0..=t.len()).filter(|&i| t.is_char_boundary(i)) {
+            let c = p.caret(i);
+            let y = p.lines()[c.line].top;
+            let j = p.hit(c.x, y);
+            assert_eq!(p.caret(j).x, c.x, "{t:?} {i} → {j}");
+            assert_eq!(p.caret(j).line, c.line, "{t:?} {i}");
+        }
+    }
+}
+
+#[test]
+fn selection_of_mixed_text_gives_visual_spans() {
+    let t = "ab אבג cd";
+    let p = para(t, None);
+    // Logique « b א » (octets 1 à 5) : visuellement « b␠ » puis « א », à
+    // l'autre bout de la suite hébraïque.
+    let spans = p.selection(1..5);
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert!(spans.iter().all(|s| s.line == 0 && s.x0 < s.x1));
+    assert_eq!(spans[0].x0, p.caret(1).x);
+    assert_eq!(
+        spans[1].x1,
+        p.caret(3).x,
+        "א finit au bord droit de la suite"
+    );
+    // Texte d'un seul sens : une seule plage, du curseur au curseur.
+    let q = para("abc def", None);
+    let s = q.selection(1..5);
+    assert_eq!(s.len(), 1);
+    assert_eq!((s[0].x0, s[0].x1), (q.caret(1).x, q.caret(5).x));
+    // Sur deux lignes : une plage par ligne.
+    let r = para("abc def ghi", Some(30));
+    assert!(r.lines().len() >= 2);
+    let all = r.selection(0..11);
+    assert_eq!(all.len(), r.lines().len());
+    assert!(r.selection(4..4).is_empty());
+}
+
+#[test]
+fn brackets_are_mirrored_at_odd_levels() {
+    let f = fonts();
+    let p = with_dir("א(ב)", None, Direction::Rtl);
+    let open = p.glyphs().iter().find(|g| g.cluster == 2).unwrap();
+    assert_eq!(open.kind, GlyphKind::Glyph(f[0].glyph_index(')').unwrap()));
+    let p = para("a(b)", None);
+    let open = p.glyphs().iter().find(|g| g.cluster == 1).unwrap();
+    assert_eq!(open.kind, GlyphKind::Glyph(f[0].glyph_index('(').unwrap()));
+}
+
+#[test]
+fn ellipsis_ends_a_right_to_left_line_on_the_left() {
+    let (s, mut l) = body(Some(60));
+    l.max_lines = Some(1);
+    let t = "אבגדהוזחטיכלמנסעפצקרשת אבגדהוזחטיכלמנסעפצקרשת";
+    let p = Paragraph::new(&fonts(), t.as_bytes(), &s, &l);
+    assert!(p.is_ellipsized());
+    let line = &p.lines()[0];
+    let glyphs = &p.glyphs()[line.glyphs.clone()];
+    let dots = glyphs.iter().map(|g| g.cluster).max().unwrap();
+    assert_eq!(
+        glyphs[0].cluster, dots,
+        "« … » à gauche, au bout du sens de lecture"
+    );
 }

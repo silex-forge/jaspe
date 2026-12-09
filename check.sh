@@ -31,6 +31,11 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "cargo clippy --all-targets -- -D warnings"
     cargo clippy --workspace --all-targets -- -D warnings
 
+    # Fichiers de conformité du bidirectionnel (15 Mo, non versés) :
+    # récupérés s'ils manquent, sommes SHA-256 vérifiées.
+    step "third_party/unicode/recuperer-tests-bidi.sh"
+    third_party/unicode/recuperer-tests-bidi.sh
+
     step "cargo test"
     cargo test --workspace
 

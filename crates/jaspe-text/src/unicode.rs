@@ -82,3 +82,28 @@ pub fn script(c: char) -> Option<[u8; 4]> {
     };
     Some(*tag)
 }
+
+/// Indice de classe bidirectionnelle (ordre de `bidi::BidiClass`).
+pub(crate) fn bidi_class_raw(c: char) -> u8 {
+    lookup(&tables::BIDI, c as u32)
+}
+
+/// Glyphe miroir, en point de code.
+pub(crate) fn mirror_raw(c: char) -> Option<u32> {
+    let cp = c as u32;
+    tables::MIRRORS
+        .binary_search_by_key(&cp, |&(a, _)| a)
+        .ok()
+        .and_then(|i| tables::MIRRORS.get(i))
+        .map(|&(_, m)| m)
+}
+
+/// Crochet apparié : (paire, ouvrant).
+pub(crate) fn bracket_raw(c: char) -> Option<(u32, bool)> {
+    let cp = c as u32;
+    tables::BRACKETS
+        .binary_search_by_key(&cp, |&(a, _, _)| a)
+        .ok()
+        .and_then(|i| tables::BRACKETS.get(i))
+        .map(|&(_, p, o)| (p, o))
+}

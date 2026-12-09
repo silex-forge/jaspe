@@ -11,6 +11,16 @@
 //! - un mot plus large que la ligne est coupé entre deux grappes ; une
 //!   grappe seule plus large que la ligne y reste entière ;
 //! - les espaces de fin de ligne ne comptent pas dans la largeur.
+//!
+//! Bidirectionnel (UAX #9, `bidi.rs`) : chaque paragraphe dur est résolu
+//! avec la direction de [`Layout::direction`] ; le texte est mis en forme
+//! par suite de niveau (caractères miroirs aux niveaux impairs), coupé en
+//! lignes dans l'ordre logique, puis chaque ligne est réordonnée par
+//! grappes (L1, L2) : [`Paragraph::glyphs`] est dans l'ordre visuel. Le
+//! curseur se pose sur le bord d'attaque de la grappe (à gauche en
+//! gauche-à-droite, à droite en droite-à-gauche) ; la fin d'une ligne est
+//! au bout de la ligne dans le sens du paragraphe ; une sélection logique
+//! donne une plage visuelle par morceau contigu ([`Paragraph::selection`]).
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -19,6 +29,7 @@ use jaspe_geom::{Fixed, Point, Rect};
 use jaspe_raster::{Canvas, Color};
 
 use crate::Font;
+use crate::bidi::{self, BidiParagraph, Direction};
 use crate::glyph::{GlyphCache, split_subpixel};
 use crate::shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes};
 use crate::unicode::{self, CharClass};
@@ -45,6 +56,9 @@ pub struct Layout {
     pub max_lines: Option<usize>,
     /// Alignement.
     pub align: Align,
+    /// Direction de base des paragraphes (automatique par défaut : le
+    /// premier caractère fort décide).
+    pub direction: Direction,
     /// Interligne minimal (pixels, 24.8) ; la ligne grandit si la police
     /// l'exige.
     pub line_height: Fixed,
@@ -58,6 +72,7 @@ impl Layout {
             max_width: None,
             max_lines: None,
             align: Align::Start,
+            direction: Direction::Auto,
             line_height: Fixed::from_int(line_height_px),
         }
     }
@@ -72,8 +87,13 @@ pub struct Line {
     pub text: Range<usize>,
     /// Largeur visible (espaces de fin exclues).
     pub width: Fixed,
-    /// Abscisse du début de la ligne (alignement compris).
+    /// Abscisse du bord gauche de la partie visible (alignement compris).
     pub x: Fixed,
+    /// Abscisse où se dessine le premier glyphe visuel : `x`, ou moins en
+    /// droite-à-gauche, où les espaces de fin sont à gauche.
+    pub pen: Fixed,
+    /// Niveau bidirectionnel du paragraphe (pair : gauche-à-droite).
+    pub level: u8,
     /// Haut de la ligne.
     pub top: Fixed,
     /// Ligne de base (pixel entier).
@@ -97,10 +117,31 @@ pub struct Caret {
     pub index: usize,
 }
 
+/// Morceau de sélection sur une ligne, de `x0` à `x1` (pixels, 24.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Highlight {
+    /// Ligne.
+    pub line: usize,
+    /// Bord gauche.
+    pub x0: Fixed,
+    /// Bord droit.
+    pub x1: Fixed,
+}
+
+/// Grappe placée sur une ligne : octet, bords, niveau impair.
+struct Cell {
+    index: usize,
+    x0: Fixed,
+    x1: Fixed,
+    odd: bool,
+}
+
 /// Paragraphe mis en forme et mis en page.
 #[derive(Clone, Debug)]
 pub struct Paragraph {
     glyphs: Vec<ShapedGlyph>,
+    /// Niveau bidirectionnel de chaque glyphe (après L1).
+    levels: Vec<u8>,
     lines: Vec<Line>,
     style: Style,
     len: usize,
@@ -226,11 +267,104 @@ fn wrap(glyphs: &[ShapedGlyph], text: &[u8], max: Option<Fixed>) -> Vec<Range<us
     lines
 }
 
-/// Ligne avant placement.
+/// Ligne avant placement, glyphes dans l'ordre logique.
 struct Raw {
     glyphs: Vec<ShapedGlyph>,
+    levels: Vec<u8>,
+    level: u8,
     text: Range<usize>,
     end_stop: Option<usize>,
+}
+
+/// Caractères d'un texte UTF-8 et leur octet (U+FFFD par séquence
+/// invalide, comme la mise en forme).
+fn decode(text: &[u8]) -> Vec<(char, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for chunk in text.utf8_chunks() {
+        out.extend(chunk.valid().char_indices().map(|(i, c)| (c, at + i)));
+        at += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            out.push(('\u{FFFD}', at));
+            at += chunk.invalid().len();
+        }
+    }
+    out
+}
+
+/// Met en forme `seg` par suites de niveau ; aux niveaux impairs, les
+/// caractères qui ont un miroir de même longueur sont remplacés (L4).
+fn shape_levels(
+    fonts: &[Font<'_>],
+    seg: &[u8],
+    chars: &[(char, usize)],
+    levels: &[u8],
+    style: &Style,
+) -> Vec<ShapedGlyph> {
+    if levels.iter().all(|&l| l == 0) {
+        return shape_bytes(fonts, seg, style);
+    }
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let level = levels.get(i).copied().unwrap_or(0);
+        let mut j = i + 1;
+        while j < chars.len() && levels.get(j).copied().unwrap_or(0) == level {
+            j += 1;
+        }
+        let from = chars.get(i).map_or(seg.len(), |c| c.1);
+        let to = chars.get(j).map_or(seg.len(), |c| c.1);
+        let mut run = seg.get(from..to).unwrap_or_default().to_vec();
+        if level % 2 == 1 {
+            for &(c, at) in chars.get(i..j).unwrap_or_default() {
+                let Some(m) = bidi::mirror(c) else { continue };
+                if m.len_utf8() != c.len_utf8() {
+                    continue;
+                }
+                let at = at - from;
+                if let Some(dst) = run.get_mut(at..at + c.len_utf8()) {
+                    m.encode_utf8(dst);
+                }
+            }
+        }
+        let base = u32::try_from(from).unwrap_or(u32::MAX);
+        out.extend(
+            shape_bytes(fonts, &run, style)
+                .into_iter()
+                .map(|g| ShapedGlyph {
+                    cluster: g.cluster.saturating_add(base),
+                    ..g
+                }),
+        );
+        i = j;
+    }
+    out
+}
+
+/// Glyphes d'une ligne dans l'ordre visuel : grappes réordonnées (L2), les
+/// glyphes d'une grappe gardant leur ordre.
+fn visual(glyphs: Vec<ShapedGlyph>, levels: &[u8]) -> (Vec<ShapedGlyph>, Vec<u8>) {
+    let mut groups: Vec<Range<usize>> = Vec::new();
+    for (k, g) in glyphs.iter().enumerate() {
+        match groups.last_mut() {
+            Some(r) if glyphs.get(r.start).is_some_and(|f| f.cluster == g.cluster) => r.end = k + 1,
+            _ => groups.push(k..k + 1),
+        }
+    }
+    let group_levels: Vec<u8> = groups
+        .iter()
+        .map(|r| levels.get(r.start).copied().unwrap_or(0))
+        .collect();
+    let mut out = Vec::with_capacity(glyphs.len());
+    let mut out_levels = Vec::with_capacity(glyphs.len());
+    for gi in bidi::reorder_levels(&group_levels) {
+        if let Some(r) = groups.get(gi) {
+            out.extend_from_slice(glyphs.get(r.clone()).unwrap_or_default());
+            let l = group_levels.get(gi).copied().unwrap_or(0);
+            out_levels.extend(core::iter::repeat_n(l, r.len()));
+        }
+    }
+    (out, out_levels)
 }
 
 /// Largeur visible : espaces de fin exclues.
@@ -251,7 +385,17 @@ impl Paragraph {
         let mut raw: Vec<Raw> = Vec::new();
         for (start, end, next) in hard_lines(text) {
             let seg = text.get(start..end).unwrap_or_default();
-            let mut glyphs = shape_bytes(fonts, seg, style);
+            let chars = decode(seg);
+            let scalars: Vec<char> = chars.iter().map(|c| c.0).collect();
+            let bidi = BidiParagraph::new(&scalars, layout.direction);
+            let level = bidi.paragraph_level(0);
+            // Indice du caractère qui contient l'octet `b` du texte.
+            let char_of = |b: usize| {
+                chars
+                    .partition_point(|c| c.1 + start <= b)
+                    .saturating_sub(1)
+            };
+            let mut glyphs = shape_levels(fonts, seg, &chars, bidi.levels(), style);
             for g in &mut glyphs {
                 g.cluster = g
                     .cluster
@@ -267,8 +411,21 @@ impl Paragraph {
                     glyphs.get(r.end).map_or(end, |g| g.cluster as usize)
                 };
                 let line_glyphs = glyphs.get(r).unwrap_or_default().to_vec();
+                // L1 sur les caractères de la ligne.
+                let a = if chars.is_empty() { 0 } else { char_of(first) };
+                let b = chars.partition_point(|c| c.1 + start < last.min(end));
+                let line_levels = bidi.line_levels(a..b.max(a));
+                let levels = line_glyphs
+                    .iter()
+                    .map(|g| {
+                        let k = char_of(g.cluster as usize);
+                        line_levels.get(k.wrapping_sub(a)).copied().unwrap_or(level)
+                    })
+                    .collect();
                 raw.push(Raw {
                     glyphs: line_glyphs,
+                    levels,
+                    level,
                     text: first.min(last)..last,
                     end_stop: (n + 1 == count).then_some(end),
                 });
@@ -280,7 +437,7 @@ impl Paragraph {
         {
             raw.truncate(max_lines.max(1));
             if let Some(last) = raw.last_mut() {
-                ellipsize(fonts, style, text, &mut last.glyphs, layout.max_width);
+                ellipsize(fonts, style, text, last, layout.max_width);
                 last.text.end = text.len();
                 last.end_stop = Some(text.len());
             }
@@ -313,14 +470,22 @@ impl Paragraph {
             .max_width
             .unwrap_or_else(|| widths.iter().copied().max().unwrap_or(Fixed::ZERO));
         let mut glyphs = Vec::new();
+        let mut levels = Vec::new();
         let mut lines = Vec::with_capacity(raw.len());
         let mut top = Fixed::ZERO;
         for (r, width) in raw.into_iter().zip(widths) {
             let free = avail.saturating_sub(width).max(Fixed::ZERO);
-            let x = match layout.align {
-                Align::Start => Fixed::ZERO,
-                Align::Center => Fixed::from_int(free.raw() / 512),
-                Align::End => free,
+            let rtl = r.level % 2 == 1;
+            let x = match (layout.align, rtl) {
+                (Align::Start, false) | (Align::End, true) => Fixed::ZERO,
+                (Align::Center, _) => Fixed::from_int(free.raw() / 512),
+                (Align::End, false) | (Align::Start, true) => free,
+            };
+            // En droite-à-gauche, les espaces de fin sont à gauche.
+            let pen = if rtl {
+                x.saturating_sub(sum(&r.glyphs).saturating_sub(width))
+            } else {
+                x
             };
             // Ligne de base au pixel entier, texte centré dans la ligne.
             let inner = height.saturating_sub(asc.saturating_add(desc));
@@ -329,12 +494,16 @@ impl Paragraph {
                 .saturating_add(asc);
             let baseline = Fixed::from_int((base.raw() + 128) >> 8);
             let from = glyphs.len();
-            glyphs.extend(r.glyphs);
+            let (g, l) = visual(r.glyphs, &r.levels);
+            glyphs.extend(g);
+            levels.extend(l);
             lines.push(Line {
                 glyphs: from..glyphs.len(),
                 text: r.text,
                 width,
                 x,
+                pen,
+                level: r.level,
                 top,
                 baseline,
                 height,
@@ -345,6 +514,7 @@ impl Paragraph {
         let width = lines.iter().map(|l| l.width).max().unwrap_or(Fixed::ZERO);
         Self {
             glyphs,
+            levels,
             lines,
             style: *style,
             len: text.len(),
@@ -384,24 +554,53 @@ impl Paragraph {
         self.ellipsized
     }
 
-    /// Arrêts du curseur d'une ligne : (octet, abscisse) croissants.
+    /// Grappes d'une ligne dans l'ordre visuel.
+    fn cells(&self, n: usize) -> Vec<Cell> {
+        let Some(line) = self.lines.get(n) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Cell> = Vec::new();
+        let mut x = line.pen;
+        for k in line.glyphs.clone() {
+            let Some(g) = self.glyphs.get(k) else { break };
+            let odd = self.levels.get(k).is_some_and(|l| l % 2 == 1);
+            let next = x.saturating_add(g.advance);
+            match out.last_mut() {
+                Some(c) if c.index == g.cluster as usize => c.x1 = next,
+                _ => out.push(Cell {
+                    index: g.cluster as usize,
+                    x0: x,
+                    x1: next,
+                    odd,
+                }),
+            }
+            x = next;
+        }
+        out
+    }
+
+    /// Arrêts du curseur d'une ligne : (octet, abscisse) par octet
+    /// croissant. Une grappe s'atteint par son bord d'attaque ; la fin d'un
+    /// paragraphe dur, au bout de la ligne dans le sens du paragraphe.
     fn stops(&self, n: usize) -> Vec<(usize, Fixed)> {
         let Some(line) = self.lines.get(n) else {
             return Vec::new();
         };
-        let glyphs = self.glyphs.get(line.glyphs.clone()).unwrap_or_default();
-        let mut out: Vec<(usize, Fixed)> = Vec::with_capacity(glyphs.len() + 1);
-        let mut x = line.x;
-        for g in glyphs {
-            let c = g.cluster as usize;
-            if out.last().is_none_or(|s| s.0 < c) {
-                out.push((c, x));
-            }
-            x = x.saturating_add(g.advance);
-        }
+        let cells = self.cells(n);
+        let mut out: Vec<(usize, Fixed)> = cells
+            .iter()
+            .map(|c| (c.index, if c.odd { c.x1 } else { c.x0 }))
+            .collect();
+        out.sort_by_key(|s| s.0);
+        out.dedup_by_key(|s| s.0);
         if let Some(e) = line.end_stop
             && out.last().is_none_or(|s| s.0 < e)
         {
+            let x = if line.level % 2 == 1 {
+                line.pen
+            } else {
+                cells.last().map_or(line.x, |c| c.x1)
+            };
             out.push((e, x));
         }
         if out.is_empty() {
@@ -436,7 +635,8 @@ impl Paragraph {
     }
 
     /// Octet du texte le plus proche du point (`x`, `y`) relatif au coin
-    /// haut gauche du paragraphe.
+    /// haut gauche du paragraphe : le bord de grappe le plus proche, lu
+    /// dans le sens de la grappe.
     #[must_use]
     pub fn hit(&self, x: Fixed, y: Fixed) -> usize {
         let n = self
@@ -444,16 +644,68 @@ impl Paragraph {
             .iter()
             .position(|l| y < l.top.saturating_add(l.height))
             .unwrap_or(self.lines.len().saturating_sub(1));
-        let stops = self.stops(n);
-        let mut best = stops.first().map_or(0, |s| s.0);
-        for w in stops.windows(2) {
-            if let [(_, xa), (cb, xb)] = *w
-                && x >= Fixed::from_raw(xa.raw() / 2 + xb.raw() / 2)
-            {
-                best = cb;
+        let Some(line) = self.lines.get(n) else {
+            return 0;
+        };
+        let cells = self.cells(n);
+        let mut logical: Vec<usize> = cells.iter().map(|c| c.index).collect();
+        logical.sort_unstable();
+        logical.dedup();
+        // Octet qui suit une grappe dans l'ordre logique ; après la
+        // dernière d'une ligne coupée, aucun (c'est la ligne suivante).
+        let after = |i: usize| {
+            let k = logical.partition_point(|&l| l <= i);
+            logical.get(k).copied().or(line.end_stop)
+        };
+        let mut best: Option<(i64, usize)> = None;
+        for c in &cells {
+            let (left, right) = if c.odd {
+                (after(c.index), Some(c.index))
+            } else {
+                (Some(c.index), after(c.index))
+            };
+            for (edge, idx) in [(c.x0, left), (c.x1, right)] {
+                let Some(idx) = idx else { continue };
+                let d = (i64::from(x.raw()) - i64::from(edge.raw())).abs();
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, idx));
+                }
             }
         }
-        best
+        best.map_or_else(
+            || self.stops(n).first().map_or(line.text.start, |s| s.0),
+            |(_, i)| i,
+        )
+    }
+
+    /// Plages visuelles de la sélection logique `range` (octets) : une par
+    /// morceau contigu de chaque ligne, de gauche à droite.
+    #[must_use]
+    pub fn selection(&self, range: Range<usize>) -> Vec<Highlight> {
+        let mut out: Vec<Highlight> = Vec::new();
+        for n in 0..self.lines.len() {
+            let mut open: Option<Highlight> = None;
+            for c in self.cells(n) {
+                if !range.contains(&c.index) {
+                    out.extend(open.take());
+                    continue;
+                }
+                match &mut open {
+                    // Grappes voisines dans l'ordre visuel : bords communs.
+                    Some(h) => h.x1 = c.x1,
+                    _ => {
+                        out.extend(open.take());
+                        open = Some(Highlight {
+                            line: n,
+                            x0: c.x0,
+                            x1: c.x1,
+                        });
+                    }
+                }
+            }
+            out.extend(open);
+        }
+        out
     }
 
     /// Dessine le paragraphe, coin haut gauche en `origin`. Les glyphes
@@ -473,7 +725,7 @@ impl Paragraph {
     ) {
         let base_x = i64::from(origin.x) * 256;
         for line in &self.lines {
-            let mut pen = base_x + i64::from(line.x.raw());
+            let mut pen = base_x + i64::from(line.pen.raw());
             let y = origin.y.saturating_add(line.baseline.floor());
             for g in self.glyphs.get(line.glyphs.clone()).unwrap_or_default() {
                 let gx = pen + i64::from(g.x_offset.raw());
@@ -533,13 +785,8 @@ impl Paragraph {
 
 /// Élide la ligne : grappes retirées par la fin (espaces de fin
 /// comprises) jusqu'à ce que la ligne et « … » tiennent dans `max`.
-fn ellipsize(
-    fonts: &[Font<'_>],
-    style: &Style,
-    text: &[u8],
-    glyphs: &mut Vec<ShapedGlyph>,
-    max: Option<Fixed>,
-) {
+fn ellipsize(fonts: &[Font<'_>], style: &Style, text: &[u8], line: &mut Raw, max: Option<Fixed>) {
+    let Raw { glyphs, levels, .. } = line;
     let mut dots = shape(fonts, "\u{2026}", style);
     if dots.iter().any(|g| matches!(g.kind, GlyphKind::Missing(_))) {
         dots = shape(fonts, "...", style);
@@ -554,6 +801,7 @@ fn ellipsize(
             .is_some_and(|g| char_at(text, g.cluster as usize).is_some_and(is_space))
         {
             glyphs.pop();
+            levels.pop();
         }
         if glyphs.is_empty() || fits(glyphs) {
             break;
@@ -561,6 +809,7 @@ fn ellipsize(
         let last = glyphs.last().map_or(0, |g| g.cluster);
         while glyphs.last().is_some_and(|g| g.cluster == last) {
             glyphs.pop();
+            levels.pop();
         }
     }
     let at = glyphs.last().map_or(0, |g| {
@@ -568,5 +817,7 @@ fn ellipsize(
         c + char_at(text, c).map_or(1, char::len_utf8)
     });
     let at = u32::try_from(at).unwrap_or(u32::MAX);
+    // Les points de suspension prennent le sens du paragraphe.
+    levels.extend(core::iter::repeat_n(line.level, dots.len()));
     glyphs.extend(dots.into_iter().map(|g| ShapedGlyph { cluster: at, ..g }));
 }

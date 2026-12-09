@@ -98,7 +98,9 @@ miri() {
     done <"$work/list"
     wait
     echo "Les plus lents :"
-    sort -rn "$work/times" | head -n 8
+    # sed lit toute l'entrée : avec head, sort peut mourir de SIGPIPE et
+    # pipefail ferait échouer le script alors que tout est vert.
+    sort -rn "$work/times" | sed -n 1,8p
     if [[ -s "$work/failed" ]]; then
         echo "Échecs sous Miri :" >&2
         while IFS= read -r f; do

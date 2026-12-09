@@ -106,6 +106,15 @@ pub struct Line {
     pub end_stop: Option<usize>,
 }
 
+/// Flèche de déplacement visuel du curseur ([`Paragraph::move_visual`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    /// Vers la gauche de l'écran.
+    Left,
+    /// Vers la droite de l'écran.
+    Right,
+}
+
 /// Position du curseur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caret {
@@ -579,6 +588,159 @@ impl Paragraph {
         out
     }
 
+    /// Bords des grappes d'une ligne dans l'ordre visuel, gauche puis droit
+    /// de chaque grappe : (abscisse, octet du curseur posé là). Le bord
+    /// d'attaque porte l'octet de la grappe, l'autre celui qui la suit dans
+    /// l'ordre logique ; après la dernière grappe d'une ligne coupée, aucun
+    /// (c'est la ligne suivante).
+    fn edges(&self, n: usize) -> Vec<(Fixed, Option<usize>)> {
+        let end_stop = self.lines.get(n).and_then(|l| l.end_stop);
+        let cells = self.cells(n);
+        let mut logical: Vec<usize> = cells.iter().map(|c| c.index).collect();
+        logical.sort_unstable();
+        logical.dedup();
+        let after = |i: usize| {
+            let k = logical.partition_point(|&l| l <= i);
+            logical.get(k).copied().or(end_stop)
+        };
+        let mut out = Vec::with_capacity(cells.len().saturating_mul(2));
+        for c in &cells {
+            let (left, right) = if c.odd {
+                (after(c.index), Some(c.index))
+            } else {
+                (Some(c.index), after(c.index))
+            };
+            out.push((c.x0, left));
+            out.push((c.x1, right));
+        }
+        out
+    }
+
+    /// Positions visuelles du curseur sur la ligne `n`, de gauche à droite :
+    /// (abscisse, octet). À une frontière de sens, une même abscisse porte
+    /// deux octets (celui de la grappe de gauche, puis celui de la grappe
+    /// de droite) ; un même octet peut se trouver à deux abscisses (son
+    /// trait principal et son second trait, voir [`Paragraph::carets`]).
+    fn positions(&self, n: usize) -> Vec<(Fixed, usize)> {
+        let Some(line) = self.lines.get(n) else {
+            return Vec::new();
+        };
+        let stops = self.stops(n);
+        let end = line
+            .end_stop
+            .and_then(|e| stops.iter().find(|s| s.0 == e))
+            .map(|&(e, x)| (x, e));
+        let mut out: Vec<(Fixed, usize)> = Vec::new();
+        // Doublons écartés parmi les positions de même abscisse (voisines).
+        let push = |out: &mut Vec<(Fixed, usize)>, p: (Fixed, usize)| {
+            if !out
+                .iter()
+                .rev()
+                .take_while(|q| q.0 == p.0)
+                .any(|q| q.1 == p.1)
+            {
+                out.push(p);
+            }
+        };
+        let rtl = line.level % 2 == 1;
+        // La fin du paragraphe est au bout de la ligne dans son sens.
+        if rtl && let Some(e) = end {
+            push(&mut out, e);
+        }
+        for (x, i) in self.edges(n) {
+            if let Some(i) = i {
+                push(&mut out, (x, i));
+            }
+        }
+        if !rtl && let Some(e) = end {
+            push(&mut out, e);
+        }
+        if out.is_empty() {
+            out.extend(stops.first().map(|&(i, x)| (x, i)));
+        }
+        out
+    }
+
+    /// Déplacement visuel du curseur par une flèche : vers la position
+    /// voisine à l'écran sur la ligne, dans l'ordre des grappes affichées
+    /// et non dans l'ordre logique. Au bout d'une ligne, la flèche qui
+    /// avance dans le sens de lecture de la ligne mène au début de la
+    /// ligne suivante, l'autre à la fin de la ligne précédente ; aux bouts
+    /// du paragraphe, le curseur reste. `from` est une position rendue par
+    /// [`Paragraph::caret`], [`Paragraph::carets`] ou cette méthode (sinon
+    /// la plus proche de son abscisse sur sa ligne).
+    ///
+    /// Aller puis retour revient au point de départ tant que les lignes
+    /// voisines ont le même sens ; chaque position logique est atteignable,
+    /// par chacun de ses traits.
+    #[must_use]
+    pub fn move_visual(&self, from: Caret, arrow: Arrow) -> Caret {
+        let n = from.line.min(self.lines.len().saturating_sub(1));
+        let pos = self.positions(n);
+        let k = pos
+            .iter()
+            .position(|&(x, i)| x == from.x && i == from.index)
+            .or_else(|| pos.iter().position(|&(_, i)| i == from.index))
+            .or_else(|| {
+                pos.iter()
+                    .enumerate()
+                    .min_by_key(|(_, (x, _))| (i64::from(x.raw()) - i64::from(from.x.raw())).abs())
+                    .map(|(k, _)| k)
+            });
+        let Some(k) = k else { return from };
+        let at = |line: usize, (x, index): (Fixed, usize)| Caret { line, x, index };
+        let right = arrow == Arrow::Right;
+        let next = if right {
+            k.checked_add(1)
+        } else {
+            k.checked_sub(1)
+        };
+        if let Some(&p) = next.and_then(|j| pos.get(j)) {
+            return at(n, p);
+        }
+        let here = pos.get(k).map_or(from, |&p| at(n, p));
+        // Bout de ligne : vers la ligne suivante si la flèche avance dans
+        // le sens de lecture, la précédente sinon.
+        let rtl = self.lines.get(n).is_some_and(|l| l.level % 2 == 1);
+        let forward = right != rtl;
+        let m = if forward {
+            n.checked_add(1)
+        } else {
+            n.checked_sub(1)
+        };
+        let Some(m) = m.filter(|&m| m < self.lines.len()) else {
+            return here;
+        };
+        let other = self.positions(m);
+        let m_rtl = self.lines.get(m).is_some_and(|l| l.level % 2 == 1);
+        // En avançant, le début de lecture de la ligne ; en reculant, sa fin.
+        let p = if forward == m_rtl {
+            other.last()
+        } else {
+            other.first()
+        };
+        p.map_or(here, |&p| at(m, p))
+    }
+
+    /// Curseur double à l'octet `index` : le trait principal
+    /// ([`Paragraph::caret`], bord d'attaque de la grappe), et, à une
+    /// frontière de sens, le second trait, au bord de fuite de la grappe
+    /// qui précède logiquement, quand il tombe ailleurs. Un caractère tapé
+    /// là s'insère à l'un ou à l'autre selon son sens.
+    #[must_use]
+    pub fn carets(&self, index: usize) -> (Caret, Option<Caret>) {
+        let main = self.caret(index);
+        let second = self
+            .cells(main.line)
+            .into_iter()
+            .filter(|c| c.index < main.index)
+            .max_by_key(|c| c.index)
+            .map(|c| if c.odd { c.x0 } else { c.x1 })
+            .filter(|&x| x != main.x)
+            .map(|x| Caret { x, ..main });
+        (main, second)
+    }
+
     /// Arrêts du curseur d'une ligne : (octet, abscisse) par octet
     /// croissant. Une grappe s'atteint par son bord d'attaque ; la fin d'un
     /// paragraphe dur, au bout de la ligne dans le sens du paragraphe.
@@ -647,29 +809,12 @@ impl Paragraph {
         let Some(line) = self.lines.get(n) else {
             return 0;
         };
-        let cells = self.cells(n);
-        let mut logical: Vec<usize> = cells.iter().map(|c| c.index).collect();
-        logical.sort_unstable();
-        logical.dedup();
-        // Octet qui suit une grappe dans l'ordre logique ; après la
-        // dernière d'une ligne coupée, aucun (c'est la ligne suivante).
-        let after = |i: usize| {
-            let k = logical.partition_point(|&l| l <= i);
-            logical.get(k).copied().or(line.end_stop)
-        };
         let mut best: Option<(i64, usize)> = None;
-        for c in &cells {
-            let (left, right) = if c.odd {
-                (after(c.index), Some(c.index))
-            } else {
-                (Some(c.index), after(c.index))
-            };
-            for (edge, idx) in [(c.x0, left), (c.x1, right)] {
-                let Some(idx) = idx else { continue };
-                let d = (i64::from(x.raw()) - i64::from(edge.raw())).abs();
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, idx));
-                }
+        for (edge, idx) in self.edges(n) {
+            let Some(idx) = idx else { continue };
+            let d = (i64::from(x.raw()) - i64::from(edge.raw())).abs();
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, idx));
             }
         }
         best.map_or_else(

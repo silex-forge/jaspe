@@ -3,9 +3,19 @@
 # nocturne figée).
 name: CI
 
+# Pas de déclencheur sur les tags : un tag ne pose que sur un SHA déjà vert
+# de main, le refaire coûterait des minutes pour rien.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# Une exécution remplacée par une plus récente sur la même branche est
+# annulée.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

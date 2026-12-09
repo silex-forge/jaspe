@@ -46,7 +46,7 @@ pub use glyph::{
     DEFAULT_GLYPH_CACHE_BYTES, GlyphCache, GlyphImage, MAX_PX_PER_EM, SUBPIXELS, rasterize,
     split_subpixel,
 };
-pub use paragraph::{Align, Caret, Highlight, Layout, Line, Paragraph, measure};
+pub use paragraph::{Align, Arrow, Caret, Highlight, Layout, Line, Paragraph, measure};
 pub use shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes};
 
 /// Nombre maximal de tables lues dans l'en-tête.

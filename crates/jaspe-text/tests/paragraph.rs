@@ -11,8 +11,8 @@ use jaspe_raster::{Color, Surface};
 use jaspe_testkit::{Pnm, PnmKind, Rng, assert_reference};
 use jaspe_text::bidi::Direction;
 use jaspe_text::{
-    Align, DEFAULT_GLYPH_CACHE_BYTES, Font, GlyphCache, GlyphKind, Layout, Paragraph, Style,
-    measure,
+    Align, Arrow, Caret, DEFAULT_GLYPH_CACHE_BYTES, Font, GlyphCache, GlyphKind, Layout, Paragraph,
+    Style, measure,
 };
 
 const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
@@ -446,4 +446,269 @@ fn ellipsis_ends_a_right_to_left_line_on_the_left() {
         glyphs[0].cluster, dots,
         "« … » à gauche, au bout du sens de lecture"
     );
+}
+
+// ------------------------------------------- curseur visuel et curseur double
+
+/// Marche du curseur depuis `from` par la même flèche jusqu'à l'arrêt :
+/// octets visités.
+fn walk(p: &Paragraph, from: Caret, arrow: Arrow) -> Vec<Caret> {
+    let mut out = vec![from];
+    let mut c = from;
+    for _ in 0..1000 {
+        let d = p.move_visual(c, arrow);
+        if d == c {
+            break;
+        }
+        out.push(d);
+        c = d;
+    }
+    out
+}
+
+#[test]
+fn arrows_cross_mixed_text_in_screen_order() {
+    // « ab אבג cd » : visuellement « ab גבא cd ».
+    let t = "ab אבג cd";
+    let p = para(t, None);
+    let right = walk(&p, p.caret(0), Arrow::Right);
+    let idx: Vec<usize> = right.iter().map(|c| c.index).collect();
+    // Aux deux frontières de sens, une pression change le côté d'attache
+    // (3 puis 9) sans déplacer le trait.
+    assert_eq!(idx, [0, 1, 2, 3, 9, 7, 5, 3, 9, 10, 11, 12]);
+    assert!(right.windows(2).all(|w| w[0].x <= w[1].x), "{right:?}");
+    assert_eq!(right[3].x, right[4].x);
+    assert_eq!(right[7].x, right[8].x);
+    assert!(right[4].x < right[5].x && right[5].x < right[6].x);
+    // Le retour refait le même chemin à l'envers.
+    let mut left = walk(&p, *right.last().unwrap(), Arrow::Left);
+    left.reverse();
+    assert_eq!(left, right);
+    // Paragraphe droite-à-gauche : la flèche droite remonte la lecture.
+    let q = with_dir("אבג", None, Direction::Rtl);
+    let idx: Vec<usize> = walk(&q, q.caret(0), Arrow::Right)
+        .iter()
+        .map(|c| c.index)
+        .collect();
+    assert_eq!(idx, [0], "début d'une ligne droite-à-gauche : bord droit");
+    let idx: Vec<usize> = walk(&q, q.caret(0), Arrow::Left)
+        .iter()
+        .map(|c| c.index)
+        .collect();
+    assert_eq!(idx, [0, 2, 4, 6]);
+}
+
+#[test]
+fn arrows_go_to_the_neighbouring_line_at_a_line_end() {
+    let t = "abc def ghi";
+    let p = para(t, Some(30));
+    assert!(p.lines().len() >= 2);
+    let idx: Vec<usize> = walk(&p, p.caret(0), Arrow::Right)
+        .iter()
+        .map(|c| c.index)
+        .collect();
+    // Chaque octet de début de grappe, puis la fin, une seule fois.
+    let expect: Vec<usize> = (0..=t.len()).collect();
+    assert_eq!(idx, expect);
+    // En droite-à-gauche, la flèche gauche avance d'une ligne à l'autre.
+    let h = "אבג דהו זחט";
+    let q = with_dir(h, Some(30), Direction::Rtl);
+    assert!(q.lines().len() >= 2);
+    let last = walk(&q, q.caret(0), Arrow::Left);
+    assert_eq!(last.last().unwrap().index, h.len());
+    assert!(last.iter().any(|c| c.line > 0));
+}
+
+#[test]
+fn double_caret_marks_both_sides_of_a_direction_boundary() {
+    let t = "ab אבג cd";
+    let p = para(t, None);
+    // Octet 3 (avant א) : trait principal au bord d'attaque de א (bord
+    // droit de la suite), second trait après l'espace logique précédente.
+    let (main, second) = p.carets(3);
+    assert_eq!(main, p.caret(3));
+    let second = second.expect("frontière de sens : deux traits");
+    assert_eq!(second.index, 3);
+    assert!(second.x < main.x);
+    // Octet 9 (après ג) : mêmes deux abscisses.
+    let (m9, s9) = p.carets(9);
+    assert_eq!(m9.x, main.x);
+    assert_eq!(s9.map(|c| c.x), Some(second.x));
+    // Hors frontière : un seul trait.
+    assert_eq!(p.carets(1).1, None);
+    assert_eq!(p.carets(5).1, None);
+    assert_eq!(p.carets(t.len()).1, None);
+    assert_eq!(p.carets(0).1, None);
+    // Fin d'un paragraphe gauche-à-droite qui finit en hébreu : le bout de
+    // la ligne et le bord gauche de la suite.
+    let u = "ab אב";
+    let r = para(u, None);
+    let (m, s) = r.carets(u.len());
+    let s = s.expect("fin après une suite droite-à-gauche");
+    assert_eq!(m.x, r.lines()[0].x.saturating_add(r.lines()[0].width));
+    // Bord gauche de la suite hébraïque : là où finit l'espace.
+    assert_eq!(Some(s.x), r.carets(3).1.map(|c| c.x));
+}
+
+/// Texte mêlé tiré au hasard : latin, hébreu, chiffres, blancs, crochets.
+fn mixed_text(rng: &mut Rng, hard_breaks: bool) -> String {
+    const PIECES: &[&str] = &[
+        "a",
+        "b",
+        "mot",
+        "א",
+        "ב",
+        "שלום",
+        "1",
+        "23",
+        " ",
+        " ",
+        "(",
+        ")",
+        ".",
+        "-",
+        "e\u{0301}",
+        "\u{200F}",
+        "\u{200E}",
+    ];
+    let n = rng.below(24) as usize;
+    let mut s = String::new();
+    for _ in 0..n {
+        if hard_breaks && rng.below(10) == 0 {
+            s.push('\n');
+        }
+        s.push_str(PIECES[rng.below(PIECES.len() as u64) as usize]);
+    }
+    s
+}
+
+/// Toutes les positions atteintes depuis le début par les deux flèches.
+fn reachable(p: &Paragraph) -> Vec<Caret> {
+    let mut seen = vec![p.caret(0)];
+    let mut k = 0;
+    while k < seen.len() && seen.len() < 10_000 {
+        let c = seen[k];
+        for a in [Arrow::Left, Arrow::Right] {
+            let d = p.move_visual(c, a);
+            if !seen.contains(&d) {
+                seen.push(d);
+            }
+        }
+        k += 1;
+    }
+    seen
+}
+
+#[test]
+fn visual_motion_properties_on_random_mixed_text() {
+    let mut rng = Rng::from_env(0x0B1D_CA2E);
+    let cases = if cfg!(miri) { 4 } else { 300 };
+    for _ in 0..cases {
+        // Un même sens pour tous les paragraphes durs : l'aller-retour vaut
+        // aussi d'une ligne à l'autre.
+        let dir = [Direction::Ltr, Direction::Rtl][rng.below(2) as usize];
+        let auto = rng.coin();
+        let t = mixed_text(&mut rng, !auto);
+        let width = [None, Some(40), Some(90)][rng.below(3) as usize];
+        let p = with_dir(&t, width, if auto { Direction::Auto } else { dir });
+        let all = reachable(&p);
+        // Chaque position logique est atteignable, par ses deux traits.
+        for i in (0..=t.len()).filter(|&i| t.is_char_boundary(i)) {
+            let (main, second) = p.carets(i);
+            assert!(all.contains(&main), "{t:?} {i} : {main:?} hors d'atteinte");
+            if let Some(s) = second {
+                assert!(all.contains(&s), "{t:?} {i} : second trait {s:?}");
+                assert_ne!(s.x, main.x);
+            }
+        }
+        // Les flèches ne mènent qu'à des positions de curseur.
+        for c in &all {
+            let (main, second) = p.carets(c.index);
+            assert!(*c == main || Some(*c) == second, "{t:?} : {c:?}");
+        }
+        // Aller puis retour revient au point de départ (sens unique).
+        if !auto || p.lines().iter().all(|l| l.level == p.lines()[0].level) {
+            for c in &all {
+                for (a, b) in [(Arrow::Right, Arrow::Left), (Arrow::Left, Arrow::Right)] {
+                    let d = p.move_visual(*c, a);
+                    if d != *c {
+                        assert_eq!(p.move_visual(d, b), *c, "{t:?} {c:?} {a:?}");
+                    }
+                }
+            }
+        }
+        // Sur une ligne, la flèche droite ne recule jamais.
+        for c in &all {
+            let d = p.move_visual(*c, Arrow::Right);
+            if d.line == c.line {
+                assert!(d.x >= c.x, "{t:?} {c:?} → {d:?}");
+            }
+        }
+    }
+}
+
+/// Planche : une rangée par pression de la flèche droite, trait courant
+/// plein (2 px), second trait de l'octet en demi-hauteur (1 px).
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "planche de 30 rangées : le dessin est déjà vu par paragraph_matches_reference"
+)]
+fn visual_caret_walk_matches_reference() {
+    let fonts = fonts();
+    let mut cache = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+    let text = Color::rgb(231, 238, 245);
+    let soft = Color::rgb(150, 160, 170);
+    let accent = Color::rgb(255, 196, 64);
+    let cases = [
+        ("ab אבג cd", Direction::Auto),
+        ("שלום 12 world", Direction::Auto),
+    ];
+    let mut rows: Vec<(Paragraph, Caret)> = Vec::new();
+    for (t, dir) in cases {
+        let p = with_dir(t, None, dir);
+        let start = if p.lines()[0].level % 2 == 1 {
+            *walk(&p, p.caret(0), Arrow::Left).last().unwrap()
+        } else {
+            p.caret(0)
+        };
+        for c in walk(&p, start, Arrow::Right) {
+            rows.push((p.clone(), c));
+        }
+    }
+    let (w, row) = (200u32, 22i32);
+    let h = row as u32 * rows.len() as u32 + 8;
+    let mut surface = Surface::new(w, h, Color::rgb(31, 35, 41)).unwrap();
+    let mut cv = surface.canvas();
+    for (k, (p, c)) in rows.iter().enumerate() {
+        let top = 4 + row * k as i32;
+        p.draw(
+            &fonts,
+            &mut cache,
+            0,
+            &mut cv,
+            Point::new(8, top),
+            text,
+            soft,
+        );
+        let x = 8 + ((c.x.raw() + 128) >> 8);
+        cv.fill_rect(
+            jaspe_geom::Rect::from_ltrb(x - 1, top, x + 1, top + 20),
+            accent,
+        );
+        let (main, second) = p.carets(c.index);
+        let other = if main.x == c.x { second } else { Some(main) };
+        if let Some(o) = other {
+            let x = 8 + ((o.x.raw() + 128) >> 8);
+            cv.fill_rect(
+                jaspe_geom::Rect::from_ltrb(x, top + 10, x + 1, top + 20),
+                accent,
+            );
+        }
+    }
+    let mut out = Pnm::new(PnmKind::Rgb, w as usize, h as usize);
+    for (i, px) in surface.data().iter().enumerate() {
+        out.data[3 * i..3 * i + 3].copy_from_slice(&[(px >> 16) as u8, (px >> 8) as u8, *px as u8]);
+    }
+    jaspe_testkit::assert_digest("text_caret_walk", &out);
 }

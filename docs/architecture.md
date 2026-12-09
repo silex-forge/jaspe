@@ -41,7 +41,7 @@ Répertoires indicatifs d'É6 18 ; « hôte maintenant » = développable et tes
 | Crate | Rôle | `no_std` | `unsafe` | Dépend de | Hôte maintenant | Taille visée |
 |---|---|---|---|---|---|---|
 | `jaspe-geom` *(livrée)* | `Fixed` (virgule fixe 24.8, D 2), `Point`, `Size`, `Rect` (entiers, px physiques), `Edges` logiques (`start`, `end`, `top`, `bottom`), `Dir` (`Ltr`/`Rtl`), `PanRect` (rectangle + pan), `Region` (≤ 16 rectangles, fusion), miroir | oui | non | — | **oui** | < 800 lignes |
-| `jaspe-raster` | `Canvas` ARGB prémultiplié ; aplats, polygones à pans et leurs contours, strate, filets, masques teintés, icônes à 4 emplacements, copie de bloc ; rognage rectangle et pan ; chemins (droites, quadratiques, cubiques) par accumulation de couverture signée ; traits (fonction `build`, pour `xtask` seulement) | oui | non | `jaspe-geom` | **oui** | < 2 500 |
+| `jaspe-raster` | `Canvas` sur surfaces opaques (`0xFFRRGGBB`, aucun canal alpha gardé ; seules les icônes teintées sont posées depuis des pixels prémultipliés) ; aplats, polygones à pans et leurs contours, strate, filets, masques teintés, icônes à 4 emplacements, copie de bloc ; rognage rectangle et pan ; chemins (droites, quadratiques, cubiques) par accumulation de couverture signée ; traits (fonction `build`, pour `xtask` seulement) | oui | non | `jaspe-geom` | **oui** | < 2 500 |
 | `jaspe-svg-subset` | lecture du sous-ensemble SVG d'IconPark en chemins + emplacement ; refuse tout élément inconnu | oui | non | `jaspe-geom` | **oui** | < 1 200 |
 | `jaspe-theme` | énumération `Token` générée ; `AppPalette` (sans `cadre_systeme`), `SystemPalette` (fonction `system`), `Metrics`, `TypeScale` ; lecture du binaire `.tokens` | oui | non | — | **oui** | < 600 |
 | `jaspe-icons` | lecture de l'atlas (index FNV-1a, masques RLE), cache LRU des masques et des images teintées, `Monogram` | oui | non | `jaspe-raster` | **oui** | < 800 |
@@ -121,7 +121,7 @@ Le trait `Renderer` (É6 7.10) a deux méthodes : `compose(&Scene, &Region, &mut
 &str ──▶ segmentation (grappes, mots : tables Unicode maison)
      ──▶ bidi (UAX #9 maison, palier 2 : paragraphe, isolats pour le texte cité)
      ──▶ découpage en séquences (écriture, sens, police par caractère : repli)
-     ──▶ mise en forme maison (GSUB, GPOS : crénage, ligatures obligatoires, marques ; `tnum` sur demande)
+     ──▶ mise en forme maison (GSUB, GPOS : crénage, variable par le magasin de GDEF, ligatures obligatoires, marques ; `tnum` sur demande)
      ──▶ coupure UAX 14 (tables générées par xtask) + troncature (début, milieu, fin, « … »)
      ──▶ TextRun (glyphes positionnés au quart de pixel) — mis en cache par (chaîne, style, largeur)
      ──▶ rendu : GlyphCache (police, glyphe, taille, graisse, x % 4) → masque A8 par jaspe-raster

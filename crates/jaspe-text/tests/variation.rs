@@ -478,10 +478,11 @@ fn fingerprint(f: &Font<'_>) -> u64 {
     h.0
 }
 
-/// Empreintes calculées hors du dépôt par fontTools 4.69.1 : instance
-/// statique (`varLib.instancer`, `wght` = 600) enregistrée puis relue
-/// (coordonnées entières), contours parcourus comme `glyf::contour`.
-/// L'instance par défaut (400) contrôle l'émulation elle-même.
+/// Empreintes calculées par fontTools 4.69.1
+/// (`design/outils/references_fonttools.py`) : instance statique
+/// (`varLib.instancer`, `wght` = 600) enregistrée puis relue (coordonnées
+/// entières), contours parcourus comme `glyf::contour`. L'instance par
+/// défaut (400) contrôle l'émulation elle-même.
 const ATKINSON_400: u64 = 0x25e1_3f94_30df_931a;
 const ATKINSON_600: u64 = 0x8b89_62c8_c05f_c7ad;
 const MONO_400: u64 = 0x5a6b_ee97_f34f_d72f;
@@ -557,7 +558,8 @@ fn charter_scale_matches_reference() {
     ] {
         let p = Paragraph::new(fonts, text.as_bytes(), &Style::new(px), &Layout::new(lh));
         let mut cv = s.canvas();
-        p.draw(fonts, &mut cache, id, &mut cv, Point::new(8, y), ink, ink);
+        p.draw(fonts, &mut cache, id, &mut cv, Point::new(8, y), ink, ink)
+            .unwrap();
         y += lh + 8;
     }
     let mut out = Pnm::new(PnmKind::Gray, w as usize, h as usize);
@@ -565,4 +567,45 @@ fn charter_scale_matches_reference() {
         out.data[i] = (p >> 8) as u8;
     }
     assert_reference("text_weights", &out);
+}
+
+/// Empreinte du crénage de toutes les paires de glyphes des caractères
+/// ASCII imprimables (comme `kerning_fingerprint` du script fontTools).
+fn kerning_fingerprint(f: &Font<'_>) -> u64 {
+    let mut ids: Vec<u16> = (0x20u8..0x7F)
+        .filter_map(|c| f.glyph_index(char::from(c)))
+        .map(|g| g.0)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut h = Fnv(0xCBF2_9CE4_8422_2325);
+    for &l in &ids {
+        for &r in &ids {
+            let k = f.kerning(GlyphId(l), GlyphId(r));
+            h.tok(b'K', &[i32::from(l), i32::from(r), k]);
+        }
+    }
+    h.0
+}
+
+/// Constat M8 : le crénage GPOS d'Atkinson porte des tables de variation
+/// (format de valeur 0x44, avance et sa variation) ; à 600, les paires
+/// doivent suivre l'instance, comme dans la police statique de fontTools.
+const ATKINSON_KERN_400: u64 = 0x398c_1bc5_fa42_8128;
+const ATKINSON_KERN_600: u64 = 0xb400_2232_14c6_cf21;
+const MONO_KERN: u64 = 0x2426_3f59_1cdb_09e6;
+
+#[test]
+#[cfg_attr(miri, ignore = "9 000 paires : trop lent sous Miri")]
+fn charter_kerning_at_600_matches_a_static_instance() {
+    let a = Font::parse(ATKINSON).unwrap();
+    let m = Font::parse(MONO).unwrap();
+    assert_eq!(
+        kerning_fingerprint(&a),
+        ATKINSON_KERN_400,
+        "émulation de référence"
+    );
+    assert_eq!(kerning_fingerprint(&m), MONO_KERN);
+    assert_eq!(kerning_fingerprint(&m.with_weight(600)), MONO_KERN);
+    assert_eq!(kerning_fingerprint(&a.with_weight(600)), ATKINSON_KERN_600);
 }

@@ -1,8 +1,9 @@
 //! Crénage : table `kern` (format 0, horizontal) et GPOS minimal
 //! (fonction `kern`, recherches de type 2 « ajustement de paire », formats
 //! 1 et 2, éventuellement sous une extension de type 9). Seule l'avance
-//! horizontale du premier glyphe est lue ; les autres valeurs (placements,
-//! tables de périphérique, variations) sont ignorées.
+//! horizontale du premier glyphe est lue, avec sa variation (table
+//! `VariationIndex` vers le magasin de `GDEF`) ; les autres valeurs
+//! (placements, tables de périphérique par taille) sont ignorées.
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -41,13 +42,16 @@ impl<'a> Kerning<'a> {
         k
     }
 
-    /// Ajustement d'avance entre `l` et `r`, en unités de la police.
-    pub fn get(&self, l: u16, r: u16) -> i32 {
+    /// Ajustement d'avance entre `l` et `r`, en unités de la police ;
+    /// `delta` donne l'écart (unités) d'un élément (externe, interne) du
+    /// magasin de variations de `GDEF`.
+    pub fn get(&self, l: u16, r: u16, delta: &dyn Fn(usize, usize) -> i32) -> i32 {
         if !self.lookups.is_empty() {
             return self
                 .lookups
                 .iter()
                 .filter_map(|subs| subs.iter().find_map(|&s| pair_pos(self.gpos, s, l, r)))
+                .map(|(v, var)| var.map_or(v, |(o, i)| v.saturating_add(delta(o, i))))
                 .fold(0i32, i32::saturating_add);
         }
         let key = (u32::from(l) << 16) | u32::from(r);
@@ -149,17 +153,35 @@ fn value_size(format: u16) -> usize {
     2 * format.count_ones() as usize
 }
 
-/// Avance horizontale d'un enregistrement de valeurs (0 si absente).
-fn x_advance(g: &[u8], format: u16, at: usize) -> Option<i32> {
-    if format & 0x0004 == 0 {
-        return Some(0);
+/// Avance horizontale d'un enregistrement de valeurs (0 si absente) et
+/// l'élément (externe, interne) de sa variation, si une table
+/// `VariationIndex` l'accompagne. Les décalages des tables de périphérique
+/// partent du parent de l'enregistrement, `base` : la table `PairSet` en
+/// format 1, la sous-table en format 2.
+type Value = (i32, Option<(usize, usize)>);
+
+fn x_advance(g: &[u8], base: usize, format: u16, at: usize) -> Option<Value> {
+    let adv = if format & 0x0004 == 0 {
+        0
+    } else {
+        let skip = 2 * (format & 0x0003).count_ones() as usize;
+        i32::from(u16_at(g, at + skip)?.cast_signed())
+    };
+    if format & 0x0040 == 0 {
+        return Some((adv, None));
     }
-    let skip = 2 * (format & 0x0003).count_ones() as usize;
-    Some(i32::from(u16_at(g, at + skip)?.cast_signed()))
+    let skip = 2 * (format & 0x003F).count_ones() as usize;
+    let var = off16(g, base, at + skip)
+        .filter(|&d| d != base)
+        .and_then(|d| {
+            (u16_at(g, d + 4)? == 0x8000)
+                .then_some((usize::from(u16_at(g, d)?), usize::from(u16_at(g, d + 2)?)))
+        });
+    Some((adv, var))
 }
 
 /// Ajustement d'une sous-table de paires si elle s'applique à (l, r).
-fn pair_pos(g: &[u8], s: usize, l: u16, r: u16) -> Option<i32> {
+fn pair_pos(g: &[u8], s: usize, l: u16, r: u16) -> Option<Value> {
     let cov = off16(g, s, s + 2)?;
     let (vf1, vf2) = (u16_at(g, s + 4)?, u16_at(g, s + 6)?);
     let idx = coverage(g, cov, l)?;
@@ -176,7 +198,7 @@ fn pair_pos(g: &[u8], s: usize, l: u16, r: u16) -> Option<i32> {
             let i = bsearch(count, u32::from(r), |i| {
                 u16_at(g, set + 2 + i * rec).map(u32::from)
             })?;
-            x_advance(g, vf1, set + 2 + i * rec + 2)
+            x_advance(g, set, vf1, set + 2 + i * rec + 2)
         }
         2 => {
             let c1 = usize::from(class(g, off16(g, s, s + 8)?, l)?);
@@ -188,7 +210,7 @@ fn pair_pos(g: &[u8], s: usize, l: u16, r: u16) -> Option<i32> {
             if c1 >= n1 || c2 >= n2 {
                 return None;
             }
-            x_advance(g, vf1, s + 16 + (c1 * n2 + c2) * (size1 + size2))
+            x_advance(g, s, vf1, s + 16 + (c1 * n2 + c2) * (size1 + size2))
         }
         _ => None,
     }

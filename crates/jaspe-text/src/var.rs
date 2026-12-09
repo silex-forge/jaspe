@@ -242,7 +242,15 @@ impl<'a> Var<'a> {
     pub fn hvar_scalars(&self, coords: &[i16]) -> Option<Vec<i64>> {
         let h = self.hvar?;
         let store = usize::try_from(u32_at(h, 4)?).ok()?;
-        if u16_at(h, store)? != 1 {
+        self.store_scalars(h, store, coords)
+    }
+
+    /// Facteurs (16.16) des régions du magasin de variations d'éléments
+    /// placé en `store` dans la table `h` (`HVAR`, `GDEF`), aux
+    /// coordonnées `coords` : régions × axes pas. `None` si la liste de
+    /// régions n'a pas autant d'axes que `fvar`.
+    pub fn store_scalars(&self, h: &[u8], store: usize, coords: &[i16]) -> Option<Vec<i64>> {
+        if store == 0 || u16_at(h, store)? != 1 {
             return None;
         }
         let regions = store.checked_add(usize::try_from(u32_at(h, store + 2)?).ok()?)?;
@@ -293,6 +301,27 @@ impl<'a> Var<'a> {
         let store = usize::try_from(u32_at(h, 4)?).ok()?;
         item_delta(h, store, outer, inner, scalars)
     }
+}
+
+/// Écart (16.16) de l'élément (`outer`, `inner`) du magasin placé en
+/// `store` dans `h`, facteurs de [`Var::store_scalars`] donnés.
+pub fn store_delta(
+    h: &[u8],
+    store: usize,
+    outer: usize,
+    inner: usize,
+    scalars: &[i64],
+) -> Option<i64> {
+    item_delta(h, store, outer, inner, scalars)
+}
+
+/// Magasin de variations de `GDEF` (version 1.3 et plus) : son décalage.
+pub fn gdef_store(gdef: &[u8]) -> Option<usize> {
+    if u16_at(gdef, 0)? != 1 || u16_at(gdef, 2)? < 3 {
+        return None;
+    }
+    let at = usize::try_from(u32_at(gdef, 14)?).ok()?;
+    (at != 0).then_some(at)
 }
 
 /// Entrée de la table de correspondance (formats 0 et 1).

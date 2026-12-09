@@ -169,6 +169,19 @@ pub struct Paragraph {
     width: Fixed,
     height: Fixed,
     ellipsized: bool,
+    /// Empreinte de la pile de polices de la mise en forme.
+    fonts: u64,
+}
+
+/// [`Paragraph::draw`] a reçu une autre pile de polices que celle de sa
+/// mise en forme : rien n'est dessiné.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontsMismatch;
+
+impl core::fmt::Display for FontsMismatch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("pile de polices différente de celle de la mise en forme")
+    }
 }
 
 /// Largeur d'une ligne de texte (sans coupure).
@@ -648,6 +661,7 @@ impl Paragraph {
             width,
             height: top,
             ellipsized,
+            fonts: Font::stack_fingerprint(fonts),
         }
     }
 
@@ -978,9 +992,14 @@ impl Paragraph {
     }
 
     /// Dessine le paragraphe, coin haut gauche en `origin`. Les glyphes
-    /// passent par `cache` sous l'identifiant `cache_id × MAX_FONTS +
-    /// index de la police` ; un glyphe manquant est un cadre de 1 px en
-    /// `missing`.
+    /// passent par `cache` sous le couple (`cache_id`, rang de la police
+    /// dans la pile) ; un glyphe manquant est un cadre de 1 px en
+    /// `missing`. `fonts` doit être la pile de la mise en forme (même
+    /// empreinte, [`Font::stack_fingerprint`]).
+    ///
+    /// # Errors
+    /// [`FontsMismatch`] si `fonts` n'est pas cette pile (rien n'est
+    /// dessiné).
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
@@ -991,7 +1010,10 @@ impl Paragraph {
         origin: Point,
         color: Color,
         missing: Color,
-    ) {
+    ) -> Result<(), FontsMismatch> {
+        if Font::stack_fingerprint(fonts) != self.fonts {
+            return Err(FontsMismatch);
+        }
         let base_x = i64::from(origin.x).saturating_mul(256);
         for line in &self.lines {
             let mut pen = base_x.saturating_add(i64::from(line.pen.raw()));
@@ -1010,10 +1032,9 @@ impl Paragraph {
                         let Some(font) = fonts.get(usize::from(g.font)) else {
                             continue;
                         };
-                        let key = cache_id
-                            .saturating_mul(u32::try_from(MAX_FONTS).unwrap_or(u32::MAX))
-                            .saturating_add(u32::from(g.font));
-                        if let Ok(Some(img)) = cache.glyph(key, font, id, self.style.size, sub) {
+                        if let Ok(Some(img)) =
+                            cache.glyph_in(cache_id, g.font, font, id, self.style.size, sub)
+                        {
                             img.draw(canvas, Point::new(px, gy), color);
                         }
                     }
@@ -1025,6 +1046,7 @@ impl Paragraph {
                 pen = pen.saturating_add(i64::from(g.advance.raw()));
             }
         }
+        Ok(())
     }
 
     /// Cadre de 1 px d'un glyphe manquant : la chasse moins un pixel de

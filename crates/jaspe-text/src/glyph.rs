@@ -260,6 +260,8 @@ impl OutlineSink for Record {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     font: u32,
+    /// Rang de la police dans la pile d'un paragraphe (0 hors paragraphe).
+    slot: u8,
     coords: [i16; crate::var::MAX_AXES],
     glyph: u16,
     size: i32,
@@ -324,6 +326,7 @@ impl GlyphCache {
     pub fn contains(&self, font_id: u32, g: GlyphId, px_per_em: Fixed, subpixel: u8) -> bool {
         self.entries.contains_key(&Key {
             font: font_id,
+            slot: 0,
             coords: [0; crate::var::MAX_AXES],
             glyph: g.0,
             size: px_per_em.raw(),
@@ -356,12 +359,27 @@ impl GlyphCache {
         px_per_em: Fixed,
         subpixel: u8,
     ) -> Result<Option<&GlyphImage>, FontError> {
+        self.glyph_in(font_id, 0, font, g, px_per_em, subpixel)
+    }
+
+    /// [`GlyphCache::glyph`] pour la police de rang `slot` de la pile
+    /// `font_id` (clé distincte pour chaque couple, sans saturation).
+    pub(crate) fn glyph_in(
+        &mut self,
+        font_id: u32,
+        slot: u8,
+        font: &Font<'_>,
+        g: GlyphId,
+        px_per_em: Fixed,
+        subpixel: u8,
+    ) -> Result<Option<&GlyphImage>, FontError> {
         let mut coords = [0; crate::var::MAX_AXES];
         for (c, &v) in coords.iter_mut().zip(font.coords()) {
             *c = v;
         }
         let key = Key {
             font: font_id,
+            slot,
             coords,
             glyph: g.0,
             size: px_per_em.raw(),

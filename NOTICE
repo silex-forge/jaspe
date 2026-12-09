@@ -46,10 +46,13 @@ assets/icons/iconpark/LICENSE)
 ---------------------------------------
 Dossier : third_party/unicode/
 
-  Base de caractères Unicode 18.0.0 (DerivedGeneralCategory.txt)
+  Base de caractères Unicode 18.0.0 : DerivedGeneralCategory.txt,
+  DerivedBidiClass.txt, BidiMirroring.txt et BidiBrackets.txt
     © 1991-2026 Unicode, Inc.
     Amont   : https://www.unicode.org/Public/
     Licence : Unicode License v3, texte dans third_party/unicode/LICENSE
 
-  Fichier non modifié ; crates/jaspe-text/build.rs en tire des tables à la
-  construction.
+  Fichiers non modifiés ; crates/jaspe-text/build.rs en tire des tables à
+  la construction. Les jeux de tests de conformité bidi (BidiTest.txt,
+  BidiCharacterTest.txt) sont téléchargés par
+  third_party/unicode/recuperer-tests-bidi.sh, sous la même licence.

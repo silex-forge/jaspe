@@ -15,9 +15,12 @@
 //! Polices variables : instances par `with_variation` (`fvar`, `avar`,
 //! `gvar`, `HVAR`).
 //!
+//! Texte bidirectionnel : algorithme UAX #9 (`bidi`), mise en page et
+//! curseur visuels (`Paragraph`).
+//!
 //! Non pris en charge : contours cubiques (CFF, « OTTO » refusé),
-//! variations du GPOS et de `MVAR`, placement
-//! par points des composites, bidirectionnel, écritures complexes.
+//! variations de `MVAR`, placement par points des composites, écritures
+//! complexes (réordonnancement indien, formes arabes contextuelles).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
@@ -56,7 +59,8 @@ pub use glyph::{
     split_subpixel,
 };
 pub use paragraph::{
-    Align, Arrow, Caret, Highlight, Layout, Line, MAX_LINE_HEIGHT, Paragraph, measure,
+    Align, Arrow, Caret, FontsMismatch, Highlight, Layout, Line, MAX_LINE_HEIGHT, Paragraph,
+    measure,
 };
 pub use shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes, shape_with};
 pub use work::{Exhausted, Work};
@@ -167,6 +171,21 @@ pub struct Font<'a> {
     /// Facteurs des régions de `HVAR` de l'instance (calculés par
     /// [`Font::with_variation`]) ; `None` : pas de `HVAR` utilisable.
     hvar_scalars: Option<alloc::vec::Vec<i64>>,
+    /// Empreinte du fichier (voir [`Font::fingerprint`]).
+    identity: u64,
+    /// Table `GDEF` brute et décalage de son magasin de variations.
+    gdef_store: Option<(&'a [u8], usize)>,
+    /// Facteurs des régions du magasin de `GDEF` pour l'instance.
+    gdef_scalars: Option<alloc::vec::Vec<i64>>,
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// FNV-1a 64 bits, poursuivi depuis `h`.
+fn fnv(h: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Table de l'en-tête : (étiquette, données).
@@ -286,6 +305,15 @@ impl<'a> Font<'a> {
             var: var::Var::new(found[11], found[12], found[13], found[14]),
             coords: [0; var::MAX_AXES],
             hvar_scalars: None,
+            gdef_store: found[10].and_then(|g| Some((g, var::gdef_store(g)?))),
+            gdef_scalars: None,
+            // `head` porte la somme de contrôle de tout le fichier, ses dates
+            // et son unité : avec la longueur des données et le nombre de
+            // glyphes, il distingue deux polices sans tout relire.
+            identity: fnv(
+                fnv(fnv(FNV_OFFSET, head), &(data.len() as u64).to_le_bytes()),
+                &glyphs.to_le_bytes(),
+            ),
         };
         // `loca` : n + 1 entrées croissantes, la dernière dans `glyf`.
         let mut prev = 0usize;
@@ -325,6 +353,12 @@ impl<'a> Font<'a> {
             *slot = c;
         }
         f.hvar_scalars = f.var.and_then(|v| v.hvar_scalars(f.coords()));
+        f.gdef_scalars = match (f.var, f.gdef_store) {
+            (Some(v), Some((g, at))) if f.coords().iter().any(|&c| c != 0) => {
+                v.store_scalars(g, at, f.coords())
+            }
+            _ => None,
+        };
         f
     }
 
@@ -332,6 +366,26 @@ impl<'a> Font<'a> {
     #[must_use]
     pub fn with_weight(&self, weight: i32) -> Self {
         self.with_variation(*b"wght", weight)
+    }
+
+    /// Empreinte de la police et de son instance : deux polices (ou deux
+    /// instances) différentes ont, sauf collision de 64 bits, des
+    /// empreintes différentes. Calcul constant (en-tête `head`, longueur,
+    /// coordonnées), sans relire le fichier.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        self.coords()
+            .iter()
+            .fold(self.identity, |h, c| fnv(h, &c.to_le_bytes()))
+    }
+
+    /// Empreinte d'une pile de polices (ordre compris).
+    #[must_use]
+    pub fn stack_fingerprint(fonts: &[Self]) -> u64 {
+        fonts.iter().fold(
+            fnv(FNV_OFFSET, &(fonts.len() as u64).to_le_bytes()),
+            |h, f| fnv(h, &f.fingerprint().to_le_bytes()),
+        )
     }
 
     /// Coordonnées normalisées de l'instance (F2Dot14, `avar` appliqué).
@@ -450,7 +504,14 @@ impl<'a> Font<'a> {
     /// Crénage entre deux glyphes consécutifs (unités).
     #[must_use]
     pub fn kerning(&self, left: GlyphId, right: GlyphId) -> i32 {
-        self.kerning.get(left.0, right.0)
+        let delta = |outer: usize, inner: usize| -> i32 {
+            let (Some((g, at)), Some(s)) = (self.gdef_store, self.gdef_scalars.as_ref()) else {
+                return 0;
+            };
+            var::store_delta(g, at, outer, inner, s)
+                .map_or(0, |d| i32::try_from(var::round_delta(d)).unwrap_or(0))
+        };
+        self.kerning.get(left.0, right.0, &delta)
     }
 
     fn glyph_data(&self, g: u16) -> Result<&'a [u8], FontError> {

@@ -516,3 +516,29 @@ fn hvar_rows_are_read_once_per_item() {
             .all(|x| x.advance == Fixed::from_int(300 + i32::from(r)))
     );
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "seize motifs sur deux vraies polices : trop lent sous Miri"
+)]
+fn real_font_ligatures_and_marks_are_linear() {
+    // Cas `ligature_memmove` de la relecture : motifs à ligatures et à
+    // marques répétés dans les deux polices de la charte.
+    for data in [ATKINSON, MONO] {
+        let f = [Font::parse(data).unwrap()];
+        for pat in [
+            "fi",
+            "ff",
+            "fl",
+            "->",
+            "==",
+            "www",
+            "\u{1E0B}\u{323}",
+            "i\u{307}",
+        ] {
+            let text = |k: usize| pat.repeat(1_000 * k);
+            assert_linear(pat, |k| text(k).len(), |k| shape_spent(&f, &text(k)), 64);
+        }
+    }
+}

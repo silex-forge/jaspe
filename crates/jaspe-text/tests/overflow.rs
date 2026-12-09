@@ -89,7 +89,8 @@ fn drawing_at_the_edges_does_not_overflow() {
             origin,
             Color::rgb(255, 255, 255),
             Color::rgb(255, 0, 0),
-        );
+        )
+        .unwrap();
     }
 }
 
@@ -123,7 +124,8 @@ fn hostile_vertical_metrics_do_not_overflow() {
             origin,
             Color::rgb(255, 255, 255),
             Color::rgb(255, 0, 0),
-        );
+        )
+        .unwrap();
     }
 }
 

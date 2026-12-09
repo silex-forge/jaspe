@@ -118,3 +118,86 @@ fn every_truncation_of_the_real_font_is_safe() {
         );
     }
 }
+
+const MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono[wght].ttf");
+
+/// Constat I6 : mutations ciblées sur les tables de mise en forme et de
+/// variation des deux polices de la charte (modèle : `targeted_table_fuzz`
+/// de la relecture n° 1), chaque police acceptée passant par toute la
+/// chaîne — instances 400, 600 et 1000, mise en forme et mise en page
+/// (`Paragraph`, bidi, marques, crochets), curseur, dessin et
+/// rastérisation. Aucune panique ; travail compté et borné par le budget
+/// de l'appel, épuisement rendu en erreur typée.
+#[test]
+fn targeted_shaping_and_variation_fuzz() {
+    use jaspe_geom::{Fixed, Point};
+    use jaspe_raster::{Color, Surface};
+    use jaspe_text::{GlyphCache, Layout, Paragraph, Style, Work, rasterize};
+
+    let mut rng = Rng::from_env(0x5EED_0001);
+    let tags: [&[u8; 4]; 9] = [
+        b"GSUB", b"GPOS", b"GDEF", b"gvar", b"HVAR", b"avar", b"fvar", b"cmap", b"glyf",
+    ];
+    let text = "Silex ffi fl Àé ñ̃ x\u{301}\u{302}\u{323} AVTo 0123 «שלום» عربي (a[b]c) \u{202E}abc\u{202C}";
+    let mut surface = Surface::new(64, 24, Color::rgb(0, 0, 0)).unwrap();
+    let iters = if cfg!(miri) { 2 } else { 400 };
+    for k in 0..iters {
+        let mut b = if k % 2 == 0 { ATKINSON } else { MONO }.to_vec();
+        let tag = tags[rng.below(tags.len() as u64) as usize];
+        let r = common::table_range(&b, tag);
+        if r.is_empty() {
+            continue;
+        }
+        // Mutations proches du début de la table (en-têtes, décalages).
+        for _ in 0..rng.range_i32(1, 8) {
+            let span = if rng.coin() {
+                r.len().min(512)
+            } else {
+                r.len()
+            };
+            let i = r.start + rng.below(span as u64) as usize;
+            b[i] = match rng.below(4) {
+                0 => rng.next_u32() as u8,
+                1 => b[i] ^ (1 << rng.below(8)),
+                2 => b[i].wrapping_add(1),
+                _ => [0, 0xff, 0x7f, 0x80][rng.below(4) as usize],
+            };
+        }
+        let Ok(f) = Font::parse(&b) else { continue };
+        for w in [400, 600, 1000] {
+            let fonts = [f.with_weight(w)];
+            let mut work = Work::for_text(text.len());
+            let limit = work.limit();
+            let p = Paragraph::with_work(
+                &fonts,
+                text.as_bytes(),
+                &Style::new(14),
+                &Layout::new(20),
+                &mut work,
+            );
+            assert!(
+                work.spent() <= limit.saturating_add(1 << 16),
+                "{k} {w} : {} pas",
+                work.spent()
+            );
+            if let Ok(p) = p {
+                let _ = p.caret(5);
+                let mut cache = GlyphCache::new(1 << 16);
+                let white = Color::rgb(255, 255, 255);
+                p.draw(
+                    &fonts,
+                    &mut cache,
+                    0,
+                    &mut surface.canvas(),
+                    Point::new(2, 2),
+                    white,
+                    white,
+                )
+                .unwrap();
+            }
+            for g in [1u16, 2, 3, 50, 200, 400] {
+                let _ = rasterize(&fonts[0], GlyphId(g), Fixed::from_int(14), 1);
+            }
+        }
+    }
+}

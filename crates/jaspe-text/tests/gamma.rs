@@ -128,7 +128,8 @@ fn coverage() -> (u32, u32, Vec<u8>) {
             Point::new(8, y),
             Color::rgb(255, 255, 255),
             Color::rgb(255, 255, 255),
-        );
+        )
+        .unwrap();
         y += line + 8;
     }
     let cov = s.data().iter().map(|p| (p & 0xff) as u8).collect();

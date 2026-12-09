@@ -412,7 +412,8 @@ fn failures_are_cached() {
         Point::new(0, 0),
         white,
         white,
-    );
+    )
+    .unwrap();
     let first = cache.rasterized();
     assert!(first <= u64::from(SUBPIXELS), "{first} rastérisations");
     p.draw(
@@ -423,7 +424,8 @@ fn failures_are_cached() {
         Point::new(0, 0),
         white,
         white,
-    );
+    )
+    .unwrap();
     assert_eq!(cache.rasterized(), first);
     assert!(cache.used_bytes() < 4_096);
 }

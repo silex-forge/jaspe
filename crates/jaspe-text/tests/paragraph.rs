@@ -281,7 +281,8 @@ fn paragraph_matches_reference() {
                 manquant et 1\u{202F}000 octets.";
     let p = Paragraph::new(&fonts, body.as_bytes(), &Style::new(14), &l);
     let mut cv = surface.canvas();
-    p.draw(&fonts, &mut cache, 0, &mut cv, Point::new(8, 6), text, soft);
+    p.draw(&fonts, &mut cache, 0, &mut cv, Point::new(8, 6), text, soft)
+        .unwrap();
     l.max_lines = Some(1);
     l.align = Align::End;
     let title = Paragraph::new(
@@ -293,15 +294,17 @@ fn paragraph_matches_reference() {
             ..l
         },
     );
-    title.draw(
-        &fonts,
-        &mut cache,
-        0,
-        &mut cv,
-        Point::new(8, 100),
-        text,
-        soft,
-    );
+    title
+        .draw(
+            &fonts,
+            &mut cache,
+            0,
+            &mut cv,
+            Point::new(8, 100),
+            text,
+            soft,
+        )
+        .unwrap();
     let mut out = Pnm::new(PnmKind::Gray, w as usize, h as usize);
     for (i, px) in surface.data().iter().enumerate() {
         out.data[i] = (px >> 8) as u8;
@@ -690,7 +693,8 @@ fn visual_caret_walk_matches_reference() {
             Point::new(8, top),
             text,
             soft,
-        );
+        )
+        .unwrap();
         let x = 8 + ((c.x.raw() + 128) >> 8);
         cv.fill_rect(
             jaspe_geom::Rect::from_ltrb(x - 1, top, x + 1, top + 20),
@@ -735,4 +739,101 @@ fn paragraph_separators_follow_bidi_class_b() {
     assert_eq!(p.caret(5).line, 1);
     // Le séparateur ne se dessine pas.
     assert!(p.glyphs().iter().all(|g| g.cluster != 2));
+}
+
+// ------------------------- M3 : pile de polices et clés du cache au dessin
+
+/// Pixels d'un paragraphe dessiné sur 160 × 40.
+fn drawn(
+    p: &Paragraph,
+    fonts: &[Font<'_>],
+    cache: &mut GlyphCache,
+    id: u32,
+) -> Result<Vec<u32>, jaspe_text::FontsMismatch> {
+    let mut s = Surface::new(160, 40, Color::rgb(0, 0, 0)).unwrap();
+    let white = Color::rgb(255, 255, 255);
+    p.draw(
+        fonts,
+        cache,
+        id,
+        &mut s.canvas(),
+        Point::new(4, 4),
+        white,
+        white,
+    )?;
+    Ok((0..40)
+        .flat_map(|y| (0..160).map(move |x| (x, y)))
+        .map(|(x, y)| s.pixel(x, y).unwrap())
+        .collect())
+}
+
+#[test]
+fn drawing_needs_the_shaping_font_stack() {
+    let atk = [Font::parse(ATKINSON).unwrap()];
+    let mono = [Font::parse(MONO).unwrap()];
+    let bold = [atk[0].with_weight(700)];
+    let p = Paragraph::new(&atk, b"Mesure", &Style::new(16), &Layout::new(20));
+    let mut cache = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+    assert!(drawn(&p, &atk, &mut cache, 0).is_ok());
+    assert_eq!(
+        drawn(&p, &mono, &mut cache, 0),
+        Err(jaspe_text::FontsMismatch)
+    );
+    assert_eq!(
+        drawn(&p, &bold, &mut cache, 0),
+        Err(jaspe_text::FontsMismatch)
+    );
+    let two = [atk[0].clone(), mono[0].clone()];
+    assert_eq!(
+        drawn(&p, &two, &mut cache, 0),
+        Err(jaspe_text::FontsMismatch)
+    );
+    // Une copie des mêmes données est la même police.
+    let copy = ATKINSON.to_vec();
+    let again = [Font::parse(&copy).unwrap()];
+    assert!(drawn(&p, &again, &mut cache, 0).is_ok());
+}
+
+#[test]
+fn large_cache_ids_do_not_share_entries() {
+    // Constat M3 : `cache_id × 16 + rang` saturait dès 2²⁸ ; deux piles
+    // différentes partageaient alors leurs glyphes.
+    let atk = [Font::parse(ATKINSON).unwrap()];
+    let mono = [Font::parse(MONO).unwrap()];
+    let style = Style::new(16);
+    let a = Paragraph::new(&atk, b"Mesure", &style, &Layout::new(20));
+    // Texte de la police à chasse fixe dont les glyphes ont les mêmes
+    // numéros que ceux de « Mesure » dans Atkinson : seule la clé du cache
+    // les distingue.
+    let twins: String = "Mesure"
+        .chars()
+        .filter_map(|c| {
+            let g = atk[0].glyph_index(c)?;
+            (0x20..0x3000)
+                .filter_map(char::from_u32)
+                .find(|&d| mono[0].glyph_index(d) == Some(g))
+        })
+        .collect();
+    assert!(twins.chars().count() >= 3, "{twins:?}");
+    let m = Paragraph::new(&mono, twins.as_bytes(), &style, &Layout::new(20));
+    let alone = |p: &Paragraph, f: &[Font<'_>]| {
+        drawn(p, f, &mut GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES), 0).unwrap()
+    };
+    let mut shared = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+    assert_eq!(
+        drawn(&a, &atk, &mut shared, u32::MAX - 1).unwrap(),
+        alone(&a, &atk)
+    );
+    assert_eq!(
+        drawn(&m, &mono, &mut shared, u32::MAX).unwrap(),
+        alone(&m, &mono)
+    );
+    assert_eq!(
+        drawn(&a, &atk, &mut shared, 1 << 28).unwrap(),
+        alone(&a, &atk)
+    );
+    assert_eq!(
+        drawn(&m, &mono, &mut shared, (1 << 28) + 1).unwrap(),
+        alone(&m, &mono)
+    );
 }

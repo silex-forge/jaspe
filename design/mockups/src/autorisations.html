@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre" data-schema="etincelle" data-etat="reseau">
+<head>
+<meta charset="utf-8">
+<title>Silex — Autorisations et quotas</title>
+<link rel="stylesheet" href="jaspe.css">
+<style>
+  .e-reseau, .e-micro, .e-selecteur, .e-reglages, .e-demande { display: none !important; }
+  [data-etat="reseau"] .e-reseau, [data-etat="micro"] .e-micro, [data-etat="selecteur"] .e-selecteur, [data-etat="reglages"] .e-reglages { display: block !important; }
+  [data-etat="reseau"] .e-demande, [data-etat="micro"] .e-demande { display: block !important; }
+  [data-etat="reseau"] span.e-reseau, [data-etat="micro"] span.e-micro { display: inline !important; }
+  [data-etat="reseau"] .puce.e-reseau, [data-etat="micro"] .puce.e-micro,
+  [data-etat="reseau"] .btn.e-reseau, [data-etat="micro"] .btn.e-micro { display: inline-flex !important; }
+  [data-etat="reseau"] table.e-reseau, [data-etat="micro"] table.e-micro { display: table !important; }
+  [data-etat="reseau"] .replie.e-reseau { display: flex !important; }
+  [data-etat="reglages"] .pn-demande-puce { display: none !important; }
+  [data-etat="micro"] .ecran { }
+  [data-etat="micro"] .pn-micro-puce { display: none !important; }
+
+  /* Demande d'autorisation : 400 px, hauteur libre, couche système */
+  .demande { --x:880px; --y:196px; --x7:560px; --y7:64px; width: 400px; z-index: 90; }
+  .demande .pan { --p: 4px; }
+  .demande .tete { display: flex; gap: 12px; padding: 16px 16px 0; }
+  .demande .ident { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--texte-doux); margin-top: 4px; }
+  .demande .bloc { padding: 12px 16px 0; }
+  .demande .portee { width: 100%; border-collapse: collapse; margin-top: 4px; font-size: 14px; }
+  .demande .portee th { text-align: start; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--texte-doux); padding: 4px 8px 4px 0; border-bottom: 1px solid var(--bordure); }
+  .demande .portee td { padding: 6px 8px 6px 0; vertical-align: top; border-bottom: 1px solid var(--bordure); }
+  .demande .choix { display: flex; flex-direction: column; gap: 8px; padding: 16px 16px 0; }
+  .demande .reponse { padding: 10px 16px 14px; font-size: 12px; line-height: 16px; color: var(--texte-doux); }
+  .demande .replie { display: flex; align-items: center; gap: 6px; height: 32px; color: var(--texte); }
+  .filet-a { --x:1050px; --y:150px; --w:2px; --h:46px; --x7:614px; --y7:54px; --h7:10px; }
+  [data-taille="720"] .demande .tete { padding-top: 12px; }
+  [data-taille="720"] .demande .bloc { padding-top: 8px; }
+  [data-taille="720"] .demande .choix { padding-top: 12px; gap: 6px; }
+  [data-taille="720"] .demande .btn.large { min-height: 36px; padding-block: 8px; }
+  [data-taille="720"] .demande .facultatif { display: none; }
+
+  /* Application qui demande (contenu factice) */
+  .app-zone { flex: 1; background: var(--surface); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .journal { flex: 1; background: var(--champ); padding: 8px 12px; font: 12px/18px "JetBrains Mono", ui-monospace, monospace; color: var(--texte-doux); box-shadow: inset 0 0 0 1px var(--bordure); }
+
+  /* Sélecteur de fichiers */
+  .selecteur-s { --x:300px; --y:110px; --w:820px; --h:640px; --x7:120px; --y7:24px; --w7:820px; --h7:640px; z-index: 90; }
+  .selecteur-s .pan { --p: 4px; display: flex; flex-direction: column; }
+  .sel-bas { padding: 12px 16px; border-top: 1px solid var(--bordure); display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; align-items: center; background: var(--eleve); }
+
+  /* Réglages */
+  .r-liste { width: 232px; flex: none; background: var(--surface); border-inline-end: 1px solid var(--bordure); padding: 8px 0; overflow: hidden; }
+  .r-page { flex: 1 1 auto; min-width: 0; overflow: hidden; background: var(--surface); position: relative; }
+  .r-defile { padding: 20px 28px 32px 24px; }
+  .r-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 0 24px; align-items: start; }
+  [data-taille="720"] .r-cols { grid-template-columns: 1fr; }
+  .carte { background: var(--champ); }
+  .rangee .lib .doux { margin-top: 2px; }
+  .direct { display: grid; grid-template-columns: 24px 170px 1fr 220px; align-items: center; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--bordure); }
+  .direct:first-child { border-top: 0; }
+  [data-taille="720"] .direct { grid-template-columns: 24px 140px 1fr 170px; }
+  .cpus { display: flex; gap: 4px; }
+  .cpus i { width: 16px; height: 16px; box-shadow: inset 0 0 0 1px var(--bordure-forte); background: var(--champ); }
+  .cpus i.accorde { background: var(--encre); box-shadow: none; }
+  .menu-etat { min-width: 168px; justify-content: space-between; }
+  .bandeau { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--eleve); box-shadow: inset 3px 0 0 var(--encre), inset 0 0 0 1px var(--bordure); margin-top: 8px; }
+  .sens { display: flex; gap: 16px; flex-wrap: wrap; }
+  .sens span { display: inline-flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+<!--@icones-->
+<header class="maquette">
+  <span class="titre-page">Autorisations et quotas</span>
+  <!--@barre-->
+  <div class="groupe" role="group" aria-label="État">
+    <span>État</span>
+    <button type="button" data-regle="etat" data-valeur="reseau">Demande : port</button>
+    <button type="button" data-regle="etat" data-valeur="micro">Demande : micro</button>
+    <button type="button" data-regle="etat" data-valeur="selecteur">Sélecteur de fichiers</button>
+    <button type="button" data-regle="etat" data-valeur="reglages">Réglages de l'application</button>
+  </div>
+</header>
+
+<main class="ecran" data-premier="atelier" data-demande aria-label="Écran simulé">
+  <!--@motif-->
+  <!--@panneau-->
+  <div class="zone-fenetres">
+
+    <!-- ============ Fenêtre qui demande : état « en demande » ============ -->
+    <section class="fenetre en-demande strate pos e-demande" style="--x:180px;--y:120px;--w:1040px;--h:720px;--x7:24px;--y7:24px;--w7:760px;--h7:600px" aria-label="Fenêtre en demande, inactive">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24 e-reseau"><use href="#i-atelier"/></svg><svg class="ic multi i24 e-micro"><use href="#i-dictaphone"/></svg>
+          <span class="app"><span class="e-reseau">Atelier web</span><span class="e-micro">Dictaphone</span></span><span class="filet"></span>
+          <span class="doc"><span class="e-reseau">site — serveur local</span><span class="e-micro">Nouvel enregistrement</span></span>
+          <span class="puces">
+            <span class="cible32" style="padding:0 4px"><span class="puce pan demande e-reseau" title="Demande ouverte : recevoir des connexions"><svg class="ic trait i16"><use href="#i-pare-feu"/></svg>Pare-feu ?</span><span class="puce pan demande e-micro" title="Demande ouverte : micro"><svg class="ic trait i16"><use href="#i-micro"/></svg>Micro ?</span></span>
+          </span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer (vaut refus)"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="app-zone">
+          <div class="ligne-flex"><button class="btn pan principal e-reseau" style="display:inline-flex"><span class="lib">Démarrer sur le port 8080</span></button><button class="btn pan principal e-micro" style="display:inline-flex"><svg class="ic trait i16"><use href="#i-micro"/></svg><span class="lib">Enregistrer</span></button><span class="doux e-reseau">Dossier servi : « site » (accordé par vous)</span></div>
+          <div class="journal"><span class="e-reseau">22:41:07  démarrage du serveur…<br>22:41:07  en attente de l'autorisation d'écoute sur 8080/tcp</span><span class="e-micro">Aucun enregistrement. Le micro n'est pas encore autorisé.</span></div>
+        </div>
+      </div>
+    </section>
+    <i class="filet-attache filet-a pos e-demande" aria-hidden="true"></i>
+
+    <!-- ============ Demande d'autorisation (compositeur, couche système) ============ -->
+    <div class="demande systeme flottant strate s2 pos e-demande" role="alertdialog" aria-labelledby="dm-titre">
+      <div class="pan">
+        <div class="bande">
+          <svg class="ic trait i16"><use href="#i-bouclier"/></svg><span class="marque">Silex</span>
+          <span class="doux"><span class="e-reseau">Pare-feu</span><span class="e-micro">Demande d'autorisation</span></span>
+          <span class="repere" title="Votre repère personnel. Si vous ne le voyez pas, ce n'est pas Silex qui demande."><svg class="ic trait i16"><use href="#i-cle"/></svg>galet</span>
+        </div>
+        <div class="tete">
+          <svg class="ic multi i48 e-reseau"><use href="#i-pare-feu"/></svg><svg class="ic multi i48 e-micro"><use href="#i-dictaphone"/></svg>
+          <div>
+            <h2 class="titre" id="dm-titre"><span class="e-reseau">« Atelier web » veut recevoir des connexions sur le port 8080 (TCP)</span><span class="e-micro">« Dictaphone » veut utiliser le micro</span></h2>
+            <div class="ident"><svg class="ic trait i16"><use href="#i-bouclier"/></svg><span class="e-reseau">Atelier web 0.9, installée le 3 décembre</span><span class="e-micro">Dictaphone 1.2, installée le 3 décembre</span></div>
+          </div>
+        </div>
+        <div class="bloc">
+          <div class="legende fort doux">Raison donnée par l'application</div>
+          <p class="citation" style="margin-top:4px"><span class="e-reseau">« Pour que vous puissiez voir le site depuis votre téléphone. »</span><span class="e-micro">« Pour enregistrer vos notes vocales. »</span></p>
+        </div>
+        <div class="bloc">
+          <table class="portee e-reseau">
+            <thead><tr><th>Sens</th><th>Port</th><th>Portée</th></tr></thead>
+            <tbody><tr><td><svg class="ic trait i16"><use href="#i-entree"/></svg> Recevoir</td><td class="code-petit">TCP 8080</td><td>Réseau local seulement</td></tr></tbody>
+          </table>
+          <table class="portee e-micro">
+            <thead><tr><th>Appareil</th><th>Ce qu'elle pourra faire</th></tr></thead>
+            <tbody><tr><td>Micro intégré</td><td>Entendre et enregistrer le son</td></tr></tbody>
+          </table>
+          <p class="e-reseau facultatif" style="margin-top:8px">Les appareils de votre réseau local pourront ouvrir le site. Internet ne le pourra pas.</p>
+          <div class="replie e-reseau facultatif"><svg class="ic trait i16"><use href="#i-chevron-d"/></svg>Détails techniques</div>
+        </div>
+        <div class="bloc doux"><span class="e-reseau">Si vous refusez, le site restera visible sur cet ordinateur seulement. Vous pourrez changer d'avis dans Réglages.</span><span class="e-micro">Si vous refusez, Dictaphone ne pourra pas enregistrer. Vous pourrez changer d'avis dans Réglages.</span></div>
+        <div class="choix">
+          <button class="btn pan large focus">Refuser</button>
+          <button class="btn pan large">Cette fois</button>
+          <button class="btn pan large">Tant que l'application est ouverte</button>
+          <button class="btn pan large">Toujours</button>
+        </div>
+        <div class="reponse">Échap : refuser. Entrée n'accorde rien : choisissez avec Tab, puis Espace.</div>
+      </div>
+    </div>
+
+    <!-- ============ Sélecteur de fichiers (picker, couche système) ============ -->
+    <section class="fenetre en-demande strate pos e-selecteur" style="--x:120px;--y:60px;--w:1100px;--h:760px;--x7:24px;--y7:16px;--w7:900px;--h7:600px" aria-label="Éditeur de texte, en demande">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-editeur"/></svg><span class="app">Éditeur de texte</span><span class="filet"></span><span class="doc">Sans titre</span>
+          <span class="puces"><span class="cible32" style="padding:0 4px"><span class="puce pan demande"><svg class="ic trait i16"><use href="#i-dossier"/></svg>Fichier ?</span></span></span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="app-zone" style="background:var(--champ)"></div>
+      </div>
+    </section>
+    <div class="selecteur-s systeme flottant strate s2 pos e-selecteur" role="dialog" aria-labelledby="sel-titre">
+      <div class="pan">
+        <div class="bande"><svg class="ic trait i16"><use href="#i-bouclier"/></svg><span class="marque">Silex</span><span class="doux">Sélecteur de fichiers</span><span class="repere"><svg class="ic trait i16"><use href="#i-cle"/></svg>galet</span></div>
+        <div style="padding:12px 16px 8px"><h2 class="titre" id="sel-titre">Choisir le fichier à ouvrir dans « Éditeur de texte »</h2></div>
+        <div class="ligne-flex" style="padding:0 16px 8px;gap:8px">
+          <nav class="ligne-flex legende" style="gap:2px"><span class="doux">Dossier personnel</span><svg class="ic trait i16 doux"><use href="#i-chevron-d"/></svg><span class="fort">Documents</span></nav>
+          <span class="espace"></span>
+          <div class="champ pan" style="width:220px"><svg class="ic trait i16 doux"><use href="#i-recherche"/></svg><span class="indice">Rechercher</span></div>
+        </div>
+        <div style="display:flex;flex:1;min-height:0;border-top:1px solid var(--bordure)">
+          <div style="width:200px;flex:none;border-inline-end:1px solid var(--bordure);padding-top:4px">
+            <div class="rang"><svg class="ic multi i24"><use href="#i-maison"/></svg>Dossier personnel</div>
+            <div class="rang choisi"><svg class="ic multi i24"><use href="#i-documents"/></svg>Documents</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-telechargements"/></svg>Téléchargements</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-dossier-code"/></svg>Projets</div>
+          </div>
+          <div style="flex:1;min-width:0;background:var(--champ);overflow:hidden">
+            <table class="tableau">
+              <colgroup><col><col style="width:100px"><col style="width:170px"></colgroup>
+              <thead><tr><th>Nom</th><th class="nb">Taille</th><th>Modifié</th></tr></thead>
+              <tbody>
+                <tr><td><span class="ligne-flex"><svg class="ic multi i24"><use href="#i-dossier"/></svg>Factures</span></td><td class="nb doux">8 éléments</td><td class="doux">1er décembre</td></tr>
+                <tr><td><span class="ligne-flex"><svg class="ic multi i24"><use href="#i-fichier"/></svg>liste-de-courses.txt</span></td><td class="nb doux">0,4 ko</td><td class="doux">hier, 18:12</td></tr>
+                <tr class="choisi focus"><td><span class="ligne-flex"><svg class="ic multi i24"><use href="#i-fichier"/></svg>notes-de-reunion.txt</span></td><td class="nb">12,0 ko</td><td>7 décembre</td></tr>
+                <tr class="inactif" title="Éditeur de texte ne sait pas ouvrir les images"><td class="inactif"><span class="ligne-flex"><svg class="ic trait i24"><use href="#i-image"/></svg>plan-du-salon.png <span class="legende">— ne s'ouvre pas en texte</span></span></td><td class="nb inactif">1,1 Mo</td><td class="inactif">2 décembre</td></tr>
+                <tr><td><span class="ligne-flex"><svg class="ic multi i24"><use href="#i-fichier"/></svg>recette-tarte-tatin.md</span></td><td class="nb doux">2,3 ko</td><td class="doux">28 novembre</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="sel-bas">
+          <div>
+            <div class="ligne-flex" style="flex-wrap:wrap"><span class="fort">Accès donné</span><div class="segment pan"><button>Lecture seule</button><button class="choisi">Lecture et modification</button></div></div>
+            <p class="doux" style="margin-top:6px">« Éditeur de texte » pourra lire et modifier ce fichier, et rien d'autre.</p>
+            <label class="case"><span class="boite pan"></span>Se souvenir de ce fichier</label>
+          </div>
+          <div class="ligne-flex" style="align-self:end"><button class="btn pan">Annuler</button><button class="btn pan principal"><span class="lib">Ouvrir notes-de-reunion.txt</span></button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============ Réglages › Applications › Atelier web ============ -->
+    <section class="fenetre active strate pos e-reglages" style="--x:24px;--y:24px;--w:1560px;--h:1020px;--x7:12px;--y7:12px;--w7:1200px;--h7:690px" aria-label="Réglages, active">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-reglages"/></svg><span class="app">Réglages</span><span class="filet"></span><span class="doc">Applications › Atelier web</span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="contenu" style="flex-direction:row">
+          <div class="r-liste">
+            <div style="padding:4px 12px 8px"><div class="champ pan"><svg class="ic trait i16 doux"><use href="#i-recherche"/></svg><span class="indice">Rechercher un réglage</span></div></div>
+            <div class="groupe-titre">Applications</div>
+            <div class="rang choisi"><svg class="ic multi i24"><use href="#i-atelier"/></svg>Atelier web</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-dictaphone"/></svg>Dictaphone</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-editeur"/></svg>Éditeur de texte</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-dossier-ouvert"/></svg>Fichiers<span class="fin legende">système</span></div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-terminal"/></svg>Terminal<span class="fin legende">système</span></div>
+            <div class="groupe-titre">Système</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-pare-feu"/></svg>Pare-feu</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-palette"/></svg>Apparence</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-langue"/></svg>Langue et région</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-clavier"/></svg>Clavier</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-disque"/></svg>Données orphelines</div>
+          </div>
+          <div class="r-page">
+            <div class="r-defile">
+              <div class="ligne-flex" style="gap:16px;align-items:flex-start">
+                <svg class="ic multi i48"><use href="#i-atelier"/></svg>
+                <div class="espace"><h1 class="entete">Atelier web</h1><p class="doux">Version 0.9, installée le 3 décembre · <code>org.exemple.atelier</code> · ouverte depuis 22:17</p></div>
+                <button class="btn pan">Accès récents…</button>
+              </div>
+
+              <h2 class="section-titre">En ce moment <span class="legende doux" style="font-weight:400">mis à jour chaque seconde tant que cette page est visible</span></h2>
+              <div class="carte pan" role="table" aria-label="Consommation et limites">
+                <div class="direct"><svg class="ic trait i16"><use href="#i-memoire"/></svg><span>Mémoire</span><div class="jauge pan" role="meter" aria-valuenow="61"><i style="width:61%"></i></div><span class="nb">312 Mo sur 512 Mo</span></div>
+                <div class="direct"><svg class="ic trait i16"><use href="#i-cpu"/></svg><span>Processeurs</span><div class="cpus" aria-label="2 accordés sur 8"><i class="accorde"></i><i class="accorde"></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="nb">2 sur 8</span></div>
+                <div class="direct"><svg class="ic trait i16"><use href="#i-horloge"/></svg><span>Part du processeur</span>
+                  <div class="ligne-flex"><div class="histo" aria-hidden="true"><i style="height:20%"></i><i style="height:24%"></i><i style="height:18%"></i><i style="height:30%"></i><i style="height:44%"></i><i style="height:38%"></i><i style="height:22%"></i><i style="height:20%"></i><i style="height:16%"></i><i style="height:34%"></i><i style="height:52%"></i><i class="haut" style="height:100%"></i><i class="haut" style="height:100%"></i><i style="height:60%"></i><i style="height:28%"></i><i style="height:20%"></i><i style="height:18%"></i><i style="height:22%"></i><i style="height:36%"></i><i style="height:18%"></i><i style="height:26%"></i><i style="height:32%"></i><i style="height:20%"></i><i style="height:36%"></i></div><span class="legende doux">60 s · barre pleine = limite atteinte</span></div>
+                  <span class="nb">18 % (limite 50 %)</span></div>
+                <div class="direct"><svg class="ic trait i16"><use href="#i-disque"/></svg><span>Disque</span><div class="jauge pan alerte" role="meter" aria-valuenow="93"><i style="width:93%"></i></div><span class="nb danger-t">Presque plein : 1,86 Go sur 2 Go</span></div>
+                <div class="direct"><svg class="ic trait i16"><use href="#i-transfert"/></svg><span>Débit réseau</span><div class="jauge pan" role="meter" aria-valuenow="24"><i style="width:24%"></i></div><span class="nb">2,4 Mo/s sur 10 Mo/s</span></div>
+              </div>
+              <div class="bandeau"><svg class="ic trait i16"><use href="#i-info"/></svg><span class="espace">Les limites modifiées s'appliquent au prochain lancement d'« Atelier web ».</span><button class="btn pan">Relancer maintenant</button></div>
+
+              <div class="r-cols">
+                <div>
+                  <h2 class="section-titre">Autorisations</h2>
+                  <div class="carte pan">
+                    <div class="rangee"><svg class="ic trait i16"><use href="#i-micro"/></svg><span class="lib">Micro<span class="doux">Refusée le 2 décembre</span></span><button class="btn pan menu-etat"><span class="lib">Refusée</span><svg class="ic trait i16"><use href="#i-chevron-b"/></svg></button></div>
+                    <div class="rangee"><svg class="ic trait i16"><use href="#i-camera"/></svg><span class="lib">Caméra<span class="doux">Jamais demandée</span></span><button class="btn pan menu-etat"><span class="lib">Demander</span><svg class="ic trait i16"><use href="#i-chevron-b"/></svg></button></div>
+                    <div class="rangee"><svg class="ic trait i16"><use href="#i-capture"/></svg><span class="lib">Capture d'écran<span class="doux">Accordée une fois le 5 décembre</span></span><button class="btn pan menu-etat"><span class="lib">Demander</span><svg class="ic trait i16"><use href="#i-chevron-b"/></svg></button></div>
+                    <div class="rangee"><svg class="ic trait i16"><use href="#i-cloche"/></svg><span class="lib">Notifications<span class="doux">Accordées le 3 décembre</span></span><button class="btn pan menu-etat"><span class="lib">Toujours</span><svg class="ic trait i16"><use href="#i-chevron-b"/></svg></button></div>
+                    <div class="rangee"><svg class="ic trait i16"><use href="#i-coller"/></svg><span class="lib">Lire le presse-papiers sans geste<span class="doux">Copier-coller ordinaire toujours permis</span></span><button class="btn pan menu-etat"><span class="lib">Demander</span><svg class="ic trait i16"><use href="#i-chevron-b"/></svg></button></div>
+                  </div>
+
+                  <h2 class="section-titre">Réseau et pare-feu</h2>
+                  <div class="carte pan">
+                    <div class="rangee" style="flex-wrap:wrap"><span class="lib">Jusqu'où<span class="doux">Ce que l'application peut joindre ou laisser la joindre</span></span>
+                      <div class="segment pan"><button>Aucun réseau</button><button class="choisi focus">Réseau local</button><button>Internet</button></div></div>
+                    <div class="rangee"><span class="lib">Sens</span><span class="sens"><span><svg class="ic trait i16"><use href="#i-coche-cercle"/></svg>Se connecter</span><span><svg class="ic trait i16"><use href="#i-coche-cercle"/></svg>Recevoir des connexions</span></span></div>
+                    <div class="rangee" style="align-items:flex-start;flex-wrap:wrap"><span class="lib">Ports<span class="doux">Rien d'autre n'est ouvert</span></span>
+                      <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
+                        <div class="ligne-flex" style="flex-wrap:wrap;justify-content:flex-end;gap:6px">
+                          <span class="port pan"><span class="code-petit">TCP 8080 · reçoit</span><button class="retirer" aria-label="Retirer TCP 8080"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></span>
+                          <span class="port pan"><span class="code-petit">TCP 443 · se connecte</span><button class="retirer" aria-label="Retirer TCP 443"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></span>
+                          <span class="port pan erreur"><span class="code-petit">TCP 70000</span><button class="retirer" aria-label="Retirer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></span>
+                          <button class="btn pan compact"><svg class="ic trait i16"><use href="#i-plus"/></svg>Ajouter un port…</button>
+                        </div>
+                        <div class="message-erreur"><svg class="ic trait i16"><use href="#i-attention"/></svg>Un port va de 1 à 65 535. Corrigez le numéro.</div>
+                      </div></div>
+                    <div class="rangee"><span class="lib">Débit maximal<span class="doux">À la limite, les transferts sont ralentis</span></span><div class="compteur pan"><button aria-label="Moins"><svg class="ic trait i16"><use href="#i-moins"/></svg></button><span class="valeur">10 Mo/s</span><button aria-label="Plus"><svg class="ic trait i16"><use href="#i-plus"/></svg></button></div></div>
+                    <div style="border-top:1px solid var(--bordure)">
+                      <table class="tableau">
+                        <colgroup><col style="width:72px"><col style="width:132px"><col><col style="width:72px"><col style="width:84px"></colgroup>
+                        <thead><tr><th>Heure</th><th>Sens</th><th>Adresse</th><th class="nb">Port</th><th class="nb">Octets</th></tr></thead>
+                        <tbody>
+                          <tr><td class="nb">22:40</td><td><svg class="ic trait i16"><use href="#i-entree"/></svg> reçue</td><td class="code-petit">192.168.1.20</td><td class="nb code-petit">8080</td><td class="nb">1,2 Mo</td></tr>
+                          <tr><td class="nb">22:39</td><td><svg class="ic trait i16"><use href="#i-sortie"/></svg> sortante</td><td class="code-petit">paquets.exemple.org</td><td class="nb code-petit">443</td><td class="nb">48 ko</td></tr>
+                          <tr><td class="nb">22:31</td><td class="danger-t"><svg class="ic trait i16"><use href="#i-interdit"/></svg> refusée</td><td class="code-petit">203.0.113.7</td><td class="nb code-petit">6667</td><td class="nb">—</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <h2 class="section-titre">Stockage</h2>
+                  <div class="carte pan">
+                    <div class="rangee"><svg class="ic multi i24"><use href="#i-reglages"/></svg><span class="lib">Configuration<span class="doux">Ses réglages</span></span><span class="nb">12 ko</span></div>
+                    <div class="rangee"><svg class="ic multi i24"><use href="#i-archive"/></svg><span class="lib">Cache<span class="doux">Ce qu'elle peut refaire seule ; le vider ne perd rien</span></span><span class="nb">48 Mo</span></div>
+                    <div class="rangee"><svg class="ic multi i24"><use href="#i-documents"/></svg><span class="lib">Données<span class="doux">Ce qui serait perdu</span></span><span class="nb">1,81 Go</span></div>
+                    <div class="rangee" style="flex-wrap:wrap"><span class="lib">Espace accordé<span class="doux">À la limite, elle ne peut plus écrire ; rien n'est effacé</span></span><div class="compteur pan"><button aria-label="Moins"><svg class="ic trait i16"><use href="#i-moins"/></svg></button><span class="valeur">2 Go</span><button aria-label="Plus"><svg class="ic trait i16"><use href="#i-plus"/></svg></button></div></div>
+                    <div class="rangee" style="flex-wrap:wrap;gap:8px"><button class="btn pan">Vider le cache (48 Mo)</button><button class="btn pan">Exporter la configuration…</button><button class="btn pan">Importer…</button><span class="espace"></span><button class="btn pan destructif"><svg class="ic trait i16"><use href="#i-annuler"/></svg><span class="lib">Réinitialiser…</span></button></div>
+                  </div>
+                  <div class="groupe-titre" style="padding-inline:0">Accordé hors de son espace</div>
+                  <div class="carte pan">
+                    <div class="rangee"><svg class="ic multi i24"><use href="#i-dossier-code"/></svg><span class="lib">Projets › site<span class="doux">Lecture et modification · toujours · depuis le 5 décembre</span></span><button class="btn pan">Retirer</button></div>
+                  </div>
+
+                  <h2 class="section-titre">Ressources</h2>
+                  <div class="carte pan">
+                    <div class="rangee"><svg class="ic trait i16"><use href="#i-memoire"/></svg><span class="lib">Mémoire<span class="doux">À la limite, Atelier web est arrêtée et vous êtes prévenu</span></span><div class="compteur pan"><button aria-label="Moins"><svg class="ic trait i16"><use href="#i-moins"/></svg></button><span class="valeur">512 Mo</span><button aria-label="Plus"><svg class="ic trait i16"><use href="#i-plus"/></svg></button></div></div>
+                    <div class="rangee"><svg class="ic trait i16"><use href="#i-cpu"/></svg><span class="lib">Processeurs<span class="doux">Combien de processeurs elle peut occuper à la fois</span></span><div class="compteur pan"><button aria-label="Moins"><svg class="ic trait i16"><use href="#i-moins"/></svg></button><span class="valeur">2 sur 8</span><button aria-label="Plus"><svg class="ic trait i16"><use href="#i-plus"/></svg></button></div></div>
+                    <div class="rangee" style="flex-wrap:wrap"><svg class="ic trait i16"><use href="#i-horloge"/></svg><span class="lib">Part du processeur<span class="doux">À la limite, Atelier web est ralentie, jamais arrêtée</span></span>
+                      <div class="ligne-flex" style="flex:0 1 300px;min-width:240px"><div class="curseur" role="slider" aria-valuenow="50" aria-valuetext="50 %, 18 % utilisés en ce moment"><i class="piste"></i><i class="fait" style="width:calc((100% - 16px) * 0.5)"></i><i class="usage" style="inset-inline-start:calc(8px + (100% - 16px) * 0.18)" title="18 % en ce moment"></i><span class="poignee pan focus" style="inset-inline-start:calc(8px + (100% - 16px) * 0.5)"></span></div><span class="nb" style="min-width:44px">50 %</span></div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="defil"><i style="top:0;height:70%"></i></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+<!--@script-->
+</body>
+</html>

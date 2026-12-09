@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre" data-schema="etincelle" data-taille="libre">
+<head>
+<meta charset="utf-8">
+<title>Silex — planche des composants</title>
+<link rel="stylesheet" href="jaspe.css">
+<style>
+  body { background: var(--bureau); }
+  .planche { max-width: 1880px; margin: 0 auto; padding: 24px; display: grid; grid-template-columns: repeat(auto-fill, minmax(580px, 1fr)); gap: 24px; align-items: start; }
+  .bloc { background: var(--surface); box-shadow: inset 0 0 0 1px var(--bordure); padding: 16px 20px 20px; }
+  .bloc.large { grid-column: 1 / -1; }
+  .bloc > h2 { font-size: 16px; line-height: 24px; font-weight: 600; margin-bottom: 4px; }
+  .bloc > p.note { color: var(--texte-doux); font-size: 12px; line-height: 16px; margin-bottom: 12px; }
+  .etats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 12px; align-items: end; }
+  .etats > div { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  .etats .nom { font-size: 12px; line-height: 16px; color: var(--texte-doux); }
+  .pile { display: flex; flex-direction: column; gap: 12px; }
+  .rang-ex { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .fond-champ { background: var(--champ); box-shadow: inset 0 0 0 1px var(--bordure); }
+  .echelle td { padding: 6px 12px 6px 0; vertical-align: baseline; border-bottom: 1px solid var(--bordure); }
+  .esp { display: flex; align-items: center; gap: 12px; height: 28px; }
+  .esp i { display: block; height: 12px; background: var(--encre); }
+  .pans { display: flex; gap: 40px; align-items: flex-start; padding: 8px 0 16px; }
+  .pans .strate { position: relative; }
+  .pans .pan { width: 160px; height: 96px; background: var(--eleve); display: grid; place-items: center; }
+  .icones { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+  .icones > div { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 4px; font-size: 12px; line-height: 16px; color: var(--texte-doux); text-align: center; }
+  .schemas-icones { display: flex; gap: 0; }
+  .schemas-icones > div { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 16px; background: var(--champ); box-shadow: inset 0 0 0 1px var(--bordure); font-size: 12px; }
+  .loc td { padding: 8px 12px 8px 0; vertical-align: top; border-bottom: 1px solid var(--bordure); }
+  .loc .demande-mini { width: 400px; border-inline-start: 3px solid var(--cadre-systeme); padding-inline-start: 10px; font-weight: 600; }
+  .barre-onglets { width: 100%; }
+  .defil-ex { position: relative; width: 12px; height: 120px; }
+  .defil-ex .defil { inset: 0; }
+</style>
+</head>
+<body>
+<!--@icones-->
+<header class="maquette">
+  <span class="titre-page">Planche des composants</span>
+  <!--@barre-->
+</header>
+<main class="planche">
+
+  <section class="bloc large">
+    <h2>Boutons</h2>
+    <p class="note">32 px de haut (24 en compact), pans de 2, contour 1 px. Largeur du contenu, 64 à 320 px ; au-delà, troncature et infobulle (sauf les boutons larges des demandes, qui passent à la ligne). Un seul principal par vue.</p>
+    <div class="etats">
+      <div><span class="nom">Repos</span><button class="btn pan">Exporter…</button></div>
+      <div><span class="nom">Survol</span><button class="btn pan survol">Exporter…</button></div>
+      <div><span class="nom">Pressé</span><button class="btn pan presse">Exporter…</button></div>
+      <div><span class="nom">Focus clavier</span><button class="btn pan focus">Exporter…</button></div>
+      <div><span class="nom">Inactif</span><button class="btn pan inactif" aria-disabled="true">Exporter…</button></div>
+      <div><span class="nom">Avec icône</span><button class="btn pan"><svg class="ic trait i16"><use href="#i-copier"/></svg><span class="lib">Copier</span></button></div>
+      <div><span class="nom">Principal</span><button class="btn pan principal">Enregistrer</button></div>
+      <div><span class="nom">Principal, survol</span><button class="btn pan principal survol">Enregistrer</button></div>
+      <div><span class="nom">Principal, focus</span><button class="btn pan principal focus">Enregistrer</button></div>
+      <div><span class="nom">Danger (confirmation)</span><button class="btn pan danger">Réinitialiser</button></div>
+      <div><span class="nom">Destructif (ouvre la confirmation)</span><button class="btn pan destructif"><svg class="ic trait i16"><use href="#i-annuler"/></svg><span class="lib">Réinitialiser…</span></button></div>
+      <div><span class="nom">Compact</span><button class="btn pan compact">Couper</button></div>
+      <div><span class="nom">Icône seule</span><button class="btn pan icone" aria-label="Rechercher" title="Rechercher"><svg class="ic trait i16"><use href="#i-recherche"/></svg></button></div>
+      <div><span class="nom">Barre d'outils (sans contour)</span><span class="ligne-flex" style="gap:0"><button class="btn-ic"><svg class="ic trait i16"><use href="#i-gauche"/></svg></button><button class="btn-ic survol"><svg class="ic trait i16"><use href="#i-haut"/></svg></button><button class="btn-ic focus"><svg class="ic trait i16"><use href="#i-actualiser"/></svg></button><button class="btn-ic inactif"><svg class="ic trait i16"><use href="#i-droite"/></svg></button></span></div>
+      <div><span class="nom">Troncature à 320 px</span><button class="btn pan" title="Ouvrir notes-de-reunion-du-comite-de-pilotage-du-7-decembre.txt" style="max-width:240px"><span class="lib">Ouvrir notes-de-reunion-du-comite-de-pilotage-du-7-decembre.txt</span></button></div>
+    </div>
+    <div style="max-width:400px;margin-top:16px" class="pile">
+      <span class="nom legende doux">Large (choix d'une demande) : pleine largeur, passe à la ligne</span>
+      <button class="btn pan large">Tant que l'application est ouverte</button>
+      <button class="btn pan large inactif" aria-disabled="true">Toujours — inactif pendant 500 ms après l'apparition</button>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Champs de texte</h2>
+    <p class="note">Le libellé est au-dessus, jamais seulement dans l'indice.</p>
+    <div class="pile">
+      <div><label class="etiquette">Nom du dossier</label><div class="champ pan"><span class="indice">Par exemple : Factures 2026</span></div></div>
+      <div><label class="etiquette">Nom du dossier <span class="doux legende" style="font-weight:400">— focus</span></label><div class="champ pan focus"><span>Factures 2026</span><span class="curseur-texte" style="margin-inline-start:-6px"></span></div></div>
+      <div><label class="etiquette">Port</label><div class="champ pan erreur" style="width:200px"><span class="code">70000</span></div><div class="message-erreur"><svg class="ic trait i16"><use href="#i-attention"/></svg>Un port va de 1 à 65 535. Corrigez le numéro.</div></div>
+      <div><label class="etiquette inactif">Adresse du serveur</label><div class="champ pan inactif"><span>Disponible quand le réseau est autorisé</span></div></div>
+      <div><label class="etiquette">Recherche</label><div class="champ pan"><svg class="ic trait i16 doux"><use href="#i-recherche"/></svg><span class="indice">Rechercher dans ce dossier</span></div></div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Segment, case à cocher</h2>
+    <p class="note">Le segment remplace l'interrupteur et le bouton radio (charte 14) : il nomme les deux états. La case à cocher sert à un choix qui s'ajoute, jamais à activer un réglage.</p>
+    <div class="pile">
+      <div class="rang-ex"><span style="width:140px">Serveur SSH</span><div class="segment pan"><button class="choisi">Arrêté</button><button>En marche</button></div><span class="legende doux">« interrupteur »</span></div>
+      <div class="rang-ex"><span style="width:140px">Thème</span><div class="segment pan"><button>Sombre</button><button class="choisi focus">Clair</button></div><span class="legende doux">focus</span></div>
+      <div class="rang-ex"><span style="width:140px">Jusqu'où</span><div class="segment pan"><button>Aucun réseau</button><button class="survol">Réseau local</button><button class="choisi">Internet</button></div><span class="legende doux">survol</span></div>
+      <div class="rang-ex"><span style="width:140px">Accès donné</span><div class="segment pan"><button class="choisi">Lecture seule</button><button class="inactif" aria-disabled="true" title="L'application n'a demandé que la lecture">Lecture et modification</button></div><span class="legende doux">option inactive</span></div>
+      <div class="rang-ex" style="gap:24px">
+        <label class="case"><span class="boite pan"></span>Repos</label>
+        <label class="case cochee"><span class="boite pan"><svg class="ic trait i16" style="width:12px;height:12px"><use href="#i-coche"/></svg></span>Cochée</label>
+        <label class="case focus" style="--b:0px;--p:0px;padding-inline:4px">  <span class="boite pan"></span>Focus</label>
+        <label class="case inactif"><span class="boite pan"></span>Inactive</label>
+      </div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Compteur, curseur, jauges, progression, puces de port</h2>
+    <p class="note">La valeur est toujours écrite en mots, avec ce qui arrive à la limite. À 90 %, la jauge passe en <code>danger</code> et le texte le dit (« Presque plein »).</p>
+    <div class="pile">
+      <div class="rang-ex"><div class="compteur pan"><button aria-label="Moins"><svg class="ic trait i16"><use href="#i-moins"/></svg></button><span class="valeur">512 Mo</span><button aria-label="Plus"><svg class="ic trait i16"><use href="#i-plus"/></svg></button></div><div class="compteur pan"><button aria-label="Moins"><svg class="ic trait i16"><use href="#i-moins"/></svg></button><span class="valeur">8 sur 8</span><button class="inactif" aria-disabled="true" aria-label="Plus, maximum atteint"><svg class="ic trait i16"><use href="#i-plus"/></svg></button></div><span class="legende doux">limite atteinte : « + » inactif</span></div>
+      <div class="rang-ex"><span style="width:140px">Part du processeur</span><div class="curseur" role="slider"><i class="piste"></i><i class="fait" style="width:calc((100% - 16px) * .5)"></i><span class="poignee pan" style="inset-inline-start:calc(8px + (100% - 16px) * .5)"></span></div><span class="nb" style="width:44px">50 %</span></div>
+      <div class="rang-ex"><span style="width:140px">Saisi, focus</span><div class="curseur" role="slider"><i class="piste"></i><i class="fait" style="width:calc((100% - 16px) * .25)"></i><span class="poignee pan saisie" style="inset-inline-start:calc(8px + (100% - 16px) * .25)"></span></div><span class="nb" style="width:44px">25 %</span></div>
+      <div class="rang-ex"><span style="width:140px">Mémoire</span><div class="jauge pan"><i style="width:61%"></i></div><span class="nb">312 Mo sur 512 Mo</span></div>
+      <div class="rang-ex"><span style="width:140px">Disque</span><div class="jauge pan alerte"><i style="width:93%"></i></div><span class="nb danger-t"><svg class="ic trait i16"><use href="#i-attention"/></svg> Presque plein</span></div>
+      <div class="rang-ex"><span style="width:140px">Copie</span><div class="jauge pan" role="progressbar"><i style="width:35%"></i></div><span class="nb">1,2 Go sur 3,4 Go</span><button class="btn pan compact">Annuler</button></div>
+      <div class="rang-ex"><span class="port pan"><span class="code-petit">TCP 22</span><button class="retirer" aria-label="Retirer TCP 22"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></span><span class="port pan focus"><span class="code-petit">UDP 53</span><button class="retirer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></span><span class="port pan erreur"><span class="code-petit">TCP 22</span><button class="retirer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></span><span class="legende danger-t">Ce port est déjà utilisé par Serveur SSH.</span></div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Listes et arbre</h2>
+    <p class="note">Lignes de 32 (28 en dense). Choisie : fond <code>selection</code>, barre de 3 px côté début, texte en 600 — jamais la couleur seule.</p>
+    <div class="fond-champ" style="padding:4px 0">
+      <div class="groupe-titre">Titre de groupe</div>
+      <div class="rang"><svg class="ic multi i24"><use href="#i-documents"/></svg>Repos<span class="fin legende">31 éléments</span></div>
+      <div class="rang survol"><svg class="ic multi i24"><use href="#i-telechargements"/></svg>Survol</div>
+      <div class="rang choisi"><svg class="ic multi i24"><use href="#i-dossier-code"/></svg>Choisie</div>
+      <div class="rang choisi focus"><svg class="ic multi i24"><use href="#i-dossier-images"/></svg>Choisie et focus</div>
+      <div class="rang inactif"><svg class="ic trait i24"><use href="#i-dossier"/></svg>Inactive<span class="fin legende inactif">indisponible</span></div>
+      <div class="rang"><svg class="ic trait i16"><use href="#i-chevron-b"/></svg><svg class="ic multi i24"><use href="#i-dossier-ouvert"/></svg>Arbre déplié</div>
+      <div class="rang" style="padding-inline-start:28px"><svg class="ic trait i16"><use href="#i-chevron-d"/></svg><svg class="ic multi i24"><use href="#i-dossier"/></svg>Niveau 2, replié</div>
+      <div class="rang dense" style="padding-inline-start:44px"><svg class="ic multi i24"><use href="#i-fichier"/></svg>Niveau 3, dense</div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Onglets</h2>
+    <p class="note">64 à 240 px. L'actif garde son libellé entier ; les autres se tronquent avec infobulle ; au-delà, débordement dans un menu.</p>
+    <div class="onglets barre-onglets">
+      <div class="onglet actif"><span class="lib">Actif</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+      <div class="onglet survol"><span class="lib">Survol</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+      <div class="onglet focus"><span class="lib">Focus</span></div>
+      <div class="onglet" style="max-width:120px" title="cargo test --workspace -- --nocapture"><span class="lib">cargo test --workspace -- --nocapture</span></div>
+      <span class="espace"></span>
+      <button class="onglet-plus" aria-label="Nouvel onglet"><svg class="ic trait i16"><use href="#i-plus"/></svg></button>
+      <button class="onglet-plus" aria-label="3 autres onglets" style="border-inline-start:1px solid var(--bordure)"><svg class="ic trait i16"><use href="#i-plus-actions"/></svg></button>
+    </div>
+    <h2 style="margin-top:20px;font-size:16px">Fil d'Ariane</h2>
+    <nav class="ligne-flex" style="gap:2px;margin-top:6px"><button class="btn-ic" style="width:auto;padding:0 8px">Dossier personnel</button><svg class="ic trait i16 doux"><use href="#i-chevron-d"/></svg><button class="btn-ic survol" style="width:auto;padding:0 8px">Projets</button><svg class="ic trait i16 doux"><use href="#i-chevron-d"/></svg><button class="btn-ic focus fort" style="width:auto;padding:0 8px" aria-current="page">silex</button></nav>
+  </section>
+
+  <section class="bloc">
+    <h2>Menu, infobulle, défilement</h2>
+    <p class="note">Menu : éléments de 32 px, au plus 360 px ; le raccourci n'est jamais tronqué. Infobulle : 320 px au plus, après 500 ms de survol ou tout de suite au focus.</p>
+    <div class="rang-ex" style="align-items:flex-start;gap:32px">
+      <div class="menu flottant strate s2 relatif" role="menu">
+        <div class="pan" style="width:300px">
+          <div class="el"><svg class="ic trait i16"><use href="#i-copier"/></svg><span class="lib">Repos</span><span class="raccourci">Ctrl+C</span></div>
+          <div class="el courant"><svg class="ic trait i16"><use href="#i-coller"/></svg><span class="lib">Courant</span><span class="raccourci">Ctrl+V</span></div>
+          <div class="el inactif"><svg class="ic trait i16"><use href="#i-renommer"/></svg><span class="lib">Inactif</span><span class="raccourci">F2</span></div>
+          <div class="el"><svg class="ic trait i16"><use href="#i-coche"/></svg><span class="lib">Coché</span></div>
+          <div class="el"><svg class="ic trait i16" style="visibility:hidden"><use href="#i-plus"/></svg><span class="lib">Sous-menu</span><svg class="ic trait i16 doux"><use href="#i-chevron-d"/></svg></div>
+          <div class="sep"></div>
+          <div class="el destructif"><svg class="ic trait i16"><use href="#i-supprimer"/></svg><span class="lib">Supprimer…</span><span class="raccourci" style="color:var(--danger)">Suppr</span></div>
+        </div>
+      </div>
+      <div class="pile">
+        <div class="bulle flottant strate s2 relatif" role="tooltip"><div class="pan">Accès : Projets (lecture et modification)</div></div>
+        <div class="rang-ex" style="gap:24px;margin-top:12px">
+          <div class="pile" style="align-items:center;gap:4px"><div class="defil-ex"><div class="defil"><i style="top:10px;height:50px"></i></div></div><span class="legende doux">repos</span></div>
+          <div class="pile" style="align-items:center;gap:4px"><div class="defil-ex"><div class="defil survol"><i style="top:30px;height:50px"></i></div></div><span class="legende doux">survol</span></div>
+          <div class="pile" style="align-items:center;gap:4px"><div class="defil-ex"><div class="defil saisie"><i style="top:60px;height:50px"></i></div></div><span class="legende doux">saisie</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Dialogue de confirmation</h2>
+    <p class="note">Dans la fenêtre, sans voile : la fenêtre parente passe inactive. Titre = question qui nomme l'action ; ce qui serait perdu sans retour s'ajoute par une case décochée ; focus initial sur « Annuler ».</p>
+    <div class="dialogue flottant strate s2 relatif" role="alertdialog">
+      <div class="pan" style="width:auto">
+        <h3 class="titre">Réinitialiser « Atelier web » ?</h3>
+        <p style="margin-top:8px">Sa configuration (12 ko) et son cache (48 Mo) seront vidés. Ses données (1,81 Go) sont gardées.</p>
+        <label class="case" style="margin-top:8px"><span class="boite pan"></span>Supprimer aussi les données (1,81 Go)</label>
+        <div class="actions"><button class="btn pan focus">Annuler</button><button class="btn pan danger">Réinitialiser</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Notifications</h2>
+    <p class="note">368 px, empilées en haut côté fin. En tête, dessiné par le système, le nom vérifié de l'application ; le reste est son texte. Avec action : reste jusqu'à fermeture ; sans action : 8 s, jamais sous le pointeur.</p>
+    <div class="pile" style="gap:16px">
+      <div class="notification flottant strate s2 relatif"><div class="pan">
+        <div class="source"><svg class="ic multi i16"><use href="#i-dossier-ouvert"/></svg>Fichiers<span class="espace"></span><span class="doux" style="font-weight:400">à l'instant</span><button class="btn-ic" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></div>
+        <div class="corps-n"><svg class="ic multi i24"><use href="#i-dossier"/></svg><div><div class="fort">Copie terminée</div><div class="doux">214 éléments copiés dans « Sauvegardes ».</div></div></div>
+        <div class="actions"><button class="btn pan">Ouvrir le dossier</button></div>
+      </div></div>
+      <div class="notification flottant strate s2 relatif"><div class="pan">
+        <div class="source"><svg class="ic multi i16"><use href="#i-terminal"/></svg>Terminal<span class="espace"></span><span class="doux" style="font-weight:400">il y a 1 min</span><button class="btn-ic" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></div>
+        <div class="corps-n"><svg class="ic multi i24"><use href="#i-terminal"/></svg><div><div class="fort">Commande terminée</div><div class="doux">cargo xtask check : 1 412 tests, 0 échec.</div></div></div>
+      </div></div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Puces de capacité (système seulement)</h2>
+    <p class="note">Dessinées par le compositeur, dans la barre de titre (24, zone sensible 32) et le panneau (32). La forme dit l'état, pas la couleur seule.</p>
+    <div class="etats" style="background:var(--systeme);padding:12px">
+      <div><span class="nom">seule : détenu</span><span class="puce pan"><svg class="ic trait i16"><use href="#i-dossier"/></svg></span></div>
+      <div><span class="nom">usage : en cours</span><span class="puce pan usage"><svg class="ic trait i16"><use href="#i-terre"/></svg>Réseau</span></div>
+      <div><span class="nom">vif : capteur actif</span><span class="puce pan vif"><svg class="ic trait i16"><use href="#i-micro"/></svg>Micro</span></div>
+      <div><span class="nom">demande ouverte</span><span class="puce pan demande"><svg class="ic trait i16"><use href="#i-camera"/></svg>Caméra ?</span></div>
+    </div>
+  </section>
+
+  <section class="bloc">
+    <h2>Échelle typographique</h2>
+    <p class="note">Atkinson Hyperlegible Next (interface), JetBrains Mono (chasse fixe). Deux graisses : 400 et 600. Chiffres tabulaires dans les tableaux, jauges, horloge et tailles.</p>
+    <table class="echelle" style="width:100%">
+      <tr><td class="legende doux">affichage 28/36 · 600</td><td class="affichage">Ce dossier est vide</td></tr>
+      <tr><td class="legende doux">entete 20/28 · 600</td><td class="entete">Langue et région</td></tr>
+      <tr><td class="legende doux">titre 16/24 · 600</td><td class="titre">« Dictaphone » veut utiliser le micro</td></tr>
+      <tr><td class="legende doux">corps_fort 14/20 · 600</td><td class="fort">Terminal</td></tr>
+      <tr><td class="legende doux">corps 14/20 · 400</td><td>Ce qu'elle peut refaire seule ; le vider ne perd rien.</td></tr>
+      <tr><td class="legende doux">legende 12/16 · 400</td><td class="legende">13 éléments · 18,6 Go libres</td></tr>
+      <tr><td class="legende doux">code 13/20 · 400</td><td class="code">dev@silex projets/silex › ls -l 0O Il1 {}[]</td></tr>
+      <tr><td class="legende doux">code_petit 12/16 · 400</td><td class="code-petit">TCP 8080 · 192.168.1.20</td></tr>
+    </table>
+  </section>
+
+  <section class="bloc">
+    <h2>Espacements, hauteurs</h2>
+    <p class="note">Unité de 4 px ; toute dimension de mise en page en est un multiple.</p>
+    <div class="esp"><code style="width:60px">xs 4</code><i style="width:4px"></i></div>
+    <div class="esp"><code style="width:60px">s 8</code><i style="width:8px"></i></div>
+    <div class="esp"><code style="width:60px">m 12</code><i style="width:12px"></i></div>
+    <div class="esp"><code style="width:60px">l 16</code><i style="width:16px"></i></div>
+    <div class="esp"><code style="width:60px">xl 24</code><i style="width:24px"></i></div>
+    <div class="esp"><code style="width:60px">xxl 32</code><i style="width:32px"></i></div>
+    <div class="esp"><code style="width:60px">xxxl 48</code><i style="width:48px"></i></div>
+    <p class="legende doux" style="margin-top:12px">Hauteurs : barre de titre 36 · barre d'outils 44 · barre d'état 28 · contrôle 32 (compact 24) · ligne 32 (dense 28) · onglet 32 · panneau 56 de large · cible ≥ 32 au pointeur dans ces maquettes (24 au minimum absolu, charte 4.5).</p>
+  </section>
+
+  <section class="bloc">
+    <h2>Pans et strate</h2>
+    <p class="note">Coins taillés à 45° (2, 4, 6 px), aucun arrondi. Une seule ombre : la strate, aplat opaque décalé de 2 ou 4 px vers le bas, sans flou — un polygone plein de plus.</p>
+    <div class="pans">
+      <div class="strate s2"><div class="pan p2" style="--bc:var(--bordure-forte)">pan 2 · contrôle</div></div>
+      <div class="strate s2"><div class="pan p4" style="--bc:var(--bordure)">pan 4 · flottant</div></div>
+      <div class="strate"><div class="pan p6" style="--bc:var(--bordure)">pan 6 · fenêtre</div></div>
+    </div>
+  </section>
+
+  <section class="bloc large">
+    <h2>Icônes trichromes</h2>
+    <p class="note">Dessins de maquette dans l'esprit d'IconPark (grille 48, trait 4) — le système emploiera les SVG IconPark recopiés et pré-rastérisés en quatre masques. Multicolore à partir de 24 px pour les objets ; trait en dessous et pour les actions. Tailles : 16, 24, 32, 48, 64 (20 interdit).</p>
+    <div class="icones">
+      <div><svg class="ic multi i48"><use href="#i-dossier"/></svg>dossier</div>
+      <div><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg>Fichiers</div>
+      <div><svg class="ic multi i48"><use href="#i-documents"/></svg>Documents</div>
+      <div><svg class="ic multi i48"><use href="#i-telechargements"/></svg>Téléchargements</div>
+      <div><svg class="ic multi i48"><use href="#i-dossier-images"/></svg>Images</div>
+      <div><svg class="ic multi i48"><use href="#i-dossier-code"/></svg>Projets</div>
+      <div><svg class="ic multi i48"><use href="#i-maison"/></svg>personnel</div>
+      <div><svg class="ic multi i48"><use href="#i-fichier"/></svg>texte</div>
+      <div><svg class="ic multi i48"><use href="#i-fichier-code"/></svg>code</div>
+      <div><svg class="ic multi i48"><use href="#i-archive"/></svg>archive</div>
+      <div><svg class="ic multi i48"><use href="#i-image"/></svg>image</div>
+      <div><svg class="ic multi i48"><use href="#i-terminal"/></svg>Terminal</div>
+      <div><svg class="ic multi i48"><use href="#i-reglages"/></svg>Réglages</div>
+      <div><svg class="ic multi i48"><use href="#i-editeur"/></svg>Éditeur</div>
+      <div><svg class="ic multi i48"><use href="#i-pare-feu"/></svg>pare-feu</div>
+      <div><svg class="ic multi i48"><use href="#i-terre"/></svg>Internet</div>
+      <div><svg class="ic multi i48"><use href="#i-camera"/></svg>caméra</div>
+      <div><svg class="ic multi i48"><use href="#i-cpu"/></svg>processeur</div>
+      <div><svg class="ic multi i48"><use href="#i-memoire"/></svg>mémoire</div>
+      <div><span class="monogramme m48">É</span>monogramme</div>
+    </div>
+    <div class="icones" style="margin-top:8px">
+      <div><svg class="ic trait i16"><use href="#i-recherche"/></svg>rechercher</div>
+      <div><svg class="ic trait i16"><use href="#i-copier"/></svg>copier</div>
+      <div><svg class="ic trait i16"><use href="#i-couper"/></svg>couper</div>
+      <div><svg class="ic trait i16"><use href="#i-coller"/></svg>coller</div>
+      <div><svg class="ic trait i16"><use href="#i-supprimer"/></svg>supprimer</div>
+      <div><svg class="ic trait i16"><use href="#i-renommer"/></svg>renommer</div>
+      <div><svg class="ic trait i16"><use href="#i-grille"/></svg>grille</div>
+      <div><svg class="ic trait i16"><use href="#i-liste"/></svg>liste</div>
+      <div><svg class="ic trait i16"><use href="#i-attention"/></svg>attention</div>
+      <div><svg class="ic trait i16"><use href="#i-info"/></svg>information</div>
+      <div><svg class="ic trait i16"><use href="#i-interdit"/></svg>refusé</div>
+      <div><svg class="ic trait i16"><use href="#i-coche-cercle"/></svg>accordé</div>
+      <div><svg class="ic trait i16"><use href="#i-bouclier"/></svg>bouclier</div>
+      <div><svg class="ic trait i16"><use href="#i-cle"/></svg>repère</div>
+      <div><svg class="ic trait i16"><use href="#i-micro"/></svg>micro</div>
+      <div><svg class="ic trait i16"><use href="#i-transfert"/></svg>transfert</div>
+    </div>
+    <p class="legende doux" style="margin:16px 0 8px">Le même dossier dans les six schémas (même rastérisation, quatre teintes changées) :</p>
+    <div class="schemas-icones">
+      <div data-schema="etincelle"><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg>Étincelle</div>
+      <div data-schema="malachite"><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg>Malachite</div>
+      <div data-schema="chrysocolle"><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg>Chrysocolle</div>
+      <div data-schema="lapis"><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg>Lapis</div>
+      <div data-schema="amethyste"><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg>Améthyste</div>
+      <div data-schema="graphite"><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg>Graphite</div>
+    </div>
+  </section>
+
+  <section class="bloc large">
+    <h2>Localisation : longueurs variables</h2>
+    <p class="note">Aucune largeur calculée sur le français : les boutons grandissent, les choix des demandes passent à la ligne, les onglets inactifs tronquent avec infobulle. Pseudo-langue : +40 %, accents empilés, crochets.</p>
+    <table class="loc" style="width:100%">
+      <tr><td class="legende doux" style="width:120px">fr</td><td><button class="btn pan">Vider le cache (48 Mo)</button></td><td><button class="btn pan destructif"><span class="lib">Réinitialiser…</span></button></td><td><div class="demande-mini">« Atelier web » veut recevoir des connexions sur le port 8080 (TCP)</div></td></tr>
+      <tr><td class="legende doux">en</td><td><button class="btn pan">Clear cache (48 MB)</button></td><td><button class="btn pan destructif"><span class="lib">Reset…</span></button></td><td><div class="demande-mini">“Atelier web” wants to accept connections on port 8080 (TCP)</div></td></tr>
+      <tr><td class="legende doux">de</td><td><button class="btn pan">Zwischenspeicher leeren (48 MB)</button></td><td><button class="btn pan destructif"><span class="lib">Zurücksetzen…</span></button></td><td><div class="demande-mini">„Atelier web“ möchte Verbindungen auf Port 8080 (TCP) annehmen</div></td></tr>
+      <tr><td class="legende doux">qps-ploc (+40 %)</td><td><button class="btn pan">[Ṽíḋéŕ ŀé ćàćħé (48 Ṁő) ·········]</button></td><td><button class="btn pan destructif" title="[Ŕéíñíţíàŀíśéŕ… ······]" style="max-width:140px"><span class="lib">[Ŕéíñíţíàŀíśéŕ… ······]</span></button></td><td><div class="demande-mini">[« Àţéŀíéŕ ŵéƀ » ṽéúţ ŕéćéṽőíŕ ðéś ćőññéẋíőñś śúŕ ŀé ṗőŕţ 8080 (ŢĆṖ) ···············]</div></td></tr>
+    </table>
+  </section>
+</main>
+<!--@script-->
+</body>
+</html>

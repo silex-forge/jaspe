@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre" data-schema="etincelle" data-etat="lanceur">
+<head>
+<meta charset="utf-8">
+<title>Silex — bureau</title>
+<link rel="stylesheet" href="jaspe.css">
+<style>
+  /* États de la maquette */
+  .lanceur, .selecteur, .bulle-usage { display: none; }
+  [data-etat="lanceur"] .lanceur, [data-etat="selecteur"] .selecteur, [data-etat="usage"] .bulle-usage { display: block; }
+  [data-etat="lanceur"] .pn-marque { background: var(--survol); }
+  /* Fichiers, contenu réduit */
+  .f-cote { width: 208px; flex: none; background: var(--surface); border-inline-end: 1px solid var(--bordure); padding-top: 4px; overflow: hidden; }
+  .f-grille { flex: 1 1 auto; background: var(--champ); display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; padding: 12px; overflow: hidden; }
+  .case-g { position: relative; width: 104px; height: 96px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 8px; text-align: center; }
+  .case-g .nom { width: 96px; font-size: 12px; line-height: 16px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-all; }
+  .case-g.choisi { background: var(--selection); --bc: var(--encre); }
+  .case-g.choisi .nom { font-weight: 600; }
+  /* Terminal, contenu réduit */
+  .t-zone { flex: 1 1 auto; background: var(--t-fond); color: var(--t-texte); padding: 12px; position: relative; overflow: hidden; }
+  .t-zone pre { font: 13px/20px "JetBrains Mono", ui-monospace, monospace; white-space: pre; }
+  .t-bleu { color: var(--t-bleu); } .t-vert { color: var(--t-vert); } .t-jaune { color: var(--t-jaune); } .t-cyan { color: var(--t-cyan); } .t-rouge { color: var(--t-rouge); } .t-magenta { color: var(--t-magenta); } .t-doux { color: var(--t-noir-vif); }
+  .t-curseur { background: var(--encre); color: var(--t-fond); }
+  /* Réglages, contenu réduit */
+  .r-liste { width: 232px; flex: none; background: var(--surface); border-inline-end: 1px solid var(--bordure); padding: 8px 0; overflow: hidden; }
+  .r-page { flex: 1 1 auto; padding: 20px 24px; overflow: hidden; }
+  /* Sélecteur de fenêtres */
+  .selecteur { inset-inline-start: calc(50% - 260px); top: 300px; width: 520px; z-index: 70; }
+  [data-taille="720"] .selecteur { top: 180px; }
+  .selecteur .pan { padding: 8px 0; }
+</style>
+</head>
+<body>
+<!--@icones-->
+<header class="maquette">
+  <span class="titre-page">Bureau</span>
+  <!--@barre-->
+  <div class="groupe" role="group" aria-label="État">
+    <span>État</span>
+    <button type="button" data-regle="etat" data-valeur="repos">Repos</button>
+    <button type="button" data-regle="etat" data-valeur="lanceur">Lanceur ouvert</button>
+    <button type="button" data-regle="etat" data-valeur="selecteur">Alt+Tab</button>
+    <button type="button" data-regle="etat" data-valeur="usage">En cours d'utilisation</button>
+  </div>
+</header>
+
+<main class="ecran" data-premier="terminal" aria-label="Écran simulé">
+  <!--@motif-->
+  <!--@panneau-->
+
+  <div class="zone-fenetres">
+    <!-- Fichiers : inactive (pas d'arête, nom en texte_doux) -->
+    <section class="fenetre strate pos" style="--x:40px;--y:40px;--w:900px;--h:600px;--x7:16px;--y7:16px;--w7:640px;--h7:430px" aria-label="Fichiers, inactive">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-dossier-ouvert"/></svg>
+          <span class="app">Fichiers</span><span class="filet"></span><span class="doc">Projets › silex</span>
+          <span class="puces"><span class="cible32"><span class="puce pan" title="Accès : vos fichiers (lecture et modification), application système"><svg class="ic trait i16"><use href="#i-dossier"/></svg></span></span></span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="outils">
+          <button class="btn-ic" aria-label="Précédent"><svg class="ic trait i16"><use href="#i-gauche"/></svg></button>
+          <button class="btn-ic inactif" aria-label="Suivant"><svg class="ic trait i16"><use href="#i-droite"/></svg></button>
+          <button class="btn-ic" aria-label="Dossier parent"><svg class="ic trait i16"><use href="#i-haut"/></svg></button>
+          <span class="ligne-flex" style="gap:2px;padding:0 4px"><span class="doux">Dossier personnel</span><svg class="ic trait i16 doux"><use href="#i-chevron-d"/></svg><span class="doux">Projets</span><svg class="ic trait i16 doux"><use href="#i-chevron-d"/></svg><span class="fort">silex</span></span>
+        </div>
+        <div class="contenu" style="flex-direction:row">
+          <div class="f-cote">
+            <div class="groupe-titre">Mes fichiers</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-maison"/></svg>Dossier personnel</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-documents"/></svg>Documents</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-telechargements"/></svg>Téléchargements</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-dossier-images"/></svg>Images</div>
+            <div class="rang choisi"><svg class="ic multi i24"><use href="#i-dossier-code"/></svg>Projets</div>
+          </div>
+          <div class="f-grille">
+            <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">boot</span></div>
+            <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">docs</span></div>
+            <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">kernel</span></div>
+            <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">lib</span></div>
+            <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">user</span></div>
+            <div class="case-g"><svg class="ic multi i48"><use href="#i-fichier-code"/></svg><span class="nom">Cargo.toml</span></div>
+            <div class="case-g choisi pan"><svg class="ic multi i48"><use href="#i-fichier"/></svg><span class="nom">README.md</span></div>
+            <div class="case-g"><svg class="ic multi i48"><use href="#i-fichier"/></svg><span class="nom">CHANGELOG.md</span></div>
+          </div>
+        </div>
+        <div class="etat"><span>13 éléments</span><span>1 sélectionné : README.md, 4,2 ko</span><span class="espace"></span><span>18,6 Go libres</span></div>
+      </div>
+    </section>
+
+    <!-- Réglages : inactive, en arrière-plan -->
+    <section class="fenetre strate pos" style="--x:820px;--y:72px;--w:820px;--h:540px;--x7:500px;--y7:40px;--w7:640px;--h7:420px" aria-label="Réglages, inactive">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-reglages"/></svg>
+          <span class="app">Réglages</span><span class="filet"></span><span class="doc">Apparence</span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="contenu" style="flex-direction:row">
+          <div class="r-liste">
+            <div class="rang"><svg class="ic trait i16"><use href="#i-applications"/></svg>Applications</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-pare-feu"/></svg>Pare-feu</div>
+            <div class="rang choisi"><svg class="ic trait i16 encre"><use href="#i-palette"/></svg>Apparence</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-langue"/></svg>Langue et région</div>
+            <div class="rang"><svg class="ic trait i16"><use href="#i-clavier"/></svg>Clavier</div>
+          </div>
+          <div class="r-page">
+            <div class="ligne-flex" style="gap:12px"><svg class="ic multi i48"><use href="#i-palette"/></svg><div><div class="entete">Apparence</div><div class="doux">Le thème et le schéma de couleur valent pour tout le système.</div></div></div>
+            <div class="section-titre">Thème</div>
+            <div class="segment pan"><button class="choisi">Sombre</button><button>Clair</button></div>
+            <div class="section-titre">Schéma de couleur</div>
+            <div class="carte pan">
+              <div class="rang choisi" data-schema="etincelle"><svg class="ic multi i24"><use href="#i-dossier"/></svg>Étincelle<span class="fin">par défaut</span></div>
+              <div class="rang" data-schema="malachite"><svg class="ic multi i24"><use href="#i-dossier"/></svg>Malachite</div>
+              <div class="rang" data-schema="lapis"><svg class="ic multi i24"><use href="#i-dossier"/></svg>Lapis</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Terminal : active (arête d'encre en haut, nom en texte) -->
+    <section class="fenetre strate pos active" style="--x:500px;--y:340px;--w:1000px;--h:600px;--x7:300px;--y7:230px;--w7:860px;--h7:450px" aria-label="Terminal, active">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-terminal"/></svg>
+          <span class="app">Terminal</span><span class="filet"></span><span class="doc">ssh dev@10.0.2.2</span>
+          <span class="puces">
+            <span class="cible32" style="padding:0 4px"><span class="puce pan usage" title="Accès en cours : réseau, Internet, TCP 22"><svg class="ic trait i16"><use href="#i-terre"/></svg>Réseau</span></span>
+            <span class="cible32"><span class="puce pan" title="Accès : vos fichiers (lecture et modification), application système"><svg class="ic trait i16"><use href="#i-dossier"/></svg></span></span>
+          </span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer survol" aria-label="Fermer (survolé)"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="onglets">
+          <div class="onglet"><span class="lib">projets/silex</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+          <div class="onglet actif"><span class="lib">ssh 10.0.2.2</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+          <button class="onglet-plus" aria-label="Nouvel onglet"><svg class="ic trait i16"><use href="#i-plus"/></svg></button>
+        </div>
+        <div class="t-zone"><pre><span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ git log --oneline -3
+<span class="t-jaune">8e32fba</span> Test aléatoire d'entrelacement des notifications (0.5.4)
+<span class="t-jaune">c1c3f43</span> object_destroy borné : au plus 64 poignées par appel (0.5.3)
+<span class="t-jaune">5153ae1</span> Démarrage sous 100 ms (0.5.2)
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ cargo xtask check
+   <span class="t-vert">Compiling</span> jaspe-raster v0.34.0
+   <span class="t-vert">Compiling</span> jaspe-text v0.34.0
+    <span class="t-vert">Finished</span> `dev` profile en 4,21 s
+<span class="t-cyan">check:</span> 1 412 tests, 0 échec
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ <span class="t-curseur"> </span></pre>
+          <div class="defil"><i style="top:60%;height:30%"></i></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Notification (couche overlay, dessinée par desktop ; en-tête = nom vérifié) -->
+    <aside class="notification flottant strate s2" style="inset-inline-end:16px;top:16px;z-index:40" aria-label="Notification de Fichiers">
+      <div class="pan">
+        <div class="source"><svg class="ic multi i16"><use href="#i-dossier-ouvert"/></svg>Fichiers<span class="espace"></span><span class="doux" style="font-weight:400">à l'instant</span><button class="btn-ic" aria-label="Fermer la notification"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></div>
+        <div class="corps-n">
+          <svg class="ic multi i24"><use href="#i-dossier"/></svg>
+          <div><div class="fort">Copie terminée</div><div class="doux">214 éléments copiés dans « Sauvegardes ».</div></div>
+        </div>
+        <div class="actions"><button class="btn pan">Ouvrir le dossier</button></div>
+      </div>
+    </aside>
+
+    <!-- Lanceur (couche overlay), ancré au panneau -->
+    <div class="lanceur flottant strate s2" style="inset-inline-start:8px;top:8px;width:420px;z-index:60" role="dialog" aria-label="Lanceur">
+      <div class="pan" style="padding:12px 0 8px">
+        <div style="padding:0 12px 8px"><div class="champ pan focus"><svg class="ic trait i16 doux"><use href="#i-recherche"/></svg><span>te</span><span class="curseur-texte" style="margin-inline-start:-6px"></span><span class="indice"></span></div></div>
+        <div class="groupe-titre" style="padding-top:4px">Applications</div>
+        <div class="rang r40 choisi"><svg class="ic multi i32"><use href="#i-terminal"/></svg><span class="deux"><span>Terminal</span><span class="doux">Lignes de commande, plusieurs onglets</span></span><span class="fin legende">Entrée</span></div>
+        <div class="rang r40"><svg class="ic multi i32"><use href="#i-editeur"/></svg><span class="deux"><span>Éditeur de texte</span><span class="doux">Notes et fichiers de configuration</span></span></div>
+        <div class="rang r40"><svg class="ic multi i32"><use href="#i-atelier"/></svg><span class="deux"><span>Atelier web</span><span class="doux">Petit serveur de développement</span></span></div>
+        <div class="rang r40"><span class="monogramme m32">É</span><span class="deux"><span>Étiqueteuse <span class="doux" style="display:inline">(non installée, 3f9a·c21e)</span></span><span class="doux">Programme lancé depuis un fichier</span></span></div>
+        <div class="legende doux" style="padding:8px 12px 0">Flèches pour choisir, Entrée pour ouvrir, Échap pour fermer.</div>
+      </div>
+    </div>
+
+    <!-- Sélecteur de fenêtres (Alt+Tab) : identités et titres, aucune vignette -->
+    <div class="selecteur flottant strate s2 pos" role="listbox" aria-label="Fenêtres ouvertes">
+      <div class="pan">
+        <div class="groupe-titre" style="padding-top:4px">Fenêtres ouvertes</div>
+        <div class="rang r40"><svg class="ic multi i32"><use href="#i-terminal"/></svg><span class="deux"><span>Terminal</span><span class="doux tronque">ssh dev@10.0.2.2</span></span></div>
+        <div class="rang r40 choisi focus"><svg class="ic multi i32"><use href="#i-dossier-ouvert"/></svg><span class="deux"><span>Fichiers</span><span class="doux tronque">Projets › silex</span></span></div>
+        <div class="rang r40"><svg class="ic multi i32"><use href="#i-reglages"/></svg><span class="deux"><span>Réglages</span><span class="doux tronque">Apparence</span></span></div>
+        <div class="rang r40"><svg class="ic multi i32"><use href="#i-atelier"/></svg><span class="deux"><span>Atelier web</span><span class="doux tronque">Serveur local — port 8080</span></span></div>
+        <div class="legende doux" style="padding:8px 12px 0">Relâchez Alt pour passer à la fenêtre choisie.</div>
+      </div>
+    </div>
+
+    <!-- Bulle « En cours d'utilisation » : surface système (compositeur) -->
+    <div class="bulle-usage flottant strate s2 systeme" style="inset-inline-start:8px;bottom:120px;width:400px;z-index:80" role="dialog" aria-label="En cours d'utilisation">
+      <div class="pan">
+        <div class="bande"><svg class="ic trait i16"><use href="#i-bouclier"/></svg><span class="marque">Silex</span><span class="doux">En cours d'utilisation</span><span class="repere"><svg class="ic trait i16"><use href="#i-cle"/></svg>galet</span></div>
+        <div class="rang r40" style="height:auto;padding:10px 12px;align-items:flex-start;white-space:normal">
+          <svg class="ic multi i24"><use href="#i-terminal"/></svg>
+          <span class="deux espace"><span><span class="fort">« Terminal »</span> utilise le réseau</span><span class="doux">Internet, TCP 22 vers 10.0.2.2 — depuis 22:17</span></span>
+          <button class="btn pan compact">Couper</button>
+        </div>
+        <div class="legende doux" style="padding:0 12px 12px">Couper retire l'accès tout de suite ; l'application est prévenue, elle n'est pas arrêtée.</div>
+      </div>
+    </div>
+  </div>
+</main>
+<!--@script-->
+</body>
+</html>

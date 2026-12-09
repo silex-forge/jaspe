@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre" data-schema="etincelle" data-taille="libre">
+<head>
+<meta charset="utf-8">
+<title>Silex — maquettes de l'étape 6</title>
+<link rel="stylesheet" href="jaspe.css">
+<style>
+  body { background: var(--bureau); }
+  .page { max-width: 1200px; margin: 0 auto; padding: 32px 24px 64px; }
+  .tete { display: flex; gap: 20px; align-items: center; margin-bottom: 8px; }
+  .tete .ic { --ia: var(--encre); --ib: var(--surface); --ic: var(--encre); --id: none; }
+  .intro { color: var(--texte-doux); max-width: 760px; margin-bottom: 24px; }
+  .cartes { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; }
+  .lien-carte { display: flex; gap: 16px; padding: 16px; background: var(--surface); color: var(--texte); text-decoration: none; --p: 4px; --b: 1px; --bc: var(--bordure); min-height: 112px; }
+  .lien-carte:hover { background: var(--survol); }
+  .lien-carte:focus-visible { outline: 0; --bc: var(--focus); --b: 2px; }
+  .lien-carte .titre { display: block; }
+  .lien-carte p { color: var(--texte-doux); margin-top: 4px; }
+  h2.section { font-size: 20px; line-height: 28px; font-weight: 600; margin: 40px 0 12px; }
+  .principes { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
+  .principes > div { background: var(--surface); box-shadow: inset 0 0 0 1px var(--bordure), inset 3px 0 0 var(--encre); padding: 12px 16px; }
+  .tableau { background: var(--surface); }
+</style>
+</head>
+<body>
+<!--@icones-->
+<header class="maquette">
+  <span class="titre-page">Sommaire</span>
+  <!--@barre-->
+</header>
+<main class="page">
+  <div class="tete"><svg class="ic i64" aria-hidden="true"><use href="#i-silex"/></svg><div><h1 class="affichage">Silex, étape 6 : le bureau</h1><p class="doux">Maquettes fidèles à la charte 0.1.0 et aux jetons <code>tokens.toml</code> — brouillon du 9 décembre 2026.</p></div></div>
+  <p class="intro">Chaque écran est dessiné en 1920 × 1080 et se lit en 1280 × 720 (bascule « Écran »). Thème clair ou sombre, six schémas de couleur : les réglages de la barre suivent d'une page à l'autre. Rien ici n'emploie un effet que le rendu sur processeur ne sait pas faire à 60 images/s.</p>
+
+  <div class="cartes">
+    <a class="lien-carte pan" href="bureau.html" data-lien><svg class="ic multi i48"><use href="#i-applications"/></svg><span><span class="titre">Bureau</span><p>Panneau, lanceur, notifications, horloge, fenêtres superposées active et inactives, Alt+Tab, bulle « En cours d'utilisation ».</p></span></a>
+    <a class="lien-carte pan" href="fichiers.html" data-lien><svg class="ic multi i48"><use href="#i-dossier-ouvert"/></svg><span><span class="titre">Fichiers</span><p>Barre latérale, fil d'Ariane, grille et liste, sélection, renommage, menu, dossier vide, copie en cours et conflit.</p></span></a>
+    <a class="lien-carte pan" href="terminal.html" data-lien><svg class="ic multi i48"><use href="#i-terminal"/></svg><span><span class="titre">Terminal</span><p>Onglets et débordement, texte à chasse fixe, sélection, palette de seize couleurs, menu, quota atteint.</p></span></a>
+    <a class="lien-carte pan" href="autorisations.html" data-lien><svg class="ic multi i48"><use href="#i-bouclier"/></svg><span><span class="titre">Autorisations et quotas</span><p>Demandes (port, micro), sélecteur de fichiers, réglages d'une application : droits, pare-feu, stockage, cinq quotas en direct.</p></span></a>
+    <a class="lien-carte pan" href="composants.html" data-lien><svg class="ic multi i48"><use href="#i-reglages"/></svg><span><span class="titre">Composants</span><p>Tous les états des widgets, échelle typographique, espacements, pans et strate, icônes, localisation.</p></span></a>
+  </div>
+
+  <h2 class="section">Direction artistique</h2>
+  <div class="principes">
+    <div><span class="fort">Pierre taillée.</span> Aplats opaques minéraux, angles coupés à 45° (pans de 2, 4, 6 px), aucune courbe d'interface. Le fond porte les anneaux d'une cassure conchoïdale, statiques.</div>
+    <div><span class="fort">Une seule étincelle.</span> L'accent du schéma ne marque que l'état : arête de la fenêtre active, sélection, focus, bouton principal. Tout le reste est neutre.</div>
+    <div><span class="fort">Le système signe.</span> Barre de titre, demandes, sélecteur et indicateurs portent le cadre <code>cadre_systeme</code>, la bande « Silex » et le repère personnel « galet ».</div>
+    <div><span class="fort">Une ombre, la strate.</span> La tranche de la pierre posée : un aplat décalé, jamais un flou.</div>
+    <div><span class="fort">Les objets en trois couleurs.</span> Dossiers, fichiers et applications portent corps, traits et cœur du schéma ; les actions restent au trait.</div>
+    <div><span class="fort">Le texte décide de la taille.</span> Atkinson Hyperlegible Next pour lire sans confondre I, l et 1 ; JetBrains Mono pour les ports, adresses et le terminal.</div>
+  </div>
+
+  <h2 class="section">Contrastes mesurés (WCAG 2.1)</h2>
+  <p class="doux" style="margin-bottom:12px">Calculés par <code>construire.py</code> à partir de <code>tokens.toml</code> ; la construction échoue sous le seuil. 4,5:1 pour le texte, 3:1 pour les contours, focus et éléments graphiques.</p>
+  <!--@contrastes-->
+
+  <h2 class="section">Coût des effets en rendu logiciel (1920 × 1080, 60 images/s)</h2>
+  <table class="tableau">
+    <thead><tr><th>Effet</th><th>Comment le rendu le fait</th><th>Coût, mise en cache</th></tr></thead>
+    <tbody>
+      <tr><td>Aplat, contour de 1 px</td><td>Remplissage de plages par ligne ; contour = deux polygones emboîtés</td><td>Mémoire-bande pure : ≈ 0,5 ms pour tout l'écran, rien à cacher</td></tr>
+      <tr><td>Pans à 45°</td><td>Polygone à 8 sommets, escalier exact sans anticrénelage (pan entier)</td><td>Quatre plages raccourcies par coin, sur 2 à 6 lignes : négligeable</td></tr>
+      <tr><td>Strate</td><td>Même polygone, couleur <code>strate</code>, décalé de 2 ou 4 px, peint avant la surface</td><td>Seule la bande visible (4 px sous la fenêtre) est écrite : &lt; 0,02 ms par fenêtre</td></tr>
+      <tr><td>Motif du fond</td><td>Arcs pré-rastérisés une fois par taille d'écran en masque 1 bit</td><td>≈ 253 Kio en 1080p ; recopié par plages sur la zone abîmée seulement</td></tr>
+      <tr><td>Texte</td><td>Glyphes anticrénelés en niveaux de gris, quart de pixel</td><td>Cache LRU de glyphes (1 Mio) ; une ligne de 80 glyphes ≈ 20 µs après cache</td></tr>
+      <tr><td>Icônes trichromes</td><td>Quatre masques pré-rastérisés à la construction, teintés au dessin</td><td>Image teintée gardée par schéma ; changer de schéma jette ce cache, ne re-rastérise rien</td></tr>
+      <tr><td>Anneau de focus, sélection</td><td>Rectangles ou anneaux pleins</td><td>Négligeable ; seul le rectangle du widget est abîmé</td></tr>
+      <tr><td>Déplacement de fenêtre</td><td>Zones abîmées = ancien ∪ nouveau rectangle, recomposées par tuiles 64 × 64</td><td>Pire cas plein écran ≈ 8,3 Mo écrits : &lt; 4 ms sur 4 fils, &lt; 8 ms sur 1</td></tr>
+      <tr><td>Exclus</td><td>Flou, transparence, dégradé, rayon, ombre floue, rotation, animation</td><td>Non écrits ; refusés par <code>construire.py</code> dans ces maquettes</td></tr>
+    </tbody>
+  </table>
+
+  <p class="legende doux" style="margin-top:32px">Icônes de ces maquettes : dessins simples faits pour elles, dans l'esprit d'IconPark ; le système emploiera les SVG IconPark recopiés (Apache-2.0, charte 5.1). Polices : Atkinson Hyperlegible Next et JetBrains Mono (SIL OFL 1.1), copiées localement dans <code>fonts/</code>. Les seuls scripts servent à la barre de bascule.</p>
+</main>
+<!--@script-->
+</body>
+</html>

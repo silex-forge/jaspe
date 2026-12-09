@@ -1,0 +1,18 @@
+[package]
+name = "jaspe-svg-subset"
+description = "Lecteur durci du sous-ensemble SVG des icônes de Jaspe : chemins, formes simples, emplacements de couleur, transformations ; tout le reste est refusé"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-raster = { path = "../jaspe-raster" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

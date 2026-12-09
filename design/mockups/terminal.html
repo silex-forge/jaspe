@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre" data-schema="etincelle" data-etat="session">
+<head>
+<meta charset="utf-8">
+<title>Silex — Terminal</title>
+<link rel="stylesheet" href="jaspe.css">
+<style>
+  .t-zone { flex: 1 1 auto; background: var(--t-fond); color: var(--t-texte); padding: 12px 24px 12px 12px; position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+  .t-zone pre { font: 13px/20px "JetBrains Mono", ui-monospace, monospace; white-space: pre; font-variant-ligatures: none; }
+  .t-rouge { color: var(--t-rouge); } .t-vert { color: var(--t-vert); } .t-jaune { color: var(--t-jaune); } .t-bleu { color: var(--t-bleu); }
+  .t-magenta { color: var(--t-magenta); } .t-cyan { color: var(--t-cyan); } .t-doux { color: var(--t-noir-vif); }
+  .t-gras { font-weight: 700; }
+  .t-sel { background: var(--selection); color: var(--t-texte); }
+  .t-lien { text-decoration: underline; text-underline-offset: 3px; }
+  .t-curseur { background: var(--encre); color: var(--t-fond); }
+  .sw { display: inline-block; width: 2ch; }
+  .onglets-normaux, .debord { display: flex; flex: 1 1 auto; min-width: 0; }
+  .menu-t, .debord { display: none; }
+  [data-etat="menu"] .menu-t { display: block; }
+  [data-etat="debordement"] .debord { display: flex; }
+  [data-etat="debordement"] .onglets-normaux { display: none; }
+  .debord .onglet { flex: 0 1 120px; min-width: 64px; }
+  .debord .onglet.actif { flex: 0 0 auto; }
+</style>
+</head>
+<body>
+<!-- Jeu d'icônes des maquettes : dessins simples faits pour ces maquettes, dans
+     l'esprit d'IconPark (grille 48, trait 4), PAS les dessins d'IconPark.
+     Quatre emplacements, comme IconPark : A = contour (classe a / ab),
+     B = corps (ab), C = traits intérieurs (c / cd), D = cœur (cd / d).
+     Forme « multi » : A icone_encre, B icone_1, C icone_2, D icone_3.
+     Forme « trait » : A et C en currentColor, B et D vides. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <!-- Objets (multicolores à partir de 24 px) -->
+  <symbol id="i-dossier" viewBox="0 0 48 48">
+    <path class="ab" d="M5 9h13l4 5h21v26H5z"/>
+    <path class="cd" d="M11 20h26v14H11z"/>
+    <path class="c" d="M17 27h14"/>
+  </symbol>
+  <symbol id="i-dossier-ouvert" viewBox="0 0 48 48">
+    <path class="ab" d="M5 7h13l4 5h18v28H5z"/>
+    <path class="cd" d="M11 16h24v14H11z"/>
+    <path class="ab" d="M5 41l5-17h35l-5 17z"/>
+    <path class="c" d="M15 33h17"/>
+  </symbol>
+  <symbol id="i-documents" viewBox="0 0 48 48">
+    <path class="ab" d="M5 9h13l4 5h21v26H5z"/>
+    <path class="cd" d="M11 19h26v16H11z"/>
+    <path class="c" d="M16 24h16M16 30h10"/>
+  </symbol>
+  <symbol id="i-telechargements" viewBox="0 0 48 48">
+    <path class="ab" d="M5 9h13l4 5h21v26H5z"/>
+    <path class="cd" d="M11 19h26v16H11z"/>
+    <path class="c" d="M24 21v10M19 27l5 5 5-5"/>
+  </symbol>
+  <symbol id="i-dossier-images" viewBox="0 0 48 48">
+    <path class="ab" d="M5 9h13l4 5h21v26H5z"/>
+    <path class="cd" d="M11 19h26v16H11z"/>
+    <path class="c" d="M11 33l8-7 6 5 4-3 8 6"/>
+  </symbol>
+  <symbol id="i-dossier-code" viewBox="0 0 48 48">
+    <path class="ab" d="M5 9h13l4 5h21v26H5z"/>
+    <path class="cd" d="M11 19h26v16H11z"/>
+    <path class="c" d="M20 23l-4 4 4 4M28 23l4 4-4 4"/>
+  </symbol>
+  <symbol id="i-dossier-plus" viewBox="0 0 48 48">
+    <path class="ab" d="M5 9h13l4 5h21v26H5z"/>
+    <path class="c" d="M24 20v14M17 27h14"/>
+  </symbol>
+  <symbol id="i-maison" viewBox="0 0 48 48">
+    <path class="ab" d="M5 21L24 6l19 15v21H5z"/>
+    <path class="cd" d="M18 27h12v15H18z"/>
+    <path class="c" d="M18 34h12"/>
+  </symbol>
+  <symbol id="i-fichier" viewBox="0 0 48 48">
+    <path class="ab" d="M10 4h20l10 10v30H10z"/>
+    <path class="cd" d="M15 19h20v19H15z"/>
+    <path class="c" d="M19 25h12M19 31h7"/>
+    <path class="a" d="M30 4v10h10"/>
+  </symbol>
+  <symbol id="i-fichier-code" viewBox="0 0 48 48">
+    <path class="ab" d="M10 4h20l10 10v30H10z"/>
+    <path class="cd" d="M15 19h20v19H15z"/>
+    <path class="c" d="M21 24l-4 4 4 4M29 24l4 4-4 4"/>
+    <path class="a" d="M30 4v10h10"/>
+  </symbol>
+  <symbol id="i-archive" viewBox="0 0 48 48">
+    <path class="ab" d="M10 4h20l10 10v30H10z"/>
+    <path class="cd" d="M20 8h8v30h-8z"/>
+    <path class="c" d="M24 12v3M24 19v3M24 26v3M24 33v2"/>
+    <path class="a" d="M30 4v10h10"/>
+  </symbol>
+  <symbol id="i-image" viewBox="0 0 48 48">
+    <path class="ab" d="M5 8h38v32H5z"/>
+    <path class="cd" d="M10 13h28v22H10z"/>
+    <path class="c" d="M10 33l9-10 7 7 4-4 8 8"/>
+    <circle class="c" cx="31" cy="19" r="2.5"/>
+  </symbol>
+  <symbol id="i-terminal" viewBox="0 0 48 48">
+    <path class="ab" d="M4 8h40v32H4z"/>
+    <path class="cd" d="M9 13h30v22H9z"/>
+    <path class="c" d="M14 19l5 4-5 4M22 29h10"/>
+  </symbol>
+  <symbol id="i-reglages" viewBox="0 0 48 48">
+    <path class="ab" d="M19.6 9.7L20.8 4.3L27.2 4.3L28.4 9.7L31 10.7L35.7 7.8L40.2 12.3L37.3 17L38.3 19.6L43.7 20.8L43.7 27.2L38.3 28.4L37.3 31L40.2 35.7L35.7 40.2L31 37.3L28.4 38.3L27.2 43.7L20.8 43.7L19.6 38.3L17 37.3L12.3 40.2L7.8 35.7L10.7 31L9.7 28.4L4.3 27.2L4.3 20.8L9.7 19.6L10.7 17L7.8 12.3L12.3 7.8L17 10.7z"/>
+    <circle class="cd" cx="24" cy="24" r="8"/>
+    <circle class="c" cx="24" cy="24" r="2.5"/>
+  </symbol>
+  <symbol id="i-editeur" viewBox="0 0 48 48">
+    <path class="ab" d="M9 7h30v37H9z"/>
+    <path class="cd" d="M14 14h20v24H14z"/>
+    <path class="c" d="M18 20h12M18 26h12M18 32h7"/>
+    <path class="a" d="M17 3v7M24 3v7M31 3v7"/>
+  </symbol>
+  <symbol id="i-atelier" viewBox="0 0 48 48">
+    <path class="ab" d="M4 8h40v32H4z"/>
+    <path class="cd" d="M9 16h30v19H9z"/>
+    <path class="a" d="M4 16h40"/>
+    <path class="c" d="M20 21l-5 5 5 5M28 21l5 5-5 5"/>
+  </symbol>
+  <symbol id="i-dictaphone" viewBox="0 0 48 48">
+    <path class="ab" d="M12 4h24v40H12z"/>
+    <path class="cd" d="M17 9h14v13H17z"/>
+    <path class="c" d="M21 13v5M24 11v9M27 13v5"/>
+    <circle class="a" cx="24" cy="33" r="4"/>
+  </symbol>
+  <symbol id="i-visionneuse" viewBox="0 0 48 48">
+    <path class="ab" d="M4 10h40v28H4z"/>
+    <circle class="cd" cx="24" cy="24" r="8"/>
+    <circle class="c" cx="24" cy="24" r="3"/>
+  </symbol>
+  <symbol id="i-terre" viewBox="0 0 48 48">
+    <circle class="ab" cx="24" cy="24" r="19"/>
+    <path class="cd" d="M13 13l7 3 2 6-5 4 2 8-5 2-4-8 1-9z"/>
+    <path class="c" d="M28 9l3 5-3 4 5 3 5-2M30 31l4 4"/>
+  </symbol>
+  <symbol id="i-reseau-local" viewBox="0 0 48 48">
+    <path class="ab" d="M17 5h14v11H17zM4 32h14v11H4zM30 32h14v11H30z"/>
+    <path class="c" d="M24 16v8M11 32v-8h26v8"/>
+  </symbol>
+  <symbol id="i-micro" viewBox="0 0 48 48">
+    <path class="ab" d="M17 11a7 7 0 0 1 14 0v13a7 7 0 0 1-14 0z"/>
+    <path class="c" d="M21 14h6M21 20h6"/>
+    <path class="a" d="M9 23a15 15 0 0 0 30 0M24 38v6M17 44h14"/>
+  </symbol>
+  <symbol id="i-camera" viewBox="0 0 48 48">
+    <path class="ab" d="M4 15h9l4-6h14l4 6h9v25H4z"/>
+    <circle class="cd" cx="24" cy="27" r="8"/>
+    <circle class="c" cx="24" cy="27" r="3"/>
+  </symbol>
+  <symbol id="i-capture" viewBox="0 0 48 48">
+    <path class="a" d="M5 15V5h10M33 5h10v10M43 33v10H33M15 43H5V33"/>
+    <path class="ab" d="M14 14h20v20H14z"/>
+    <path class="c" d="M19 24h10"/>
+  </symbol>
+  <symbol id="i-cpu" viewBox="0 0 48 48">
+    <path class="ab" d="M11 11h26v26H11z"/>
+    <path class="cd" d="M18 18h12v12H18z"/>
+    <path class="a" d="M18 4v7M30 4v7M18 37v7M30 37v7M4 18h7M4 30h7M37 18h7M37 30h7"/>
+  </symbol>
+  <symbol id="i-memoire" viewBox="0 0 48 48">
+    <path class="ab" d="M4 13h40v20H4z"/>
+    <path class="cd" d="M10 18h8v10h-8zM20 18h8v10h-8zM30 18h8v10h-8z"/>
+    <path class="a" d="M10 33v6M17 33v6M24 33v6M31 33v6M38 33v6"/>
+  </symbol>
+  <symbol id="i-disque" viewBox="0 0 48 48">
+    <path class="ab" d="M11 8h26l7 19v14H4V27z"/>
+    <path class="cd" d="M9 31h30v6H9z"/>
+    <path class="a" d="M4 27h40"/>
+  </symbol>
+  <symbol id="i-pare-feu" viewBox="0 0 48 48">
+    <path class="ab" d="M4 14h40v28H4z"/>
+    <path class="cd" d="M20 32h8v10h-8z"/>
+    <path class="a" d="M4 14V6h8v8M20 14V6h8v8M36 14V6h8v8"/>
+    <path class="c" d="M4 23h40M14 14v9M34 14v9M24 23v9M4 32h16M28 32h16"/>
+  </symbol>
+  <symbol id="i-bouclier" viewBox="0 0 48 48">
+    <path class="ab" d="M24 4l17 6v12c0 11-8 18-17 22C15 40 7 33 7 22V10z"/>
+    <path class="c" d="M16 23l6 6 10-11"/>
+  </symbol>
+  <symbol id="i-cle" viewBox="0 0 48 48">
+    <circle class="ab" cx="15" cy="33" r="9"/>
+    <path class="a" d="M21 27L41 7M34 14l5 5M29 19l4 4"/>
+  </symbol>
+  <symbol id="i-cloche" viewBox="0 0 48 48">
+    <path class="ab" d="M24 6c-8 0-13 6-13 14v12l-4 5h34l-4-5V20c0-8-5-14-13-14z"/>
+    <path class="a" d="M19 42h10"/>
+  </symbol>
+  <symbol id="i-applications" viewBox="0 0 48 48">
+    <path class="ab" d="M6 6h15v15H6zM27 6h15v15H27zM6 27h15v15H6zM27 27h15v15H27z"/>
+  </symbol>
+  <symbol id="i-serveur" viewBox="0 0 48 48">
+    <path class="ab" d="M6 6h36v15H6zM6 27h36v15H6z"/>
+    <path class="c" d="M12 13h5M12 34h5"/>
+  </symbol>
+  <symbol id="i-ethernet" viewBox="0 0 48 48">
+    <path class="ab" d="M9 18h30v22H9z"/>
+    <path class="c" d="M17 25v8M24 25v8M31 25v8"/>
+    <path class="a" d="M24 4v14"/>
+  </symbol>
+  <symbol id="i-horloge" viewBox="0 0 48 48">
+    <circle class="ab" cx="24" cy="24" r="19"/>
+    <path class="c" d="M24 13v11l8 5"/>
+  </symbol>
+  <symbol id="i-palette" viewBox="0 0 48 48">
+    <path class="ab" d="M24 4C13 4 4 13 4 24s9 20 20 20c3 0 4-2 3-5-1-4 1-6 5-6h5c4 0 7-3 7-7C44 13 35 4 24 4z"/>
+    <circle class="c" cx="15" cy="20" r="2"/><circle class="c" cx="24" cy="13" r="2"/><circle class="c" cx="33" cy="20" r="2"/>
+  </symbol>
+  <symbol id="i-langue" viewBox="0 0 48 48">
+    <path class="ab" d="M4 8h26v22H16l-8 7v-7H4z"/>
+    <path class="ab" d="M22 18h22v20h-4v6l-7-6H22z"/>
+    <path class="c" d="M11 15h12M17 12v3M14 15c1 5 4 8 8 9M28 33l5-11 5 11M30 29h6"/>
+  </symbol>
+  <symbol id="i-clavier" viewBox="0 0 48 48">
+    <path class="ab" d="M4 12h40v24H4z"/>
+    <path class="c" d="M10 19h2M17 19h2M24 19h2M31 19h2M38 19h0M10 25h2M17 25h2M24 25h2M31 25h2M15 31h18"/>
+  </symbol>
+  <!-- Actions et interface (forme « trait », 16 px) -->
+  <symbol id="i-recherche" viewBox="0 0 48 48"><circle class="a" cx="21" cy="21" r="14"/><path class="a" d="M31 31l12 12"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 48 48"><path class="a" d="M24 8v32M8 24h32"/></symbol>
+  <symbol id="i-moins" viewBox="0 0 48 48"><path class="a" d="M8 24h32"/></symbol>
+  <symbol id="i-fermer" viewBox="0 0 48 48"><path class="a" d="M13 13l22 22M35 13L13 35"/></symbol>
+  <symbol id="i-agrandir" viewBox="0 0 48 48"><path class="a" d="M7 17V7h10M31 7h10v10M41 31v10H31M17 41H7V31"/></symbol>
+  <symbol id="i-gauche" viewBox="0 0 48 48"><path class="a" d="M30 9L15 24l15 15"/></symbol>
+  <symbol id="i-droite" viewBox="0 0 48 48"><path class="a" d="M18 9l15 15-15 15"/></symbol>
+  <symbol id="i-haut" viewBox="0 0 48 48"><path class="a" d="M24 40V8M10 22L24 8l14 14"/></symbol>
+  <symbol id="i-chevron-d" viewBox="0 0 48 48"><path class="a" d="M19 12l12 12-12 12"/></symbol>
+  <symbol id="i-chevron-b" viewBox="0 0 48 48"><path class="a" d="M12 19l12 12 12-12"/></symbol>
+  <symbol id="i-grille" viewBox="0 0 48 48"><path class="a" d="M6 6h15v15H6zM27 6h15v15H27zM6 27h15v15H6zM27 27h15v15H27z"/></symbol>
+  <symbol id="i-liste" viewBox="0 0 48 48"><path class="a" d="M17 11h26M17 24h26M17 37h26M6 11h3M6 24h3M6 37h3"/></symbol>
+  <symbol id="i-copier" viewBox="0 0 48 48"><path class="a" d="M15 15h26v28H15zM8 34V6h24"/></symbol>
+  <symbol id="i-couper" viewBox="0 0 48 48"><circle class="a" cx="13" cy="36" r="6"/><circle class="a" cx="35" cy="36" r="6"/><path class="a" d="M17 31L36 5M31 31L12 5"/></symbol>
+  <symbol id="i-coller" viewBox="0 0 48 48"><path class="a" d="M17 7H8v37h32V7h-9M17 4h14v7H17z"/><path class="a" d="M16 22h16M16 30h10"/></symbol>
+  <symbol id="i-renommer" viewBox="0 0 48 48"><path class="a" d="M6 14h22M6 34h12M33 8l7 7-18 18h-7v-7z"/></symbol>
+  <symbol id="i-supprimer" viewBox="0 0 48 48"><path class="a" d="M7 11h34M18 11V5h12v6M11 11l2 32h22l2-32M20 19v16M28 19v16"/></symbol>
+  <symbol id="i-plus-actions" viewBox="0 0 48 48"><circle class="af" cx="11" cy="24" r="3.5"/><circle class="af" cx="24" cy="24" r="3.5"/><circle class="af" cx="37" cy="24" r="3.5"/></symbol>
+  <symbol id="i-coche" viewBox="0 0 48 48"><path class="a" d="M8 25l11 11 21-22"/></symbol>
+  <symbol id="i-coche-cercle" viewBox="0 0 48 48"><circle class="a" cx="24" cy="24" r="19"/><path class="a" d="M15 24l7 7 12-13"/></symbol>
+  <symbol id="i-attention" viewBox="0 0 48 48"><path class="a" d="M24 5L44 41H4z"/><path class="a" d="M24 18v11"/><circle class="af" cx="24" cy="35" r="2.5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 48 48"><circle class="a" cx="24" cy="24" r="19"/><path class="a" d="M24 21v14"/><circle class="af" cx="24" cy="14" r="2.5"/></symbol>
+  <symbol id="i-interdit" viewBox="0 0 48 48"><circle class="a" cx="24" cy="24" r="19"/><path class="a" d="M11 37L37 11"/></symbol>
+  <symbol id="i-erreur" viewBox="0 0 48 48"><circle class="a" cx="24" cy="24" r="19"/><path class="a" d="M17 17l14 14M31 17L17 31"/></symbol>
+  <symbol id="i-verrou" viewBox="0 0 48 48"><path class="a" d="M9 22h30v21H9zM16 22v-6a8 8 0 0 1 16 0v6M24 30v5"/></symbol>
+  <symbol id="i-actualiser" viewBox="0 0 48 48"><path class="a" d="M40 24a16 16 0 1 1-5-11.6M40 6v9h-9"/></symbol>
+  <symbol id="i-annuler" viewBox="0 0 48 48"><path class="a" d="M15 11L7 19l8 8M7 19h23a11 11 0 0 1 0 22H14"/></symbol>
+  <symbol id="i-transfert" viewBox="0 0 48 48"><path class="a" d="M7 16h34l-8-8M41 32H7l8 8"/></symbol>
+  <symbol id="i-filtre" viewBox="0 0 48 48"><path class="a" d="M6 8h36L28 25v15l-8 4V25z"/></symbol>
+  <symbol id="i-marche" viewBox="0 0 48 48"><path class="a" d="M15 11a17 17 0 1 0 18 0M24 5v17"/></symbol>
+  <symbol id="i-reglages-fins" viewBox="0 0 48 48"><path class="a" d="M6 12h20M34 12h8M6 24h8M22 24h20M6 36h24M38 36h4"/><path class="a" d="M26 8v8M14 20v8M30 32v8"/></symbol>
+  <symbol id="i-sortie" viewBox="0 0 48 48"><path class="a" d="M24 6v36M24 42l-8-8M24 42l8-8"/></symbol>
+  <symbol id="i-entree" viewBox="0 0 48 48"><path class="a" d="M24 42V6M24 6l-8 8M24 6l8 8"/></symbol>
+  <!-- Marque Silex : éclat de silex taillé, facettes et étincelle. -->
+  <symbol id="i-silex" viewBox="0 0 48 48">
+    <path class="ab" d="M22 4l16 8 6 16-12 16H14L4 30 10 12z"/>
+    <path class="c" d="M22 4l-4 16 14 24M18 20L4 30M18 20l20-8"/>
+  </symbol>
+</svg>
+
+<header class="maquette">
+  <span class="titre-page">Terminal</span>
+  <a class="retour" href="index.html" data-lien>Sommaire</a>
+  <div class="groupe" role="group" aria-label="Thème">
+    <span>Thème</span>
+    <button type="button" data-regle="theme" data-valeur="sombre">Sombre</button>
+    <button type="button" data-regle="theme" data-valeur="clair">Clair</button>
+  </div>
+  <div class="groupe" role="group" aria-label="Schéma de couleur">
+    <span>Schéma</span>
+    <button type="button" data-regle="schema" data-valeur="etincelle"><i class="pastille" style="background:#FFA838"></i>Étincelle</button>
+    <button type="button" data-regle="schema" data-valeur="malachite"><i class="pastille" style="background:#6CD79D"></i>Malachite</button>
+    <button type="button" data-regle="schema" data-valeur="chrysocolle"><i class="pastille" style="background:#56D2DF"></i>Chrysocolle</button>
+    <button type="button" data-regle="schema" data-valeur="lapis"><i class="pastille" style="background:#9DBDFF"></i>Lapis</button>
+    <button type="button" data-regle="schema" data-valeur="amethyste"><i class="pastille" style="background:#D1A8FF"></i>Améthyste</button>
+    <button type="button" data-regle="schema" data-valeur="graphite"><i class="pastille" style="background:#BEBEBE"></i>Graphite</button>
+  </div>
+  <div class="groupe" role="group" aria-label="Taille de l'écran">
+    <span>Écran</span>
+    <button type="button" data-regle="taille" data-valeur="1080">1920 × 1080</button>
+    <button type="button" data-regle="taille" data-valeur="720">1280 × 720</button>
+  </div>
+
+  <div class="groupe" role="group" aria-label="État">
+    <span>État</span>
+    <button type="button" data-regle="etat" data-valeur="session">Session, sélection</button>
+    <button type="button" data-regle="etat" data-valeur="menu">Menu</button>
+    <button type="button" data-regle="etat" data-valeur="debordement">Onglets en débordement</button>
+  </div>
+</header>
+
+<main class="ecran" data-premier="terminal" aria-label="Écran simulé">
+  <!-- Motif conchoïdal : arcs concentriques irréguliers, un seul ton (`motif`).
+       Coût : pré-rastérisé une fois par taille d'écran en masque 1 bit (≈ 253 Kio
+       en 1920 × 1080), puis recopié par plages ; jamais recalculé. -->
+  <svg class="motif" viewBox="0 0 1500 1500" aria-hidden="true">
+    <circle cx="750" cy="750" r="90"/><circle cx="752" cy="746" r="150"/>
+    <circle cx="756" cy="740" r="222"/><circle cx="760" cy="736" r="300"/>
+    <circle cx="768" cy="730" r="392"/><circle cx="776" cy="722" r="492"/>
+    <circle cx="786" cy="712" r="604"/><circle cx="798" cy="700" r="724"/>
+  </svg>
+
+  <!-- Panneau : rail de 56 px côté début. Dessiné par `desktop` (rôle shell),
+       sauf le groupe « en cours d'utilisation », dessiné par le compositeur
+       dans la couche système (charte 7.1). -->
+  <nav class="panneau" aria-label="Panneau">
+    <button class="pn-bouton pn-marque" title="Lanceur (Super)" aria-label="Lanceur">
+      <svg class="ic i32"><use href="#i-silex"/></svg>
+    </button>
+    <div class="pn-sep"></div>
+    <button class="pn-bouton" data-app="fichiers" title="Fichiers — ouverte" aria-label="Fichiers, ouverte">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-dossier-ouvert"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="terminal" title="Terminal — ouverte" aria-label="Terminal, ouverte">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-terminal"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="reglages" title="Réglages — ouverte" aria-label="Réglages, ouverte">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-reglages"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="editeur" title="Éditeur de texte" aria-label="Éditeur de texte">
+      <svg class="ic multi i32"><use href="#i-editeur"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="atelier" title="Atelier web — ralentie par sa part de processeur" aria-label="Atelier web, ouverte, ralentie">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-atelier"/></svg>
+      <span class="pn-ralenti" aria-hidden="true"><svg class="ic trait i16"><use href="#i-horloge"/></svg></span>
+    </button>
+    <div class="espace"></div>
+    <!-- Couche système (compositeur) : ce qui est utilisé en ce moment. -->
+    <div class="pn-usage" role="group" aria-label="En cours d'utilisation">
+      <div class="pn-puce pn-demande-puce" title="Demande ouverte : Atelier web"><span class="puce pan demande"><svg class="ic trait i16"><use href="#i-pare-feu"/></svg></span></div>
+      <div class="pn-puce pn-micro-puce" title="Dictaphone utilise le micro"><span class="puce pan vif"><svg class="ic trait i16"><use href="#i-micro"/></svg></span></div>
+      <div class="pn-puce" title="Réseau utilisé par Terminal"><span class="puce pan usage"><svg class="ic trait i16"><use href="#i-terre"/></svg></span></div>
+    </div>
+    <div class="pn-sep"></div>
+    <div class="pn-etat" title="Réseau filaire : connecté"><svg class="ic trait i16"><use href="#i-ethernet"/></svg></div>
+    <div class="pn-etat" title="Serveur SSH : arrêté"><svg class="ic trait i16"><use href="#i-serveur"/></svg></div>
+    <div class="pn-horloge" title="Mercredi 9 décembre 2026, 22:41">
+      <span class="hm">22</span><span class="hm">41</span>
+      <span class="date">9 déc.</span>
+    </div>
+  </nav>
+
+  <div class="zone-fenetres">
+    <section class="fenetre strate pos active" style="--x:24px;--y:24px;--w:1320px;--h:900px;--x7:16px;--y7:16px;--w7:1192px;--h7:684px" aria-label="Terminal, active">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-terminal"/></svg>
+          <span class="app">Terminal</span><span class="filet"></span><span class="doc">ssh dev@10.0.2.2</span>
+          <span class="puces">
+            <span class="cible32" style="padding:0 4px"><span class="puce pan usage" title="Accès en cours : réseau, Internet, TCP 22"><svg class="ic trait i16"><use href="#i-terre"/></svg>Réseau</span></span>
+            <span class="cible32"><span class="puce pan" title="Accès : vos fichiers (lecture et modification), application système"><svg class="ic trait i16"><use href="#i-dossier"/></svg></span></span>
+          </span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="onglets" role="tablist">
+          <div class="onglets-normaux">
+            <div class="onglet" role="tab"><span class="lib">projets/silex</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet actif" role="tab" aria-selected="true"><span class="lib">ssh 10.0.2.2</span><span class="fermer-o" title="Fermer l'onglet (Ctrl+Maj+W)"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet survol" role="tab" title="cargo test --workspace -- --nocapture (titre donné par le programme)"><span class="lib">cargo test --workspace -- --nocapture</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet focus" role="tab"><span class="lib">edit charte.md</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <button class="onglet-plus" aria-label="Nouvel onglet (Ctrl+Maj+T)" title="Nouvel onglet (Ctrl+Maj+T)"><svg class="ic trait i16"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="debord">
+            <div class="onglet"><span class="lib">projets/silex</span></div>
+            <div class="onglet"><span class="lib">ssh hôte</span></div>
+            <div class="onglet actif"><span class="lib">ssh 10.0.2.2</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet"><span class="lib">cargo test --workspace</span></div>
+            <div class="onglet"><span class="lib">edit charte.md</span></div>
+            <div class="onglet"><span class="lib">journal</span></div>
+            <div class="onglet"><span class="lib">top</span></div>
+            <span class="espace"></span>
+            <button class="onglet-plus" aria-label="Nouvel onglet"><svg class="ic trait i16"><use href="#i-plus"/></svg></button>
+            <button class="onglet-plus" aria-label="5 autres onglets" title="5 autres onglets" style="border-inline-start:1px solid var(--bordure)"><svg class="ic trait i16"><use href="#i-plus-actions"/></svg></button>
+          </div>
+        </div>
+        <div class="t-zone" role="log" aria-label="Sortie du terminal">
+<pre><span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ ls
+<span class="t-bleu t-gras">assets</span>  <span class="t-bleu t-gras">boot</span>  Cargo.lock  Cargo.toml  CHANGELOG.md  <span class="t-bleu t-gras">docs</span>  <span class="t-bleu t-gras">kernel</span>  <span class="t-bleu t-gras">lib</span>  NOTICE  README.md  <span class="t-rouge t-gras">silex-0.5.4.zip</span>  <span class="t-bleu t-gras">test</span>  <span class="t-bleu t-gras">user</span>  <span class="t-bleu t-gras">xtask</span>
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ cargo test -p jaspe-raster
+   <span class="t-vert t-gras">Compiling</span> jaspe-geom v0.34.0 (jaspe/crates/jaspe-geom)
+   <span class="t-vert t-gras">Compiling</span> jaspe-raster v0.34.0 (jaspe/crates/jaspe-raster)
+<span class="t-jaune t-gras">warning</span>: unused variable: `pan`
+  <span class="t-bleu">--></span> lib/raster/src/pan.rs:42:9
+    <span class="t-vert t-gras">Finished</span> `test` profile [unoptimized + debuginfo] en 3,82 s
+     <span class="t-vert t-gras">Running</span> unittests src/lib.rs
+<span class="t-sel">running 148 tests
+test coverage::polygon_area_equals_coverage_sum ... </span><span class="t-sel t-vert">ok</span>
+test coverage::integer_translation_is_exact ... <span class="t-vert">ok</span>
+test pan::stairs_at_45_degrees_match_reference ... <span class="t-vert">ok</span>
+test tiles::split_render_equals_whole_render ... <span class="t-vert">ok</span>
+test glyph::quadratic_flattening_within_tolerance ... <span class="t-rouge t-gras">FAILED</span>
+
+failures:
+    glyph::quadratic_flattening_within_tolerance : écart 0,31 px &gt; 0,25 px (voir <span class="t-lien">target/raster-diff/glyph-q-07.ppm</span>)
+
+test result: <span class="t-rouge t-gras">FAILED</span>. 147 passed; 1 failed; 0 ignored; finished in 0,41 s
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ silex-couleurs
+<span class="t-doux">  normal                                         vif</span>
+  <span class="sw" style="background:var(--t-noir)"> </span> noir       <span class="sw" style="background:var(--t-rouge)"> </span> <span class="t-rouge">rouge</span>      <span class="sw" style="background:var(--t-vert)"> </span> <span class="t-vert">vert</span>      <span class="sw" style="background:var(--t-noir-vif)"> </span> <span class="t-doux">noir vif</span>   <span class="sw" style="background:var(--t-rouge-vif)"> </span> <span style="color:var(--t-rouge-vif)">rouge vif</span>   <span class="sw" style="background:var(--t-vert-vif)"> </span> <span style="color:var(--t-vert-vif)">vert vif</span>
+  <span class="sw" style="background:var(--t-jaune)"> </span> <span class="t-jaune">jaune</span>      <span class="sw" style="background:var(--t-bleu)"> </span> <span class="t-bleu">bleu</span>       <span class="sw" style="background:var(--t-magenta)"> </span> <span class="t-magenta">magenta</span>   <span class="sw" style="background:var(--t-jaune-vif)"> </span> <span style="color:var(--t-jaune-vif)">jaune vif</span>  <span class="sw" style="background:var(--t-bleu-vif)"> </span> <span style="color:var(--t-bleu-vif)">bleu vif</span>    <span class="sw" style="background:var(--t-magenta-vif)"> </span> <span style="color:var(--t-magenta-vif)">magenta vif</span>
+  <span class="sw" style="background:var(--t-cyan)"> </span> <span class="t-cyan">cyan</span>       <span class="sw" style="background:var(--t-blanc)"> </span> blanc      <span class="sw" style="background:var(--t-texte)"> </span> texte     <span class="sw" style="background:var(--t-cyan-vif)"> </span> <span style="color:var(--t-cyan-vif)">cyan vif</span>   <span class="sw" style="background:var(--t-blanc-vif)"> </span> blanc vif   <span class="sw" style="background:var(--encre)"> </span> curseur (encre)
+<span class="t-doux">  noir, blanc et blanc vif sont des fonds : jamais du texte sur le fond du terminal.</span>
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ ssh dev@10.0.2.2
+dev@10.0.2.2 — Silex 0.41.0, session ouverte depuis 22:17
+<span class="t-magenta">dev@silex</span> <span class="t-cyan">projets/silex</span> › grep -c ligature docs/design/desktop/charte.md
+3
+<span class="t-magenta">dev@silex</span> <span class="t-cyan">projets/silex</span> › echo "Œuvre, cœur, naïveté, Ångström : 1 234,5 €"
+Œuvre, cœur, naïveté, Ångström : 1 234,5 €
+<span class="t-magenta">dev@silex</span> <span class="t-cyan">projets/silex</span> › <span class="t-curseur">e</span>dit README.md</pre>
+          <div class="defil survol" aria-hidden="true"><i style="top:62%;height:34%"></i></div>
+          <!-- Menu contextuel du terminal -->
+          <div class="menu-t menu flottant strate s2" style="position:absolute;inset-inline-start:420px;top:210px;z-index:5" role="menu">
+            <div class="pan" style="width:320px">
+              <div class="el courant"><svg class="ic trait i16"><use href="#i-copier"/></svg><span class="lib">Copier</span><span class="raccourci">Ctrl+Maj+C</span></div>
+              <div class="el"><svg class="ic trait i16"><use href="#i-coller"/></svg><span class="lib">Coller</span><span class="raccourci">Ctrl+Maj+V</span></div>
+              <div class="el"><svg class="ic trait i16" style="visibility:hidden"><use href="#i-plus"/></svg><span class="lib">Tout sélectionner</span><span class="raccourci">Ctrl+Maj+A</span></div>
+              <div class="sep"></div>
+              <div class="el"><svg class="ic trait i16"><use href="#i-plus"/></svg><span class="lib">Nouvel onglet</span><span class="raccourci">Ctrl+Maj+T</span></div>
+              <div class="el"><svg class="ic trait i16"><use href="#i-coche"/></svg><span class="lib">Curseur clignotant</span></div>
+              <div class="el inactif"><svg class="ic trait i16"><use href="#i-recherche"/></svg><span class="lib">Rechercher dans l'historique</span><span class="raccourci">Ctrl+Maj+F</span></div>
+              <div class="sep"></div>
+              <div class="el destructif"><svg class="ic trait i16"><use href="#i-fermer"/></svg><span class="lib">Fermer l'onglet…</span><span class="raccourci" style="color:var(--danger)">Ctrl+Maj+W</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quota visible (étape 6, 9.7) : une application a atteint sa limite de mémoire -->
+    <aside class="notification flottant strate s2" style="inset-inline-end:16px;top:16px;z-index:40" aria-label="Notification du système">
+      <div class="pan">
+        <div class="source"><svg class="ic trait i16"><use href="#i-bouclier"/></svg>Silex<span class="espace"></span><span class="doux" style="font-weight:400">il y a 2 min</span><button class="btn-ic" aria-label="Fermer la notification"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></div>
+        <div class="corps-n">
+          <svg class="ic multi i24"><use href="#i-atelier"/></svg>
+          <div><div class="fort">« Atelier web » a atteint sa limite de mémoire</div><div class="doux">Elle a été arrêtée à 512 Mo. Vos fichiers ne sont pas touchés.</div></div>
+        </div>
+        <div class="actions"><button class="btn pan">Relancer</button><button class="btn pan">Ouvrir les réglages</button></div>
+      </div>
+    </aside>
+  </div>
+</main>
+<script>
+// Bascule des maquettes (hors rendu : ne sert qu'à feuilleter). Les réglages
+// passent d'une page à l'autre par l'adresse (?theme=…&schema=…&taille=…).
+(function () {
+  const racine = document.documentElement;
+  const cles = ["theme", "schema", "taille", "etat"];
+  const q = new URLSearchParams(location.search);
+  // Une planche (« libre ») n'a pas d'écran : elle garde sa taille mais transmet celle reçue.
+  const libre = racine.dataset.taille === "libre";
+  let taille = q.get("taille");
+  if (taille !== "720" && taille !== "1080") taille = null;
+  for (const k of cles) if (k !== "taille" && q.get(k)) racine.dataset[k] = q.get(k);
+  if (!taille) taille = window.innerWidth < 1900 ? "720" : "1080";
+  if (!libre) racine.dataset.taille = taille;
+  function synchroniser() {
+    document.querySelectorAll("[data-regle]").forEach((b) => {
+      const v = b.dataset.regle === "taille" ? taille : racine.dataset[b.dataset.regle];
+      b.setAttribute("aria-pressed", String(v === b.dataset.valeur));
+    });
+    const p = new URLSearchParams();
+    if (!libre) taille = racine.dataset.taille;
+    for (const k of ["theme", "schema"]) if (racine.dataset[k]) p.set(k, racine.dataset[k]);
+    p.set("taille", taille);
+    document.querySelectorAll("a[data-lien]").forEach((a) => { a.search = p.toString(); });
+    if (racine.dataset.etat) p.set("etat", racine.dataset.etat);
+    try { history.replaceState(null, "", "?" + p.toString()); } catch (_) { /* file:// */ }
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-regle]");
+    if (!b) return;
+    if (b.dataset.regle === "taille") {
+      taille = b.dataset.valeur;
+      if (!libre) racine.dataset.taille = taille;
+    } else {
+      racine.dataset[b.dataset.regle] = b.dataset.valeur;
+    }
+    synchroniser();
+  });
+  synchroniser();
+})();
+
+</script>
+</body>
+</html>

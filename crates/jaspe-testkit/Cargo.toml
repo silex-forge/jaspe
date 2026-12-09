@@ -1,0 +1,11 @@
+[package]
+name = "jaspe-testkit"
+description = "Outils de test maison de la boîte à outils : générateur pseudo-aléatoire, images PGM/PPM, références"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

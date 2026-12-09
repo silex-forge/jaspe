@@ -1,0 +1,20 @@
+[package]
+name = "jaspe-icons"
+description = "Icônes de Jaspe : atlas binaire compact vérifié au chargement, rendu aux tailles de la charte aligné sur la grille, quatre emplacements de couleur recolorables, cache borné"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-svg-subset = { path = "../jaspe-svg-subset" }
+jaspe-theme = { path = "../jaspe-theme" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

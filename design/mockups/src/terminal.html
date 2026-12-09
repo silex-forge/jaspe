@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre" data-schema="etincelle" data-etat="session">
+<head>
+<meta charset="utf-8">
+<title>Silex — Terminal</title>
+<link rel="stylesheet" href="jaspe.css">
+<style>
+  .t-zone { flex: 1 1 auto; background: var(--t-fond); color: var(--t-texte); padding: 12px 24px 12px 12px; position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
+  .t-zone pre { font: 13px/20px "JetBrains Mono", ui-monospace, monospace; white-space: pre; font-variant-ligatures: none; }
+  .t-rouge { color: var(--t-rouge); } .t-vert { color: var(--t-vert); } .t-jaune { color: var(--t-jaune); } .t-bleu { color: var(--t-bleu); }
+  .t-magenta { color: var(--t-magenta); } .t-cyan { color: var(--t-cyan); } .t-doux { color: var(--t-noir-vif); }
+  .t-gras { font-weight: 700; }
+  .t-sel { background: var(--selection); color: var(--t-texte); }
+  .t-lien { text-decoration: underline; text-underline-offset: 3px; }
+  .t-curseur { background: var(--encre); color: var(--t-fond); }
+  .sw { display: inline-block; width: 2ch; }
+  .onglets-normaux, .debord { display: flex; flex: 1 1 auto; min-width: 0; }
+  .menu-t, .debord { display: none; }
+  [data-etat="menu"] .menu-t { display: block; }
+  [data-etat="debordement"] .debord { display: flex; }
+  [data-etat="debordement"] .onglets-normaux { display: none; }
+  .debord .onglet { flex: 0 1 120px; min-width: 64px; }
+  .debord .onglet.actif { flex: 0 0 auto; }
+</style>
+</head>
+<body>
+<!--@icones-->
+<header class="maquette">
+  <span class="titre-page">Terminal</span>
+  <!--@barre-->
+  <div class="groupe" role="group" aria-label="État">
+    <span>État</span>
+    <button type="button" data-regle="etat" data-valeur="session">Session, sélection</button>
+    <button type="button" data-regle="etat" data-valeur="menu">Menu</button>
+    <button type="button" data-regle="etat" data-valeur="debordement">Onglets en débordement</button>
+  </div>
+</header>
+
+<main class="ecran" data-premier="terminal" aria-label="Écran simulé">
+  <!--@motif-->
+  <!--@panneau-->
+  <div class="zone-fenetres">
+    <section class="fenetre strate pos active" style="--x:24px;--y:24px;--w:1320px;--h:900px;--x7:16px;--y7:16px;--w7:1192px;--h7:684px" aria-label="Terminal, active">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-terminal"/></svg>
+          <span class="app">Terminal</span><span class="filet"></span><span class="doc">ssh dev@10.0.2.2</span>
+          <span class="puces">
+            <span class="cible32" style="padding:0 4px"><span class="puce pan usage" title="Accès en cours : réseau, Internet, TCP 22"><svg class="ic trait i16"><use href="#i-terre"/></svg>Réseau</span></span>
+            <span class="cible32"><span class="puce pan" title="Accès : vos fichiers (lecture et modification), application système"><svg class="ic trait i16"><use href="#i-dossier"/></svg></span></span>
+          </span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="onglets" role="tablist">
+          <div class="onglets-normaux">
+            <div class="onglet" role="tab"><span class="lib">projets/silex</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet actif" role="tab" aria-selected="true"><span class="lib">ssh 10.0.2.2</span><span class="fermer-o" title="Fermer l'onglet (Ctrl+Maj+W)"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet survol" role="tab" title="cargo test --workspace -- --nocapture (titre donné par le programme)"><span class="lib">cargo test --workspace -- --nocapture</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet focus" role="tab"><span class="lib">edit charte.md</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <button class="onglet-plus" aria-label="Nouvel onglet (Ctrl+Maj+T)" title="Nouvel onglet (Ctrl+Maj+T)"><svg class="ic trait i16"><use href="#i-plus"/></svg></button>
+          </div>
+          <div class="debord">
+            <div class="onglet"><span class="lib">projets/silex</span></div>
+            <div class="onglet"><span class="lib">ssh hôte</span></div>
+            <div class="onglet actif"><span class="lib">ssh 10.0.2.2</span><span class="fermer-o"><svg class="ic trait i16"><use href="#i-fermer"/></svg></span></div>
+            <div class="onglet"><span class="lib">cargo test --workspace</span></div>
+            <div class="onglet"><span class="lib">edit charte.md</span></div>
+            <div class="onglet"><span class="lib">journal</span></div>
+            <div class="onglet"><span class="lib">top</span></div>
+            <span class="espace"></span>
+            <button class="onglet-plus" aria-label="Nouvel onglet"><svg class="ic trait i16"><use href="#i-plus"/></svg></button>
+            <button class="onglet-plus" aria-label="5 autres onglets" title="5 autres onglets" style="border-inline-start:1px solid var(--bordure)"><svg class="ic trait i16"><use href="#i-plus-actions"/></svg></button>
+          </div>
+        </div>
+        <div class="t-zone" role="log" aria-label="Sortie du terminal">
+<pre><span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ ls
+<span class="t-bleu t-gras">assets</span>  <span class="t-bleu t-gras">boot</span>  Cargo.lock  Cargo.toml  CHANGELOG.md  <span class="t-bleu t-gras">docs</span>  <span class="t-bleu t-gras">kernel</span>  <span class="t-bleu t-gras">lib</span>  NOTICE  README.md  <span class="t-rouge t-gras">silex-0.5.4.zip</span>  <span class="t-bleu t-gras">test</span>  <span class="t-bleu t-gras">user</span>  <span class="t-bleu t-gras">xtask</span>
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ cargo test -p jaspe-raster
+   <span class="t-vert t-gras">Compiling</span> jaspe-geom v0.34.0 (jaspe/crates/jaspe-geom)
+   <span class="t-vert t-gras">Compiling</span> jaspe-raster v0.34.0 (jaspe/crates/jaspe-raster)
+<span class="t-jaune t-gras">warning</span>: unused variable: `pan`
+  <span class="t-bleu">--></span> lib/raster/src/pan.rs:42:9
+    <span class="t-vert t-gras">Finished</span> `test` profile [unoptimized + debuginfo] en 3,82 s
+     <span class="t-vert t-gras">Running</span> unittests src/lib.rs
+<span class="t-sel">running 148 tests
+test coverage::polygon_area_equals_coverage_sum ... </span><span class="t-sel t-vert">ok</span>
+test coverage::integer_translation_is_exact ... <span class="t-vert">ok</span>
+test pan::stairs_at_45_degrees_match_reference ... <span class="t-vert">ok</span>
+test tiles::split_render_equals_whole_render ... <span class="t-vert">ok</span>
+test glyph::quadratic_flattening_within_tolerance ... <span class="t-rouge t-gras">FAILED</span>
+
+failures:
+    glyph::quadratic_flattening_within_tolerance : écart 0,31 px &gt; 0,25 px (voir <span class="t-lien">target/raster-diff/glyph-q-07.ppm</span>)
+
+test result: <span class="t-rouge t-gras">FAILED</span>. 147 passed; 1 failed; 0 ignored; finished in 0,41 s
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ silex-couleurs
+<span class="t-doux">  normal                                         vif</span>
+  <span class="sw" style="background:var(--t-noir)"> </span> noir       <span class="sw" style="background:var(--t-rouge)"> </span> <span class="t-rouge">rouge</span>      <span class="sw" style="background:var(--t-vert)"> </span> <span class="t-vert">vert</span>      <span class="sw" style="background:var(--t-noir-vif)"> </span> <span class="t-doux">noir vif</span>   <span class="sw" style="background:var(--t-rouge-vif)"> </span> <span style="color:var(--t-rouge-vif)">rouge vif</span>   <span class="sw" style="background:var(--t-vert-vif)"> </span> <span style="color:var(--t-vert-vif)">vert vif</span>
+  <span class="sw" style="background:var(--t-jaune)"> </span> <span class="t-jaune">jaune</span>      <span class="sw" style="background:var(--t-bleu)"> </span> <span class="t-bleu">bleu</span>       <span class="sw" style="background:var(--t-magenta)"> </span> <span class="t-magenta">magenta</span>   <span class="sw" style="background:var(--t-jaune-vif)"> </span> <span style="color:var(--t-jaune-vif)">jaune vif</span>  <span class="sw" style="background:var(--t-bleu-vif)"> </span> <span style="color:var(--t-bleu-vif)">bleu vif</span>    <span class="sw" style="background:var(--t-magenta-vif)"> </span> <span style="color:var(--t-magenta-vif)">magenta vif</span>
+  <span class="sw" style="background:var(--t-cyan)"> </span> <span class="t-cyan">cyan</span>       <span class="sw" style="background:var(--t-blanc)"> </span> blanc      <span class="sw" style="background:var(--t-texte)"> </span> texte     <span class="sw" style="background:var(--t-cyan-vif)"> </span> <span style="color:var(--t-cyan-vif)">cyan vif</span>   <span class="sw" style="background:var(--t-blanc-vif)"> </span> blanc vif   <span class="sw" style="background:var(--encre)"> </span> curseur (encre)
+<span class="t-doux">  noir, blanc et blanc vif sont des fonds : jamais du texte sur le fond du terminal.</span>
+<span class="t-vert">dev@hote</span>:<span class="t-bleu">~/silex</span>$ ssh dev@10.0.2.2
+dev@10.0.2.2 — Silex 0.41.0, session ouverte depuis 22:17
+<span class="t-magenta">dev@silex</span> <span class="t-cyan">projets/silex</span> › grep -c ligature docs/design/desktop/charte.md
+3
+<span class="t-magenta">dev@silex</span> <span class="t-cyan">projets/silex</span> › echo "Œuvre, cœur, naïveté, Ångström : 1 234,5 €"
+Œuvre, cœur, naïveté, Ångström : 1 234,5 €
+<span class="t-magenta">dev@silex</span> <span class="t-cyan">projets/silex</span> › <span class="t-curseur">e</span>dit README.md</pre>
+          <div class="defil survol" aria-hidden="true"><i style="top:62%;height:34%"></i></div>
+          <!-- Menu contextuel du terminal -->
+          <div class="menu-t menu flottant strate s2" style="position:absolute;inset-inline-start:420px;top:210px;z-index:5" role="menu">
+            <div class="pan" style="width:320px">
+              <div class="el courant"><svg class="ic trait i16"><use href="#i-copier"/></svg><span class="lib">Copier</span><span class="raccourci">Ctrl+Maj+C</span></div>
+              <div class="el"><svg class="ic trait i16"><use href="#i-coller"/></svg><span class="lib">Coller</span><span class="raccourci">Ctrl+Maj+V</span></div>
+              <div class="el"><svg class="ic trait i16" style="visibility:hidden"><use href="#i-plus"/></svg><span class="lib">Tout sélectionner</span><span class="raccourci">Ctrl+Maj+A</span></div>
+              <div class="sep"></div>
+              <div class="el"><svg class="ic trait i16"><use href="#i-plus"/></svg><span class="lib">Nouvel onglet</span><span class="raccourci">Ctrl+Maj+T</span></div>
+              <div class="el"><svg class="ic trait i16"><use href="#i-coche"/></svg><span class="lib">Curseur clignotant</span></div>
+              <div class="el inactif"><svg class="ic trait i16"><use href="#i-recherche"/></svg><span class="lib">Rechercher dans l'historique</span><span class="raccourci">Ctrl+Maj+F</span></div>
+              <div class="sep"></div>
+              <div class="el destructif"><svg class="ic trait i16"><use href="#i-fermer"/></svg><span class="lib">Fermer l'onglet…</span><span class="raccourci" style="color:var(--danger)">Ctrl+Maj+W</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quota visible (étape 6, 9.7) : une application a atteint sa limite de mémoire -->
+    <aside class="notification flottant strate s2" style="inset-inline-end:16px;top:16px;z-index:40" aria-label="Notification du système">
+      <div class="pan">
+        <div class="source"><svg class="ic trait i16"><use href="#i-bouclier"/></svg>Silex<span class="espace"></span><span class="doux" style="font-weight:400">il y a 2 min</span><button class="btn-ic" aria-label="Fermer la notification"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button></div>
+        <div class="corps-n">
+          <svg class="ic multi i24"><use href="#i-atelier"/></svg>
+          <div><div class="fort">« Atelier web » a atteint sa limite de mémoire</div><div class="doux">Elle a été arrêtée à 512 Mo. Vos fichiers ne sont pas touchés.</div></div>
+        </div>
+        <div class="actions"><button class="btn pan">Relancer</button><button class="btn pan">Ouvrir les réglages</button></div>
+      </div>
+    </aside>
+  </div>
+</main>
+<!--@script-->
+</body>
+</html>

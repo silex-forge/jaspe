@@ -1,0 +1,39 @@
+<!-- Panneau : rail de 56 px côté début. Dessiné par `desktop` (rôle shell),
+       sauf le groupe « en cours d'utilisation », dessiné par le compositeur
+       dans la couche système (charte 7.1). -->
+  <nav class="panneau" aria-label="Panneau">
+    <button class="pn-bouton pn-marque" title="Lanceur (Super)" aria-label="Lanceur">
+      <svg class="ic i32"><use href="#i-silex"/></svg>
+    </button>
+    <div class="pn-sep"></div>
+    <button class="pn-bouton" data-app="fichiers" title="Fichiers — ouverte" aria-label="Fichiers, ouverte">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-dossier-ouvert"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="terminal" title="Terminal — ouverte" aria-label="Terminal, ouverte">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-terminal"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="reglages" title="Réglages — ouverte" aria-label="Réglages, ouverte">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-reglages"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="editeur" title="Éditeur de texte" aria-label="Éditeur de texte">
+      <svg class="ic multi i32"><use href="#i-editeur"/></svg>
+    </button>
+    <button class="pn-bouton" data-app="atelier" title="Atelier web — ralentie par sa part de processeur" aria-label="Atelier web, ouverte, ralentie">
+      <i class="ouverte"></i><svg class="ic multi i32"><use href="#i-atelier"/></svg>
+      <span class="pn-ralenti" aria-hidden="true"><svg class="ic trait i16"><use href="#i-horloge"/></svg></span>
+    </button>
+    <div class="espace"></div>
+    <!-- Couche système (compositeur) : ce qui est utilisé en ce moment. -->
+    <div class="pn-usage" role="group" aria-label="En cours d'utilisation">
+      <div class="pn-puce pn-demande-puce" title="Demande ouverte : Atelier web"><span class="puce pan demande"><svg class="ic trait i16"><use href="#i-pare-feu"/></svg></span></div>
+      <div class="pn-puce pn-micro-puce" title="Dictaphone utilise le micro"><span class="puce pan vif"><svg class="ic trait i16"><use href="#i-micro"/></svg></span></div>
+      <div class="pn-puce" title="Réseau utilisé par Terminal"><span class="puce pan usage"><svg class="ic trait i16"><use href="#i-terre"/></svg></span></div>
+    </div>
+    <div class="pn-sep"></div>
+    <div class="pn-etat" title="Réseau filaire : connecté"><svg class="ic trait i16"><use href="#i-ethernet"/></svg></div>
+    <div class="pn-etat" title="Serveur SSH : arrêté"><svg class="ic trait i16"><use href="#i-serveur"/></svg></div>
+    <div class="pn-horloge" title="Mercredi 9 décembre 2026, 22:41">
+      <span class="hm">22</span><span class="hm">41</span>
+      <span class="date">9 déc.</span>
+    </div>
+  </nav>

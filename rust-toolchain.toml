@@ -1,0 +1,6 @@
+# Chaîne stable de Jaspe (fmt, clippy, tests). Miri passe par la chaîne
+# nocturne figée de check.sh (MIRI_TOOLCHAIN, nightly-2026-12-06).
+[toolchain]
+channel = "1.96.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

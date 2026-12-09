@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="sombre" data-schema="etincelle" data-etat="grille">
+<head>
+<meta charset="utf-8">
+<title>Silex — Fichiers</title>
+<link rel="stylesheet" href="jaspe.css">
+<style>
+  .v-grille, .v-liste, .v-vide, .v-operation, .s-grille, .s-liste, .s-vide { display: none !important; }
+  [data-etat="grille"] .v-grille, [data-etat="operation"] .v-grille { display: flex !important; }
+  [data-etat="liste"] .v-liste, [data-etat="vide"] .v-vide { display: flex !important; }
+  [data-etat="operation"] .v-operation { display: flex !important; }
+  [data-etat="grille"] .s-grille, [data-etat="operation"] .s-grille, [data-etat="liste"] .s-liste, [data-etat="vide"] .s-vide { display: inline !important; }
+  .dlg-op, .bulle-nom, .menu-ctx { display: none; }
+  [data-etat="operation"] .dlg-op { display: block; }
+  [data-etat="grille"] .bulle-nom { display: block; }
+  [data-etat="liste"] .menu-ctx { display: block; }
+  [data-etat="operation"] .fenetre-f { z-index: 10; }
+  [data-etat="operation"] .fenetre-f .barre-titre { box-shadow: none; color: var(--texte-doux); }
+
+  html:not([data-etat="liste"]) .segment .vg, [data-etat="liste"] .segment .vl { background: var(--selection); box-shadow: inset 0 -2px 0 var(--encre); }
+  [data-etat="vide"] .f-cote [data-vide] { background: var(--selection); font-weight: 600; }
+  [data-etat="vide"] .f-cote [data-vide]::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--encre); }
+  [data-etat="vide"] .f-cote .rang.choisi { background: none; font-weight: 400; }
+  [data-etat="vide"] .f-cote .rang.choisi::after { display: none; }
+  .f-cote { width: 208px; flex: none; background: var(--surface); border-inline-end: 1px solid var(--bordure); padding-top: 4px; display: flex; flex-direction: column; }
+  .f-cote .note-lieux { margin-top: auto; padding: 12px; color: var(--texte-doux); font-size: 12px; line-height: 16px; border-top: 1px solid var(--bordure); }
+  .f-vue { flex: 1 1 auto; min-width: 0; background: var(--champ); position: relative; overflow: hidden; display: flex; flex-direction: column; }
+  .grille { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 4px; padding: 12px 24px 12px 12px; }
+  .case-g { position: relative; width: 104px; height: 96px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding-top: 8px; text-align: center; --p: 2px; --b: 1px; --bc: var(--encre); }
+  .case-g:not(.pan)::after { display: none; }
+  .case-g .nom { width: 96px; font-size: 12px; line-height: 16px; overflow: hidden; word-break: break-word; max-height: 32px; }
+  .case-g.survol { background: var(--survol); }
+  .case-g.choisi { background: var(--selection); }
+  .case-g.choisi .nom { font-weight: 600; }
+  .case-g.coupee .nom { color: var(--texte-doux); }
+  .case-g .renommer { --p: 2px; --b: 2px; --bc: var(--focus); width: 100px; height: 24px; background: var(--champ); font-size: 12px; line-height: 16px; padding: 4px 6px; text-align: start; }
+  .fil { display: flex; align-items: center; gap: 0; min-width: 0; }
+  .fil button { height: 32px; padding: 0 8px; white-space: nowrap; position: relative; }
+  .fil button:hover, .fil button.survol { background: var(--survol); }
+  .fil .courant { font-weight: 600; }
+  .fil .sep { color: var(--texte-doux); }
+  .vide-etat { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; text-align: center; padding: 24px; }
+  .operation { display: flex; align-items: center; gap: 12px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--bordure); min-height: 52px; }
+  .operation .txt { min-width: 0; flex: 0 1 420px; }
+  .liste-t td:first-child { display: flex; align-items: center; gap: 8px; }
+  .liste-t td { height: 32px; }
+  .dlg-op { inset-inline-start: calc(50% - 240px); top: 240px; z-index: 30; }
+  [data-taille="720"] .dlg-op { top: 150px; }
+</style>
+</head>
+<body>
+<!--@icones-->
+<header class="maquette">
+  <span class="titre-page">Fichiers</span>
+  <!--@barre-->
+  <div class="groupe" role="group" aria-label="État">
+    <span>État</span>
+    <button type="button" data-regle="etat" data-valeur="grille">Grille, sélection</button>
+    <button type="button" data-regle="etat" data-valeur="liste">Liste, menu</button>
+    <button type="button" data-regle="etat" data-valeur="vide">Dossier vide</button>
+    <button type="button" data-regle="etat" data-valeur="operation">Copie en cours</button>
+  </div>
+</header>
+
+<main class="ecran" data-premier="fichiers" aria-label="Écran simulé">
+  <!--@motif-->
+  <!--@panneau-->
+  <div class="zone-fenetres">
+    <section class="fenetre fenetre-f strate pos active" style="--x:32px;--y:32px;--w:1440px;--h:920px;--x7:16px;--y7:16px;--w7:1192px;--h7:684px" aria-label="Fichiers, active">
+      <div class="pan">
+        <header class="barre-titre">
+          <svg class="ic multi i24"><use href="#i-dossier-ouvert"/></svg>
+          <span class="app">Fichiers</span><span class="filet"></span>
+          <span class="doc"><span class="s-grille s-liste">Projets › silex</span><span class="s-vide">Images</span></span>
+          <span class="puces"><span class="cible32"><span class="puce pan" title="Accès : vos fichiers (lecture et modification), application système"><svg class="ic trait i16"><use href="#i-dossier"/></svg></span></span></span>
+          <button class="btn-fen" aria-label="Réduire"><svg class="ic trait i16"><use href="#i-moins"/></svg></button>
+          <button class="btn-fen" aria-label="Agrandir"><svg class="ic trait i16"><use href="#i-agrandir"/></svg></button>
+          <button class="btn-fen fermer" aria-label="Fermer"><svg class="ic trait i16"><use href="#i-fermer"/></svg></button>
+        </header>
+        <div class="outils">
+          <button class="btn-ic" aria-label="Précédent" title="Précédent (Alt+←)"><svg class="ic trait i16"><use href="#i-gauche"/></svg></button>
+          <button class="btn-ic inactif" aria-label="Suivant, indisponible"><svg class="ic trait i16"><use href="#i-droite"/></svg></button>
+          <button class="btn-ic" aria-label="Dossier parent" title="Dossier parent (Alt+↑)"><svg class="ic trait i16"><use href="#i-haut"/></svg></button>
+          <span class="sep-v"></span>
+          <nav class="fil" aria-label="Fil d'Ariane">
+            <button><svg class="ic multi i16" style="--sw:3"><use href="#i-maison"/></svg> Dossier personnel</button>
+            <svg class="ic trait i16 sep"><use href="#i-chevron-d"/></svg>
+            <span class="s-grille s-liste"><button class="survol">Projets</button></span>
+            <svg class="ic trait i16 sep s-grille s-liste"><use href="#i-chevron-d"/></svg>
+            <button class="courant" aria-current="page"><span class="s-grille s-liste">silex</span><span class="s-vide">Images</span></button>
+          </nav>
+          <span class="espace"></span>
+          <div class="champ pan" style="width:260px"><svg class="ic trait i16 doux"><use href="#i-recherche"/></svg><span class="indice tronque">Rechercher dans ce dossier</span></div>
+          <div class="segment pan" role="radiogroup" aria-label="Vue">
+            <button class="vg" aria-label="Grille" title="Grille"><svg class="ic trait i16"><use href="#i-grille"/></svg></button>
+            <button class="vl" title="Liste" aria-label="Liste"><svg class="ic trait i16"><use href="#i-liste"/></svg></button>
+          </div>
+          <button class="btn pan"><svg class="ic trait i16"><use href="#i-dossier-plus"/></svg><span class="lib">Nouveau dossier</span></button>
+          <button class="btn-ic" aria-label="Plus d'actions"><svg class="ic trait i16"><use href="#i-plus-actions"/></svg></button>
+        </div>
+        <div class="contenu" style="flex-direction:row">
+          <div class="f-cote">
+            <div class="groupe-titre">Mes fichiers</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-maison"/></svg>Dossier personnel</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-documents"/></svg>Documents</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-telechargements"/></svg>Téléchargements</div>
+            <div class="rang" data-vide><svg class="ic multi i24"><use href="#i-dossier-images"/></svg>Images</div>
+            <div class="rang choisi"><svg class="ic multi i24"><use href="#i-dossier-code"/></svg>Projets</div>
+            <div class="groupe-titre">Accordé par vous</div>
+            <div class="rang"><svg class="ic multi i24"><use href="#i-dossier"/></svg><span class="tronque">Sauvegardes</span><span class="fin legende">clé USB</span></div>
+            <div class="note-lieux">Fichiers ne voit que vos lieux. Les espaces des applications se gèrent dans Réglages › Applications.</div>
+          </div>
+          <div class="f-vue">
+            <!-- Vue en grille : sélection, survol, focus, coupé, renommage, troncature au milieu -->
+            <div class="grille v-grille" role="grid" aria-label="Contenu de silex">
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">assets</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">boot</span></div>
+              <div class="case-g survol"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">docs</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">kernel</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">lib</span></div>
+              <div class="case-g coupee" title="Coupé : sera déplacé au prochain « Coller »"><svg class="ic trait i48"><use href="#i-dossier"/></svg><span class="nom">test</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">user</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="nom">xtask</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-dossier"/></svg><span class="renommer pan" role="textbox" aria-label="Nouveau nom">maquettes<span class="curseur-texte" style="display:inline-block;width:1px;height:14px;background:var(--texte);vertical-align:-2px"></span></span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-fichier-code"/></svg><span class="nom">Cargo.toml</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-fichier-code"/></svg><span class="nom">Cargo.lock</span></div>
+              <div class="case-g pan choisi focus" aria-selected="true"><svg class="ic multi i48"><use href="#i-fichier"/></svg><span class="nom">README.md</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-fichier"/></svg><span class="nom">CHANGELOG.md</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-fichier"/></svg><span class="nom">NOTICE</span></div>
+              <div class="case-g" title="notes-de-reunion-du-7-decembre-2026.txt"><svg class="ic multi i48"><use href="#i-fichier"/></svg><span class="nom">notes-de-reunion-du-7-déc…2026.txt</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-archive"/></svg><span class="nom">silex-0.5.4.zip</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-image"/></svg><span class="nom">capture-bureau.png</span></div>
+              <div class="case-g"><svg class="ic multi i48"><use href="#i-fichier-code"/></svg><span class="nom">rust-toolchain.toml</span></div>
+            </div>
+            <!-- Infobulle de troncature (grille) -->
+            <div class="bulle-nom flottant strate s2" style="position:absolute;inset-inline-start:440px;top:330px;z-index:5" role="tooltip">
+              <div class="pan">notes-de-reunion-du-7-decembre-2026.txt</div>
+            </div>
+
+            <!-- Vue en liste : sélection multiple, survol, focus, menu contextuel -->
+            <div class="v-liste" style="flex-direction:column;padding-inline-end:12px">
+              <table class="tableau liste-t" role="grid" aria-label="Contenu de silex" aria-multiselectable="true">
+                <colgroup><col style="width:auto"><col style="width:120px"><col style="width:200px"><col style="width:220px"></colgroup>
+                <thead><tr><th>Nom</th><th class="nb">Taille</th><th>Type</th><th>Modifié ▾</th></tr></thead>
+                <tbody>
+                  <tr><td><svg class="ic multi i24"><use href="#i-dossier"/></svg>assets</td><td class="nb doux">12 éléments</td><td class="doux">Dossier</td><td class="doux">7 décembre, 02:41</td></tr>
+                  <tr><td><svg class="ic multi i24"><use href="#i-dossier"/></svg>boot</td><td class="nb doux">4 éléments</td><td class="doux">Dossier</td><td class="doux">2 décembre, 18:05</td></tr>
+                  <tr class="survol"><td><svg class="ic multi i24"><use href="#i-dossier"/></svg>docs</td><td class="nb doux">31 éléments</td><td class="doux">Dossier</td><td class="doux">aujourd'hui, 05:14</td></tr>
+                  <tr><td><svg class="ic multi i24"><use href="#i-dossier"/></svg>kernel</td><td class="nb doux">58 éléments</td><td class="doux">Dossier</td><td class="doux">aujourd'hui, 04:52</td></tr>
+                  <tr><td><svg class="ic multi i24"><use href="#i-dossier"/></svg>lib</td><td class="nb doux">21 éléments</td><td class="doux">Dossier</td><td class="doux">hier, 23:10</td></tr>
+                  <tr class="choisi"><td><svg class="ic multi i24"><use href="#i-fichier-code"/></svg>Cargo.toml</td><td class="nb">1,9 ko</td><td>Texte TOML</td><td>hier, 22:03</td></tr>
+                  <tr class="choisi"><td><svg class="ic multi i24"><use href="#i-fichier"/></svg>CHANGELOG.md</td><td class="nb">84,6 ko</td><td>Texte Markdown</td><td>aujourd'hui, 04:52</td></tr>
+                  <tr class="choisi focus"><td><svg class="ic multi i24"><use href="#i-fichier"/></svg>README.md</td><td class="nb">4,2 ko</td><td>Texte Markdown</td><td>aujourd'hui, 04:52</td></tr>
+                  <tr><td><svg class="ic multi i24"><use href="#i-fichier"/></svg><span class="tronque" title="notes-de-reunion-du-7-decembre-2026.txt">notes-de-reunion-du-7-decembre-2026.txt</span></td><td class="nb doux">12,0 ko</td><td class="doux">Texte</td><td class="doux">7 décembre, 19:30</td></tr>
+                  <tr><td><svg class="ic multi i24"><use href="#i-archive"/></svg>silex-0.5.4.zip</td><td class="nb doux">18,3 Mo</td><td class="doux">Archive ZIP</td><td class="doux">aujourd'hui, 05:01</td></tr>
+                  <tr><td><svg class="ic multi i24"><use href="#i-image"/></svg>capture-bureau.png</td><td class="nb doux">412 ko</td><td class="doux">Image PNG</td><td class="doux">8 décembre, 00:03</td></tr>
+                  <tr><td><svg class="ic multi i24"><use href="#i-fichier-code"/></svg>rust-toolchain.toml</td><td class="nb doux">96 o</td><td class="doux">Texte TOML</td><td class="doux">1er décembre, 10:12</td></tr>
+                </tbody>
+              </table>
+              <div class="defil"><i style="top:28px;height:55%"></i></div>
+            </div>
+            <div class="menu-ctx menu flottant strate s2" style="position:absolute;inset-inline-start:420px;top:292px;z-index:5" role="menu" aria-label="Actions sur 3 éléments">
+              <div class="pan" style="width:300px">
+                <div class="el courant"><svg class="ic trait i16"><use href="#i-sortie"/></svg><span class="lib">Ouvrir</span><span class="raccourci">Entrée</span></div>
+                <div class="el"><svg class="ic trait i16" style="visibility:hidden"><use href="#i-plus"/></svg><span class="lib">Ouvrir avec</span><svg class="ic trait i16 doux"><use href="#i-chevron-d"/></svg></div>
+                <div class="sep"></div>
+                <div class="el"><svg class="ic trait i16"><use href="#i-couper"/></svg><span class="lib">Couper</span><span class="raccourci">Ctrl+X</span></div>
+                <div class="el"><svg class="ic trait i16"><use href="#i-copier"/></svg><span class="lib">Copier</span><span class="raccourci">Ctrl+C</span></div>
+                <div class="el inactif" aria-disabled="true"><svg class="ic trait i16"><use href="#i-coller"/></svg><span class="lib">Coller</span><span class="raccourci">Ctrl+V</span></div>
+                <div class="el inactif" aria-disabled="true"><svg class="ic trait i16"><use href="#i-renommer"/></svg><span class="lib">Renommer</span><span class="raccourci">F2</span></div>
+                <div class="sep"></div>
+                <div class="el"><svg class="ic trait i16"><use href="#i-info"/></svg><span class="lib">Propriétés</span><span class="raccourci">Alt+Entrée</span></div>
+                <div class="sep"></div>
+                <div class="el destructif"><svg class="ic trait i16"><use href="#i-supprimer"/></svg><span class="lib">Supprimer 3 éléments…</span><span class="raccourci" style="color:var(--danger)">Suppr</span></div>
+              </div>
+            </div>
+
+            <!-- État vide -->
+            <div class="vide-etat v-vide">
+              <svg class="ic multi i64"><use href="#i-dossier-images"/></svg>
+              <div class="affichage">Ce dossier est vide</div>
+              <p class="doux" style="max-width:420px">Copiez des images ici, ou créez un dossier pour les ranger.</p>
+              <div class="ligne-flex" style="margin-top:8px"><button class="btn pan principal"><svg class="ic trait i16"><use href="#i-dossier-plus"/></svg><span class="lib">Nouveau dossier</span></button><button class="btn pan inactif" aria-disabled="true" title="Rien à coller"><svg class="ic trait i16"><use href="#i-coller"/></svg><span class="lib">Coller</span></button></div>
+            </div>
+          </div>
+        </div>
+        <!-- Opération en cours : tâche sur un fil de copie, annulable -->
+        <div class="operation v-operation" role="status" aria-live="polite">
+          <svg class="ic trait i16"><use href="#i-transfert"/></svg>
+          <div class="txt"><div class="fort tronque">Copie de 214 éléments vers « Sauvegardes »</div><div class="legende doux">1,2 Go sur 3,4 Go · environ 40 s restantes · en pause : 3 conflits</div></div>
+          <div class="jauge pan" style="max-width:420px" role="progressbar" aria-valuenow="35" aria-valuemin="0" aria-valuemax="100" aria-label="Avancement de la copie"><i style="width:35%"></i></div>
+          <span class="nb">35 %</span>
+          <button class="btn pan">Annuler la copie</button>
+        </div>
+        <div class="etat">
+          <span class="s-grille">18 éléments</span><span class="s-grille">1 sélectionné : README.md, 4,2 ko</span>
+          <span class="s-liste">12 éléments</span><span class="s-liste">3 sélectionnés : 90,7 ko</span>
+          <span class="s-vide">0 élément</span>
+          <span class="espace"></span><span>18,6 Go libres</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dialogue de conflit (dans la fenêtre, sans voile : la fenêtre passe inactive) -->
+    <div class="dlg-op dialogue flottant strate s2 pos" role="alertdialog" aria-labelledby="dlg-t">
+      <div class="pan">
+        <div class="ligne-flex" style="align-items:flex-start;gap:12px">
+          <svg class="ic multi i48"><use href="#i-fichier"/></svg>
+          <div>
+            <h2 class="titre" id="dlg-t">Remplacer « README.md » dans « Sauvegardes » ?</h2>
+            <p style="margin-top:8px">Un fichier du même nom y existe déjà. Celui que vous copiez est plus récent.</p>
+            <table class="tableau" style="margin-top:12px"><tbody>
+              <tr><td class="doux">Déjà présent</td><td class="nb">3,9 ko</td><td class="nb doux">2 décembre, 18:05</td></tr>
+              <tr><td class="doux">Copié</td><td class="nb">4,2 ko</td><td class="nb doux">aujourd'hui, 04:52</td></tr>
+            </tbody></table>
+            <label class="case" style="margin-top:8px"><span class="boite pan"></span>Faire de même pour les 2 autres conflits</label>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn pan focus">Annuler la copie</button>
+          <button class="btn pan">Garder les deux</button>
+          <button class="btn pan principal">Remplacer</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+<!--@script-->
+</body>
+</html>

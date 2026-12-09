@@ -1,0 +1,422 @@
+/* ==========================================================================
+   Jaspe — styles des maquettes du bureau de Silex (écrits à la main).
+   Règle unique : ne rien employer que le rendu sur processeur de Jaspe ne
+   sache faire à 60 images/s en 1080p. Aplats opaques ; contours de 1 px ;
+   angles taillés à 45° (clip-path polygonal = le « polygone à pans » de la
+   charte 13.1) ; une seule ombre, la « strate » opaque décalée ; aucun flou,
+   dégradé, opacité, rayon, transformation, animation ni transition.
+   Les couleurs viennent des variables dérivées de tokens.toml, en tête du
+   fichier généré. Coûts : voir index.html, « Coût des effets ».
+   ========================================================================== */
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("../../assets/fonts/AtkinsonHyperlegibleNext%5Bwght%5D.ttf") format("truetype");
+  font-weight: 200 800;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../../assets/fonts/JetBrainsMono%5Bwght%5D.ttf") format("truetype");
+  font-weight: 100 800;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: var(--strate); color: var(--texte); }
+body {
+  font-family: "Atkinson Hyperlegible Next", "Noto Sans", system-ui, sans-serif;
+  font-size: 14px; line-height: 20px; font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+button, input { font: inherit; color: inherit; background: none; border: 0; text-align: start; }
+button { cursor: default; }
+a { color: var(--encre); }
+code, .mono { font-family: "JetBrains Mono", "Noto Sans Mono", ui-monospace, monospace; }
+code { font-size: 12px; }
+
+/* ------------------------------------------------------------ typographie */
+.legende { font-size: 12px; line-height: 16px; }
+.corps { font-size: 14px; line-height: 20px; }
+.fort, .corps-fort { font-weight: 600; }
+.titre { font-size: 16px; line-height: 24px; font-weight: 600; }
+.entete { font-size: 20px; line-height: 28px; font-weight: 600; }
+.affichage { font-size: 28px; line-height: 36px; font-weight: 600; }
+.code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; line-height: 20px; }
+.code-petit { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; line-height: 16px; }
+.doux { color: var(--texte-doux); }
+.inactif { color: var(--texte-inactif); }
+.encre { color: var(--encre); }
+.danger-t { color: var(--danger); }
+.tronque { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.espace { flex: 1 1 auto; min-width: 0; }
+.ligne-flex { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.col-flex { display: flex; flex-direction: column; min-height: 0; }
+.nb { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cache-visuel { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* ------------------------------------------------------------- icônes */
+.ic { display: inline-block; flex: none; vertical-align: middle; overflow: visible; }
+.ic.multi { --ia: var(--icone-encre); --ib: var(--icone-1); --ic: var(--icone-2); --id: var(--icone-3); }
+.ic.trait { --ia: currentColor; --ib: none; --ic: currentColor; --id: none; }
+/* Trait multiplié pour tomber sur des pixels entiers (charte 5.3). */
+.i16 { width: 16px; height: 16px; --sw: 3; }
+.i24 { width: 24px; height: 24px; --sw: 4; }
+.i32 { width: 32px; height: 32px; --sw: 3; }
+.i48 { width: 48px; height: 48px; --sw: 4; }
+.i64 { width: 64px; height: 64px; --sw: 3; }
+.ab { fill: var(--ib); stroke: var(--ia); }
+.a { fill: none; stroke: var(--ia); }
+.cd { fill: var(--id); stroke: var(--ic); }
+.c { fill: none; stroke: var(--ic); }
+.af { fill: var(--ia); stroke: none; }
+.ab, .a, .cd, .c { stroke-width: var(--sw, 4); stroke-linecap: round; stroke-linejoin: round; }
+/* Monogramme : application sans icône (charte 5.5). */
+.monogramme {
+  --p: 4px; display: inline-grid; place-items: center; flex: none;
+  width: 24px; height: 24px; background: var(--icone-1); color: var(--icone-encre);
+  font-weight: 600; font-size: 14px; line-height: 1;
+  clip-path: polygon(var(--p) 0, calc(100% - var(--p)) 0, 100% var(--p), 100% calc(100% - var(--p)), calc(100% - var(--p)) 100%, var(--p) 100%, 0 calc(100% - var(--p)), 0 var(--p));
+  box-shadow: inset 0 0 0 2px var(--icone-encre);
+}
+.monogramme.m32 { width: 32px; height: 32px; font-size: 18px; }
+.monogramme.m48 { width: 48px; height: 48px; font-size: 24px; --p: 6px; box-shadow: inset 0 0 0 3px var(--icone-encre); }
+
+/* ------------------------------------------------- polygones à pans
+   .pan : surface taillée. --p = longueur du pan, --b = épaisseur du
+   contour, --bc = couleur du contour. Le contour est l'anneau entre deux
+   polygones emboîtés (charte 13.1), dessiné par ::after. */
+.pan {
+  position: relative; --p: 2px; --b: 1px; --bc: var(--bordure-forte);
+  clip-path: polygon(var(--p) 0, calc(100% - var(--p)) 0, 100% var(--p), 100% calc(100% - var(--p)), calc(100% - var(--p)) 100%, var(--p) 100%, 0 calc(100% - var(--p)), 0 var(--p));
+}
+.pan::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--bc);
+  --q: calc(var(--p) + var(--b) * 0.414);
+  clip-path: polygon(evenodd,
+    var(--p) 0, calc(100% - var(--p)) 0, 100% var(--p), 100% calc(100% - var(--p)), calc(100% - var(--p)) 100%, var(--p) 100%, 0 calc(100% - var(--p)), 0 var(--p), var(--p) 0,
+    var(--q) var(--b), var(--b) var(--q), var(--b) calc(100% - var(--q)), var(--q) calc(100% - var(--b)), calc(100% - var(--q)) calc(100% - var(--b)), calc(100% - var(--b)) calc(100% - var(--q)), calc(100% - var(--b)) var(--q), calc(100% - var(--q)) var(--b), var(--q) var(--b));
+}
+.pan.sans-bord::after { display: none; }
+.p2 { --p: 2px; } .p4 { --p: 4px; } .p6 { --p: 6px; }
+/* Anneau de focus : 2 px de `focus`, à l'intérieur du contour. */
+.focus::before, .pan.focus::before {
+  content: ""; position: absolute; inset: var(--b, 0px); pointer-events: none; background: var(--focus); z-index: 1;
+  --pp: max(0px, calc(var(--p, 0px) - var(--b, 0px) * 0.586)); --qq: calc(var(--pp) + 0.83px);
+  clip-path: polygon(evenodd,
+    var(--pp) 0, calc(100% - var(--pp)) 0, 100% var(--pp), 100% calc(100% - var(--pp)), calc(100% - var(--pp)) 100%, var(--pp) 100%, 0 calc(100% - var(--pp)), 0 var(--pp), var(--pp) 0,
+    var(--qq) 2px, 2px var(--qq), 2px calc(100% - var(--qq)), var(--qq) calc(100% - 2px), calc(100% - var(--qq)) calc(100% - 2px), calc(100% - 2px) calc(100% - var(--qq)), calc(100% - 2px) var(--qq), calc(100% - var(--qq)) 2px, var(--qq) 2px);
+}
+.focus { position: relative; }
+/* La strate : même forme, aplat opaque `strate`, décalé vers le bas, dessiné
+   avant la surface (charte 4.4). Le parent porte la strate, l'enfant .pan
+   la surface. */
+.strate { position: absolute; --p: 6px; --s: 4px; }
+.strate.relatif { position: relative; }
+.strate::before {
+  content: ""; position: absolute; inset-inline: 0; top: var(--s); bottom: calc(-1 * var(--s));
+  background: var(--strate);
+  clip-path: polygon(var(--p) 0, calc(100% - var(--p)) 0, 100% var(--p), 100% calc(100% - var(--p)), calc(100% - var(--p)) 100%, var(--p) 100%, 0 calc(100% - var(--p)), 0 var(--p));
+}
+.strate.s2 { --p: 4px; --s: 2px; }
+.strate > .pan { height: 100%; }
+
+/* ============================================================ maquette
+   Barre de bascule (hors écran simulé) : thème, schéma, taille, état. */
+.maquette {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 8px 16px; background: var(--systeme); color: var(--texte);
+  border-bottom: 1px solid var(--bordure); font-size: 12px; line-height: 16px;
+}
+.maquette .groupe { display: flex; align-items: center; gap: 4px; }
+.maquette .groupe > span { color: var(--texte-doux); font-weight: 600; margin-inline-end: 4px; }
+.maquette button, .maquette a.retour {
+  min-height: 32px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px;
+  background: var(--champ); color: var(--texte); text-decoration: none;
+  box-shadow: inset 0 0 0 1px var(--bordure-forte);
+}
+.maquette button:hover, .maquette a.retour:hover { background: var(--survol); }
+.maquette button:focus-visible, .maquette a.retour:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); outline: 0; }
+.maquette button[aria-pressed="true"] { background: var(--selection); font-weight: 600; box-shadow: inset 0 0 0 1px var(--bordure-forte), inset 0 -2px 0 var(--encre); }
+.maquette .pastille { width: 12px; height: 12px; display: inline-block; box-shadow: inset 0 0 0 1px var(--bordure-forte); }
+.maquette .titre-page { font-size: 14px; line-height: 20px; font-weight: 600; margin-inline-end: 8px; }
+.maquette .note { color: var(--texte-doux); }
+
+/* ============================================================== écran */
+.ecran {
+  position: relative; overflow: hidden; width: 1920px; height: 1080px;
+  background: var(--bureau); color: var(--texte); margin: 0 auto;
+}
+[data-taille="720"] .ecran { width: 1280px; height: 720px; }
+.motif { position: absolute; inset-inline-end: -380px; bottom: -560px; width: 1500px; height: 1500px; color: var(--motif); pointer-events: none; }
+.motif circle { fill: none; stroke: currentColor; stroke-width: 2; }
+[data-taille="720"] .motif { width: 1100px; height: 1100px; inset-inline-end: -300px; bottom: -440px; }
+.zone-fenetres { position: absolute; inset-block: 0; inset-inline-start: 56px; inset-inline-end: 0; }
+
+/* -------------------------------------------------------------- panneau */
+.panneau {
+  position: absolute; inset-block: 0; inset-inline-start: 0; width: 56px; z-index: 50;
+  background: var(--systeme); border-inline-end: 1px solid var(--bordure);
+  display: flex; flex-direction: column; align-items: center; padding: 8px 0; gap: 4px;
+}
+.pn-bouton {
+  position: relative; width: 40px; height: 40px; display: grid; place-items: center; color: var(--texte);
+}
+.pn-bouton:hover, .pn-bouton.survol { background: var(--survol); }
+.pn-bouton.focus::before { inset: 0; --p: 0px; }
+.pn-bouton .ouverte {
+  position: absolute; inset-inline-start: -8px; top: 16px; width: 3px; height: 8px; background: var(--texte-doux);
+}
+.pn-bouton .ouverte.premier { top: 8px; height: 24px; background: var(--encre); }
+.pn-bouton .attention {
+  position: absolute; inset-inline-end: 2px; top: 2px; width: 8px; height: 8px; background: var(--encre);
+  box-shadow: 0 0 0 2px var(--systeme);
+}
+.pn-sep { width: 32px; height: 1px; background: var(--bordure); margin: 4px 0; flex: none; }
+.pn-marque { color: var(--encre); }
+/* La marque prend `encre` (= accent en sombre ; ≥ 4,5:1 sur `systeme` en clair). */
+.pn-marque .ic { --ia: var(--encre); --ib: var(--systeme); --ic: var(--encre); --id: none; }
+.pn-puce {
+  width: 32px; height: 32px; display: grid; place-items: center; position: relative;
+}
+.pn-horloge { display: flex; flex-direction: column; align-items: center; padding: 4px 0 0; }
+.pn-horloge .hm { font-size: 14px; line-height: 18px; font-weight: 600; }
+.pn-horloge .date { font-size: 12px; line-height: 16px; color: var(--texte-doux); margin-top: 2px; text-align: center; }
+.pn-etat { width: 32px; height: 32px; display: grid; place-items: center; color: var(--texte-doux); }
+/* Application ralentie par son budget (étape 6, 9.7) : petite horloge au
+   trait dans le coin de fin, sur une pastille `systeme` (forme, pas couleur). */
+.pn-ralenti { position: absolute; inset-inline-end: -2px; bottom: -2px; width: 18px; height: 18px; display: grid; place-items: center; background: var(--systeme); color: var(--texte); box-shadow: inset 0 0 0 1px var(--bordure-forte); }
+.pn-demande-puce, .pn-micro-puce { display: none !important; }
+.ecran[data-demande] .pn-demande-puce, .ecran[data-micro] .pn-micro-puce { display: grid !important; }
+.ecran[data-premier="fichiers"] [data-app="fichiers"] .ouverte,
+.ecran[data-premier="terminal"] [data-app="terminal"] .ouverte,
+.ecran[data-premier="reglages"] [data-app="reglages"] .ouverte,
+.ecran[data-premier="atelier"] [data-app="atelier"] .ouverte { top: 8px; height: 24px; background: var(--encre); }
+
+/* Placement : --x/--y/--w/--h en 1920 × 1080, --x7… en 1280 × 720. */
+.pos { inset-inline-start: var(--x); top: var(--y); width: var(--w); height: var(--h); }
+[data-taille="720"] .pos { inset-inline-start: var(--x7, var(--x)); top: var(--y7, var(--y)); width: var(--w7, var(--w)); height: var(--h7, var(--h)); }
+
+/* --------------------------------------------------- puces de capacité */
+.puce {
+  --p: 2px; --b: 1px; --bc: var(--bordure-forte);
+  height: 24px; min-width: 24px; display: inline-flex; align-items: center; justify-content: center;
+  gap: 4px; padding: 0 4px; font-size: 12px; line-height: 16px; color: var(--texte); background: var(--systeme);
+}
+.puce.usage { --bc: var(--texte); padding: 0 6px 0 4px; }
+.puce.vif { --bc: var(--accent); background: var(--accent); color: var(--sur-accent); font-weight: 600; padding: 0 6px 0 4px; }
+.puce.demande { --b: 2px; --bc: var(--cadre-systeme); padding: 0 6px 0 4px; font-weight: 600; }
+.pn-puce .puce { width: 32px; height: 32px; padding: 0; }
+/* Zone sensible ≥ 32 px autour d'une puce de 24 px dans la barre de titre. */
+.cible32 { display: inline-grid; place-items: center; min-width: 32px; height: 32px; }
+.cible32 > .puce { width: max-content; }
+
+/* --------------------------------------------------------------- fenêtres */
+.fenetre { --p: 6px; --s: 4px; z-index: 10; }
+.fenetre > .pan { --p: 6px; --b: 1px; --bc: var(--bordure); background: var(--surface); display: flex; flex-direction: column; }
+.fenetre.active { z-index: 20; }
+.fenetre.en-demande > .pan { --b: 2px; --bc: var(--cadre-systeme); }
+.barre-titre {
+  height: 36px; flex: none; display: flex; align-items: center; gap: 8px;
+  padding-inline: 10px 2px; background: var(--systeme); border-bottom: 1px solid var(--bordure);
+  color: var(--texte-doux);
+}
+.fenetre.active .barre-titre { box-shadow: inset 0 2px 0 var(--encre); color: var(--texte); }
+.fenetre.en-demande .barre-titre { box-shadow: inset 0 2px 0 var(--cadre-systeme); }
+.barre-titre .app { font-weight: 600; white-space: nowrap; min-width: 96px; max-width: max-content; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.barre-titre .filet { width: 1px; height: 16px; background: var(--bordure); flex: none; }
+.barre-titre .doc { color: var(--texte-doux); flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.barre-titre .puces { display: flex; align-items: center; gap: 0; flex: none; }
+.barre-titre .btn-fen { width: 32px; height: 32px; display: grid; place-items: center; color: var(--texte); flex: none; }
+.fenetre:not(.active) .barre-titre .btn-fen { color: var(--texte-doux); }
+.barre-titre .btn-fen:hover, .barre-titre .btn-fen.survol { background: var(--survol); }
+.barre-titre .btn-fen.fermer:hover, .barre-titre .btn-fen.fermer.survol { background: var(--danger); color: var(--sur-danger); }
+.contenu { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+/* ------------------------------------------------- barres d'outils, état */
+.outils {
+  height: 44px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px;
+  background: var(--surface); border-bottom: 1px solid var(--bordure);
+}
+.etat {
+  height: 28px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 12px;
+  background: var(--surface); border-top: 1px solid var(--bordure); color: var(--texte-doux);
+  font-size: 12px; line-height: 16px;
+}
+.sep-v { width: 1px; height: 20px; background: var(--bordure); margin: 0 4px; flex: none; }
+
+/* --------------------------------------------------------------- boutons */
+.btn {
+  --p: 2px; --b: 1px; --bc: var(--bordure-forte);
+  height: 32px; min-width: 64px; max-width: 320px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  background: var(--champ); color: var(--texte); white-space: nowrap; flex: none;
+}
+.btn > .lib { overflow: hidden; text-overflow: ellipsis; }
+.btn:hover, .btn.survol { background: var(--survol); }
+.btn.presse { background: var(--survol); --bc: var(--texte-doux); }
+.btn.inactif, .btn[disabled] { color: var(--texte-inactif); --bc: var(--bordure); background: var(--champ); }
+.btn.principal { background: var(--accent); --bc: var(--accent-bord); color: var(--sur-accent); font-weight: 600; }
+.btn.principal:hover, .btn.principal.survol { background: var(--accent-survol); }
+.btn.principal.focus::before { background: var(--sur-accent); }
+.btn.danger { background: var(--danger); --bc: var(--danger); color: var(--sur-danger); font-weight: 600; }
+.btn.destructif { background: var(--champ); --bc: var(--danger); color: var(--danger); }
+.btn.compact { height: 24px; min-width: 24px; padding: 0 8px; font-size: 12px; }
+.btn.icone { min-width: 32px; width: 32px; padding: 0; }
+.btn.icone.compact { width: 24px; }
+.btn.large { width: 100%; max-width: none; height: auto; min-height: 40px; padding: 10px 16px; justify-content: flex-start; white-space: normal; text-align: start; }
+.btn-ic {
+  position: relative; width: 32px; height: 32px; display: inline-grid; place-items: center; color: var(--texte); flex: none;
+}
+.btn-ic:hover, .btn-ic.survol { background: var(--survol); }
+.btn-ic.inactif { color: var(--texte-inactif); }
+.btn-ic.focus::before { --p: 0px; --b: 0px; }
+
+/* ----------------------------------------------------------------- champs */
+.champ {
+  --p: 2px; --b: 1px; --bc: var(--bordure-forte);
+  height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--champ); color: var(--texte); min-width: 0;
+}
+.champ .indice { color: var(--texte-doux); }
+.champ .curseur-texte { display: inline-block; width: 1px; height: 18px; background: var(--texte); margin-inline-start: -7px; flex: none; }
+.champ.erreur { --b: 2px; --bc: var(--danger); }
+.champ.inactif { background: var(--surface); color: var(--texte-inactif); --bc: var(--bordure); }
+.message-erreur { display: flex; align-items: flex-start; gap: 6px; color: var(--danger); font-size: 12px; line-height: 16px; margin-top: 4px; }
+.etiquette { display: block; font-weight: 600; margin-bottom: 4px; }
+
+/* ---------------------------------------------------------- segment */
+.segment { --p: 2px; --b: 1px; --bc: var(--bordure-forte); display: inline-flex; background: var(--champ); flex: none; }
+.segment > button {
+  position: relative; height: 32px; padding: 0 12px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  border-inline-start: 1px solid var(--bordure);
+}
+.segment > button:first-child { border-inline-start: 0; }
+.segment > button:hover, .segment > button.survol { background: var(--survol); }
+.segment > button.choisi { background: var(--selection); font-weight: 600; box-shadow: inset 0 -2px 0 var(--encre); }
+.segment > button.inactif { color: var(--texte-inactif); }
+.segment > button.focus::before { --p: 0px; --b: 0px; inset: 1px; }
+
+/* ----------------------------------------------- case à cocher */
+.case { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding-inline-end: 4px; position: relative; }
+.case .boite {
+  --p: 2px; --b: 1px; --bc: var(--bordure-forte); width: 16px; height: 16px; background: var(--champ); display: grid; place-items: center; flex: none; color: var(--champ);
+}
+.case.cochee .boite { background: var(--encre); --bc: var(--encre); }
+.case.inactif { color: var(--texte-inactif); }
+.case.inactif .boite { --bc: var(--bordure); }
+
+/* ------------------------------------------- compteur, curseur, jauge */
+.compteur { --p: 2px; --b: 1px; --bc: var(--bordure-forte); display: inline-flex; align-items: center; background: var(--champ); height: 32px; flex: none; }
+.compteur > button { width: 32px; height: 32px; display: grid; place-items: center; position: relative; }
+.compteur > button:hover { background: var(--survol); }
+.compteur > button.inactif { color: var(--texte-inactif); }
+.compteur .valeur { min-width: 88px; padding: 0 8px; text-align: center; border-inline: 1px solid var(--bordure); height: 32px; line-height: 32px; white-space: nowrap; }
+.jauge { --p: 2px; --b: 1px; --bc: var(--bordure-forte); height: 8px; background: var(--champ); position: relative; flex: 1 1 auto; min-width: 80px; }
+.jauge > i { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--encre); }
+.jauge.alerte > i { background: var(--danger); }
+.jauge .repere { position: absolute; inset-block: -3px; width: 2px; background: var(--texte); }
+.curseur { position: relative; height: 24px; flex: 1 1 auto; min-width: 120px; }
+.curseur .piste { position: absolute; inset-inline: 8px; top: 10px; height: 4px; background: var(--bordure-forte); }
+.curseur .fait { position: absolute; inset-inline-start: 8px; top: 10px; height: 4px; background: var(--encre); }
+.curseur .poignee { --p: 2px; --b: 1px; --bc: var(--bordure-forte); position: absolute; top: 4px; width: 16px; height: 16px; background: var(--champ); margin-inline-start: -8px; }
+.curseur .poignee.saisie { --bc: var(--encre); --b: 2px; }
+.curseur .usage { position: absolute; top: 2px; height: 20px; width: 2px; background: var(--texte); }
+
+/* ------------------------------------------------------- puces de port */
+.port { --p: 2px; --b: 1px; --bc: var(--bordure-forte); display: inline-flex; align-items: center; height: 24px; background: var(--champ); padding-inline-start: 8px; flex: none; }
+.port .code-petit { white-space: nowrap; }
+.port .retirer { width: 24px; height: 24px; display: grid; place-items: center; color: var(--texte-doux); }
+.port.erreur { --bc: var(--danger); --b: 2px; }
+
+/* ----------------------------------------------------- listes, arbres */
+.groupe-titre { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--texte-doux); padding: 12px 12px 4px; }
+.rang {
+  position: relative; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px; white-space: nowrap; min-width: 0;
+}
+.rang.dense { height: 28px; }
+.rang:hover, .rang.survol { background: var(--survol); }
+.rang.choisi { background: var(--selection); font-weight: 600; }
+.rang.choisi::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--encre); }
+.rang.focus { box-shadow: inset 0 0 0 2px var(--focus); }
+.rang.focus::before { display: none; }
+.rang.inactif { color: var(--texte-inactif); }
+.rang .fin { margin-inline-start: auto; color: var(--texte-doux); font-weight: 400; }
+.rang.r40 { height: 40px; }
+.rang .deux { display: flex; flex-direction: column; min-width: 0; }
+.rang .deux .doux { font-weight: 400; font-size: 12px; line-height: 16px; }
+
+/* ----------------------------------------------------------- tableau */
+.tableau { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.tableau th { height: 28px; padding: 0 12px; text-align: start; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--texte-doux); border-bottom: 1px solid var(--bordure); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tableau td { height: 32px; padding: 0 12px; border-bottom: 1px solid var(--bordure); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tableau th.nb, .tableau td.nb { text-align: end; }
+.tableau tr.choisi td { background: var(--selection); font-weight: 600; }
+.tableau tr.choisi td:first-child { box-shadow: inset 3px 0 0 var(--encre); }
+.tableau tr.survol td { background: var(--survol); }
+.tableau tr.focus td { box-shadow: inset 0 2px 0 var(--focus), inset 0 -2px 0 var(--focus); }
+.tableau tr.focus td:first-child { box-shadow: inset 3px 0 0 var(--encre), inset 2px 0 0 var(--focus), inset 0 2px 0 var(--focus), inset 0 -2px 0 var(--focus); }
+.tableau tr.focus td:last-child { box-shadow: inset -2px 0 0 var(--focus), inset 0 2px 0 var(--focus), inset 0 -2px 0 var(--focus); }
+
+/* -------------------------------------------------------- onglets */
+.onglets { height: 32px; flex: none; display: flex; align-items: stretch; background: var(--systeme); border-bottom: 1px solid var(--bordure); }
+.onglet {
+  position: relative; min-width: 64px; max-width: 240px; display: flex; align-items: center; gap: 6px; padding-inline: 12px 4px;
+  color: var(--texte-doux); border-inline-end: 1px solid var(--bordure); white-space: nowrap;
+}
+.onglet .lib { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.onglet:hover, .onglet.survol { background: var(--survol); }
+.onglet.actif { background: var(--surface); color: var(--texte); font-weight: 600; box-shadow: inset 0 2px 0 var(--encre); margin-bottom: -1px; }
+.onglet.focus { box-shadow: inset 0 0 0 2px var(--focus); }
+.onglet.focus::before { display: none; }
+.onglet .fermer-o { width: 24px; height: 24px; display: grid; place-items: center; color: var(--texte-doux); flex: none; }
+.onglet:not(.actif):not(.survol) .fermer-o { visibility: hidden; }
+.onglet-plus { width: 32px; display: grid; place-items: center; color: var(--texte); }
+
+/* ------------------------------------------- surfaces flottantes */
+.flottant > .pan { --p: 4px; --b: 1px; --bc: var(--bordure); background: var(--eleve); }
+.menu > .pan { padding: 4px 0; min-width: 200px; max-width: 360px; }
+.menu .el { position: relative; height: 32px; display: flex; align-items: center; gap: 10px; padding: 0 12px; white-space: nowrap; }
+.menu .el .lib { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.menu .el .raccourci { color: var(--texte-doux); padding-inline-start: 24px; flex: none; }
+.menu .el.courant { background: var(--selection); }
+.menu .el.courant::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--encre); }
+.menu .el.inactif { color: var(--texte-inactif); }
+.menu .el.inactif .raccourci { color: var(--texte-inactif); }
+.menu .el.destructif { color: var(--danger); }
+.menu .sep { height: 1px; background: var(--bordure); margin: 4px 0; }
+.bulle > .pan { --bc: var(--bordure-forte); padding: 6px 10px; max-width: 320px; font-size: 12px; line-height: 16px; color: var(--texte); }
+.dialogue > .pan { --bc: var(--bordure-forte); width: 480px; max-width: 480px; padding: 20px 24px 16px; }
+.dialogue .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; flex-wrap: wrap; }
+
+/* -------------------------------------------------- notifications */
+.notification > .pan { width: 368px; padding: 0 0 12px; }
+.notification .source { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 12px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--texte-doux); border-bottom: 1px solid var(--bordure); background: var(--systeme); }
+.notification .corps-n { display: flex; gap: 12px; padding: 12px 12px 0; }
+.notification .actions { display: flex; gap: 8px; padding: 12px 12px 0 48px; }
+
+/* ------------------------------------------------- surfaces système */
+.systeme > .pan { --b: 2px; --bc: var(--cadre-systeme); background: var(--eleve); }
+.bande {
+  height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 10px; background: var(--systeme);
+  border-bottom: 1px solid var(--bordure); font-size: 12px; line-height: 16px;
+}
+.bande .marque { font-weight: 600; }
+.bande .repere { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; padding: 0 8px; height: 22px; box-shadow: inset 0 0 0 1px var(--cadre-systeme); }
+.citation { border-inline-start: 3px solid var(--texte-doux); padding-inline-start: 10px; color: var(--texte-doux); }
+.filet-attache { position: absolute; background: var(--cadre-systeme); z-index: 60; }
+
+/* ------------------------------------------------- barre de défilement */
+.defil { position: absolute; inset-block: 0; inset-inline-end: 0; width: 12px; background: var(--champ); border-inline-start: 1px solid var(--bordure); }
+.defil > i { position: absolute; inset-inline-start: 3px; width: 6px; background: var(--bordure-forte); }
+.defil.survol > i { width: 8px; inset-inline-start: 2px; background: var(--texte-doux); }
+.defil.saisie > i { width: 8px; inset-inline-start: 2px; background: var(--encre); }
+
+/* ----------------------------------------------- réglages : cartes */
+.carte { --p: 2px; --b: 1px; --bc: var(--bordure); background: var(--surface); }
+.rangee { min-height: 44px; display: flex; align-items: center; gap: 16px; padding: 10px 16px; border-top: 1px solid var(--bordure); }
+.rangee:first-child { border-top: 0; }
+.rangee .lib { flex: 1 1 auto; min-width: 0; }
+.rangee .lib .doux { font-size: 12px; line-height: 16px; display: block; }
+.section-titre { font-size: 16px; line-height: 24px; font-weight: 600; margin: 24px 0 8px; display: flex; align-items: center; gap: 8px; }
+
+/* ---------------------------------------------------- historique (barres) */
+.histo { display: flex; align-items: flex-end; gap: 1px; height: 32px; padding: 0 1px; background: var(--champ); box-shadow: inset 0 0 0 1px var(--bordure); flex: none; }
+.histo > i { width: 4px; background: var(--texte-doux); flex: none; }
+.histo > i.haut { background: var(--encre); }

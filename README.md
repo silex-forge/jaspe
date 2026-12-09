@@ -1,65 +1,94 @@
-# Boîte à outils graphique de Silex (`ui/`)
+# Jaspe
 
-**État : 0.13.0 — crates pures sur l'hôte, en cours.** La boîte à outils maison de Silex, rendue sur le processeur, commence par ses crates pures : `no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, testées sur la machine de travail (tests unitaires, tests de propriétés, images de référence, Miri) avant tout noyau ni compositeur.
+**Jaspe est la boîte à outils graphique de [Silex](https://github.com/yrbane/silex), rendue sur le processeur, et son système de design.**
 
-Cet espace de travail Cargo est séparé de celui de la racine (son propre `Cargo.toml`, `Cargo.lock`, version et `CHANGELOG.md`). La chaîne de compilation est celle de `rust-toolchain.toml` à la racine du dépôt ; Miri passe par la chaîne nocturne figée `nightly-2026-12-06`.
+Silex est un système d'exploitation écrit en Rust. Il est découpé en projets qui portent des noms de pierres : **Silex** (le système), **Basalte** (le noyau), **Pyrite** (le compilateur Rust) et **Jaspe** (ce dépôt). Le jaspe est une pierre de la famille du silex, qu'on taille et qu'on polit pour l'ornement. La direction artistique s'appelle d'ailleurs « pierre taillée » : surfaces opaques, coins à pans à 45°, strates, icônes trichromes.
 
-## Crates
+Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le compositeur, la session et les applications du bureau restent dans Silex et s'appuieront sur ces crates.
 
-| Crate | Rôle |
+**État : 0.14.0, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+
+## État, crate par crate
+
+| Crate | Ce qui est fait | Ce qui n'est pas fait |
+|---|---|---|
+| `jaspe-geom` | Géométrie entière en pixels physiques : `Point`, `Size`, `Rect` demi-ouvert, miroir. Virgule fixe **24.8** (`Fixed`, `PointF`). Plages de rangée et rectangles à pans à 45° en escalier exact (`Span`, `PanRect`). Région de dégâts bornée à 16 rectangles (`Region`), échelle entière (`Scale`). Arithmétique saturée. | `Edges` logiques et direction (`Dir`) pour la mise en page miroir. |
+| `jaspe-raster` | `Canvas` sur un tampon BGRA/BGRX emprunté (pas et hauteur vérifiés, 16 384 px de côté au plus), rognage rectangle ou à pans. Aplats, pans, contours, strate, masques A8 teintés, copie de bloc, pose d'images prémultipliées. Polygones anticrénelés par couverture exacte (non nul, pair-impair, rendu par tuiles identique au rendu entier), courbes de Bézier aplaties en entiers, traits (jointures, bouts). | **Gamma** : le mélange se fait dans l'espace sRGB encodé, sans linéarisation. C'est un choix documenté dans `color.rs`, mais la correction gamma n'est pas faite. Pas de rendu en bandes sur plusieurs fils. |
+| `jaspe-svg-subset` | Lecteur durci du sous-ensemble SVG des icônes, utilisé à la construction : `svg`, `g`, `path` (toutes les commandes), `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, transformations. Les quatre couleurs gabarits d'IconPark donnent les emplacements A à D. Tout le reste est refusé avec son décalage. Entrée, profondeur, éléments, couches et sommets sont bornés. | `rect` à coins arrondis (`rx`) et attribut `clip-rule`, qu'emploient 19 des 73 icônes IconPark. |
+| `jaspe-theme` | Jetons de `design/tokens.toml` lus à la compilation (`build.rs`, lecteur TOML réduit) : `Scheme`, `Theme`, `AppPalette` typée, mesures entières. `cadre_systeme` n'existe que dans `SystemPalette` (fonctionnalité `system`). Les contrastes WCAG AA de la charte sont vérifiés par les tests. | Binaire `.tokens` chargé à l'exécution, changement de thème à chaud. |
+| `jaspe-icons` | Atlas binaire compact (`encode` à la construction, `Atlas::parse` qui vérifie tout au chargement). Rendu aux tailles de la charte (16, 24, 32, 48, 64, × 1 ou × 2), trait ramené à des pixels entiers, segments alignés sur la grille. Quatre emplacements de couleur recolorables, forme « trait ». Cache borné en octets. | Masques pré-rastérisés dans l'atlas, retouches et règle du cœur de la charte (§ 5.2). |
+| `jaspe-iconpark` | Atlas des icônes **IconPark** de `assets/icons/iconpark/`, compilé par `build.rs` avec `jaspe-svg-subset` et `jaspe-icons` : 54 icônes. Les 19 icônes refusées par le sous-ensemble sont déclarées avec leur raison (`UNSUPPORTED`). La construction échoue si cette liste ne correspond plus à l'analyseur. | Les 19 icônes refusées (voir `jaspe-svg-subset`). |
+| `jaspe-text` | Lecture durcie des polices TrueType (`cmap`, `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`, `kern`, GPOS). Contours, rastérisation en masques à quatre positions sous le pixel. Cache de glyphes **par fil, borné à 1 Mio**. Polices variables (`fvar`, `avar`, `gvar`, `HVAR`, graisse 600). Mise en forme maison, palier 1 : latin, grec et cyrillique (GSUB, marques GPOS, crénage, repli sur une pile de polices, règles de la charte 3.3). Paragraphes : coupure par mots, élision, alignements, curseur et test de position. | **Bidirectionnel** (palier 2, UAX #9) et **arabe** (palier 3). Coupure de lignes UAX 14 complète, CFF/CFF2, variations du GPOS, `MVAR`. Écritures indiennes hors périmètre. |
+| `jaspe-testkit` | Outils de test maison, jamais embarqués : SplitMix64 à graine rejouable (`JASPE_SEED`), FNV-1a 64, images PGM/PPM en texte, comparaison aux références de `tests/ref/`. | — |
+
+**Pas encore commencé** : la **mise en page** (`jaspe-layout` : lignes, colonnes, grilles, miroir), le cœur en mode immédiat et les **widgets** (`jaspe-ui`, `jaspe-widgets`), ainsi que le rendu sans fenêtre pour les tests (`jaspe-ui-headless`). Le **compositeur** est un binaire de Silex et attend le protocole d'affichage du système. La conception est décrite dans `docs/architecture.md` et le découpage dans `docs/plans.md`. Les décisions et les questions restantes sont dans `docs/questions-ouvertes.md`.
+
+La mise en forme du texte est maison et avance par paliers : latin, grec et cyrillique (fait), puis bidirectionnel UAX #9, puis arabe. Aucune bibliothèque tierce (`harfrust`, `unicode-bidi`…) n'est embarquée. Les écritures indiennes, le thaï et les autres écritures complexes s'affichent glyphe par glyphe, sans réordonnancement.
+
+## Dépôt
+
+| Chemin | Contenu |
 |---|---|
-| `silex-geom` | géométrie entière en pixels physiques (`Point`, `Size`, `Rect` demi-ouvert à vide canonique, miroir), virgule fixe 24.8 (`Fixed`, `PointF`), plages de rangée et rectangles à pans à 45° en escalier exact (`Span`, `PanRect`), région de dégâts bornée à 16 rectangles (`Region`), échelle entière (`Scale`) ; arithmétique saturée vérifiée par `clippy::arithmetic_side_effects` |
-| `silex-icons` | icônes : atlas binaire compact (`encode` à la construction, `Atlas::parse` vérifie tout au chargement : en-tête, index trié et contigu, chaque icône relue, bornes des valeurs), rendu (`render`) aux tailles de la charte 16, 24, 32, 48, 64 × 1 ou × 2 (20 px refusée, comme dans la charte), trait ramené à des pixels entiers par le facteur de trait des jetons (1, 2, 2, 4, 4 px), segments droits alignés sur la grille (bord de pixel ou milieu selon la parité du trait), couches peintes dans l'ordre en quatre poids (emplacements A à D, somme ≤ 255), teinte prémultipliée multicolore (`Paint::from_palette` : `icone_encre`, `icone_1`, `icone_2`, `icone_3`) ou « trait » d'une couleur (A et C seulement, obligatoire sous 24 px), cache borné en octets à éviction du moins récent (`IconCache`) |
-| `silex-raster` | rastériseur processeur : `Canvas` sur tampon BGRA/BGRX emprunté (pas et hauteur vérifiés, au plus 16 384 px de côté), rognage rectangle ou à pans ; aplats, pans à 45°, contours, strate (seule la bande visible est écrite), mélange exact par couverture dans l'espace sRGB encodé, masques A8 teintés, copie de bloc, pose d'images prémultipliées (`blend_premultiplied`) ; polygones quelconques anticrénelés par couverture exacte (`Rasterizer`, règles non nulle et pair-impair, rendu par tuiles identique au rendu entier) ; courbes de Bézier quadratiques et cubiques (`quad_to`, `cubic_to`, `flatten_quad`, `flatten_cubic`) aplaties en entiers à une tolérance en 1/256 px (1/16 px par défaut), au plus 256 segments par courbe ; traits (`stroke_polyline`, `StrokeStyle`, jointures en pointe à limite, rondes ou en biseau, bouts plats, ronds ou carrés) convertis en polygones à remplir en non nul ; `Surface` et `Mask` possédés |
-| `silex-svg-subset` | lecteur durci du sous-ensemble SVG des icônes, pour la construction (hôte) : `svg`, `g`, `path` (`M L H V C S Q T A Z` absolues et relatives), `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon`, attributs de remplissage et de trait hérités, transformations `matrix`/`translate`/`scale`/`rotate` ; les quatre couleurs gabarits d'IconPark donnent les emplacements A à D (charte 5.1) ; tout le reste est refusé avec son décalage ; lecture itérative, entrée (64 Kio), profondeur (16), éléments (512), couches (256) et sommets (16 384) bornés ; rend des contours aplatis en 24.8 (1/64 d'unité près), sommets des segments droits horizontaux ou verticaux marqués pour l'alignement sur la grille |
-| `silex-theme` | jetons de `docs/design/desktop/tokens.toml` lus à la compilation (`build.rs`, lecteur TOML réduit, aucune dépendance) : `Scheme`, `Theme`, `AppPalette` typée par schéma et thème, mesures entières (`space`, `stroke`, `pan`, `strate`, `height`, `text`) ; `cadre_systeme` seulement dans `SystemPalette` (fonctionnalité `system`, réservée au compositeur et au sélecteur) ; contrastes WCAG AA des couples de la charte vérifiés par les tests |
-| `silex-text` | lecture durcie des polices TrueType (`Font::parse` : table des tables, `head`, `hhea`, `maxp`, `hmtx`, `loca` croissante dans `glyf`, `cmap` Unicode formats 12 puis 4, tout vérifié à l'ouverture) ; `glyph_index`, `advance`, `vmetrics`, `kerning` (GPOS `kern` : paires formats 1 et 2, extensions ; sinon table `kern` format 0) ; `outline` vers un `OutlineSink` (quadratiques, composites, au plus 8 niveaux et 65 536 unités de travail) ; `rasterize` en masque de couverture à quatre positions sous le pixel, `GlyphCache` borné en octets. **Mise en forme simple** (`shape`, `shape_bytes`) : UTF-8 (séquences invalides → U+FFFD), grappes base + marques, repli par grappe sur une pile de polices, règles de la charte 3.3 (U+2011, U+202F, U+2009, glyphe manquant de la largeur d'un chiffre), GSUB (`ccmp`, `rlig`, `liga`, `tnum` sur demande ; types 1, 2, 4, 6 formats 1 à 3, extensions, drapeaux et jeux de marques GDEF), crénage hors marques, marques par GPOS (`mark`, `mkmk`) ou centrées sur leur base. **Paragraphe** (`Paragraph`, `Layout`, `measure`) : coupure aux espaces, après U+200B et après un trait d'union entre lettres, mot trop long coupé entre grappes, élision « … » au-delà de `max_lines`, alignements début, centre, fin, ligne de base au pixel, curseur (`caret`) et test de position (`hit`) par grappe, `draw` avec cadre des glyphes manquants. **Polices variables** : `axes`, `with_variation`, `with_weight` (graisse 600 de la charte), `coords` ; `fvar`, `avar`, `gvar` (tuples embarqués ou partagés, régions intermédiaires, points partagés ou propres, interpolation des points non touchés, fantômes, composites), avances par `HVAR` ou par les fantômes ; contours identiques à une instance statique de fontTools pour les deux polices de la charte ; le cache de glyphes distingue les instances. Ni bidirectionnel, ni CFF, ni variations du GPOS : voir le CHANGELOG |
-| `silex-testkit` | outils de test maison (jamais embarqués) : générateur SplitMix64 à graine rejouable (`SILEX_SEED`), FNV-1a 64, images PGM/PPM en texte, comparaison aux références de `tests/ref/` |
-
-Le jeu d'icônes d'origine de Silex est dans `icons/` (dossier, fichier, terminal, réglages, réseau, fermer, réduire, agrandir, recherche) : des SVG dessinés pour Silex sur la grille de 48 unités d'IconPark, trait de 4, coins à pans, avec les quatre couleurs gabarits (A `black`, B `#2F88FF`, C `white`, D `#43CCF8`) ; aucun dessin tiers n'y est recopié. La ligne de référence `tests/ref/text_lines.pgm` montre les deux polices de la charte rendues (20, 14 et 13 px). Les planches de référence `tests/ref/icons_*.ppm` les montrent à 48 px (Étincelle sombre), 24 px (Malachite clair) et 16 px en forme trait.
-
-### Écritures prises en charge
-
-La mise en forme est maison (aucune dépendance tierce, ni `harfrust` ni `unicode-bidi`) et avance par paliers : **palier 1** (fait) latin, grec et cyrillique avec marques combinantes et ligatures obligatoires ; palier 2, bidirectionnel UAX #9 ; palier 3, arabe (formes contextuelles). **Les écritures indiennes (dévanagari…), le thaï et les autres écritures complexes sont hors de l'étape 6** : leurs caractères s'affichent glyphe par glyphe, sans réordonnancement ni formes conjointes. Les règles de coupure des lignes sont simples et documentées dans `paragraph.rs` (pas toute l'UAX 14) ; les grappes sont « base + marques combinantes + U+200D » (pas toute l'UAX 29).
-
-### Données Unicode
-
-`third_party/unicode/` contient les fichiers officiels de la base de caractères **Unicode 18.0.0** (`DerivedGeneralCategory.txt`), sous la licence Unicode V3 (`third_party/unicode/LICENSE`). `crates/silex-text/build.rs` en tire à la construction des tables compactes (débuts de plages empaquetés sur 32 bits, recherche dichotomique) ; rien de généré n'est versionné.
+| `crates/` | Les crates `jaspe-*`. |
+| `design/` | La charte (`charte.md`), les jetons (`tokens.toml`) et les maquettes HTML (`mockups/`, reconstruites par `python3 -I design/mockups/construire.py`). Voir `design/README.md`. |
+| `assets/fonts/` | Atkinson Hyperlegible Next et JetBrains Mono (polices variables). |
+| `assets/icons/iconpark/` | Les 73 SVG IconPark choisis par la charte, intacts. |
+| `icons/` | Neuf icônes de test dessinées à la main (dossier, fichier, terminal, réglages, réseau, fermer, réduire, agrandir, recherche), sur la grille d'IconPark. Elles servent aux tests de `jaspe-icons`. |
+| `tests/ref/` | Les images de référence (PGM/PPM en texte), relues à l'œil. |
+| `third_party/unicode/` | Données de la base Unicode 18.0.0 lues par `jaspe-text/build.rs`. |
+| `docs/` | Architecture, plans, questions ouvertes. |
 
 ## Vérifier
 
 ```sh
-ui/check.sh            # fmt --check, clippy -D warnings, tests (dont silex-theme --features system), Miri
-ui/check.sh --no-miri  # sans Miri, pour itérer
+./check.sh             # fmt --check, clippy -D warnings, tests (dont jaspe-theme --features system), Miri
+./check.sh --no-miri   # sans Miri, pour itérer
+./check.sh --miri-only # Miri seul
 ```
 
-Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`.
+La chaîne stable vient de `rust-toolchain.toml` (1.96.0, avec rustfmt et clippy). Miri passe par la chaîne nocturne figée `nightly-2026-12-06` (variable `MIRI_TOOLCHAIN`). Si elle n'est pas installée, l'étape est sautée :
+
+```sh
+rustup toolchain install nightly-2026-12-06 --component miri rust-src
+```
+
+Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`. L'intégration continue (`.github/workflows/ci.yml`) lance les mêmes étapes.
+
+Images de référence : `JASPE_BLESS=1 cargo test` les régénère. Une différence écrit l'image obtenue dans `target/raster-diff/`. Il faut les relire avant de les verser.
 
 ## Mesurer
 
 ```sh
-cargo test --release -p silex-raster --test bench -- --ignored --nocapture --test-threads 1
+cargo test --release -p jaspe-raster --test bench -- --ignored --nocapture --test-threads 1
+cargo test --release -p jaspe-icons --test bench -- --ignored --nocapture
+cargo test --release -p jaspe-text --test bench -- --ignored --nocapture
 ```
 
-Mesures d'un fil (hôte, 1920 × 1080, 0.4.0) : aplat plein écran 0,18 ms ; fenêtre type 1040 × 720 avec strate, pans, contour et 40 contrôles 0,21 ms ; copie de bloc plein écran 0,33 ms ; 8 000 glyphes 9 × 13 teintés 2,3 ms ; étoile anticrénelée de 1 000 px 0,48 ms ; masque d'icône 48 × 48 (64 côtés) 4 µs. Budget de l'architecture : fenêtre pleine en texte dense < 6 ms sur un fil.
+Mesures sur un fil, sur l'hôte, en 1920 × 1080 :
 
-```sh
-cargo test --release -p silex-icons --test bench -- --ignored --nocapture
-```
+- **Rastériseur** : aplat plein écran 0,18 ms ; fenêtre type avec strate, pans et 40 contrôles 0,21 ms ; copie de bloc plein écran 0,33 ms ; 8 000 glyphes teintés 2,3 ms.
+- **Texte** : écran de 8 000 glyphes à 14 px, 3,8 ms cache froid et 3,0 ms cache chaud (Atkinson, graisse 400) ; paragraphe de 8 000 caractères mis en forme et coupé, 2,8 ms.
+- **Icônes** : atlas des 9 icônes de test vérifié en 2,7 µs ; rendu froid à 24 px, 0,19 ms pour les 9.
 
-```sh
-cargo test --release -p silex-text --test bench -- --ignored --nocapture
-```
-
-Polices (hôte, un fil, 0.11.0) : ouverture vérifiée d'Atkinson Hyperlegible Next 0,6 µs, de JetBrains Mono 1,0 µs ; contours de tous les glyphes 0,15 ms (392) et 0,39 ms (1 179) ; crénage GPOS d'Atkinson environ 50 ns par paire. Écran 1080p de 8 000 glyphes à 14 px (80 lignes de 100, avances, crénage, positions sous le pixel, cache de 1 Mio) : 3,8 ms cache froid et 3,0 ms cache chaud en Atkinson, 3,1 ms et 2,7 ms en JetBrains Mono ; budget de l'architecture : fenêtre de texte dense < 6 ms sur un fil (estimation du brouillon : 2,5 ms).
-
-Icônes (hôte, un fil, 0.9.0) : lecture SVG des 9 icônes 31 µs ; atlas de 2 459 octets vérifié en 2,7 µs ; rendu froid des 9 icônes 0,19 ms à 24 px, 0,32 ms à 48 px, 0,42 ms à 64 px ; 100 icônes de 24 px posées depuis le cache 74 µs.
-
-Graisse 600 et mise en page (hôte chargé par un autre travail, un fil, 0.13.0) : écran de 8 000 glyphes d'Atkinson à 14 px, 5,2 ms froid et 4,3 ms chaud à 400, 5,3 ms et 4,5 ms à 600 ; paragraphe de 8 000 caractères mis en forme et coupé à 1 900 px : 2,8 ms.
+Budget de l'architecture : une fenêtre pleine de texte dense en moins de 6 ms sur un fil.
 
 ## Règles
 
-- `#![forbid(unsafe_code)]` dans chaque crate (et `unsafe_code = "forbid"` dans les lints de l'espace) ; un `unsafe` futur devra être isolé dans un module dédié et justifié bloc par bloc.
-- `#![no_std]` + `alloc` pour tout ce qui sera embarqué ; `std` seulement dans les tests et dans `silex-testkit`.
-- Entrées hostiles : toute valeur donne un résultat défini, jamais de panique ; les tests tournent avec les vérifications de débordement.
-- Images de référence : `SILEX_BLESS=1 cargo test` les régénère dans `tests/ref/` ; une différence écrit l'image obtenue dans `target/raster-diff/`. Les relire avant de les verser.
+- `#![forbid(unsafe_code)]` dans chaque crate, et `unsafe_code = "forbid"` dans les lints de l'espace de travail.
+- `#![no_std]` + `alloc` pour tout ce qui sera embarqué. `std` seulement dans les tests, les scripts de construction et `jaspe-testkit`.
+- Entrées hostiles : toute valeur donne un résultat défini, jamais de panique. Les tests tournent avec les vérifications de débordement.
+- Aucune dépendance tierce, ni dans les crates ni dans leurs tests.
+
+## Licences et ressources tierces
+
+Le code, la charte, les jetons et les maquettes de Jaspe sont sous licence **MIT ou Apache-2.0**, au choix (`LICENSE-MIT`, `LICENSE-APACHE`).
+
+Ressources tierces recopiées, détaillées dans `NOTICE` :
+
+| Ressource | Licence | Où |
+|---|---|---|
+| Atkinson Hyperlegible Next 2.001 (Braille Institute of America), JetBrains Mono 2.211 (JetBrains) | SIL Open Font License 1.1 | `assets/fonts/` (textes `OFL-*.txt`, `NOTICE`) |
+| IconPark (ByteDance), 73 SVG | Apache-2.0 | `assets/icons/iconpark/` (`LICENSE`, `NOTICE`) |
+| Base de caractères Unicode 18.0.0 | Licence Unicode V3 | `third_party/unicode/` (`LICENSE`) |
+
+L'atlas compilé par `jaspe-iconpark` est dérivé des dessins d'IconPark et suit donc l'Apache-2.0. Attribution à afficher dans « À propos » : « Icônes : IconPark, © ByteDance, licence Apache-2.0, modifiées par Silex. »

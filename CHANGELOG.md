@@ -1,4 +1,27 @@
-# Journal des versions de la boîte à outils graphique (`ui/`)
+# Journal des versions de Jaspe
+
+Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
+
+## 0.14.0 — 2026-12-09 · « Jaspe : la boîte à outils graphique devient un projet à part »
+
+- **Renommage** : les sept crates `silex-*` deviennent `jaspe-*`. Le renommage touche les paquets, les dossiers (`git mv`, historique gardé), les dépendances, les chemins `use` et `check.sh`. Les variables d'environnement deviennent `JASPE_SEED`, `JASPE_BLESS` et `JASPE_TOKENS`, et la signature de l'atlas d'icônes passe à `JPIC`. Le mot « Silex » ne désigne plus que le système d'exploitation.
+- **Système de design apporté dans le dépôt** :
+  - `design/` : charte, jetons (`tokens.toml`), README ;
+  - `design/mockups/` : maquettes HTML (`jaspe.css`, ex-`silex.css`), sources, `construire.py` et captures. Les maquettes chargent les polices du dépôt par un chemin relatif, et `python3 -I design/mockups/construire.py` les reconstruit, contrastes compris ;
+  - `assets/fonts/` : Atkinson Hyperlegible Next et JetBrains Mono (variables, SIL OFL 1.1, avec les deux textes OFL et le `NOTICE`) ;
+  - `assets/icons/iconpark/` : 73 SVG IconPark intacts, avec `LICENSE` (Apache-2.0) et `NOTICE`. Le `NOTICE` est complété par ce que Jaspe en dérive.
+- `jaspe-theme` lit `design/tokens.toml` du dépôt. Les tests de `jaspe-text` lisent leurs polices dans `assets/fonts/`.
+- **`jaspe-iconpark`** (nouvelle crate) : son `build.rs` compile l'atlas des SVG IconPark par `jaspe-svg-subset` et `jaspe_icons::encode`, puis la crate expose `ATLAS`, `NAMES` et `UNSUPPORTED`. L'atlas contient 54 icônes. 19 icônes ne passent pas le sous-ensemble SVG, qui n'est pas élargi dans cette version : 14 pour un `rect` à coins arrondis (`rx`), 5 pour l'attribut `clip-rule`. Elles sont déclarées avec leur raison, et la construction échoue si cette liste ne correspond plus à l'analyseur. Les tests vérifient que l'atlas se charge, qu'il contient chaque nom, que les icônes refusées n'y sont pas, et que chaque icône se rend en multicolore à 24 px et en trait à 16 px. Les neuf icônes dessinées à la main dans `icons/` restent des icônes de test.
+- **Documentation** :
+  - `docs/architecture.md`, `docs/plans.md` et `docs/questions-ouvertes.md` sont repris de l'étape 6 de Silex ;
+  - ils sont mis à jour avec les décisions prises : quotas modifiés pris en compte au prochain lancement, avec « Relancer maintenant » ; fond du bureau peint par le compositeur depuis un masque 1 bit ; curseur du terminal en `encre` ; cache de glyphes par fil (1 Mio) ; cibles de 24 px au minimum et 32 visées, boutons de fenêtre 32 × 32 ; 8 surfaces par application ; mise en forme du texte maison par paliers (latin, grec, cyrillique, puis UAX #9, puis arabe ; écritures indiennes hors périmètre), sans `harfrust` ni `unicode-bidi` ; virgule fixe 24.8 ; crates `jaspe-*` ;
+  - `README.md` est réécrit : ce qu'est Jaspe, l'état réel de chaque crate, comment vérifier, les licences.
+- **Projet** :
+  - `LICENSE-MIT` et `LICENSE-APACHE` ;
+  - `NOTICE` : polices sous OFL 1.1, icônes IconPark sous Apache-2.0, données Unicode sous licence Unicode V3 ;
+  - `rust-toolchain.toml` (1.96.0, rustfmt, clippy) et `.gitignore` ;
+  - `check.sh --miri-only`, et `REQUIRE_MIRI=1` pour échouer au lieu de sauter Miri.
+- **Intégration continue** (`.github/workflows/ci.yml`) : sur `push` et `pull_request`, un job lance `./check.sh --no-miri` sur la chaîne de `rust-toolchain.toml`. Un second job lance `./check.sh --miri-only` sur la chaîne nocturne figée avec Miri.
 
 ## 0.13.0 — 2026-12-09 · « Graisse 600 »
 

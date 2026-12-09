@@ -1,0 +1,294 @@
+# Architecture de Jaspe (boîte à outils graphique) et du compositeur de Silex
+
+Rédigé le 9 décembre 2026 pour l'étape 6 de Silex (le bureau), mis à jour le même jour quand la boîte à outils est devenue le projet Jaspe (crates `jaspe-*`, ce dépôt) ; le compositeur, la session et les applications restent dans Silex. Il précise la conception de l'étape 6 (`docs/design/2026-12-07-silex-etape-6-bureau.md` du dépôt de Silex, citée « É6 ») et la charte (`design/charte.md`, citée « charte ») sans les contredire ; là où elles se contredisent entre elles ou avec la conception d'ensemble, la question est posée dans `questions-ouvertes.md` (citée « Q n ») et ce document suit la décision ou la recommandation qui y est faite. Les identifiants de code sont en anglais.
+
+Décisions reprises telles quelles : boîte à outils **à nous**, rendue **sur le processeur** (GPU plus tard, sans toucher aux widgets) ; mode immédiat ; logique `no_std` + `alloc`, liaison et applications en `std` ; icônes IconPark trichromes pré-rastérisées ; thèmes par jetons (`tokens.toml`), six schémas × clair/sombre ; autorisations explicites par application et cinq quotas ; applications confinées dans `config`, `cache`, `data` ; tout localisable ; multi-fil partout où l'ordre n'est pas l'argument de sécurité.
+
+Décisions prises depuis (Q n et D n de `questions-ouvertes.md`) : quotas modifiés pris en compte **au prochain lancement**, avec « Relancer maintenant » (Q 1) ; fond du bureau **peint par le compositeur** depuis un masque 1 bit (Q 2) ; curseur du terminal en couleur **`encre`** (Q 3) ; **8 surfaces par application** (Q 4) ; cache de glyphes **par fil, 1 Mio** (Q 5) ; cibles de **24 px minimum, 32 visé**, boutons de fenêtre **32 × 32** (Q 6) ; mise en forme du texte **maison, par paliers**, sans `harfrust` ni `unicode-bidi` embarqués (D 1) ; virgule fixe **24.8** (D 2) ; crates **`jaspe-*`** (D 3).
+
+---
+
+## 1. Vue d'ensemble
+
+```
+   application (std)                                  compositeur (std, de confiance)
+  ┌───────────────────────────────────────┐          ┌───────────────────────────────────────┐
+  │ App::ui(&mut Ui)   ← état métier       │          │ fil d'entrée   ──▶ routage, focus,      │
+  │   jaspe-widgets                        │          │                    raccourcis réservés  │
+  │   jaspe-ui : ids, focus, liste         │ commit   │ fils de service ─▶ canal MPSC borné     │
+  │     d'affichage, dégâts, arbre         │ ───────▶ │ fil de composition : arbre des surfaces │
+  │     sémantique                         │ (tampon, │   dégâts → tuiles 64×64 → réserve       │
+  │   jaspe-layout   jaspe-text            │  zones)  │   → tampon de balayage → present        │
+  │   jaspe-icons    jaspe-theme           │ ◀─────── │ couche système : barres de titre,       │
+  │   jaspe-raster (bandes en parallèle)   │ tampon   │   puces, demandes, indicateurs          │
+  │ jaspe-ui-window : protocole, anneau,   │ rendu,   │   (jaspe-ui + jaspe-widgets internes,   │
+  │   Memory partagée, theme_changed       │ événem.  │    SystemPalette)                       │
+  └───────────────────────────────────────┘          └───────────────────────────────────────┘
+          ▲ fonts, resources, locale (Memory en lecture seule, partagées)        │ display, input
+          └──────────────────────────── session ───────────────────────────────────┘ (pilotes)
+```
+
+Trois invariants guident tout le reste :
+
+1. **Rien n'est redessiné tant que rien ne change.** Au repos : zéro réveil pour le compositeur et les applications ; une par minute pour le panneau (horloge).
+2. **Un pixel est écrit par un seul fil.** Tuiles du compositeur et bandes de la boîte à outils ne se recouvrent jamais : le rendu est déterministe quel que soit le nombre de fils (mêmes sommes de contrôle sous `-smp 1` et `-smp 4`).
+3. **Aucune décision ne dépend d'un octet qu'un client peut modifier.** Le compositeur copie les messages avant de les valider et ne lit les pixels d'un client que pour les composer (É6 3.4).
+
+## 2. Les crates
+
+Répertoires indicatifs d'É6 18 ; « hôte maintenant » = développable et testable sur la machine de travail dès aujourd'hui, sans noyau ni `std` de Silex (section 9).
+
+| Crate | Rôle | `no_std` | `unsafe` | Dépend de | Hôte maintenant | Taille visée |
+|---|---|---|---|---|---|---|
+| `jaspe-geom` *(livrée)* | `Fixed` (virgule fixe 24.8, D 2), `Point`, `Size`, `Rect` (entiers, px physiques), `Edges` logiques (`start`, `end`, `top`, `bottom`), `Dir` (`Ltr`/`Rtl`), `PanRect` (rectangle + pan), `Region` (≤ 16 rectangles, fusion), miroir | oui | non | — | **oui** | < 800 lignes |
+| `jaspe-raster` | `Canvas` ARGB prémultiplié ; aplats, polygones à pans et leurs contours, strate, filets, masques teintés, icônes à 4 emplacements, copie de bloc ; rognage rectangle et pan ; chemins (droites, quadratiques, cubiques) par accumulation de couverture signée ; traits (fonction `build`, pour `xtask` seulement) | oui | non | `jaspe-geom` | **oui** | < 2 500 |
+| `jaspe-svg-subset` | lecture du sous-ensemble SVG d'IconPark en chemins + emplacement ; refuse tout élément inconnu | oui | non | `jaspe-geom` | **oui** | < 1 200 |
+| `jaspe-theme` | énumération `Token` générée ; `AppPalette` (sans `cadre_systeme`), `SystemPalette` (fonction `system`), `Metrics`, `TypeScale` ; lecture du binaire `.tokens` | oui | non | — | **oui** | < 600 |
+| `jaspe-icons` | lecture de l'atlas (index FNV-1a, masques RLE), cache LRU des masques et des images teintées, `Monogram` | oui | non | `jaspe-raster` | **oui** | < 800 |
+| `jaspe-text` | magasin de polices, mise en forme, bidirectionnel, coupure UAX 14, repli par caractère, glyphe manquant, troncature, cache de glyphes | oui (+ `alloc`) | non | aucune (lecteur de polices, mise en forme et bidirectionnel maison, D 1 ; tables Unicode tirées à la construction) | **oui** | < 6 000 |
+| `jaspe-layout` | lignes, colonnes, piles, grille à colonnes fixes ; tailles fixe, contenu, remplissage, fraction ; min/max ; écarts en jetons ; début/fin ; miroir | oui | non | `jaspe-geom` | **oui** | < 1 200 |
+| `silex-l10n` | (étape 3) catalogues, pluriels, formateurs ; ici : pseudo-langues `qps-ploc` (+40 %) et `qps-plocm` (droite à gauche) | oui | non | — | **oui** (si l'étape 3 ne l'a pas encore écrite : la partie formateurs) | — |
+| `jaspe-ui` | `Ui`, `WidgetId`, magasin d'état des widgets, focus et ordre de tabulation, routage des entrées, liste d'affichage, comparaison et dégâts, arbre sémantique, infobulles, rendu en bandes | oui | non | les précédentes | **oui** | < 5 000 |
+| `jaspe-widgets` | les widgets d'É6 7.5 | oui | non | `jaspe-ui` | **oui** | < 5 000 |
+| `silex-proto-window`, `-notify`, `-netpolicy`, `-perm` | types des messages, encodage/décodage bornés, versions | oui | non | `jaspe-geom` | **oui** (codage, décodage, fuzzing) | < 800 chacune |
+| `silex-comp-core` *(proposée)* | logique pure du compositeur : arbre des surfaces et couches, z-ordre, focus et routage, dégâts, mise en page des décorations, automate des demandes (armement 500 ms + geste), contrôle des séries (presse-papiers, activation), un `commit` par fenêtre et par trame | oui | non | `jaspe-geom`, `silex-proto-window` | **oui** | < 3 500 |
+| `jaspe-ui-headless` *(proposée, test)* | fausse fenêtre : rejoue `ui()` avec des événements synthétiques, rastérise en mémoire, écrit des PPM et les lignes `ui-tree:` | non (`std` de l'hôte) | non | `jaspe-ui`, `jaspe-widgets` | **oui** | < 600 |
+| `jaspe-ui-window` | liaison au protocole : `hello`, surfaces, `commit`, anneau d'événements, presse-papiers, `theme_changed`, `locale` | non (`std` de Silex) | non | tout | non (attend l'étape 4) | < 1 500 |
+| `compositor` | binaire : pilotes, fils, `Renderer` processeur, couche système | non | non | `silex-comp-core`, `jaspe-raster`, `jaspe-text`, `jaspe-theme` (`system`), `jaspe-icons`, `jaspe-ui`, `jaspe-widgets` | non | < 6 000 avec `comp-core` |
+
+Deux crates sont proposées en plus d'É6 7.2, toutes deux pour tester sur l'hôte : **`jaspe-geom`** (sans elle, `jaspe-layout` dépendrait de `jaspe-raster`, et le protocole de l'un ou l'autre) et **`silex-comp-core`** (la logique de sécurité du compositeur — focus, couches, demandes, presse-papiers — devient testable sans écran ni noyau ; le binaire ne garde que les fils, les appels système et le rendu). Q 17.
+
+**La séparation `AppPalette` / `SystemPalette` est vérifiée par le compilateur** : `jaspe-theme` n'expose `cadre_systeme` qu'avec la fonction `system`, que seuls `compositor` et `picker` activent. Une application qui voudrait dessiner le cadre système ne compile pas (charte, principe 3).
+
+## 3. Rendu
+
+### 3.1 La liste d'affichage
+
+`ui()` produit, par widget, une suite d'éléments ; c'est la seule interface entre widgets et rendu (le futur rendu GPU la consommera telle quelle, É6 7.10).
+
+```rust
+pub enum DisplayItem {
+    Rect { rect: Rect, color: Token },
+    Pan { rect: Rect, pan: u8, color: Token },                     // polygone à pans plein
+    PanRing { rect: Rect, pan: u8, width: u8, color: Token },      // contour : deux polygones emboîtés
+    Strate { rect: Rect, pan: u8, offset: u8 },                    // couleur `strate`, peinte d'abord
+    HLine { x: i32, y: i32, len: u32, width: u8, color: Token },
+    VLine { x: i32, y: i32, len: u32, width: u8, color: Token },
+    Text { origin: Point, run: TextRunId, color: Token },          // glyphes déjà mis en forme
+    Icon { origin: Point, icon: IconId, size: IconSize, form: IconForm },
+    PushClip(Clip), PopClip,                                        // rectangle ou PanRect
+    Scroll { area: Rect, dy: i32 },                                 // copie de bloc des pixels déjà dessinés
+}
+```
+
+Les couleurs sont des **jetons**, jamais des valeurs : la liste ne change pas quand le schéma change, seule la palette change. Chaque widget garde sa liste précédente (indexée par `WidgetId`) ; la comparaison est élément par élément, et un widget dont la liste et le rectangle sont identiques n'abîme rien.
+
+### 3.2 Des dégâts aux pixels
+
+1. `ui()` (au plus deux passages par événement, É6 7.3) → listes par widget.
+2. Comparaison → `Region` abîmée (≤ 16 rectangles, fusionnés au-delà, en alignant sur 8 px horizontaux pour des copies alignées).
+3. Âge du tampon = 2 : on recopie d'abord dans le tampon libre les zones abîmées à l'avant-dernier rendu.
+4. Rastérisation des seules zones abîmées, en **bandes horizontales** de 32 lignes réparties sur la réserve quand la zone dépasse 64 Kpixels (É6 3.4) ; chaque bande parcourt la liste, rogne à sa bande, écrit ses lignes.
+5. `commit(fenêtre, tampon, zones)`.
+
+### 3.3 Primitives et leur coût
+
+Débit de référence pour les calculs : écriture mémoire ≈ 8 Go/s par cœur sous KVM (à mesurer en 6.1). En 1920 × 1080, un écran plein = 8,3 Mo.
+
+| Primitive | Méthode | Coût |
+|---|---|---|
+| Aplat | `fill` 32 bits par ligne (vectorisé par le compilateur) | ≈ 1 ms pour l'écran entier |
+| Polygone à pans | rectangle + 4 coins en escalier exact : pour la ligne `y < p`, la plage commence à `x0 + (p - y)` ; aucun anticrénelage (pan entier, charte 4.2) | celui de l'aplat |
+| Contour à pans | anneau = polygone extérieur moins intérieur, calculé par ligne (pas de double peinture) | ∝ périmètre |
+| Strate | même polygone, décalé, peint avant la surface ; seule la bande non recouverte est écrite après élimination | ≈ 4 × largeur pixels |
+| Filet | aplat de 1 à 3 px | négligeable |
+| Glyphe | masque A8 du cache, mélangé : `dst = src·α + dst·(1-α)` sur 8 bits | ≈ 1 ns/pixel ; 8 000 glyphes 13 px ≈ 2,5 ms |
+| Icône | jusqu'à 4 masques de poids ; `c = Σ wₑ·colorₑ` + `dst·(255 - Σw)` ; image teintée mise en cache par schéma | blit d'une image cachée après la première fois |
+| Défilement | `copy_within` par ligne, puis seule la bande découverte est rastérisée | une copie par ligne |
+| Motif du fond | masque 1 bit pré-rastérisé par taille d'écran (≈ 253 Kio en 1080p), développé par plages | celui de l'aplat, sur la zone abîmée |
+
+Pas de flou, de dégradé, de transparence, de rayon, de transformation (charte 13.2) : il n'y a donc **aucune passe hors écran**, aucun tampon intermédiaire, et aucune ombre à mettre en cache — la strate n'est qu'un polygone.
+
+### 3.4 Composition
+
+Le compositeur compose directement dans le tampon de balayage (É6 5.1). Pour chaque rectangle abîmé : peinture d'arrière en avant avec élimination des surfaces entièrement cachées (toutes opaques), copie de lignes depuis les tampons adoptés, pans par rognage du polygone de la surface (les pixels du client hors forme ne sont pas copiés), strate, décorations, couche système. Au-delà de 16 tuiles de 64 × 64 abîmées, les tuiles sont réparties sur la réserve ; en deçà, un seul fil.
+
+Le trait `Renderer` (É6 7.10) a deux méthodes : `compose(&Scene, &Region, &mut Target)` et `present(&Region)`. Le rendu processeur l'implémente aujourd'hui ; un rendu `virtio-gpu` 3D plus tard.
+
+## 4. Texte
+
+```
+&str ──▶ segmentation (grappes, mots : tables Unicode maison)
+     ──▶ bidi (UAX #9 maison, palier 2 : paragraphe, isolats pour le texte cité)
+     ──▶ découpage en séquences (écriture, sens, police par caractère : repli)
+     ──▶ mise en forme maison (GSUB, GPOS : crénage, ligatures obligatoires, marques ; `tnum` sur demande)
+     ──▶ coupure UAX 14 (tables générées par xtask) + troncature (début, milieu, fin, « … »)
+     ──▶ TextRun (glyphes positionnés au quart de pixel) — mis en cache par (chaîne, style, largeur)
+     ──▶ rendu : GlyphCache (police, glyphe, taille, graisse, x % 4) → masque A8 par jaspe-raster
+```
+
+- **Paliers de la mise en forme (D 1)** : (1) latin, grec, cyrillique — fait ; (2) bidirectionnel UAX #9 ; (3) arabe (formes contextuelles, ligatures obligatoires). Écritures indiennes hors périmètre. Aucune bibliothèque tierce (`harfrust`, `rustybuzz`, `skrifa`, `unicode-bidi`) n'est embarquée.
+- **Polices** : lues une fois par la session dans des `Memory` en lecture seule partagées (capacité `fonts`) ; `jaspe-text` les lit sans copie (lecteur TrueType durci maison). Graisses 400 et 600 par l'axe `wght` des polices variables.
+- **Repli** par caractère dans l'ordre de `[police] repli` ; glyphe absent de toutes les polices : cadre de 1 px `texte_doux` de la largeur d'un chiffre, code hexadécimal s'il y a la place (charte 3.3). U+202F, U+2009 absents : avance de 0,2 em sans glyphe ; U+2011 dessiné comme U+002D.
+- **Interligne** : `max(interligne du jeton, 1,4 × taille)` pour les écritures à marques hautes.
+- **Cache de glyphes** : un par fil de rastérisation, 1 Mio chacun, LRU, sans verrou (É6 3.4 ; décision Q 5). Le cache de mise en forme est sur le fil d'interface.
+- **Texte non fiable** (titres, raisons, notifications) : le courtier et le compositeur retirent les contrôles bidi (U+202A–U+202E, U+2066–U+2069), les retours à la ligne et les caractères de contrôle, puis isolent le texte cité (charte 11.4).
+
+## 5. Icônes
+
+- **Aujourd'hui** : `jaspe-iconpark` compile à la construction (`build.rs`) l'atlas des SVG IconPark de `assets/icons/iconpark/` par `jaspe-svg-subset` et `jaspe_icons::encode` ; `jaspe-icons` rend les icônes à la demande (vectoriel aligné sur la grille) et garde les images teintées dans un cache borné. Les icônes que le sous-ensemble SVG refuse (`rect` arrondi, `clip-rule`) sont listées par `jaspe_iconpark::UNSUPPORTED`. Retouches et règle du cœur ne sont pas encore appliquées.
+- **Visé, à la construction** (sans dépendance tierce) : `jaspe-svg-subset` lit chaque SVG recopié, applique `retouches.toml` et la règle du cœur, puis `jaspe-raster` (fonction `build` : traits, jointures, bouts) rastérise **un masque de poids par emplacement** (A, B, C, D) aux tailles 16, 24, 32, 48, 64 avec le facteur de trait de la charte ; la somme des poids ≤ 255. Résultat : `resources/icons/iconpark.atlas` (É6 7.7).
+- **À l'exécution** : `jaspe-icons` lit l'index (32 octets par icône), décompresse un masque à sa première demande, le garde en LRU ; l'image teintée par la palette courante est gardée jusqu'au prochain `theme_changed`. Forme « trait » : A et C en couleur du texte, B et D ignorés.
+- **Aucune rastérisation de SVG à l'exécution** (anti-objectif d'É6 2).
+
+## 6. Thèmes, accessibilité, localisation
+
+**Thèmes.** `xtask` lit `tokens.toml` avec un lecteur TOML réduit écrit par nous (`xtask` reste sans dépendance tierce), génère `enum Token` et un binaire `resources/themes/<schéma>-<thème>.tokens` : en-tête (signature, version, somme), table plate de couleurs `[u32; N]` dans l'ordre de `Token`, puis les métriques. Changement : Réglages → `session.set_theme` → `compositor.set_theme` → `theme_changed` → la liaison relit la palette, jette les images teintées, rejoue `ui()` avec la fenêtre entière abîmée (cible < 100 ms, É6 16).
+
+**Accessibilité.** Chaque widget émet un nœud sémantique à côté de sa liste d'affichage :
+
+```rust
+pub struct SemNode { id: WidgetId, role: Role, name: MsgRef, value: Option<Value>,
+                     states: States /* focused, selected, disabled, expanded, checked, busy */,
+                     rect: Rect, actions: Actions, relations: Relations, dir: Dir }
+```
+
+Navigation complète au clavier (Tab/Maj+Tab, flèches dans les listes, Espace, Entrée, Échap), anneau de focus toujours dessiné au clavier, cibles de 32 px visées au pointeur, 24 au minimum absolu, boutons de fenêtre 32 × 32 (décision Q 6). En build de test, l'arbre est écrit sur la série (`ui-tree: button "Refuser" enabled focused`) : c'est l'oracle des scénarios QEMU et des tests de l'hôte.
+
+**Localisation.** Toute chaîne est une entrée de catalogue avec paramètres nommés (`silex-l10n`) ; aucune largeur n'est calculée pour un texte ; changement de langue → rejouer `ui()`. La mise en page miroir est dans `jaspe-layout` (ordre des enfants, côté des barres de sélection et de défilement, icônes directionnelles) dès 6.1. Crochets IME réservés (`text_preedit`, `text_commit`, `set_text_input_area`).
+
+## 7. Protocole client ↔ compositeur
+
+### 7.1 Transport
+
+- **Appels** : `Endpoint` du compositeur ; la poignée `SEND` de chaque client porte une **étiquette** posée par la session = numéro de client (N12). Le compositeur n'a jamais à croire ce que dit le client sur son identité.
+- **Événements** : anneau `silex-ring` de 64 Kio en `Memory` partagée + `Notification` du client (É6 6). Anneau plein → `overflow`, le client relit l'état par `hello`.
+- **Époque** : chaque requête porte l'époque du compositeur ; une époque périmée rend `Restarted`, la liaison refait `hello` et recrée ses fenêtres.
+
+### 7.2 Tampons partagés
+
+- Une surface = une `Memory` **allouée par le client** (payée par son quota), deux tampons de `w × h × 4` octets, pas = `w × 4`, taille vérifiée par `handle_info` (N7) avant projection **en lecture seule** chez le compositeur (N9 : pas de faute si le client la détruit).
+- `commit(fenêtre, tampon, zones ≤ 16)` : le compositeur **adopte** le tampon nommé, rend l'autre dans la réponse ; il ne relit jamais l'ancien. Rectangles copiés puis rognés à la surface avant usage.
+- **« Scellé »** au sens d'un tampon qu'un client ne peut plus modifier après `commit` : **non requis**. Un client qui écrit dans le tampon adopté ne peut qu'abîmer sa propre image (déchirure de sa fenêtre) ; aucune décision ne dépend de ces octets. On évite ainsi un appel noyau de changement de droits par trame. Si le noyau offre plus tard le retrait de `WRITE` sur une `Memory` projetée, il pourra servir aux surfaces système (`picker`) sans changer le protocole.
+- Format : 32 bits par pixel, **opaque** ; l'octet alpha est ignoré et forcé à 0xFF à la composition (Q 14). Le genre de tampon (`shm`, plus tard `gpu`) est un champ de `attach`.
+- Bornes : surfaces ≤ taille de l'écran ; au plus 8 surfaces par application (décision Q 4) ; un seul `commit` retenu par fenêtre et par trame (les suivants remplacent : parade au déni de service, É6 15.2).
+
+### 7.3 Ce que personne ne peut voir ni faire
+
+| Menace | Parade |
+|---|---|
+| Lire la fenêtre d'une autre application | aucune méthode ne rend une surface ; `desktop` reçoit une liste (identité, titre, icône), jamais des pixels ; Alt+Tab sans vignettes |
+| Capturer l'écran | ressource `screen-capture` accordée par `permd` (invite) ; la copie rendue exclut la couche système (le repère ne fuit pas) ; indicateur `vif` pendant une capture continue |
+| Espionner le presse-papiers | `clipboard_set` copie dans le compositeur ; `clipboard_get(série)` exige la série d'un événement livré à ce client focalisé il y a < 2 s ; sinon ressource `clipboard-read` |
+| Voler le focus, injecter des entrées | aucune méthode d'injection ; `activate(série)` exige une série récente ; sans elle, l'entrée du panneau clignote |
+| Se placer au-dessus d'une demande | couches `system` > `overlay` > `panel` > `normal` ; une application ne crée que dans `normal` (+ ses menus) |
+| Imiter une demande ou une barre de titre | barre de titre, puces, cadre `cadre_systeme`, bande « Silex » et repère dessinés par le compositeur hors de la surface du client ; une imitation n'accorde rien |
+| Valider une demande par une frappe préparée | focus initial sur « Refuser », Entrée sans effet, boutons armés après 500 ms **et** un geste postérieur à l'apparition |
+
+### 7.4 Séquences
+
+```
+client                        compositeur                          permd
+  │ hello(version, notif) ──────▶ │  rend époque, anneau
+  │ create_window(titre, min) ──▶ │  ─ configure(1040×720) ▶ (anneau)
+  │ attach(fen, Memory, w, h) ──▶ │  handle_info : taille ≥ 2·w·h·4 ?
+  │ commit(fen, A, zones) ──────▶ │  adopte A, rend B ; compose ; present
+  │ ◀── frame_done(fen, t) ─────── │
+  │ request(network, listen 8080)─────────────────────────────────▶ │
+  │                               │ ◀── prompt(client, ressource, portée, raison) ─┤
+  │   (la fenêtre passe « en      │  dessine la demande (couche system), arme à 500 ms
+  │    demande » : aucune entrée) │  ── choix (anneau + notification) ─────────────▶ │
+  │ ◀──────────────────────────── poignée réseau marquée (NetPolicy) ou refus ─────┤
+```
+
+## 8. Modèle de fils
+
+| Processus | Fils | Partage | Séquentiel par choix |
+|---|---|---|---|
+| compositeur | 1 d'entrée ; 1 de composition ; réserve de rastérisation (`rt::pool`, taille = masque d'affinité) ; `n` de service du protocole | arbre des surfaces écrit par le seul fil de composition ; `commit` reçus par canal MPSC borné ; le fil d'entrée lit un **instantané immuable** (géométrie, focus) publié par échange atomique de pointeur | focus, couche système, routage des entrées : un seul fil (argument de sécurité) |
+| application (boîte à outils) | fil d'interface (`ui()`, mise en page, mise en forme) ; rastérisation en bandes sur la réserve au-delà de 64 Kpixels ; texte > 64 Kio mis en forme par paragraphes sur la réserve | liste d'affichage immuable pendant la rastérisation ; bandes disjointes ; cache de glyphes par fil | `ui()` : séquentiel par nature, < 2 ms |
+| Fichiers | + fils de lecture des dossiers et de copie (tâches annulables, blocs de 1 Mio) | résultats par canal vers le fil d'interface, qui reste réactif | — |
+| Terminal | + 1 fil de lecture du programme | grille sous `Mutex` court (lecteur → grille → rendu) | analyse VT |
+
+Sur un cœur, tout se replie sur le fil d'interface ou de composition, sans changement de résultat. Preuves : `loom` sur l'instantané du compositeur, le canal des `commit` et le découpage en bandes ; Miri sur toutes les crates pures ; images de référence identiques à 1 et 4 fils.
+
+## 9. Budget de performance
+
+### 9.1 Temps (KVM, cible 60 images/s = 16,7 ms)
+
+| Étape | 1280 × 800 (É6 16) | 1920 × 1080 |
+|---|---|---|
+| Entrée → événement au client | < 0,5 ms | < 0,5 ms |
+| `ui()` + mise en page (bouton cliqué) | < 1 ms | < 1 ms |
+| Rastérisation d'un widget changé | < 1 ms | < 1 ms |
+| Rastérisation d'une fenêtre pleine (texte dense) | < 4 ms | < 6 ms sur 1 fil, < 2 ms sur 4 |
+| `commit` (appel + copie des zones) | < 0,1 ms | < 0,1 ms |
+| Composition plein écran | < 4 ms | < 6 ms sur 1 fil, < 3 ms sur 4 |
+| Zone de 100 × 100 | < 0,2 ms | < 0,2 ms |
+| Déplacement de fenêtre (par trame) | < 8 ms | < 12 ms sur 1 fil |
+| **Total clic → pixel** | **< 2 ms** (É6 16) | **< 3 ms** |
+
+### 9.2 Mémoire
+
+| Poste | Formule | 1280 × 800 | 1920 × 1080 |
+|---|---|---|---|
+| Tampon de balayage | `W·H·4` | 4,0 Mio | 7,9 Mio |
+| Fenêtre (deux tampons) | `2·w·h·4` | 1040 × 720 : 5,7 Mio | plein écran : 15,8 Mio |
+| Liste d'affichage + arbre sémantique | ≈ 100 o par élément | 2 000 éléments : 0,2 Mio | idem |
+| Cache de glyphes | 1 Mio par fil de rastérisation | 1 à 4 Mio | 1 à 4 Mio |
+| Icônes (masques + teintées) | É6 7.7 | < 0,5 Mio par application | idem |
+| Fond du bureau (si surface cliente) | `2·W·H·4` | **8 Mio** | **15,8 Mio** |
+| Fond peint par le compositeur (retenu, Q 2) | masque 1 bit | 0,12 Mio | 0,25 Mio |
+
+Conséquence : avec un fond en surface cliente, le `desktop` dépasse seul son poste de 5 Mio (É6 16.1). Décision (Q 2) : le compositeur peint le fond lui-même, depuis un masque 1 bit.
+
+## 10. Stratégie de test sur l'hôte
+
+**Unitaires et Miri** pour toute crate pure, en TDD : le test d'abord, nommé par la propriété (`pan_stairs_match_reference`, `rtl_mirrors_row_children`).
+
+**Images de référence** (rastériseur, widgets, écrans de `gallery`) :
+- format PPM binaire (P6) ou PGM (P5) pour les masques, sans dépendance, lisible par tout outil ; somme FNV-1a 64 dans le nom du test ;
+- `--bless` régénère, comme le banc graphique de l'étape 2 ; échec → image de différence écrite dans `target/raster-diff/` ;
+- les références sont calculées par **notre** code, pas par un navigateur ; les captures Chromium des maquettes ne sont qu'une cible visuelle.
+
+**Propriétés du rastériseur** (générateur pseudo-aléatoire déterministe à nous, graine affichée en cas d'échec) :
+- la somme des couvertures d'un polygone fermé = son aire (± 1/256 par pixel de bord) ;
+- translation entière exacte : rendre puis décaler = décaler puis rendre ;
+- rendu par tuiles ou par bandes = rendu entier, octet pour octet ;
+- aucun pixel écrit hors du rognage ; rognage idempotent ;
+- un pan de `p` px donne exactement `p(p+1)/2` pixels retirés par coin ;
+- teinte par poids = rendu direct du SVG recoloré (É6 6.3) ;
+- aplatissement des courbes : écart ≤ 1/4 px.
+
+**Entrées hostiles**, chacune avec un banc de mutation déterministe (hôte, sans dépendance) et, en local, `cargo fuzz` facultatif :
+
+| Cible | Pourquoi hostile | Propriété |
+|---|---|---|
+| décodeurs de `silex-proto-*` (côté compositeur, `permd`, `fwd`) | tout client peut écrire n'importe quoi | aucune panique, bornes respectées, refus typé |
+| texte non fiable (titres, raisons, notifications, sortie du terminal) | contrôles bidi, combinants empilés, 64 Kio sur une ligne | aucune panique, temps borné, contrôles retirés, isolat posé |
+| analyse VT (`silex-term`) | sortie d'un programme quelconque | grille toujours valide |
+| catalogues `.ftl` des applications | fournis par l'application | aucune panique, arguments inconnus refusés |
+| polices (lecteur de `jaspe-text`) | les polices viennent du système, mais un défaut doit rester local | aucune panique ni boucle sur polices mutées |
+| atlas d'icônes, `.tokens` | fichiers de `resources` | en-tête et sommes vérifiés, refus propre |
+| `jaspe-svg-subset` (construction) | SVG recopiés | élément inconnu → erreur nommant l'icône |
+| images (aperçus, plus tard) | fichiers de l'utilisateur | hors étape 6 (miniatures exclues, É6 2) |
+
+**`silex-comp-core` sur l'hôte** : scénarios rejoués sur une horloge simulée — une application tente de focaliser pendant une demande, clique avant 500 ms, colle sans geste, empile 100 `commit` dans une trame ; l'automate doit refuser.
+
+## 11. Ce qui peut être développé et testé sur l'hôte dès maintenant
+
+Sans attendre le noyau, les pilotes, `std` ni le compilateur de Silex (toutes `no_std` + `alloc`, testées par `cargo test` et Miri sur l'hôte) :
+
+1. `jaspe-geom` ;
+2. `jaspe-raster` (et sa fonction `build`) avec ses images de référence et ses propriétés ;
+3. `jaspe-svg-subset`, puis la préparation des icônes et l'écriture de l'atlas (`jaspe-iconpark`) ;
+4. la dérivation des jetons dans `xtask` (OKLCH, contrôles de contraste, binaire `.tokens`) et `jaspe-theme` ;
+5. `jaspe-icons` ;
+6. `jaspe-text` (maison, par paliers : le risque R2 est tranché par D 1) ;
+7. `jaspe-layout` ;
+8. `jaspe-ui` et `jaspe-widgets`, rendus par `jaspe-ui-headless` en PPM — la `gallery` existe sur l'hôte avant tout compositeur ;
+9. `silex-proto-window`, `-notify`, `-netpolicy`, `-perm` (codage, décodage, bancs de mutation) ;
+10. `silex-comp-core` ;
+11. `silex-l10n` (formateurs, pluriels, pseudo-langues), si l'étape 3 ne l'a pas encore livrée.
+
+Ce qui attend Silex : `jaspe-ui-window`, le binaire `compositor`, `session`, `desktop`, `picker`, les applications, et toute mesure de temps ou de mémoire réelle (scénarios QEMU). L'ordre de la feuille de route reste celui du propriétaire. Les points 1 à 6 sont commencés dans Jaspe (voir `README.md` pour l'état réel).

@@ -1,20 +1,21 @@
-# Espace de travail de la boîte à outils graphique de Silex (rendu processeur).
-# Séparé de l'espace racine : ses crates sont pures (`no_std` + `alloc`),
+# Jaspe : boîte à outils graphique de Silex, rendue sur processeur.
+# Ses crates sont pures (`no_std` + `alloc`),
 # testées sur l'hôte, et n'ont aucune dépendance tierce.
 [workspace]
 resolver = "3"
 members = [
-    "crates/silex-geom",
-    "crates/silex-icons",
-    "crates/silex-raster",
-    "crates/silex-svg-subset",
-    "crates/silex-theme",
-    "crates/silex-testkit",
-    "crates/silex-text",
+    "crates/jaspe-geom",
+    "crates/jaspe-iconpark",
+    "crates/jaspe-icons",
+    "crates/jaspe-raster",
+    "crates/jaspe-svg-subset",
+    "crates/jaspe-theme",
+    "crates/jaspe-testkit",
+    "crates/jaspe-text",
 ]
 
 [workspace.package]
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.96"

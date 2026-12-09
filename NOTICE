@@ -1,0 +1,55 @@
+Jaspe — boîte à outils graphique et système de design de Silex
+Copyright (c) 2026 yrbane
+Sous licence MIT ou Apache-2.0, au choix (LICENSE-MIT, LICENSE-APACHE).
+
+Ce dépôt contient des ressources tierces, recopiées avec leur licence.
+
+1. Polices — SIL Open Font License 1.1
+-------------------------------------
+Dossier : assets/fonts/ (origine détaillée dans assets/fonts/NOTICE)
+
+  Atkinson Hyperlegible Next, version 2.001
+    © Braille Institute of America
+    Fichier : AtkinsonHyperlegibleNext[wght].ttf (police variable)
+    Amont   : https://github.com/google/fonts, ofl/atkinsonhyperlegiblenext/
+    Licence : SIL OFL 1.1, texte dans assets/fonts/OFL-AtkinsonHyperlegibleNext.txt
+
+  JetBrains Mono, version 2.211
+    © JetBrains s.r.o.
+    Fichier : JetBrainsMono[wght].ttf (police variable)
+    Amont   : https://github.com/google/fonts, ofl/jetbrainsmono/
+    Licence : SIL OFL 1.1, texte dans assets/fonts/OFL-JetBrainsMono.txt
+
+  Fichiers non modifiés. Les polices ne sont pas sous la licence de Jaspe :
+  elles restent sous l'OFL 1.1, y compris quand elles sont distribuées
+  avec Jaspe.
+
+2. Icônes — Apache License 2.0
+------------------------------
+Dossier : assets/icons/iconpark/ (origine et modifications dans
+assets/icons/iconpark/NOTICE, texte de la licence dans
+assets/icons/iconpark/LICENSE)
+
+  IconPark, © ByteDance Inc.
+    Amont   : https://github.com/bytedance/IconPark
+              commit 8dc132da4c85671ba6a5962c87aa2bdafbf158e9
+    Fichiers: 73 SVG, intacts.
+    Licence : Apache-2.0
+
+  L'atlas compilé par crates/jaspe-iconpark en est dérivé (contours
+  aplatis, couleurs rattachées à quatre emplacements recolorables) et
+  reste sous Apache-2.0.
+  Attribution : « Icônes : IconPark, © ByteDance, licence Apache-2.0,
+  modifiées par Silex. »
+
+3. Données Unicode — Unicode License v3
+---------------------------------------
+Dossier : third_party/unicode/
+
+  Base de caractères Unicode 18.0.0 (DerivedGeneralCategory.txt)
+    © 1991-2026 Unicode, Inc.
+    Amont   : https://www.unicode.org/Public/
+    Licence : Unicode License v3, texte dans third_party/unicode/LICENSE
+
+  Fichier non modifié ; crates/jaspe-text/build.rs en tire des tables à la
+  construction.

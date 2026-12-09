@@ -2,6 +2,18 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.18.4 — 2026-12-09 · « Glyphes géants bornés »
+
+Corrige les constats I5 et M5 de la relecture n° 1.
+
+- **I5, masque borné par la taille demandée** : au plus 4 em + 4 px de côté (2 048 px fixes auparavant, à toute taille). Le glyphe de la relecture (±2 000 unités sur 32, à 16 px) est refusé (`FontError::BadGlyph`) au lieu de donner un masque de 2 002 × 2 002 pixels.
+- **Cache négatif** : un échec de rastérisation est gardé comme une entrée de 48 octets et resservi sans nouvel essai.
+- **Grandes images** : une image de plus d'un quart du budget n'entre pas dans le cache et n'en chasse rien ; elle est gardée à part, seule (la dernière servie), ce qui évite qu'un grand glyphe vide le cache à chaque trame.
+- **`GlyphCache::rasterized`** : compteur de rastérisations, pour les tests de travail. Cas de la relecture, 2 000 « a » géants dessinés deux fois : au plus 4 rastérisations (une par position sous le pixel), aucune au second dessin.
+- **M5, englobant déclaré** : démontré (un englobant déclaré de 40..60 pour un contour de 0..100 rognait le carré à 16 % de sa couverture). Le masque suit désormais l'englobant des points du contour lu (contrôles compris), pour toute instance ; le contour est lu une fois puis rejoué.
+- **Mutations** tuées : masque borné à 2 048 px fixes, échecs non gardés, grandes images admises, grande image non resservie, englobant déclaré.
+- `check.sh` : les journaux de Miri vont dans `target/miri-check/` (gardés jusqu'au passage suivant) au lieu d'un dossier temporaire sous `/tmp`.
+
 ## 0.18.3 — 2026-12-09 · « Arithmétique vérifiée imposée »
 
 Termine le constat I4 de la relecture n° 1 : l'interdiction de `clippy::arithmetic_side_effects` couvre désormais `jaspe-text` et `jaspe-raster` entiers, comme `jaspe-geom`.

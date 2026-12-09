@@ -52,9 +52,11 @@ miri() {
     export MIRIFLAGS="${MIRIFLAGS:-} -Zmiri-disable-isolation"
     local cargo=(cargo "+${MIRI_TOOLCHAIN}" miri test --quiet)
     local jobs="${MIRI_JOBS:-8}" dir pkg t name target
-    local work
-    work="$(mktemp -d)"
-    trap 'rm -rf "$work"' RETURN
+    # Journaux sous target/ (et non sous /tmp) : ils restent lisibles après
+    # la fin, jusqu'au passage suivant, même après un redémarrage.
+    local work="target/miri-check"
+    rm -rf "$work"
+    mkdir -p "$work"
     "${cargo[@]}" --workspace --no-run
     # Liste des tests : paquet, cible, nom (vide pour les tests de doc).
     for dir in crates/*/; do

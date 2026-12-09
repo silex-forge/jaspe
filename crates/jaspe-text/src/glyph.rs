@@ -10,7 +10,7 @@ use alloc::collections::BTreeMap;
 use jaspe_geom::{Fixed, Point, PointF};
 use jaspe_raster::{Canvas, Color, FillRule, Mask, Rasterizer};
 
-use crate::{Font, FontError, GlyphId, OutlineSink};
+use crate::{Bounds, Font, FontError, GlyphId, OutlineSink};
 
 /// Positions horizontales sous le pixel (quarts de pixel).
 pub const SUBPIXELS: u8 = 4;
@@ -138,23 +138,19 @@ pub fn rasterize(
     if px_per_em.raw() < 256 || px_per_em.raw() > MAX_PX_PER_EM * 256 || subpixel >= SUBPIXELS {
         return Err(FontError::TooComplex);
     }
-    // Instance variable : le contour varié est lu une seule fois, son
-    // englobant vient avec lui, puis il est rejoué.
+    // Le contour est lu une seule fois puis rejoué ; le masque suit
+    // l'englobant de ses points (contrôles compris, qui enferment les
+    // courbes), jamais l'englobant déclaré par la police, qui peut mentir.
     let mut recorded = Record(alloc::vec::Vec::new());
-    let b = if font.coords().iter().any(|&c| c != 0) {
-        font.outline(g, &mut recorded)?
-    } else {
-        font.bounds(g)?
-    };
-    let Some(b) = b else {
+    font.outline(g, &mut recorded)?;
+    let Some(b) = recorded.bounds() else {
         return Ok(None);
     };
     let num = i64::from(px_per_em.raw());
     let den = i64::from(font.units_per_em());
     let shift = i64::from(subpixel).saturating_mul(64);
     let px = |v: i64| v.saturating_mul(num).div_euclid(den);
-    // Englobant en pixels, une marge d'un pixel absorbe l'imprécision de
-    // l'englobant déclaré.
+    // Englobant en pixels, une marge d'un pixel absorbe l'arrondi.
     let left = px(i64::from(b.x_min))
         .saturating_add(shift)
         .div_euclid(256)
@@ -172,7 +168,11 @@ pub fn rasterize(
         .div_euclid(256)
         .saturating_add(1);
     let (w, h) = (right.saturating_sub(left), bottom.saturating_sub(top));
-    let lim = i64::from(MAX_PX_PER_EM).saturating_mul(4);
+    // Au plus 4 em de côté (plus les marges) : un englobant démesuré, à
+    // n'importe quelle taille, ne donne pas un masque démesuré.
+    let lim = i64::from(px_per_em.ceil())
+        .saturating_mul(4)
+        .saturating_add(4);
     if w <= 0 || h <= 0 || w > lim || h > lim {
         return Err(FontError::BadGlyph);
     }
@@ -184,11 +184,7 @@ pub fn rasterize(
         dx: shift.saturating_sub(left.saturating_mul(256)),
         dy: top.saturating_mul(256).saturating_neg(),
     };
-    if recorded.0.is_empty() {
-        font.outline(g, &mut sink)?;
-    } else {
-        recorded.replay(&mut sink);
-    }
+    recorded.replay(&mut sink);
     let to32 = |v: i64| i32::try_from(v).map_err(|_| FontError::BadGlyph);
     let to_u = |v: i64| u32::try_from(v).map_err(|_| FontError::BadGlyph);
     let mut mask = Mask::new(to_u(w)?, to_u(h)?).map_err(|_| FontError::BadGlyph)?;
@@ -205,6 +201,35 @@ pub fn rasterize(
 struct Record(alloc::vec::Vec<(u8, [i32; 4])>);
 
 impl Record {
+    /// Englobant de tous les points reçus ; `None` sans point.
+    fn bounds(&self) -> Option<Bounds> {
+        let mut b: Option<Bounds> = None;
+        for &(op, [a, c, d, e]) in &self.0 {
+            let pts: &[(i32, i32)] = match op {
+                0 | 1 => &[(a, c)],
+                2 => &[(a, c), (d, e)],
+                _ => &[],
+            };
+            for &(x, y) in pts {
+                b = Some(b.map_or(
+                    Bounds {
+                        x_min: x,
+                        y_min: y,
+                        x_max: x,
+                        y_max: y,
+                    },
+                    |b| Bounds {
+                        x_min: b.x_min.min(x),
+                        y_min: b.y_min.min(y),
+                        x_max: b.x_max.max(x),
+                        y_max: b.y_max.max(y),
+                    },
+                ));
+            }
+        }
+        b
+    }
+
     fn replay(&self, sink: &mut dyn OutlineSink) {
         for &(op, [a, b, c, d]) in &self.0 {
             match op {
@@ -248,7 +273,9 @@ pub struct GlyphCache {
     budget: usize,
     used: usize,
     tick: u64,
-    entries: BTreeMap<Key, (u64, Option<GlyphImage>)>,
+    rasterized: u64,
+    entries: BTreeMap<Key, (u64, Result<Option<GlyphImage>, FontError>)>,
+    oversize: Option<(Key, GlyphImage)>,
     order: BTreeMap<u64, Key>,
 }
 
@@ -260,7 +287,9 @@ impl GlyphCache {
             budget,
             used: 0,
             tick: 0,
+            rasterized: 0,
             entries: BTreeMap::new(),
+            oversize: None,
             order: BTreeMap::new(),
         }
     }
@@ -269,6 +298,13 @@ impl GlyphCache {
     #[must_use]
     pub const fn used_bytes(&self) -> usize {
         self.used
+    }
+
+    /// Glyphes rastérisés depuis la création du cache (compteur de travail :
+    /// un glyphe resservi ne compte pas).
+    #[must_use]
+    pub const fn rasterized(&self) -> u64 {
+        self.rasterized
     }
 
     /// Nombre d'entrées.
@@ -295,16 +331,23 @@ impl GlyphCache {
         })
     }
 
-    fn cost(img: Option<&GlyphImage>) -> usize {
-        ENTRY_OVERHEAD.saturating_add(img.map_or(0, GlyphImage::bytes))
+    fn cost(img: &Result<Option<GlyphImage>, FontError>) -> usize {
+        let bytes = img
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map_or(0, GlyphImage::bytes);
+        ENTRY_OVERHEAD.saturating_add(bytes)
     }
 
     /// Glyphe rendu au premier appel puis resservi ; les moins récemment
-    /// servis sont évincés pour tenir le budget (une seule entrée plus
-    /// grande que le budget reste permise).
+    /// servis sont évincés pour tenir le budget. Un échec est gardé comme
+    /// une entrée (cache négatif : la même erreur, sans nouvel essai). Un
+    /// glyphe de plus d'un quart du budget n'entre pas dans le cache et
+    /// n'en chasse rien : il est gardé à part, seul (le dernier servi).
     ///
     /// # Errors
-    /// Celles de [`rasterize`] (rien n'est gardé).
+    /// Celles de [`rasterize`].
     pub fn glyph(
         &mut self,
         font_id: u32,
@@ -330,21 +373,36 @@ impl GlyphCache {
             self.order.remove(&entry.0);
             entry.0 = tick;
             self.order.insert(tick, key);
-        } else {
-            let img = rasterize(font, g, px_per_em, subpixel)?;
-            let cost = Self::cost(img.as_ref());
-            while self.used.saturating_add(cost) > self.budget {
-                let Some((_, old)) = self.order.pop_first() else {
-                    break;
-                };
-                if let Some((_, gone)) = self.entries.remove(&old) {
-                    self.used = self.used.saturating_sub(Self::cost(gone.as_ref()));
+        } else if self.oversize.as_ref().is_none_or(|o| o.0 != key) {
+            self.rasterized = self.rasterized.saturating_add(1);
+            let img = rasterize(font, g, px_per_em, subpixel);
+            let cost = Self::cost(&img);
+            if cost > (self.budget / 4).max(ENTRY_OVERHEAD) {
+                if let Ok(Some(img)) = img {
+                    self.oversize = Some((key, img));
                 }
+            } else {
+                while self.used.saturating_add(cost) > self.budget {
+                    let Some((_, old)) = self.order.pop_first() else {
+                        break;
+                    };
+                    if let Some((_, gone)) = self.entries.remove(&old) {
+                        self.used = self.used.saturating_sub(Self::cost(&gone));
+                    }
+                }
+                self.used = self.used.saturating_add(cost);
+                self.entries.insert(key, (tick, img));
+                self.order.insert(tick, key);
             }
-            self.used = self.used.saturating_add(cost);
-            self.entries.insert(key, (tick, img));
-            self.order.insert(tick, key);
         }
-        Ok(self.entries.get(&key).and_then(|e| e.1.as_ref()))
+        if let Some((_, img)) = self.oversize.as_ref().filter(|o| o.0 == key) {
+            return Ok(Some(img));
+        }
+        match self.entries.get(&key) {
+            Some((_, Ok(img))) => Ok(img.as_ref()),
+            Some((_, Err(e))) => Err(*e),
+            // Toute entrée sans image coûte ENTRY_OVERHEAD : elle est gardée.
+            None => Ok(None),
+        }
     }
 }

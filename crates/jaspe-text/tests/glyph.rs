@@ -95,6 +95,26 @@ fn a_declared_box_one_pixel_too_small_does_not_clip() {
 }
 
 #[test]
+fn the_real_contour_sizes_the_mask() {
+    // Constat M5 : englobant déclaré 40..60 pour un contour 0..100, ou
+    // englobant inversé ; le masque suit le contour réel, rien n'est rogné.
+    for declared in [[40i16, 40, 60, 60], [90, 90, 10, 10], [0, 0, 0, 0]] {
+        let mut data = square_font();
+        let glyf = table_range(&data, b"glyf").start;
+        for (i, v) in declared.into_iter().enumerate() {
+            data[glyf + 2 + 2 * i..glyf + 4 + 2 * i].copy_from_slice(&v.to_be_bytes());
+        }
+        let f = Font::parse(&data).unwrap();
+        let img = rasterize(&f, GlyphId(1), px(100), 0).unwrap().unwrap();
+        assert!(
+            total(&img).abs_diff(100 * 255) <= 10,
+            "{declared:?} : {}",
+            total(&img)
+        );
+    }
+}
+
+#[test]
 fn subpixel_positions_shift_by_quarter_pixels() {
     let data = square_font();
     let f = Font::parse(&data).unwrap();
@@ -196,8 +216,12 @@ fn cache_serves_hits_and_evicts_the_least_recent() {
     let f = Font::parse(ATKINSON).unwrap();
     let g = |c| f.glyph_index(c).unwrap();
     let size = px(20);
-    let one = rasterize(&f, g('A'), size, 0).unwrap().unwrap().bytes() + 48;
-    let mut cache = GlyphCache::new(2 * one + 10);
+    let one = (0..SUBPIXELS)
+        .map(|s| rasterize(&f, g('A'), size, s).unwrap().unwrap().bytes() + 48)
+        .max()
+        .unwrap();
+    // Quatre entrées : chacune tient dans le quart du budget.
+    let mut cache = GlyphCache::new(4 * one + 10);
     let a = cache
         .glyph(1, &f, g('A'), size, 0)
         .unwrap()
@@ -206,18 +230,21 @@ fn cache_serves_hits_and_evicts_the_least_recent() {
     assert_eq!(cache.glyph(1, &f, g('A'), size, 0).unwrap(), Some(&a));
     assert_eq!(cache.len(), 1);
     // Même glyphe, autre position sous le pixel ou autre police : autre image.
-    cache.glyph(1, &f, g('A'), size, 1).unwrap();
-    assert_eq!(cache.len(), 2);
+    for sub in 1..4 {
+        cache.glyph(1, &f, g('A'), size, sub).unwrap();
+    }
+    assert_eq!(cache.len(), 4);
     // Le premier resservi devient le plus récent ; le suivant évince le
-    // décalé.
+    // décalé d'un quart, le moins récent.
     cache.glyph(1, &f, g('A'), size, 0).unwrap();
     cache.glyph(2, &f, g('A'), size, 0).unwrap();
     assert!(cache.contains(1, g('A'), size, 0));
     assert!(!cache.contains(1, g('A'), size, 1));
     assert!(cache.contains(2, g('A'), size, 0));
-    assert!(cache.used_bytes() <= 2 * one + 10);
+    assert!(cache.contains(1, g('A'), size, 2));
+    assert!(cache.used_bytes() <= 4 * one + 10);
     // Espaces gardées sans masque, comptées à leur coût fixe (48 octets).
-    let mut fresh = GlyphCache::new(1000);
+    let mut fresh = GlyphCache::new(4 * one + 10);
     assert_eq!(fresh.glyph(1, &f, g(' '), size, 0).unwrap(), None);
     assert_eq!(fresh.used_bytes(), 48);
     let img = fresh
@@ -230,9 +257,12 @@ fn cache_serves_hits_and_evicts_the_least_recent() {
     assert_eq!(cache.glyph(1, &f, g(' '), size, 0).unwrap(), None);
     assert!(cache.contains(1, g(' '), size, 0));
     assert!(cache.used_bytes() <= before + 48);
-    // Erreur : rien n'est gardé.
+    // Erreur : gardée (cache négatif), resservie sans nouvel essai.
+    let n = cache.rasterized();
     assert!(cache.glyph(1, &f, GlyphId(60_000), size, 0).is_err());
-    assert!(!cache.contains(1, GlyphId(60_000), size, 0));
+    assert!(cache.contains(1, GlyphId(60_000), size, 0));
+    assert!(cache.glyph(1, &f, GlyphId(60_000), size, 0).is_err());
+    assert_eq!(cache.rasterized(), n + 1);
     assert_eq!(DEFAULT_GLYPH_CACHE_BYTES, 1 << 20);
 }
 
@@ -307,4 +337,118 @@ fn text_lines_match_reference() {
         out.data[i] = (p >> 8) as u8;
     }
     assert_reference("text_lines", &out);
+}
+
+// ------------------------------------- I5 : glyphes géants, cache borné
+
+/// Police de 32 unités par em dont le glyphe 1 (« a ») est un carré de
+/// ±`half` unités.
+fn giant_font(half: i16) -> Vec<u8> {
+    let mut fb = FontBuilder::new(32);
+    fb.glyph(Glyph::Empty { advance: 16 });
+    fb.glyph(Glyph::Simple {
+        contours: vec![vec![
+            (-half, -half, true),
+            (half, -half, true),
+            (half, half, true),
+            (-half, half, true),
+        ]],
+        advance: 17,
+    });
+    fb.map('a', 1);
+    fb.build()
+}
+
+#[test]
+fn masks_are_bounded_by_the_requested_size() {
+    // Cas de la relecture : ±2 000 unités sur 32, à 16 px, faisait un
+    // masque de 2 002 × 2 002 pixels.
+    let data = giant_font(2_000);
+    let f = Font::parse(&data).unwrap();
+    assert_eq!(
+        rasterize(&f, GlyphId(1), px(16), 0).err(),
+        Some(FontError::BadGlyph)
+    );
+    // À 512 px, le même glyphe (125 em) reste refusé ; un glyphe de 4 em
+    // de côté passe.
+    assert_eq!(
+        rasterize(&f, GlyphId(1), px(512), 0).err(),
+        Some(FontError::BadGlyph)
+    );
+    let data = giant_font(64);
+    let f = Font::parse(&data).unwrap();
+    let img = rasterize(&f, GlyphId(1), px(16), 0).unwrap().unwrap();
+    assert!(img.mask().width() <= 4 * 16 + 4 && img.mask().height() <= 4 * 16 + 4);
+    // Un peu plus de 4 em : refusé.
+    let data = giant_font(72);
+    let f = Font::parse(&data).unwrap();
+    assert_eq!(
+        rasterize(&f, GlyphId(1), px(16), 0).err(),
+        Some(FontError::BadGlyph)
+    );
+}
+
+#[test]
+fn failures_are_cached() {
+    // 2 000 « a » géants, dessinés deux fois : un essai par position sous
+    // le pixel, puis plus aucun.
+    let data = giant_font(2_000);
+    let f = [Font::parse(&data).unwrap()];
+    let text = "a".repeat(if cfg!(miri) { 40 } else { 2_000 });
+    let p = jaspe_text::Paragraph::new(
+        &f,
+        text.as_bytes(),
+        &jaspe_text::Style::new(16),
+        &jaspe_text::Layout::new(20),
+    );
+    let mut s = Surface::new(64, 32, Color::rgb(0, 0, 0)).unwrap();
+    let mut cache = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+    let white = Color::rgb(255, 255, 255);
+    p.draw(
+        &f,
+        &mut cache,
+        0,
+        &mut s.canvas(),
+        Point::new(0, 0),
+        white,
+        white,
+    );
+    let first = cache.rasterized();
+    assert!(first <= u64::from(SUBPIXELS), "{first} rastérisations");
+    p.draw(
+        &f,
+        &mut cache,
+        0,
+        &mut s.canvas(),
+        Point::new(0, 0),
+        white,
+        white,
+    );
+    assert_eq!(cache.rasterized(), first);
+    assert!(cache.used_bytes() < 4_096);
+}
+
+#[test]
+fn big_entries_do_not_evict_the_cache() {
+    // Budget de 4 Kio : un glyphe de plus d'1 Kio (budget / 4) n'entre pas
+    // dans le cache et n'en chasse rien ; il est gardé à part, le dernier.
+    let f = Font::parse(ATKINSON).unwrap();
+    let w = f.glyph_index('W').unwrap();
+    let dot = f.glyph_index('.').unwrap();
+    let mut cache = GlyphCache::new(4_096);
+    cache.glyph(0, &f, dot, px(14), 0).unwrap();
+    let big = cache.glyph(0, &f, w, px(64), 0).unwrap().unwrap();
+    assert!(big.bytes() > 1_024);
+    assert!(cache.contains(0, dot, px(14), 0));
+    assert!(!cache.contains(0, w, px(64), 0));
+    assert_eq!(cache.len(), 1);
+    let n = cache.rasterized();
+    cache.glyph(0, &f, w, px(64), 0).unwrap();
+    assert_eq!(
+        cache.rasterized(),
+        n,
+        "le dernier grand glyphe est resservi"
+    );
+    cache.glyph(0, &f, dot, px(14), 0).unwrap();
+    assert_eq!(cache.rasterized(), n);
 }

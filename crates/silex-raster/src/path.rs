@@ -29,7 +29,7 @@
 
 use alloc::vec::Vec;
 
-use silex_geom::{PointF, Rect};
+use silex_geom::{Fixed, PointF, Rect};
 
 /// Règle de remplissage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -248,6 +248,44 @@ impl Rasterizer {
             self.push_edge(self.last, p);
         }
         self.last = p;
+    }
+
+    /// Point courant (ramené dans les bornes) ; `None` hors contour.
+    fn current(&self) -> Option<PointF> {
+        self.start
+            .map(|_| PointF::new(Fixed::from_raw(self.last.0), Fixed::from_raw(self.last.1)))
+    }
+
+    /// Quadratique jusqu'à `to`, contrôle `ctrl`, aplatie à
+    /// [`DEFAULT_TOLERANCE`](crate::DEFAULT_TOLERANCE) près. Sans point
+    /// courant, commence un contour en `to`.
+    pub fn quad_to(&mut self, ctrl: PointF, to: PointF) {
+        self.quad_to_within(ctrl, to, crate::DEFAULT_TOLERANCE);
+    }
+
+    /// [`quad_to`](Self::quad_to) avec une tolérance en 1/256 px.
+    pub fn quad_to_within(&mut self, ctrl: PointF, to: PointF, tolerance_256: i32) {
+        match self.current() {
+            None => self.line_to(to),
+            Some(from) => crate::flatten_quad(from, ctrl, to, tolerance_256, |p| self.line_to(p)),
+        }
+    }
+
+    /// Cubique jusqu'à `to`, contrôles `c1` et `c2`, aplatie à
+    /// [`DEFAULT_TOLERANCE`](crate::DEFAULT_TOLERANCE) près. Sans point
+    /// courant, commence un contour en `to`.
+    pub fn cubic_to(&mut self, c1: PointF, c2: PointF, to: PointF) {
+        self.cubic_to_within(c1, c2, to, crate::DEFAULT_TOLERANCE);
+    }
+
+    /// [`cubic_to`](Self::cubic_to) avec une tolérance en 1/256 px.
+    pub fn cubic_to_within(&mut self, c1: PointF, c2: PointF, to: PointF, tolerance_256: i32) {
+        match self.current() {
+            None => self.line_to(to),
+            Some(from) => {
+                crate::flatten_cubic(from, c1, c2, to, tolerance_256, |p| self.line_to(p));
+            }
+        }
     }
 
     /// Ferme le contour courant (segment vers son premier point).

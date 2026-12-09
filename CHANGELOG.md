@@ -1,5 +1,12 @@
 # Journal des versions de la boîte à outils graphique (`ui/`)
 
+## 0.6.0 — 2026-12-09 · « Courbes de Bézier »
+
+- `silex-raster` : `Rasterizer::quad_to` et `cubic_to` (et leurs variantes `_within` à tolérance choisie), fonctions libres `flatten_quad` et `flatten_cubic` réutilisables hors du rastériseur (préparation des icônes).
+- Aplatissement adaptatif en entiers : nombre de segments tiré des différences secondes des contrôles (`n = ⌈√(|d| / 4τ)⌉`, `⌈√(3|d| / 4τ)⌉` pour une cubique, norme `|dx| + |dy|` qui majore l'euclidienne), tolérance `τ` en 1/256 px (1/16 px par défaut, ramenée dans `1..=2²⁰`), au plus 256 segments par courbe ; chaque point évalué directement par la forme de Bernstein en `i64`, arrondi au plus proche : aucun flottant, dernier point exactement sur l'extrémité, courbe inversée = mêmes points.
+- Tests : droites dégénérées en un segment, écart à la courbe ≤ tolérance + 1/256 px (courbes aléatoires, comparaison en flottant de test), nombre de segments qui double quand l'arc quadruple, borne de 256 segments sur courbes hostiles, aire d'un disque (cubiques et quadratiques, quatre rayons) = πr² à la corde près, symétries du disque (deux miroirs et transposition, ±1), courbes inversées = même masque octet pour octet, tuiles = rendu entier, courbe sans point courant = départ de contour, fuzzing structuré qui ne panique ni n'écrit hors du rognage ; référence relue `tests/ref/aa_curves.pgm`.
+- Mutations tuées : diviseur de tolérance ×4, facteur 3 de la cubique retiré, `max` → `min` des différences secondes, plafond de la racine retiré, arrondi au plus proche → par défaut, borne de segments retirée, poids de Bernstein faussé, dernier point oublié, courbe sans point courant ignorée (quadratique et cubique), tolérance par défaut changée.
+
 ## 0.5.0 — 2026-12-09 · « Jetons de thème typés »
 
 - `silex-theme` (`no_std`, sans `unsafe`, sans dépendance) : `build.rs` lit `docs/design/desktop/tokens.toml` (lecteur TOML réduit : tables, chaînes, entiers, listes d'une ligne ; `SILEX_TOKENS` pour un autre fichier) et génère des constantes typées ; toute incohérence (couleur mal formée, clés différentes d'un thème ou d'un schéma à l'autre, nom en double) fait échouer la compilation.

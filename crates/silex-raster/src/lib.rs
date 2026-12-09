@@ -6,7 +6,9 @@
 //!   mélange par couverture, masques teintés, copie de bloc.
 //! - [`Rasterizer`] : polygones quelconques anticrénelés par couverture
 //!   exacte (accumulation par rangée, règles non nulle et pair-impair),
-//!   rendu identique par tuiles.
+//!   rendu identique par tuiles ; courbes de Bézier quadratiques et
+//!   cubiques aplaties à une tolérance donnée en 1/256 px, nombre de
+//!   segments borné ([`flatten_quad`], [`flatten_cubic`]).
 //! - [`Surface`], [`Mask`] : tampons possédés.
 //! - [`blend`] : mélange exact dans l'espace sRGB encodé (voir le module
 //!   `color` pour le choix).
@@ -20,10 +22,12 @@ extern crate alloc;
 
 mod canvas;
 mod color;
+mod curve;
 mod path;
 mod surface;
 
 pub use canvas::{Canvas, CanvasError, Pixels};
 pub use color::{Color, blend};
+pub use curve::{DEFAULT_TOLERANCE, MAX_CURVE_SEGMENTS, flatten_cubic, flatten_quad};
 pub use path::{FillRule, Rasterizer};
 pub use surface::{Mask, MaskView, Surface};

@@ -1,6 +1,6 @@
 //! Mesures chronométrées, ignorées par défaut. À lancer en optimisé :
 //! `cargo test --release -p silex-text --test bench -- --ignored --nocapture`
-#![allow(clippy::cast_possible_truncation)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 mod common;
 
@@ -8,7 +8,9 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use common::Recorder;
-use silex_text::{Font, GlyphId};
+use silex_geom::{Fixed, Point};
+use silex_raster::{Color, Surface};
+use silex_text::{DEFAULT_GLYPH_CACHE_BYTES, Font, GlyphCache, GlyphId, split_subpixel};
 
 const ATKINSON: &[u8] = include_bytes!(
     "../../../../docs/design/desktop/mockups/fonts/AtkinsonHyperlegibleNext[wght].ttf"
@@ -56,6 +58,74 @@ fn bench_font() {
                     }
                     black_box(sum);
                 }
+            },
+        );
+    }
+}
+
+/// Pose 8 000 glyphes (80 lignes de 100) à 14 px sur un écran 1080p :
+/// avances, crénage, quatre positions sous le pixel, cache de 1 Mio.
+fn screen(f: &Font<'_>, cache: &mut GlyphCache, s: &mut Surface, glyphs: &[GlyphId]) -> usize {
+    let size = Fixed::from_int(14);
+    let upem = i32::from(f.units_per_em());
+    let scale = |u: i32| Fixed::from_raw(u * 14 * 256 / upem);
+    let mut drawn = 0;
+    for row in 0..80 {
+        let mut x = Fixed::from_int(4);
+        let y = 16 + row * 13;
+        let line = &glyphs[(row as usize * 37) % 200..][..100];
+        let mut prev: Option<GlyphId> = None;
+        for &g in line {
+            if let Some(p) = prev {
+                x = x.saturating_add(scale(f.kerning(p, g)));
+            }
+            let (ix, sub) = split_subpixel(x);
+            if let Some(img) = cache.glyph(0, f, g, size, sub).unwrap() {
+                let mut cv = s.canvas();
+                img.draw(&mut cv, Point::new(ix, y), Color::rgb(231, 238, 245));
+            }
+            x = x.saturating_add(scale(i32::from(f.advance(g))));
+            prev = Some(g);
+            drawn += 1;
+        }
+    }
+    drawn
+}
+
+#[test]
+#[ignore = "mesure, à lancer en --release"]
+fn bench_8000_glyphs() {
+    let text = "Silex est un système d'exploitation écrit en Rust : sûreté, performance, légèreté. \
+Le bureau se dessine sur le processeur, sans carte graphique ; chaque fenêtre a son tampon. ";
+    for (name, data) in [("Atkinson", ATKINSON), ("JetBrains Mono", MONO)] {
+        let f = Font::parse(data).unwrap();
+        let glyphs: Vec<GlyphId> = text
+            .chars()
+            .cycle()
+            .take(400)
+            .filter_map(|c| f.glyph_index(c))
+            .collect();
+        let mut s = Surface::new(1920, 1080, Color::rgb(31, 35, 41)).unwrap();
+        time(
+            &format!("8 000 glyphes 14 px, cache froid ({name})"),
+            20,
+            || {
+                let mut cache = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+                black_box(screen(&f, &mut cache, &mut s, &glyphs));
+            },
+        );
+        let mut cache = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+        screen(&f, &mut cache, &mut s, &glyphs);
+        println!(
+            "  cache chaud : {} entrées, {} octets",
+            cache.len(),
+            cache.used_bytes()
+        );
+        time(
+            &format!("8 000 glyphes 14 px, cache chaud ({name})"),
+            50,
+            || {
+                black_box(screen(&f, &mut cache, &mut s, &glyphs));
             },
         );
     }

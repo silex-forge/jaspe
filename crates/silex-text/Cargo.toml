@@ -1,6 +1,6 @@
 [package]
 name = "silex-text"
-description = "Texte de Silex : lecture durcie des polices TrueType (cmap, head, hhea, hmtx, maxp, loca, glyf, kern, GPOS minimal), contours des glyphes"
+description = "Texte de Silex : lecture durcie des polices TrueType (cmap, head, hhea, hmtx, maxp, loca, glyf, kern, GPOS minimal), contours des glyphes, rastérisation en masques à quatre positions sous le pixel, cache de glyphes borné"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+silex-geom = { path = "../silex-geom" }
+silex-raster = { path = "../silex-raster" }
 
 [dev-dependencies]
 silex-testkit = { path = "../silex-testkit" }

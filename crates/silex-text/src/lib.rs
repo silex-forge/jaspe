@@ -19,6 +19,7 @@ extern crate alloc;
 
 mod cmap;
 mod glyf;
+mod glyph;
 mod kern;
 mod read;
 
@@ -27,6 +28,10 @@ use kern::Kerning;
 use read::{i16_at, sub, u16_at, u32_at};
 
 pub use glyf::{MAX_COMPOSITE_DEPTH, MAX_OUTLINE_WORK};
+pub use glyph::{
+    DEFAULT_GLYPH_CACHE_BYTES, GlyphCache, GlyphImage, MAX_PX_PER_EM, SUBPIXELS, rasterize,
+    split_subpixel,
+};
 
 /// Nombre maximal de tables lues dans l'en-tête.
 const MAX_TABLES: usize = 64;
@@ -294,6 +299,25 @@ impl<'a> Font<'a> {
         glyf::slice(self.glyf, from, to)
     }
 
+    /// Englobant déclaré du glyphe `g`, sans lire son contour ; `None`
+    /// pour un glyphe sans contour (espace).
+    ///
+    /// # Errors
+    /// [`FontError`] si le glyphe est absent ou son en-tête tronqué.
+    pub fn bounds(&self, g: GlyphId) -> Result<Option<Bounds>, FontError> {
+        let d = self.glyph_data(g.0)?;
+        if d.is_empty() {
+            return Ok(None);
+        }
+        let b = |o| i16_at(d, o).map(i32::from).ok_or(FontError::BadGlyph);
+        Ok(Some(Bounds {
+            x_min: b(2)?,
+            y_min: b(4)?,
+            x_max: b(6)?,
+            y_max: b(8)?,
+        }))
+    }
+
     /// Envoie le contour du glyphe `g` à `sink` ; rend son englobant
     /// déclaré, ou `None` pour un glyphe sans contour (espace).
     ///
@@ -305,16 +329,8 @@ impl<'a> Font<'a> {
         g: GlyphId,
         sink: &mut dyn OutlineSink,
     ) -> Result<Option<Bounds>, FontError> {
-        let d = self.glyph_data(g.0)?;
-        if d.is_empty() {
+        let Some(bounds) = self.bounds(g)? else {
             return Ok(None);
-        }
-        let b = |o| i16_at(d, o).map(i32::from).ok_or(FontError::BadGlyph);
-        let bounds = Bounds {
-            x_min: b(2)?,
-            y_min: b(4)?,
-            x_max: b(6)?,
-            y_max: b(8)?,
         };
         let mut work = MAX_OUTLINE_WORK;
         let get = |id: u16| self.glyph_data(id);

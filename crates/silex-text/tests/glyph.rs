@@ -1,0 +1,313 @@
+//! Glyphes rendus : masques exacts d'un carré, positions sous le pixel,
+//! vraies polices à toutes les tailles de la charte, cache borné, image de
+//! référence d'une ligne de texte.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
+mod common;
+
+use common::{FontBuilder, Glyph, table_range};
+use silex_geom::{Fixed, Point};
+use silex_raster::{Color, Surface};
+use silex_testkit::{Pnm, PnmKind, assert_reference};
+use silex_text::{
+    DEFAULT_GLYPH_CACHE_BYTES, Font, FontError, GlyphCache, GlyphId, MAX_PX_PER_EM, SUBPIXELS,
+    rasterize, split_subpixel,
+};
+
+const ATKINSON: &[u8] = include_bytes!(
+    "../../../../docs/design/desktop/mockups/fonts/AtkinsonHyperlegibleNext[wght].ttf"
+);
+const MONO: &[u8] =
+    include_bytes!("../../../../docs/design/desktop/mockups/fonts/JetBrainsMono[wght].ttf");
+
+/// Police d'un carré de 100 unités sur 1 000 (glyphe 1) et d'une espace.
+fn square_font() -> Vec<u8> {
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 300 });
+    fb.glyph(Glyph::Simple {
+        contours: vec![vec![
+            (0, 0, true),
+            (100, 0, true),
+            (100, 100, true),
+            (0, 100, true),
+        ]],
+        advance: 500,
+    });
+    fb.build()
+}
+
+fn px(v: i32) -> Fixed {
+    Fixed::from_int(v)
+}
+
+/// Couverture absolue (x, y depuis l'origine du glyphe).
+fn coverage(img: &silex_text::GlyphImage, x: i32, y: i32) -> u8 {
+    let (mx, my) = (x - img.left(), y - img.top());
+    let m = img.mask();
+    if mx < 0 || my < 0 || mx >= m.width() as i32 || my >= m.height() as i32 {
+        return 0;
+    }
+    m.data()[(my as u32 * m.width() + mx as u32) as usize]
+}
+
+fn total(img: &silex_text::GlyphImage) -> u32 {
+    img.mask().data().iter().map(|&c| u32::from(c)).sum()
+}
+
+#[test]
+fn a_square_fills_whole_pixels_above_the_baseline() {
+    let data = square_font();
+    let f = Font::parse(&data).unwrap();
+    // 100 px par em : le carré fait 10 × 10 px, de x = 0 à 10, y = −10 à 0.
+    let img = rasterize(&f, GlyphId(1), px(100), 0).unwrap().unwrap();
+    for y in -12..2 {
+        for x in -2..12 {
+            let inside = (0..10).contains(&x) && (-10..0).contains(&y);
+            assert_eq!(
+                coverage(&img, x, y),
+                if inside { 255 } else { 0 },
+                "({x}, {y})"
+            );
+        }
+    }
+    assert_eq!(total(&img), 100 * 255);
+}
+
+#[test]
+fn a_declared_box_one_pixel_too_small_does_not_clip() {
+    // Englobant déclaré 10..90 pour un contour 0..100 : à 100 px par em,
+    // le contour déborde d'un pixel de chaque côté, la marge le garde.
+    let mut data = square_font();
+    let glyf = table_range(&data, b"glyf").start;
+    for (i, v) in [10i16, 10, 90, 90].into_iter().enumerate() {
+        data[glyf + 2 + 2 * i..glyf + 4 + 2 * i].copy_from_slice(&v.to_be_bytes());
+    }
+    let f = Font::parse(&data).unwrap();
+    for s in 0..SUBPIXELS {
+        let img = rasterize(&f, GlyphId(1), px(100), s).unwrap().unwrap();
+        assert!(
+            total(&img).abs_diff(100 * 255) <= 10,
+            "{s} : {}",
+            total(&img)
+        );
+    }
+}
+
+#[test]
+fn subpixel_positions_shift_by_quarter_pixels() {
+    let data = square_font();
+    let f = Font::parse(&data).unwrap();
+    for s in 0..SUBPIXELS {
+        let img = rasterize(&f, GlyphId(1), px(100), s).unwrap().unwrap();
+        // L'aire ne change pas ; les colonnes de bord portent le quart.
+        let sum = total(&img);
+        assert!(sum.abs_diff(100 * 255) <= 10, "{s} : {sum}");
+        let edge = u32::from(coverage(&img, 0, -5));
+        let expected = 255 - 255 * u32::from(s) / 4;
+        assert!(
+            edge.abs_diff(expected) <= 1,
+            "{s} : {edge} au lieu de {expected}"
+        );
+        let right = u32::from(coverage(&img, 10, -5));
+        assert!(right.abs_diff(255 * u32::from(s) / 4) <= 1, "{s} : {right}");
+    }
+    assert_eq!(
+        rasterize(&f, GlyphId(1), px(100), SUBPIXELS),
+        Err(FontError::TooComplex)
+    );
+}
+
+#[test]
+fn sizes_are_bounded_and_spaces_have_no_mask() {
+    let data = square_font();
+    let f = Font::parse(&data).unwrap();
+    assert_eq!(rasterize(&f, GlyphId(0), px(14), 0), Ok(None));
+    assert_eq!(
+        rasterize(&f, GlyphId(1), Fixed::from_raw(255), 0),
+        Err(FontError::TooComplex)
+    );
+    assert!(rasterize(&f, GlyphId(1), Fixed::from_raw(256), 0).is_ok());
+    assert!(rasterize(&f, GlyphId(1), px(MAX_PX_PER_EM), 0).is_ok());
+    assert_eq!(
+        rasterize(&f, GlyphId(1), Fixed::from_raw(MAX_PX_PER_EM * 256 + 1), 0),
+        Err(FontError::TooComplex)
+    );
+    assert_eq!(
+        rasterize(&f, GlyphId(2), px(14), 0),
+        Err(FontError::NoGlyph)
+    );
+}
+
+#[test]
+fn split_subpixel_rounds_to_the_nearest_quarter() {
+    let cases = [
+        (0, (0, 0)),
+        (31, (0, 0)),
+        (32, (0, 1)),
+        (64, (0, 1)),
+        (128, (0, 2)),
+        (223, (0, 3)),
+        (224, (1, 0)),
+        (256 * 7 + 70, (7, 1)),
+        (-32, (0, 0)),
+        (-33, (-1, 3)),
+        (-256, (-1, 0)),
+    ];
+    for (raw, want) in cases {
+        assert_eq!(split_subpixel(Fixed::from_raw(raw)), want, "{raw}");
+    }
+}
+
+#[test]
+fn every_real_glyph_renders_at_charter_sizes() {
+    let step = if cfg!(miri) { 97 } else { 1 };
+    for data in [ATKINSON, MONO] {
+        let f = Font::parse(data).unwrap();
+        let sizes: &[i32] = if cfg!(miri) {
+            &[14]
+        } else {
+            &[11, 13, 14, 16, 20, 28, 40]
+        };
+        for &size in sizes {
+            for g in (0..f.glyph_count() as u16).step_by(step) {
+                if let Some(img) = rasterize(&f, GlyphId(g), px(size), (g % 4) as u8).unwrap() {
+                    // Masque borné par la taille : au plus quelques em.
+                    assert!(img.mask().width() as i32 <= 4 * size + 4, "{g} à {size}");
+                    assert!(img.mask().height() as i32 <= 4 * size + 4, "{g} à {size}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn accented_letters_cover_more_than_their_base() {
+    let f = Font::parse(ATKINSON).unwrap();
+    let g = |c| f.glyph_index(c).unwrap();
+    let e = rasterize(&f, g('e'), px(20), 0).unwrap().unwrap();
+    let ea = rasterize(&f, g('é'), px(20), 0).unwrap().unwrap();
+    assert!(total(&ea) > total(&e));
+    assert!(ea.top() < e.top(), "l'accent monte plus haut");
+}
+
+#[test]
+fn cache_serves_hits_and_evicts_the_least_recent() {
+    let f = Font::parse(ATKINSON).unwrap();
+    let g = |c| f.glyph_index(c).unwrap();
+    let size = px(20);
+    let one = rasterize(&f, g('A'), size, 0).unwrap().unwrap().bytes() + 48;
+    let mut cache = GlyphCache::new(2 * one + 10);
+    let a = cache
+        .glyph(1, &f, g('A'), size, 0)
+        .unwrap()
+        .unwrap()
+        .clone();
+    assert_eq!(cache.glyph(1, &f, g('A'), size, 0).unwrap(), Some(&a));
+    assert_eq!(cache.len(), 1);
+    // Même glyphe, autre position sous le pixel ou autre police : autre image.
+    cache.glyph(1, &f, g('A'), size, 1).unwrap();
+    assert_eq!(cache.len(), 2);
+    // Le premier resservi devient le plus récent ; le suivant évince le
+    // décalé.
+    cache.glyph(1, &f, g('A'), size, 0).unwrap();
+    cache.glyph(2, &f, g('A'), size, 0).unwrap();
+    assert!(cache.contains(1, g('A'), size, 0));
+    assert!(!cache.contains(1, g('A'), size, 1));
+    assert!(cache.contains(2, g('A'), size, 0));
+    assert!(cache.used_bytes() <= 2 * one + 10);
+    // Espaces gardées sans masque, comptées à leur coût fixe (48 octets).
+    let mut fresh = GlyphCache::new(1000);
+    assert_eq!(fresh.glyph(1, &f, g(' '), size, 0).unwrap(), None);
+    assert_eq!(fresh.used_bytes(), 48);
+    let img = fresh
+        .glyph(1, &f, g('A'), size, 0)
+        .unwrap()
+        .unwrap()
+        .bytes();
+    assert_eq!(fresh.used_bytes(), 96 + img);
+    let before = cache.used_bytes();
+    assert_eq!(cache.glyph(1, &f, g(' '), size, 0).unwrap(), None);
+    assert!(cache.contains(1, g(' '), size, 0));
+    assert!(cache.used_bytes() <= before + 48);
+    // Erreur : rien n'est gardé.
+    assert!(cache.glyph(1, &f, GlyphId(60_000), size, 0).is_err());
+    assert!(!cache.contains(1, GlyphId(60_000), size, 0));
+    assert_eq!(DEFAULT_GLYPH_CACHE_BYTES, 1 << 20);
+}
+
+#[test]
+fn cache_budget_holds_over_a_long_run() {
+    let f = Font::parse(MONO).unwrap();
+    let budget = 64 * 1024;
+    let mut cache = GlyphCache::new(budget);
+    let n = if cfg!(miri) { 40 } else { 3000 };
+    for i in 0..n {
+        let g = GlyphId((i * 7 % f.glyph_count()) as u16);
+        let _ = cache.glyph(0, &f, g, px(13 + (i % 3) as i32), (i % 4) as u8);
+        assert!(cache.used_bytes() <= budget || cache.len() == 1);
+    }
+}
+
+/// Pose une ligne : avances, crénage, positions sous le pixel.
+fn line(s: &mut Surface, f: &Font<'_>, text: &str, size: i32, at: Point, color: Color) {
+    let mut cache = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+    let scale = |units: i32| Fixed::from_raw(units * size * 256 / i32::from(f.units_per_em()));
+    let mut x = Fixed::from_int(at.x);
+    let mut prev: Option<GlyphId> = None;
+    for c in text.chars() {
+        let Some(g) = f.glyph_index(c) else { continue };
+        if let Some(p) = prev {
+            x = x.saturating_add(scale(f.kerning(p, g)));
+        }
+        let (ix, sub) = split_subpixel(x);
+        if let Some(img) = cache.glyph(0, f, g, px(size), sub).unwrap() {
+            let mut cv = s.canvas();
+            img.draw(&mut cv, Point::new(ix, at.y), color);
+        }
+        x = x.saturating_add(scale(i32::from(f.advance(g))));
+        prev = Some(g);
+    }
+}
+
+#[test]
+fn text_lines_match_reference() {
+    let (w, h) = (420u32, 96u32);
+    let mut s = Surface::new(w, h, Color::rgb(31, 35, 41)).unwrap();
+    let a = Font::parse(ATKINSON).unwrap();
+    let m = Font::parse(MONO).unwrap();
+    let text = Color::rgb(231, 238, 245);
+    line(
+        &mut s,
+        &a,
+        "Silex — Voilà, écrire « AVTo » 0123",
+        20,
+        Point::new(8, 28),
+        text,
+    );
+    line(
+        &mut s,
+        &a,
+        "Corps 14 : la boîte à outils, sans fioriture.",
+        14,
+        Point::new(8, 52),
+        text,
+    );
+    line(
+        &mut s,
+        &m,
+        "$ cargo test -p silex-text  ─│┼█",
+        13,
+        Point::new(8, 76),
+        text,
+    );
+    let mut out = Pnm::new(PnmKind::Gray, w as usize, h as usize);
+    for (i, p) in s.data().iter().enumerate() {
+        // Canal vert : la teinte claire est presque grise.
+        out.data[i] = (p >> 8) as u8;
+    }
+    assert_reference("text_lines", &out);
+}

@@ -5,15 +5,21 @@
 //! toutes les surfaces sont opaques. Mélanger dans l'espace encodé :
 //! - garde l'aspect des maquettes de la charte, rendues par Chromium qui
 //!   mélange lui aussi les bords dans l'espace encodé ;
-//! - épaissit légèrement le texte clair sur fond sombre et garde le texte
-//!   sombre sur fond clair bien noir, là où un mélange linéaire l'amincit
-//!   (il faudrait alors compenser par un « assombrissement des fûts ») ;
+//! - garde la même graisse perçue dans les deux thèmes : mesurée sur
+//!   l'échelle de la charte (`jaspe-text/tests/gamma.rs`), l'épaisseur
+//!   perçue des fûts vaut 1,03 fois la géométrie en clair sur sombre et
+//!   0,97 en sombre sur clair, contre 1,19 et 0,80 en mélange linéaire,
+//!   qui épaissit le texte clair et amincit le texte sombre (il faudrait
+//!   alors un « assombrissement des fûts » selon le thème) ;
 //! - coûte deux multiplications par paire de canaux et aucune table, au
 //!   lieu de trois lectures de table vers le linéaire (256 × `u16`) et une
 //!   de retour (4096 octets) par pixel de bord.
 //!
-//! Le mélange est isolé dans [`blend`] : passer au linéaire plus tard ne
-//! toucherait que cette fonction (et les images de référence).
+//! Le prix : la luminance s'écarte du mélange physique (jusqu'à 0,22 de Y
+//! à mi-couverture). Décision et chiffres : `docs/architecture.md`,
+//! « Gamma du texte ». Le mélange est isolé dans [`blend`] : passer au
+//! linéaire plus tard ne toucherait que cette fonction (et les images de
+//! référence).
 
 /// Couleur opaque `0xAARRGGBB`, `AA = 0xFF`. En mémoire (petit-boutiste)
 /// les octets sont B, V, R, A : le format BGRA/BGRX du tampon de trame.

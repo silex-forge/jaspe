@@ -13,6 +13,7 @@ jaspe-raster = { path = "../jaspe-raster" }
 
 [dev-dependencies]
 jaspe-testkit = { path = "../jaspe-testkit" }
+jaspe-theme = { path = "../jaspe-theme" }
 
 [lints]
 workspace = true

@@ -2,6 +2,14 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.16.1 — 2026-12-09 · « Gamma du texte : tranché »
+
+- **Mesure** (`jaspe-text/tests/gamma.rs`) : l'échelle de la charte (12 à 28 px, 400 et 600, Atkinson et JetBrains Mono), `texte` sur `surface` d'Étincelle, clair sur sombre et sombre sur clair, posée en sRGB encodé (le `blend` de Jaspe) et en lumière linéaire. Deux mesures : écart de luminance Y au mélange physique selon la couverture, et épaisseur perçue des fûts (somme de la clarté L* ramenée entre fond et texte, sur la somme des couvertures).
+- **Résultats** : linéaire, écart de Y ≤ 0,004 (quantum de 8 bits) mais fûts perçus à 1,192 de la géométrie en sombre et 0,797 en clair (rapport 1,495) ; sRGB encodé, écart de Y jusqu'à 0,22 mais fûts à 1,027 et 0,970 (rapport 1,058).
+- **Décision** : le mélange reste en sRGB encodé (même graisse apparente dans les deux thèmes, aucune table, comme les maquettes rendues par Chromium). `blend` est inchangé ; `docs/architecture.md` (« Gamma du texte ») et `color.rs` portent les chiffres, et corrigent l'ancienne justification, qui prêtait au sRGB l'épaississement du texte clair (c'est le linéaire qui le fait). Le test échoue si l'écart entre thèmes dépasse 6 % en sRGB, ou si le linéaire cesse d'être au moins trois fois plus inégal.
+- **Images** : planche comparée (sombre sRGB, sombre linéaire, clair sRGB, clair linéaire) dans `design/captures/texte/gamma-srgb-lineaire.png`, empreinte dans `tests/ref/gamma_texte_comparaison.fnv`.
+- **Mutation** : la pose sRGB remplacée par la pose linéaire fait échouer le test.
+
 ## 0.16.0 — 2026-12-09 · « Bidirectionnel UAX #9 »
 
 - **`jaspe_text::bidi`** (nouveau module), l'algorithme bidirectionnel d'Unicode, maison et complet :

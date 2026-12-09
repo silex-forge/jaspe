@@ -136,6 +136,22 @@ Le trait `Renderer` (É6 7.10) a deux méthodes : `compose(&Scene, &Region, &mut
 - **Cache de glyphes** : un par fil de rastérisation, 1 Mio chacun, LRU, sans verrou (É6 3.4 ; décision Q 5). Le cache de mise en forme est sur le fil d'interface.
 - **Texte non fiable** (titres, raisons, notifications) : le courtier et le compositeur retirent les contrôles bidi (U+202A–U+202E, U+2066–U+2069), les retours à la ligne et les caractères de contrôle, puis isolent le texte cité (charte 11.4).
 
+### Gamma du texte : mélange en sRGB encodé (tranché le 9 décembre 2026)
+
+Le seul alpha de Jaspe est la couverture au bord des glyphes et des icônes. Deux façons de la poser ont été mesurées sur l'échelle de la charte (3.2 : `legende` 12, `code` 13, `corps` 14 en 400 et 600, `titre` 16, `entete` 20, `affichage` 28), schéma Étincelle, `texte` sur `surface`, dans les deux thèmes (`crates/jaspe-text/tests/gamma.rs`, planche dans `design/captures/texte/gamma-srgb-lineaire.png` : sombre sRGB, sombre linéaire, clair sRGB, clair linéaire).
+
+| Mesure | sRGB encodé, sombre | linéaire, sombre | sRGB encodé, clair | linéaire, clair |
+|---|---|---|---|---|
+| écart max de luminance Y au mélange physique | 0,188 | 0,003 | 0,218 | 0,004 |
+| épaisseur perçue des fûts / géométrique (L*) | 1,027 | 1,192 | 0,970 | 0,797 |
+| rapport sombre / clair de l'épaisseur perçue | 1,058 | | 1,495 | |
+
+- Le mélange linéaire est physiquement juste (Y suit la couverture), mais la clarté perçue n'est pas linéaire en Y : en linéaire, le texte clair sur sombre paraît 19 % plus gras que sa géométrie et le texte sombre sur clair 20 % plus maigre. Passer d'un thème à l'autre changerait la graisse apparente de moitié (1,495), au point qu'il faudrait compenser par un « assombrissement des fûts » qui dépende du thème.
+- Le mélange en sRGB encodé s'écarte du physique (jusqu'à 0,22 de Y à mi-couverture) mais l'encodage sRGB est déjà presque uniforme en clarté : la graisse perçue reste à ± 3 % de la géométrie dans les deux thèmes (rapport 1,058). C'est aussi ce que montrent les maquettes, rendues par Chromium, qui pose les bords dans l'espace encodé.
+- Coût : deux multiplications par paire de canaux, aucune table ; le linéaire demande trois lectures de table vers le linéaire et une de retour par pixel de bord.
+
+**Décision : on garde le mélange en sRGB encodé** (`jaspe_raster::blend`, inchangé). Le test `srgb_mixing_keeps_stem_weight_equal_across_themes` fige la mesure : il échoue si l'écart entre thèmes dépasse 6 % en sRGB ou si le linéaire cesse d'être au moins trois fois plus inégal. Le choix tient tout entier dans `blend` : le revoir ne toucherait que cette fonction et les images de référence.
+
 ## 5. Icônes
 
 - **Aujourd'hui** : `jaspe-iconpark` compile à la construction (`build.rs`) l'atlas des SVG IconPark de `assets/icons/iconpark/` par `jaspe-svg-subset` et `jaspe_icons::encode` ; `jaspe-icons` rend les icônes à la demande (vectoriel aligné sur la grille) et garde les images teintées dans un cache borné. Les 73 icônes y sont. Avant l'analyse, `crates/jaspe-iconpark/derive.rs` (partagé par `build.rs` et les tests) applique les retouches de `design/outils/retouches.toml`, puis la règle du cœur (charte, § 5.2) : les boîtes des éléments viennent de `jaspe-svg-subset` lui-même (courbes aplaties), si bien que les plaques sont celles des maquettes à moins de 0,01 unité près. Le rendu trichrome projette les quatre emplacements d'IconPark sur `icone_encre` (A, contour), `icone_1` (B, corps), `icone_2` (C, traits intérieurs) et `icone_3` (D, cœur).

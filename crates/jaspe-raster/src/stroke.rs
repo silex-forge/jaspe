@@ -76,6 +76,10 @@ fn clamp_point(p: PointF) -> P {
 }
 
 /// `round(a / b)`, moitiés loin de zéro (symétrique), `b > 0`.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+)]
 fn div_sym(a: i128, b: i128) -> i64 {
     let q = (a.abs() + b / 2) / b;
     let q = if a < 0 { -q } else { q };
@@ -83,6 +87,10 @@ fn div_sym(a: i128, b: i128) -> i64 {
 }
 
 /// Normale à gauche de `d`, de longueur `hw`.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+)]
 fn normal(d: P, hw: i64) -> P {
     let len2 = u64::try_from(d.0 * d.0 + d.1 * d.1).unwrap_or(0);
     let len = i128::from(len2.isqrt().max(1));
@@ -92,10 +100,18 @@ fn normal(d: P, hw: i64) -> P {
     )
 }
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+)]
 fn add(a: P, b: P) -> P {
     (a.0 + b.0, a.1 + b.1)
 }
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+)]
 fn sub(a: P, b: P) -> P {
     (a.0 - b.0, a.1 - b.1)
 }
@@ -108,6 +124,10 @@ fn to_point(p: P) -> PointF {
 
 impl Rasterizer {
     /// Ajoute un polygone en le tournant dans le sens positif.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+    )]
     fn oriented(&mut self, pts: &[P]) {
         let n = pts.len();
         let mut twice_area: i128 = 0;
@@ -132,6 +152,10 @@ impl Rasterizer {
 
     /// Disque de rayon `r` centré en `c` (quatre cubiques aplaties ; sens
     /// positif).
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+    )]
     fn disc(&mut self, c: P, r: i64) {
         if r <= 0 {
             return;
@@ -147,6 +171,10 @@ impl Rasterizer {
     }
 
     /// Bout de la ligne en `p`, `d` pointant vers l'extérieur.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+    )]
     fn cap(&mut self, p: P, d: P, hw: i64, cap: LineCap) {
         match cap {
             LineCap::Butt => {}
@@ -161,6 +189,10 @@ impl Rasterizer {
     }
 
     /// Jointure en `v` entre les directions `d1` et `d2`.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+    )]
     fn join(&mut self, v: P, d1: P, d2: P, hw: i64, st: &StrokeStyle, limit: i128) {
         let cross = i128::from(d1.0) * i128::from(d2.1) - i128::from(d1.1) * i128::from(d2.0);
         let dot = i128::from(d1.0) * i128::from(d2.0) + i128::from(d1.1) * i128::from(d2.1);
@@ -200,6 +232,10 @@ impl Rasterizer {
     /// [`FillRule::NonZero`](crate::FillRule::NonZero). Ferme le contour en
     /// cours. Les points confondus successifs sont ignorés ; un point isolé
     /// donne un disque ou un carré selon les bouts (rien pour `Butt`).
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "points ramenés à ±2²⁸ (clamp_point), demi-largeur < 2³⁰ : sommes < 2³¹ en i64, produits croisés de deux écarts en i128"
+    )]
     pub fn stroke_polyline(&mut self, points: &[PointF], closed: bool, style: &StrokeStyle) {
         self.close();
         let width = i64::from(style.width.raw());

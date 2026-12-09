@@ -2,6 +2,11 @@
 //! implicites) et composites (décalages, échelles, matrices 2 × 2), à
 //! profondeur et travail bornés.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "décalages formés de valeurs lues sur 16 bits (< 2³⁶) sur une cible de 64 bits (vérifié dans lib.rs) ; coordonnées cumulées de ≤ 65 535 écarts de 16 bits (< 2³¹) ; matrices 2.14 calculées en i64"
+)]
+
 use alloc::vec::Vec;
 
 use crate::read::{i16_at, sub, u8_at, u16_at};

@@ -12,6 +12,11 @@
 //! (celui du paragraphe en tête) : ils restent à leur place dans l'ordre
 //! visuel sans couper une suite.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "indices bornés par la longueur du texte, niveaux ≤ 126 (MAX_DEPTH + 1) : sans débordement"
+)]
+
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;

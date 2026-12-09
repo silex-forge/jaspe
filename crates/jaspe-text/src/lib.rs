@@ -20,6 +20,14 @@
 //! par points des composites, bidirectionnel, écritures complexes.
 #![no_std]
 #![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+// Les lecteurs de tables forment leurs décalages de quelques valeurs lues
+// sur 16 ou 32 bits : ils ne débordent pas sur une cible de 64 bits.
+const _: () = assert!(
+    usize::BITS >= 64,
+    "jaspe-text suppose des adresses de 64 bits"
+);
 
 extern crate alloc;
 
@@ -175,12 +183,12 @@ fn tables(data: &[u8]) -> Result<impl Iterator<Item = ([u8; 4], &[u8])> + '_, Fo
     sub(data, 12, n * 16).ok_or(FontError::Truncated)?;
     let mut out = alloc::vec::Vec::with_capacity(n);
     for i in 0..n {
-        let rec = 12 + i * 16;
+        let rec = i.saturating_mul(16).saturating_add(12);
         let tag: [u8; 4] = sub(data, rec, 4)
             .and_then(|t| t.try_into().ok())
             .ok_or(FontError::Truncated)?;
-        let off = u32_at(data, rec + 8).ok_or(FontError::Truncated)?;
-        let len = u32_at(data, rec + 12).ok_or(FontError::Truncated)?;
+        let off = u32_at(data, rec.saturating_add(8)).ok_or(FontError::Truncated)?;
+        let len = u32_at(data, rec.saturating_add(12)).ok_or(FontError::Truncated)?;
         let (off, len) = (
             usize::try_from(off).map_err(|_| FontError::BadTable)?,
             usize::try_from(len).map_err(|_| FontError::BadTable)?,
@@ -249,7 +257,10 @@ impl<'a> Font<'a> {
         if metrics == 0 || metrics > glyphs {
             return Err(bad);
         }
-        let hm = 4 * usize::from(metrics) + 2 * usize::from(glyphs - metrics);
+        // metrics ≤ glyphs < 2¹⁶ : moins de 2¹⁹ octets.
+        let hm = usize::from(metrics)
+            .saturating_mul(4)
+            .saturating_add(usize::from(glyphs.saturating_sub(metrics)).saturating_mul(2));
         if hmtx.len() < hm {
             return Err(bad);
         }
@@ -290,9 +301,9 @@ impl<'a> Font<'a> {
 
     fn loca_entry(&self, i: usize) -> Option<usize> {
         if self.long_loca {
-            usize::try_from(u32_at(self.loca, 4 * i)?).ok()
+            usize::try_from(u32_at(self.loca, i.checked_mul(4)?)?).ok()
         } else {
-            Some(2 * usize::from(u16_at(self.loca, 2 * i)?))
+            usize::from(u16_at(self.loca, i.checked_mul(2)?)?).checked_mul(2)
         }
     }
 
@@ -368,7 +379,7 @@ impl<'a> Font<'a> {
         if g.0 >= self.glyphs {
             return 0;
         }
-        let i = usize::from(g.0.min(self.metrics - 1));
+        let i = usize::from(g.0.min(self.metrics.saturating_sub(1)));
         let base = u16_at(self.hmtx, 4 * i).unwrap_or(0);
         if self.var.is_none() {
             return base;
@@ -428,12 +439,12 @@ impl<'a> Font<'a> {
         let ctx = self.varied()?;
         let mut work = MAX_OUTLINE_WORK;
         let n = glyf::point_count(self.glyph_data(g.0).ok()?, &mut work).ok()?;
-        let orig = alloc::vec![(0, 0); n + 4];
+        let orig = alloc::vec![(0, 0); n.checked_add(4)?];
         let d = ctx
             .var
             .glyph_deltas(ctx.coords, g.0, &orig, &[], &mut work)
             .ok()?;
-        Some(d.get(n + 1)?.0 - d.get(n)?.0)
+        d.get(n.checked_add(1)?)?.0.checked_sub(d.get(n)?.0)
     }
 
     /// Crénage entre deux glyphes consécutifs (unités).

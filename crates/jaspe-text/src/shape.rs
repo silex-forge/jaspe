@@ -121,12 +121,12 @@ fn decode(bytes: &[u8]) -> Vec<(char, u32)> {
     let mut at = 0usize;
     for chunk in bytes.utf8_chunks() {
         for (i, c) in chunk.valid().char_indices() {
-            out.push((c, offset(at + i)));
+            out.push((c, offset(at.saturating_add(i))));
         }
-        at += chunk.valid().len();
+        at = at.saturating_add(chunk.valid().len());
         if !chunk.invalid().is_empty() {
             out.push(('\u{FFFD}', offset(at)));
-            at += chunk.invalid().len();
+            at = at.saturating_add(chunk.invalid().len());
         }
     }
     out
@@ -138,12 +138,12 @@ fn items(fonts: &[Font<'_>], chars: &[(char, u32)]) -> Vec<Item> {
     let mut out = Vec::with_capacity(chars.len());
     let mut i = 0usize;
     while i < chars.len() {
-        let mut j = i + 1;
+        let mut j = i.saturating_add(1);
         while chars
             .get(j)
             .is_some_and(|&(c, _)| unicode::extends_cluster(c))
         {
-            j += 1;
+            j = j.saturating_add(1);
         }
         let cluster_chars = chars.get(i..j).unwrap_or_default();
         let cluster = chars.get(i).map_or(0, |x| x.1);
@@ -172,7 +172,10 @@ fn items(fonts: &[Font<'_>], chars: &[(char, u32)]) -> Vec<Item> {
 /// Unités de la police → pixels 24.8, arrondi au plus proche.
 fn to_px(units: i64, upem: u16, size: Fixed) -> Fixed {
     let den = i64::from(upem.max(1));
-    let v = (units.saturating_mul(i64::from(size.raw())) + den / 2).div_euclid(den);
+    let v = units
+        .saturating_mul(i64::from(size.raw()))
+        .saturating_add(den / 2)
+        .div_euclid(den);
     Fixed::from_raw(i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX }))
 }
 
@@ -310,12 +313,12 @@ pub(crate) fn shape_cached(
     while let Some(it) = items.get(i) {
         match it.pick {
             Some((fi, Mapped::Glyph(_))) => {
-                let mut j = i + 1;
+                let mut j = i.saturating_add(1);
                 while items
                     .get(j)
                     .is_some_and(|x| matches!(x.pick, Some((f, Mapped::Glyph(_))) if f == fi))
                 {
-                    j += 1;
+                    j = j.saturating_add(1);
                 }
                 if let (Some(font), Some(cache)) =
                     (fonts.get(usize::from(fi)), caches.get_mut(usize::from(fi)))
@@ -339,11 +342,11 @@ pub(crate) fn shape_cached(
                     it.cluster,
                     to_px(i64::from(units), upem, style.size),
                 ));
-                i += 1;
+                i = i.saturating_add(1);
             }
             None => {
                 out.push(missing(fonts, it, style));
-                i += 1;
+                i = i.saturating_add(1);
             }
         }
     }
@@ -449,7 +452,7 @@ fn shape_run(
             && let (Some(&ga), Some(&gb)) = (glyphs.get(a), glyphs.get(b))
             && let Some(x) = adv.get_mut(a)
         {
-            *x += i64::from(font.kerning(GlyphId(ga), GlyphId(gb)));
+            *x = x.saturating_add(i64::from(font.kerning(GlyphId(ga), GlyphId(gb))));
         }
     }
     // Attache des marques.
@@ -483,7 +486,12 @@ fn shape_run(
             continue;
         };
         if let Some(o) = offs.get_mut(i) {
-            *o = (pb + ob.0 + i64::from(a.dx) - pi, ob.1 + i64::from(a.dy));
+            *o = (
+                pb.saturating_add(ob.0)
+                    .saturating_add(i64::from(a.dx))
+                    .saturating_sub(pi),
+                ob.1.saturating_add(i64::from(a.dy)),
+            );
         }
     }
     let upem = font.units_per_em();
@@ -495,7 +503,7 @@ fn shape_run(
             cluster: x.cluster,
             advance: to_px(adv.get(i).copied().unwrap_or(0), upem, style.size),
             x_offset: to_px(ox, upem, style.size),
-            y_offset: to_px(-oy, upem, style.size),
+            y_offset: to_px(oy.saturating_neg(), upem, style.size),
         });
     }
 }
@@ -525,8 +533,8 @@ fn fallback_marks(
         let bg = glyphs.get(b).copied().unwrap_or(0);
         work.spend(1);
         if let (Some(bb), Some(mb)) = (cache.bounds(font, bg, work), cache.bounds(font, g, work)) {
-            let center = |a: i32, b: i32| (i64::from(a) + i64::from(b)).div_euclid(2);
-            let dx = center(bb.x_min, bb.x_max) - center(mb.x_min, mb.x_max);
+            let center = |a: i32, b: i32| i64::from(a).saturating_add(i64::from(b)).div_euclid(2);
+            let dx = center(bb.x_min, bb.x_max).saturating_sub(center(mb.x_min, mb.x_max));
             *slot = Some(Attach {
                 base: b,
                 dx: i32::try_from(dx).unwrap_or(0),

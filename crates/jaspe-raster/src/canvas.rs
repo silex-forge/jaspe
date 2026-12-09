@@ -39,7 +39,7 @@ pub(crate) const fn check_dims(
     if width == 0 || height == 0 {
         return Ok(());
     }
-    let needed = match stride.checked_mul(height as usize - 1) {
+    let needed = match stride.checked_mul((height as usize).saturating_sub(1)) {
         Some(n) => n.checked_add(width as usize),
         None => None,
     };
@@ -95,8 +95,8 @@ impl<'a> Pixels<'a> {
 
     /// Rangée `y` (dans les bornes), largeur exacte.
     fn row(&self, y: usize) -> &'a [u32] {
-        let start = y * self.stride;
-        &self.px[start..start + self.width as usize]
+        let start = y.saturating_mul(self.stride);
+        &self.px[start..start.saturating_add(self.width as usize)]
     }
 }
 
@@ -211,8 +211,8 @@ impl<'a> Canvas<'a> {
     /// (dans les bornes).
     #[allow(clippy::cast_sign_loss)]
     fn slice(&mut self, y: usize, s: Span) -> &mut [u32] {
-        let start = y * self.stride;
-        &mut self.px[start + s.x0 as usize..start + s.x1 as usize]
+        let start = y.saturating_mul(self.stride);
+        &mut self.px[start.saturating_add(s.x0 as usize)..start.saturating_add(s.x1 as usize)]
     }
 
     /// Applique `f` à chaque morceau visible des plages rendues par
@@ -376,12 +376,12 @@ impl<'a> Canvas<'a> {
         // Décalage source → destination, en i64 : aucune saturation ne peut
         // désaligner les deux. C'est le coin de `src_rect` (pas celui de sa
         // partie dans la source) qui va en `at`.
-        let dx = i64::from(at.x) - i64::from(src_rect.x0());
-        let dy = i64::from(at.y) - i64::from(src_rect.y0());
-        let y0 = clamp_to(i64::from(sr.y0()) + dy, self.height);
-        let y1 = clamp_to(i64::from(sr.y1()) + dy, self.height);
-        let x0 = clamp_to(i64::from(sr.x0()) + dx, self.width);
-        let x1 = clamp_to(i64::from(sr.x1()) + dx, self.width);
+        let dx = i64::from(at.x).saturating_sub(i64::from(src_rect.x0()));
+        let dy = i64::from(at.y).saturating_sub(i64::from(src_rect.y0()));
+        let y0 = clamp_to(i64::from(sr.y0()).saturating_add(dy), self.height);
+        let y1 = clamp_to(i64::from(sr.y1()).saturating_add(dy), self.height);
+        let x0 = clamp_to(i64::from(sr.x0()).saturating_add(dx), self.width);
+        let x1 = clamp_to(i64::from(sr.x1()).saturating_add(dx), self.width);
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let Some(dest) = Span::new(x0 as i32, x1 as i32) else {
             return;
@@ -399,11 +399,14 @@ impl<'a> Canvas<'a> {
                 clippy::cast_possible_wrap,
                 clippy::cast_sign_loss
             )]
-            let (src_row, src_x) = ((row as i64 - dy) as usize, (i64::from(s.x0) - dx) as usize);
+            let (src_row, src_x) = (
+                (row as i64).saturating_sub(dy) as usize,
+                i64::from(s.x0).saturating_sub(dx) as usize,
+            );
             let from = src.row(src_row);
             let px = self.slice(row, s);
             let n = px.len();
-            f(px, &from[src_x..src_x + n]);
+            f(px, &from[src_x..src_x.saturating_add(n)]);
         }
     }
 }

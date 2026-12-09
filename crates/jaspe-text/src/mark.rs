@@ -5,6 +5,11 @@
 //! ligature (type 5) ne sont pas lues : le repli de la mise en forme
 //! s'applique alors.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "décalages formés de valeurs lues sur 16 bits (quelques termes, < 2³⁶) : sans débordement sur une cible de 64 bits (vérifié dans lib.rs)"
+)]
+
 use crate::otl::{CLASS_MARK, Gdef, coverage, lookup};
 use crate::read::{i16_at, off16, u16_at};
 use crate::work::Work;

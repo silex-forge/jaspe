@@ -1,6 +1,11 @@
 //! Table `cmap` : caractère → glyphe, formats 4 (plan de base) et 12
 //! (tout Unicode). En-têtes vérifiés à l'ouverture, chaque lecture bornée.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "décalages formés de valeurs lues sur 16 ou 32 bits (quelques termes, < 2³⁶) : sans débordement sur une cible de 64 bits (vérifié dans lib.rs) ; soustractions gardées par la comparaison qui précède ; lecture hors table = None"
+)]
+
 use crate::read::{sub, u16_at, u32_at};
 
 /// Nombre maximal de segments ou de groupes lus.

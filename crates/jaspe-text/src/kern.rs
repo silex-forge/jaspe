@@ -4,6 +4,11 @@
 //! horizontale du premier glyphe est lue ; les autres valeurs (placements,
 //! tables de périphérique, variations) sont ignorées.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "décalages formés de valeurs lues sur 16 ou 32 bits (quelques termes, < 2³⁶) : sans débordement sur une cible de 64 bits (vérifié dans lib.rs) ; compteurs bornés par le nombre de sous-tables lues"
+)]
+
 use alloc::vec::Vec;
 
 use crate::otl::{class, coverage};

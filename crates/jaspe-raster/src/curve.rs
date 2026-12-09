@@ -41,18 +41,21 @@ fn coords(p: PointF) -> (i64, i64) {
 
 /// `⌈√(num / den)⌉`, borné à `1..=MAX_CURVE_SEGMENTS` (`num ≥ 0`, `den > 0`).
 fn segments(num: i64, den: i64) -> i64 {
-    let q = num.saturating_add(den - 1) / den;
+    let q = num
+        .saturating_add(den.saturating_sub(1))
+        .checked_div(den)
+        .unwrap_or(0);
     let q = u64::try_from(q).unwrap_or(0);
     let mut n = q.isqrt();
     if n.saturating_mul(n) < q {
-        n += 1;
+        n = n.saturating_add(1);
     }
     i64::try_from(n.clamp(1, u64::from(MAX_CURVE_SEGMENTS))).unwrap_or(1)
 }
 
 /// `round(num / den)` (`den > 0`), ramené dans la plage d'un `i32`.
 fn round_div(num: i64, den: i64) -> Fixed {
-    let v = (num + den / 2).div_euclid(den);
+    let v = num.saturating_add(den / 2).div_euclid(den);
     Fixed::from_raw(i32::try_from(v).unwrap_or(0))
 }
 
@@ -63,6 +66,10 @@ fn tolerance(t: i32) -> i64 {
 /// Aplatit la quadratique `p0 → p2` (contrôle `p1`) : appelle `out` pour
 /// chaque point après `p0`, le dernier étant `p2`. `tolerance` est l'écart
 /// maximal à la courbe, en 1/256 px (ramené dans `1..=2²⁰`).
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "coordonnées ramenées à ±2²⁸ (coords), n ≤ MAX_CURVE_SEGMENTS = 256 : poids ≤ 3·n³ = 2²⁶, sommes de quatre produits < 2⁵⁷, tolérance ≤ 2²⁰"
+)]
 pub fn flatten_quad(
     p0: PointF,
     p1: PointF,
@@ -86,6 +93,10 @@ pub fn flatten_quad(
 
 /// Aplatit la cubique `p0 → p3` (contrôles `p1`, `p2`) : appelle `out` pour
 /// chaque point après `p0`, le dernier étant `p3`. `tolerance` en 1/256 px.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "coordonnées ramenées à ±2²⁸ (coords), n ≤ MAX_CURVE_SEGMENTS = 256 : poids ≤ 3·n³ = 2²⁶, sommes de quatre produits < 2⁵⁷, tolérance ≤ 2²⁰"
+)]
 pub fn flatten_cubic(
     p0: PointF,
     p1: PointF,

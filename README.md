@@ -6,7 +6,7 @@ Silex est un système d'exploitation écrit en Rust. Il est découpé en projets
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le compositeur, la session et les applications du bureau restent dans Silex et s'appuieront sur ces crates.
 
-**État : 0.18.2, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.18.3, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## État, crate par crate
 

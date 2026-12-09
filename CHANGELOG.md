@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.18.3 — 2026-12-09 · « Arithmétique vérifiée imposée »
+
+Termine le constat I4 de la relecture n° 1 : l'interdiction de `clippy::arithmetic_side_effects` couvre désormais `jaspe-text` et `jaspe-raster` entiers, comme `jaspe-geom`.
+
+- **`jaspe-raster`** : tranches de rangées, copies entre surfaces, construction et lecture des surfaces et masques en arithmétique saturée ; nombre de segments d'une courbe et arrondi par `checked_div` et `saturating_add`. Les fonctions de calcul pixel (mélange des couleurs, aplatissement des courbes, cellules du rastériseur, contours épais) gardent leurs opérations brutes, chacune sous `#[expect(clippy::arithmetic_side_effects, reason = …)]` qui donne la borne : canaux ≤ 255, coordonnées ramenées à ±2²⁸ avant tout calcul, n ≤ 256 segments.
+- **`jaspe-text`** : ouverture des polices (`lib.rs`) et mise en forme (`shape.rs`) en arithmétique saturée ou vérifiée (avance par les points fantômes en `checked_sub`) ; lecteurs de tables (`cmap`, `kern`, `otl`, `mark`, `gsub`, `var`, `glyf`, `read`) et `bidi` sous une exception de module dont la raison donne la borne (décalages de quelques valeurs de 16 ou 32 bits, moins de 2³⁶ ; une assertion à la compilation exige des adresses de 64 bits).
+- **Vérifié** : une addition brute introduite dans `shape.rs` ou dans `canvas.rs` fait échouer `cargo clippy -- -D warnings` (donc `check.sh` et la CI) ; une exception devenue sans objet aussi (`expect` et non `allow`).
+- `docs/architecture.md` : nouvelle section « Arithmétique vérifiée » (10.1), « Bornes de travail » devient 10.2.
+
 ## 0.18.2 — 2026-12-09 · « Positions saturées »
 
 Corrige le constat I4 de la relecture n° 1 (débordements d'entiers : panique en debug, valeurs enroulées en release).

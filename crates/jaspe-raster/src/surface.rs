@@ -24,7 +24,7 @@ impl Surface {
     pub fn new(width: u32, height: u32, fill: Color) -> Result<Self, CanvasError> {
         check_dims(usize::MAX, width, height, width as usize)?;
         Ok(Self {
-            px: vec![fill.argb(); width as usize * height as usize],
+            px: vec![fill.argb(); (width as usize).saturating_mul(height as usize)],
             width,
             height,
         })
@@ -57,7 +57,11 @@ impl Surface {
             return None;
         }
         self.px
-            .get(y as usize * self.width as usize + x as usize)
+            .get(
+                (y as usize)
+                    .saturating_mul(self.width as usize)
+                    .saturating_add(x as usize),
+            )
             .copied()
     }
 
@@ -96,7 +100,7 @@ impl Mask {
     pub fn new(width: u32, height: u32) -> Result<Self, CanvasError> {
         check_dims(usize::MAX, width, height, width as usize)?;
         Ok(Self {
-            data: vec![0; width as usize * height as usize],
+            data: vec![0; (width as usize).saturating_mul(height as usize)],
             width,
             height,
         })
@@ -138,8 +142,8 @@ impl Mask {
             let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
                 return;
             };
-            let start = y * width + x;
-            if let Some(dst) = data.get_mut(start..start + cov.len()) {
+            let start = y.saturating_mul(width).saturating_add(x);
+            if let Some(dst) = data.get_mut(start..start.saturating_add(cov.len())) {
                 dst.copy_from_slice(cov);
             }
         });
@@ -202,7 +206,7 @@ impl<'a> MaskView<'a> {
 
     /// Rangée `y` (`y < height`), largeur exacte.
     pub(crate) fn row(&self, y: usize) -> &'a [u8] {
-        let start = y * self.stride;
-        &self.data[start..start + self.width as usize]
+        let start = y.saturating_mul(self.stride);
+        &self.data[start..start.saturating_add(self.width as usize)]
     }
 }

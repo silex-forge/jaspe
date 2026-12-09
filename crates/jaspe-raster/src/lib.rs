@@ -18,6 +18,7 @@
 //! résultat défini et n'écrit jamais hors du rognage.
 #![no_std]
 #![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
 
 extern crate alloc;
 

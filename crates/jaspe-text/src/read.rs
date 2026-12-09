@@ -1,6 +1,11 @@
 //! Lectures gros-boutistes vérifiées : tout accès hors des données rend
 //! `None`, jamais de panique.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "recherche dichotomique : lo < hi ≤ n, donc lo + (hi − lo) / 2 et mid + 1 ≤ n"
+)]
+
 pub fn sub(d: &[u8], off: usize, len: usize) -> Option<&[u8]> {
     d.get(off..off.checked_add(len)?)
 }

@@ -59,6 +59,10 @@ struct Edge {
 
 impl Edge {
     /// Abscisse à l'ordonnée `y` (`y0 <= y <= y1`), arrondie vers −∞.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "abscisses et ordonnées ramenées à ±2²⁸ (COORD_LIMIT), cellules d'au plus MAX_DIM colonnes : produits de deux écarts < 2⁵⁸, couvertures ≤ 2¹⁷ par cellule"
+    )]
     fn x_at(&self, y: i64) -> i64 {
         let (x0, y0, x1, y1) = (
             i64::from(self.x0),
@@ -110,6 +114,10 @@ impl Cells<'_> {
     /// Ajoute un morceau dans la cellule `c`, de `fx0` à `fx1` (dans
     /// `0..=256`), de hauteur `dy` signée.
     #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "abscisses et ordonnées ramenées à ±2²⁸ (COORD_LIMIT), cellules d'au plus MAX_DIM colonnes : produits de deux écarts < 2⁵⁸, couvertures ≤ 2¹⁷ par cellule"
+    )]
     fn add(&mut self, c: usize, fx0: i64, fx1: i64, dy: i64) {
         if dy == 0 {
             return;
@@ -126,10 +134,18 @@ impl Cells<'_> {
 
     /// Index de cellule de l'abscisse `x` (dans `left..=right`).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "abscisses et ordonnées ramenées à ±2²⁸ (COORD_LIMIT), cellules d'au plus MAX_DIM colonnes : produits de deux écarts < 2⁵⁸, couvertures ≤ 2¹⁷ par cellule"
+    )]
     fn col(&self, x: i64) -> usize {
         ((x - self.left) >> 8) as usize
     }
 
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "abscisses et ordonnées ramenées à ±2²⁸ (COORD_LIMIT), cellules d'au plus MAX_DIM colonnes : produits de deux écarts < 2⁵⁸, couvertures ≤ 2¹⁷ par cellule"
+    )]
     fn col_start(&self, c: usize) -> i64 {
         self.left + i64::try_from(c).unwrap_or(0) * ONE
     }
@@ -140,6 +156,10 @@ impl Cells<'_> {
     /// à sa colonne. Ce qui est à gauche du rognage est replié sur la
     /// première colonne (une arête à gauche couvre tout ce qui est à sa
     /// droite) ; ce qui est à droite n'affecte aucun pixel visible.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "abscisses et ordonnées ramenées à ±2²⁸ (COORD_LIMIT), cellules d'au plus MAX_DIM colonnes : produits de deux écarts < 2⁵⁸, couvertures ≤ 2¹⁷ par cellule"
+    )]
     fn line(&mut self, xa: i64, ya: i64, xb: i64, yb: i64, dir: i64) {
         // Ordonnée à l'abscisse `x`, toujours depuis les extrémités du
         // morceau : la même quel que soit le rognage.
@@ -312,6 +332,10 @@ impl Rasterizer {
     /// Le chemin est gardé : on peut le rendre à nouveau dans un autre
     /// rognage (tuiles, bandes). `clip` est borné à
     /// [`Canvas::MAX_DIM`](crate::Canvas::MAX_DIM) de côté.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "abscisses et ordonnées ramenées à ±2²⁸ (COORD_LIMIT), cellules d'au plus MAX_DIM colonnes : produits de deux écarts < 2⁵⁸, couvertures ≤ 2¹⁷ par cellule"
+    )]
     pub fn render(&mut self, clip: Rect, rule: FillRule, mut out: impl FnMut(i32, i32, &[u8])) {
         self.close();
         let max = i32::try_from(crate::Canvas::MAX_DIM).unwrap_or(i32::MAX);
@@ -417,6 +441,10 @@ impl Rasterizer {
 
 /// Couverture signée → 0..=255 selon la règle.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "abscisses et ordonnées ramenées à ±2²⁸ (COORD_LIMIT), cellules d'au plus MAX_DIM colonnes : produits de deux écarts < 2⁵⁸, couvertures ≤ 2¹⁷ par cellule"
+)]
 fn coverage(v: i64, rule: FillRule) -> u8 {
     let a = v.unsigned_abs();
     let full = FULL.unsigned_abs();

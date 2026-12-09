@@ -70,6 +70,10 @@ impl Color {
 
 /// `round(x / 255)` sur deux canaux à la fois (16 bits chacun, `x ≤ 65 025`).
 #[inline]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "canaux ≤ 255 : produits ≤ 0xff00ff × 255 + 0xff00ff × 255 < 2³², sommes de deux canaux ≤ 510"
+)]
 const fn div255_pair(x: u32) -> u32 {
     let t = x + 0x0080_0080;
     ((t + ((t >> 8) & 0x00ff_00ff)) >> 8) & 0x00ff_00ff
@@ -80,6 +84,10 @@ const fn div255_pair(x: u32) -> u32 {
 /// Le résultat est opaque.
 #[inline]
 #[must_use]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "canaux ≤ 255 : produits ≤ 0xff00ff × 255 + 0xff00ff × 255 < 2³², sommes de deux canaux ≤ 510"
+)]
 pub const fn blend(dst: u32, src: Color, alpha: u8) -> u32 {
     match alpha {
         0 => dst,
@@ -102,6 +110,10 @@ pub const fn blend(dst: u32, src: Color, alpha: u8) -> u32 {
 /// se partagent des bords anticrénelés.
 #[inline]
 #[must_use]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "canaux ≤ 255 : produits ≤ 0xff00ff × 255 + 0xff00ff × 255 < 2³², sommes de deux canaux ≤ 510"
+)]
 pub const fn blend_premultiplied(dst: u32, src: u32) -> u32 {
     let ia = 255 - (src >> 24);
     let d = div255_pair((dst & 0x00ff_00ff) * ia) | (div255_pair(((dst >> 8) & 0xff) * ia) << 8);

@@ -3,6 +3,11 @@
 //! recherches et leurs drapeaux. Toute lecture est bornée et rend `None`
 //! plutôt que paniquer.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "décalages formés de valeurs lues sur 16 ou 32 bits (quelques termes, < 2³⁶) : sans débordement sur une cible de 64 bits (vérifié dans lib.rs) ; `glyph - start` gardé par la recherche de plage"
+)]
+
 use alloc::vec::Vec;
 
 use crate::read::{off16, sub, u16_at, u32_at};

@@ -10,6 +10,11 @@
 //! statique. Non lus : `MVAR` (métriques verticales), variations du GPOS
 //! (crénage, points d'attache), `cvar`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "décalages formés de valeurs lues sur 16 ou 32 bits (< 2³⁶) sur une cible de 64 bits (vérifié dans lib.rs) ; calcul en i64 de valeurs lues sur 16 bits fois 2¹⁶ (< 2³³), produits de deux telles valeurs < 2⁶², produits d'écarts déjà vérifiés par checked_mul"
+)]
+
 use alloc::vec;
 use alloc::vec::Vec;
 

@@ -18,6 +18,11 @@
 //! plus [`buffer_cap`] glyphes (au-delà, la substitution multiple est
 //! refusée et le budget est déclaré épuisé).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "décalages formés de valeurs lues sur 16 ou 32 bits, indices bornés par la longueur du tampon (≤ 4 × l'entrée, vérifiée) : sans débordement sur une cible de 64 bits (vérifié dans lib.rs)"
+)]
+
 use alloc::vec;
 use alloc::vec::Vec;
 

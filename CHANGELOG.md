@@ -1,5 +1,17 @@
 # Journal des versions de la boîte à outils graphique (`ui/`)
 
+## 0.13.0 — 2026-12-09 · « Graisse 600 »
+
+- `silex-text` lit les polices variables : `Font::axes()` (`Axis { tag, min, default, max }`), `with_variation(étiquette, valeur)`, `with_weight(graisse)`, `coords()` (F2Dot14). Normalisation de chaque côté de la valeur par défaut, carte des segments `avar`, coordonnée ramenée à [−1, 1] ; au plus 8 axes, un `fvar` incohérent rend la police statique.
+- `gvar` : tuples à sommet embarqué ou partagé, régions intermédiaires (règles de `supportScalar` : axe ignoré pour une région invalide ou qui chevauche zéro), numéros de points partagés ou propres (octets ou mots), écarts compactés (nuls, octets, mots), interpolation des points non touchés de chaque contour (au plus proche hors de la plage, 0 si les deux références coïncident avec des écarts différents), quatre points fantômes, décalages des composants d'un composite. Écarts sommés en 16.16 et arrondis une seule fois par coordonnée ; travail borné par `MAX_OUTLINE_WORK`.
+- Avances : `HVAR` (magasin de variations d'éléments, table de correspondance formats 0 et 1, écarts courts ou longs) s'il existe, sinon points fantômes. `bounds` d'une instance variée = englobant des points variés ; `rasterize` lit le contour varié une seule fois puis le rejoue.
+- `GlyphCache` : la clé comprend les coordonnées de l'instance (plus de risque de servir un glyphe 400 pour une demande 600).
+- Vérification croisée : contours (segments émis) et avances de tous les glyphes d'Atkinson Hyperlegible Next et de JetBrains Mono à 600 identiques, bit pour bit, à une instance statique produite par fontTools 4.69.1 (`varLib.instancer`), par empreinte FNV-1a ; l'empreinte de l'instance 400 contrôle l'émulation elle-même.
+- Image de référence `tests/ref/text_weights.pgm` : échelle de la charte (`legende`, `corps` à 400 ; `corps_fort`, `titre`, `entete`, `affichage` à 600), relue à l'œil.
+- Performance : `char_at` validait tout le reste du texte (coût quadratique) ; un paragraphe de 8 000 caractères passe de 30 ms à 2,8 ms. Une règle en contexte de format 3 vérifie son premier glyphe avant d'allouer.
+- Mutations : 22 tuées (normalisation de chaque côté, `avar` coupé ou mal interpolé, pentes montante et descendante, bornes intermédiaires inversées, règle des références égales, points hors plage, points partagés ignorés, préférence de `HVAR`, fantôme droit seul, composites, arrondi, drapeaux des points en mots et des écarts nuls, coordonnées absentes de la clé du cache, englobant d'en-tête, rangées longues de `HVAR`, sommet embarqué, drapeau des points propres, bornage à [−1, 1]) ; deux branches redondantes retirées (cas du point touché seul, bornage de la valeur avant normalisation) ; une mutante équivalente (`<=` contre `<` aux bornes d'une région, facteur nul dans les deux cas).
+- Non fait : variations du GPOS (crénage et points d'attache restent ceux de 400), `MVAR`, CFF2.
+
 ## 0.12.0 — 2026-12-09 · « Mise en forme simple »
 
 - `silex-text` : mise en forme maison, palier 1 (latin, grec, cyrillique). `shape(&[Font], &str, &Style)` et `shape_bytes` (octets quelconques : chaque séquence UTF-8 invalide devient U+FFFD, sans panique) rendent des `ShapedGlyph { font, kind: Glyph | Missing(char) | Blank, cluster (octet), advance, x_offset, y_offset }` en 24.8, dans l'ordre logique. `Style { size, tabular }`.

@@ -12,8 +12,11 @@
 //! Mise en forme simple (`shape`) : repli par grappe, GSUB minimal,
 //! crénage, attache des marques ; paragraphes mis en page (`Paragraph`).
 //!
-//! Non pris en charge : contours cubiques (CFF, « OTTO » refusé), axes
-//! variables (`gvar` : seule l'instance par défaut est lue), placement
+//! Polices variables : instances par `with_variation` (`fvar`, `avar`,
+//! `gvar`, `HVAR`).
+//!
+//! Non pris en charge : contours cubiques (CFF, « OTTO » refusé),
+//! variations du GPOS et de `MVAR`, placement
 //! par points des composites, bidirectionnel, écritures complexes.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -31,6 +34,7 @@ mod paragraph;
 mod read;
 mod shape;
 pub mod unicode;
+mod var;
 
 use cmap::Cmap;
 use kern::Kerning;
@@ -89,6 +93,19 @@ pub struct VMetrics {
     pub line_gap: i32,
 }
 
+/// Axe de variation (`fvar`), valeurs entières de l'axe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Axis {
+    /// Étiquette (`wght`…).
+    pub tag: [u8; 4],
+    /// Minimum.
+    pub min: i32,
+    /// Valeur par défaut.
+    pub default: i32,
+    /// Maximum.
+    pub max: i32,
+}
+
 /// Englobant déclaré d'un glyphe (unités de la police, y vers le haut).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -132,6 +149,8 @@ pub struct Font<'a> {
     gsub: Option<&'a [u8]>,
     gpos: Option<&'a [u8]>,
     gdef: otl::Gdef<'a>,
+    var: Option<var::Var<'a>>,
+    coords: [i16; var::MAX_AXES],
 }
 
 /// Table de l'en-tête : (étiquette, données).
@@ -171,9 +190,9 @@ impl<'a> Font<'a> {
     /// [`FontError`] si les données ne sont pas une police TrueType
     /// cohérente.
     pub fn parse(data: &'a [u8]) -> Result<Self, FontError> {
-        const TAGS: [&[u8; 4]; 11] = [
+        const TAGS: [&[u8; 4]; 15] = [
             b"head", b"hhea", b"maxp", b"hmtx", b"loca", b"glyf", b"cmap", b"GPOS", b"kern",
-            b"GSUB", b"GDEF",
+            b"GSUB", b"GDEF", b"fvar", b"avar", b"gvar", b"HVAR",
         ];
         let mut found: [Option<&'a [u8]>; TAGS.len()] = [None; TAGS.len()];
         for (tag, t) in tables(data)? {
@@ -245,6 +264,8 @@ impl<'a> Font<'a> {
             gsub: found[9],
             gpos: found[7],
             gdef: otl::Gdef::new(found[10]),
+            var: var::Var::new(found[11], found[12], found[13], found[14]),
+            coords: [0; var::MAX_AXES],
         };
         // `loca` : n + 1 entrées croissantes, la dernière dans `glyf`.
         let mut prev = 0usize;
@@ -264,6 +285,46 @@ impl<'a> Font<'a> {
         } else {
             Some(2 * usize::from(u16_at(self.loca, 2 * i)?))
         }
+    }
+
+    /// Axes de variation (vide pour une police statique).
+    #[must_use]
+    pub fn axes(&self) -> alloc::vec::Vec<Axis> {
+        self.var.map(|v| v.axes()).unwrap_or_default()
+    }
+
+    /// Instance de la police où l'axe `tag` vaut `value` (ramenée aux
+    /// bornes de l'axe) ; les autres axes gardent leur valeur. Sans cet
+    /// axe, la police est rendue telle quelle.
+    #[must_use]
+    pub fn with_variation(&self, tag: [u8; 4], value: i32) -> Self {
+        let mut f = self.clone();
+        if let Some((i, c)) = self.var.and_then(|v| v.normalize(tag, value))
+            && let Some(slot) = f.coords.get_mut(i)
+        {
+            *slot = c;
+        }
+        f
+    }
+
+    /// Instance à la graisse `weight` (axe `wght`).
+    #[must_use]
+    pub fn with_weight(&self, weight: i32) -> Self {
+        self.with_variation(*b"wght", weight)
+    }
+
+    /// Coordonnées normalisées de l'instance (F2Dot14, `avar` appliqué).
+    #[must_use]
+    pub fn coords(&self) -> &[i16] {
+        let n = self.var.map_or(0, |v| v.axis_count());
+        self.coords.get(..n).unwrap_or_default()
+    }
+
+    /// Instance autre que celle par défaut, avec des écarts à appliquer ?
+    fn varied(&self) -> Option<glyf::VarCtx<'_, 'a>> {
+        let v = self.var.as_ref()?;
+        let coords = self.coords();
+        (v.has_gvar() && coords.iter().any(|&c| c != 0)).then_some(glyf::VarCtx { var: v, coords })
     }
 
     /// Unités par em.
@@ -298,7 +359,34 @@ impl<'a> Font<'a> {
             return 0;
         }
         let i = usize::from(g.0.min(self.metrics - 1));
-        u16_at(self.hmtx, 4 * i).unwrap_or(0)
+        let base = u16_at(self.hmtx, 4 * i).unwrap_or(0);
+        let Some(v) = self.var.as_ref() else {
+            return base;
+        };
+        let coords = self.coords();
+        if coords.iter().all(|&c| c == 0) {
+            return base;
+        }
+        let delta = if v.has_hvar() {
+            v.hvar_delta(coords, g.0).unwrap_or(0)
+        } else {
+            self.phantom_delta(g).unwrap_or(0)
+        };
+        let adv = i64::from(base) + var::round_delta(delta);
+        u16::try_from(adv.max(0)).unwrap_or(u16::MAX)
+    }
+
+    /// Écart d'avance par les points fantômes de `gvar` (16.16).
+    fn phantom_delta(&self, g: GlyphId) -> Option<i64> {
+        let ctx = self.varied()?;
+        let mut work = MAX_OUTLINE_WORK;
+        let n = glyf::point_count(self.glyph_data(g.0).ok()?, &mut work).ok()?;
+        let orig = alloc::vec![(0, 0); n + 4];
+        let d = ctx
+            .var
+            .glyph_deltas(ctx.coords, g.0, &orig, &[], &mut work)
+            .ok()?;
+        Some(d.get(n + 1)?.0 - d.get(n)?.0)
     }
 
     /// Crénage entre deux glyphes consécutifs (unités).
@@ -327,6 +415,12 @@ impl<'a> Font<'a> {
         if d.is_empty() {
             return Ok(None);
         }
+        if self.varied().is_some() {
+            // Instance variable : englobant des points variés.
+            let mut b = BoundsSink(None);
+            self.outline(g, &mut b)?;
+            return Ok(b.0);
+        }
         let b = |o| i16_at(d, o).map(i32::from).ok_or(FontError::BadGlyph);
         Ok(Some(Bounds {
             x_min: b(2)?,
@@ -347,12 +441,79 @@ impl<'a> Font<'a> {
         g: GlyphId,
         sink: &mut dyn OutlineSink,
     ) -> Result<Option<Bounds>, FontError> {
-        let Some(bounds) = self.bounds(g)? else {
+        let d = self.glyph_data(g.0)?;
+        if d.is_empty() {
             return Ok(None);
-        };
+        }
         let mut work = MAX_OUTLINE_WORK;
         let get = |id: u16| self.glyph_data(id);
-        glyf::emit(&get, g.0, &glyf::Tf::IDENTITY, 0, &mut work, sink)?;
-        Ok(Some(bounds))
+        let var = self.varied();
+        if var.is_some() {
+            let mut b = BoundsSink(None);
+            let mut tee = Tee(sink, &mut b);
+            glyf::emit(&get, g.0, &glyf::Tf::IDENTITY, 0, &mut work, var, &mut tee)?;
+            return Ok(b.0);
+        }
+        let bounds = self.bounds(g)?;
+        glyf::emit(&get, g.0, &glyf::Tf::IDENTITY, 0, &mut work, None, sink)?;
+        Ok(bounds)
+    }
+}
+
+/// Englobant des points reçus (contrôles compris).
+struct BoundsSink(Option<Bounds>);
+
+impl BoundsSink {
+    fn add(&mut self, x: i32, y: i32) {
+        self.0 = Some(match self.0 {
+            None => Bounds {
+                x_min: x,
+                y_min: y,
+                x_max: x,
+                y_max: y,
+            },
+            Some(b) => Bounds {
+                x_min: b.x_min.min(x),
+                y_min: b.y_min.min(y),
+                x_max: b.x_max.max(x),
+                y_max: b.y_max.max(y),
+            },
+        });
+    }
+}
+
+impl OutlineSink for BoundsSink {
+    fn move_to(&mut self, x: i32, y: i32) {
+        self.add(x, y);
+    }
+    fn line_to(&mut self, x: i32, y: i32) {
+        self.add(x, y);
+    }
+    fn quad_to(&mut self, cx: i32, cy: i32, x: i32, y: i32) {
+        self.add(cx, cy);
+        self.add(x, y);
+    }
+    fn close(&mut self) {}
+}
+
+/// Envoie le contour à deux destinations.
+struct Tee<'s>(&'s mut dyn OutlineSink, &'s mut dyn OutlineSink);
+
+impl OutlineSink for Tee<'_> {
+    fn move_to(&mut self, x: i32, y: i32) {
+        self.0.move_to(x, y);
+        self.1.move_to(x, y);
+    }
+    fn line_to(&mut self, x: i32, y: i32) {
+        self.0.line_to(x, y);
+        self.1.line_to(x, y);
+    }
+    fn quad_to(&mut self, cx: i32, cy: i32, x: i32, y: i32) {
+        self.0.quad_to(cx, cy, x, y);
+        self.1.quad_to(cx, cy, x, y);
+    }
+    fn close(&mut self) {
+        self.0.close();
+        self.1.close();
     }
 }

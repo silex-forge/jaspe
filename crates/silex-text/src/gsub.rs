@@ -362,12 +362,13 @@ fn try_rule(
     if ni == 0 || !ctx.spend(ni + rule.back.1 + rule.ahead.1) {
         return None;
     }
-    // Entrée : le premier glyphe est en `i`.
-    let mut positions = Vec::with_capacity(ni);
-    positions.push(i);
+    // Entrée : le premier glyphe est en `i` (vérifié avant toute
+    // allocation : c'est le cas courant d'échec).
     if !rule.input_skips_first && !iseq.matches(t, 0, buf.get(i)?.glyph)? {
         return None;
     }
+    let mut positions = Vec::with_capacity(ni);
+    positions.push(i);
     let mut j = i;
     for k in 1..ni {
         j = step(ctx, l, buf, j, false)?;

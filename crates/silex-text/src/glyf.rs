@@ -5,7 +5,18 @@
 use alloc::vec::Vec;
 
 use crate::read::{i16_at, sub, u8_at, u16_at};
+use crate::var::{Var, round_delta};
 use crate::{FontError, OutlineSink};
+
+/// Instance variable : tables et coordonnées normalisées.
+#[derive(Clone, Copy)]
+pub struct VarCtx<'v, 'a> {
+    pub var: &'v Var<'a>,
+    pub coords: &'v [i16],
+}
+
+/// Points des quatre fantômes ajoutés aux points d'un glyphe.
+const PHANTOMS: usize = 4;
 
 /// Profondeur maximale d'emboîtement des composites.
 pub const MAX_COMPOSITE_DEPTH: usize = 8;
@@ -88,12 +99,14 @@ impl Tf {
 }
 
 /// Émet le contour du glyphe `gid` transformé par `tf`.
+#[allow(clippy::too_many_arguments)]
 pub fn emit<'a>(
     glyph: &dyn Fn(u16) -> Result<&'a [u8], FontError>,
     gid: u16,
     tf: &Tf,
     depth: usize,
     work: &mut usize,
+    var: Option<VarCtx<'_, '_>>,
     sink: &mut dyn OutlineSink,
 ) -> Result<(), FontError> {
     let d = glyph(gid)?;
@@ -102,12 +115,51 @@ pub fn emit<'a>(
     }
     let n = i16_at(d, 0).ok_or(FontError::BadGlyph)?;
     if let Ok(contours) = usize::try_from(n) {
-        return simple(d, contours, tf, work, sink);
+        return simple(d, gid, contours, tf, work, var, sink);
     }
     if depth >= MAX_COMPOSITE_DEPTH {
         return Err(FontError::TooDeep);
     }
+    let mut parts = components(d, work)?;
+    if let Some(v) = var {
+        let orig: Vec<(i32, i32)> = parts
+            .iter()
+            .map(|p| (to_i32(p.1.e).unwrap_or(0), to_i32(p.1.f).unwrap_or(0)))
+            .chain([(0, 0); PHANTOMS])
+            .collect();
+        let deltas = v.var.glyph_deltas(v.coords, gid, &orig, &[], work)?;
+        for (p, dl) in parts.iter_mut().zip(deltas) {
+            if p.2 {
+                p.1.e += round_delta(dl.0);
+                p.1.f += round_delta(dl.1);
+            }
+        }
+    }
+    for (child, local, _) in &parts {
+        emit(glyph, *child, &tf.then(local)?, depth + 1, work, var, sink)?;
+    }
+    Ok(())
+}
+
+/// Nombre de points d'un glyphe pour `gvar` (contours, ou un par
+/// composant), fantômes non compris.
+pub fn point_count(d: &[u8], work: &mut usize) -> Result<usize, FontError> {
+    if d.is_empty() {
+        return Ok(0);
+    }
+    let n = i16_at(d, 0).ok_or(FontError::BadGlyph)?;
+    match usize::try_from(n) {
+        Ok(0) => Ok(0),
+        Ok(c) => Ok(usize::from(u16_at(d, 10 + 2 * (c - 1)).ok_or(FontError::BadGlyph)?) + 1),
+        Err(_) => Ok(components(d, work)?.len()),
+    }
+}
+
+/// Composants d'un composite : (glyphe, transformation locale, décalage
+/// en x, y plutôt qu'en points appariés).
+fn components(d: &[u8], work: &mut usize) -> Result<Vec<(u16, Tf, bool)>, FontError> {
     let bad = FontError::BadGlyph;
+    let mut out = Vec::new();
     let mut at = 10usize;
     loop {
         *work = work.checked_sub(1).ok_or(FontError::TooComplex)?;
@@ -154,9 +206,9 @@ pub fn emit<'a>(
             local.d = f2(at + 6)?;
             at += 8;
         }
-        emit(glyph, child, &tf.then(&local)?, depth + 1, work, sink)?;
+        out.push((child, local, flags & ARGS_XY != 0));
         if flags & MORE == 0 {
-            return Ok(());
+            return Ok(out);
         }
     }
 }
@@ -164,9 +216,11 @@ pub fn emit<'a>(
 /// Glyphe simple : points décodés puis contours émis.
 fn simple(
     d: &[u8],
+    gid: u16,
     contours: usize,
     tf: &Tf,
     work: &mut usize,
+    var: Option<VarCtx<'_, '_>>,
     sink: &mut dyn OutlineSink,
 ) -> Result<(), FontError> {
     let bad = FontError::BadGlyph;
@@ -202,20 +256,32 @@ fn simple(
         }
     }
     let mut pts: Vec<(i64, i64, bool)> = Vec::with_capacity(n);
-    let mut xs = Vec::with_capacity(n);
+    let mut raw: Vec<(i32, i32)> = Vec::with_capacity(n + PHANTOMS);
     let mut v = 0i32;
     for &f in &flags {
         v = v
             .checked_add(coord(d, &mut at, f, X_SHORT, X_SAME)?)
             .ok_or(bad)?;
-        xs.push(v);
+        raw.push((v, 0));
     }
     v = 0;
-    for (&f, &x) in flags.iter().zip(&xs) {
+    for (p, &f) in raw.iter_mut().zip(&flags) {
         v = v
             .checked_add(coord(d, &mut at, f, Y_SHORT, Y_SAME)?)
             .ok_or(bad)?;
-        let (tx, ty) = tf.apply(x, v);
+        p.1 = v;
+    }
+    if let Some(var) = var {
+        raw.extend([(0, 0); PHANTOMS]);
+        let deltas = var.var.glyph_deltas(var.coords, gid, &raw, &ends, work)?;
+        raw.truncate(n);
+        for (p, dl) in raw.iter_mut().zip(deltas) {
+            p.0 = to_i32(i64::from(p.0) + round_delta(dl.0))?;
+            p.1 = to_i32(i64::from(p.1) + round_delta(dl.1))?;
+        }
+    }
+    for (&f, &(x, y)) in flags.iter().zip(&raw) {
+        let (tx, ty) = tf.apply(x, y);
         pts.push((tx, ty, f & ON_CURVE != 0));
     }
     let mut start = 0usize;

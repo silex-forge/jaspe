@@ -123,7 +123,8 @@ fn sum(glyphs: &[ShapedGlyph]) -> Fixed {
 
 /// Caractère qui commence en `at` (U+FFFD si invalide).
 fn char_at(text: &[u8], at: usize) -> Option<char> {
-    let rest = text.get(at..)?;
+    // Quatre octets au plus : ne pas valider tout le reste du texte.
+    let rest = text.get(at..at.saturating_add(4).min(text.len()))?;
     let chunk = rest.utf8_chunks().next()?;
     Some(chunk.valid().chars().next().unwrap_or('\u{FFFD}'))
 }

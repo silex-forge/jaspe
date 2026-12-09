@@ -130,7 +130,15 @@ pub fn rasterize(
     if px_per_em.raw() < 256 || px_per_em.raw() > MAX_PX_PER_EM * 256 || subpixel >= SUBPIXELS {
         return Err(FontError::TooComplex);
     }
-    let Some(b) = font.bounds(g)? else {
+    // Instance variable : le contour varié est lu une seule fois, son
+    // englobant vient avec lui, puis il est rejoué.
+    let mut recorded = Record(alloc::vec::Vec::new());
+    let b = if font.coords().iter().any(|&c| c != 0) {
+        font.outline(g, &mut recorded)?
+    } else {
+        font.bounds(g)?
+    };
+    let Some(b) = b else {
         return Ok(None);
     };
     let num = i64::from(px_per_em.raw());
@@ -156,7 +164,11 @@ pub fn rasterize(
         dx: shift - left * 256,
         dy: -top * 256,
     };
-    font.outline(g, &mut sink)?;
+    if recorded.0.is_empty() {
+        font.outline(g, &mut sink)?;
+    } else {
+        recorded.replay(&mut sink);
+    }
     let to32 = |v: i64| i32::try_from(v).map_err(|_| FontError::BadGlyph);
     let to_u = |v: i64| u32::try_from(v).map_err(|_| FontError::BadGlyph);
     let mut mask = Mask::new(to_u(w)?, to_u(h)?).map_err(|_| FontError::BadGlyph)?;
@@ -168,9 +180,42 @@ pub fn rasterize(
     }))
 }
 
+/// Contour enregistré : (code, points) ; 0 début, 1 segment, 2 courbe,
+/// 3 fin.
+struct Record(alloc::vec::Vec<(u8, [i32; 4])>);
+
+impl Record {
+    fn replay(&self, sink: &mut dyn OutlineSink) {
+        for &(op, [a, b, c, d]) in &self.0 {
+            match op {
+                0 => sink.move_to(a, b),
+                1 => sink.line_to(a, b),
+                2 => sink.quad_to(a, b, c, d),
+                _ => sink.close(),
+            }
+        }
+    }
+}
+
+impl OutlineSink for Record {
+    fn move_to(&mut self, x: i32, y: i32) {
+        self.0.push((0, [x, y, 0, 0]));
+    }
+    fn line_to(&mut self, x: i32, y: i32) {
+        self.0.push((1, [x, y, 0, 0]));
+    }
+    fn quad_to(&mut self, cx: i32, cy: i32, x: i32, y: i32) {
+        self.0.push((2, [cx, cy, x, y]));
+    }
+    fn close(&mut self) {
+        self.0.push((3, [0; 4]));
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     font: u32,
+    coords: [i16; crate::var::MAX_AXES],
     glyph: u16,
     size: i32,
     subpixel: u8,
@@ -218,11 +263,12 @@ impl GlyphCache {
         self.entries.is_empty()
     }
 
-    /// L'entrée est gardée (sans la marquer servie).
+    /// L'entrée est gardée (sans la marquer servie), instance par défaut.
     #[must_use]
     pub fn contains(&self, font_id: u32, g: GlyphId, px_per_em: Fixed, subpixel: u8) -> bool {
         self.entries.contains_key(&Key {
             font: font_id,
+            coords: [0; crate::var::MAX_AXES],
             glyph: g.0,
             size: px_per_em.raw(),
             subpixel,
@@ -247,8 +293,13 @@ impl GlyphCache {
         px_per_em: Fixed,
         subpixel: u8,
     ) -> Result<Option<&GlyphImage>, FontError> {
+        let mut coords = [0; crate::var::MAX_AXES];
+        for (c, &v) in coords.iter_mut().zip(font.coords()) {
+            *c = v;
+        }
         let key = Key {
             font: font_id,
+            coords,
             glyph: g.0,
             size: px_per_em.raw(),
             subpixel,

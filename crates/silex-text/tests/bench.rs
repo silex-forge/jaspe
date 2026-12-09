@@ -97,8 +97,12 @@ fn screen(f: &Font<'_>, cache: &mut GlyphCache, s: &mut Surface, glyphs: &[Glyph
 fn bench_8000_glyphs() {
     let text = "Silex est un système d'exploitation écrit en Rust : sûreté, performance, légèreté. \
 Le bureau se dessine sur le processeur, sans carte graphique ; chaque fenêtre a son tampon. ";
-    for (name, data) in [("Atkinson", ATKINSON), ("JetBrains Mono", MONO)] {
-        let f = Font::parse(data).unwrap();
+    for (name, data, weight) in [
+        ("Atkinson 400", ATKINSON, 400),
+        ("Atkinson 600", ATKINSON, 600),
+        ("JetBrains Mono 400", MONO, 400),
+    ] {
+        let f = Font::parse(data).unwrap().with_weight(weight);
         let glyphs: Vec<GlyphId> = text
             .chars()
             .cycle()
@@ -129,4 +133,28 @@ Le bureau se dessine sur le processeur, sans carte graphique ; chaque fenêtre a
             },
         );
     }
+}
+
+#[test]
+#[ignore = "mesure, à lancer en --release"]
+fn bench_paragraph_8000_chars() {
+    use silex_text::{Layout, Paragraph, Style};
+    let unit =
+        "Silex est un système d'exploitation écrit en Rust : sûreté, performance, légèreté. ";
+    let text: String = unit.chars().cycle().take(8000).collect();
+    let fonts = [Font::parse(ATKINSON).unwrap(), Font::parse(MONO).unwrap()];
+    let mut layout = Layout::new(20);
+    layout.max_width = Some(silex_geom::Fixed::from_int(1900));
+    time(
+        "paragraphe de 8 000 caractères, 14 px, coupé à 1 900 px",
+        20,
+        || {
+            black_box(Paragraph::new(
+                &fonts,
+                text.as_bytes(),
+                &Style::new(14),
+                &layout,
+            ));
+        },
+    );
 }

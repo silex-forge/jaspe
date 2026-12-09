@@ -8,6 +8,7 @@
 )]
 
 pub mod otl;
+pub mod var;
 
 use silex_text::OutlineSink;
 

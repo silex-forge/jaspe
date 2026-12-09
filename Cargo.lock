@@ -4,24 +4,26 @@ version = 4
 
 [[package]]
 name = "jaspe-geom"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "jaspe-testkit",
 ]
 
 [[package]]
 name = "jaspe-iconpark"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
+ "jaspe-geom",
  "jaspe-icons",
  "jaspe-raster",
  "jaspe-svg-subset",
+ "jaspe-testkit",
  "jaspe-theme",
 ]
 
 [[package]]
 name = "jaspe-icons"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -32,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-raster"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-testkit",
@@ -40,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-svg-subset"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -49,11 +51,11 @@ dependencies = [
 
 [[package]]
 name = "jaspe-testkit"
-version = "0.14.1"
+version = "0.15.0"
 
 [[package]]
 name = "jaspe-text"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -62,4 +64,4 @@ dependencies = [
 
 [[package]]
 name = "jaspe-theme"
-version = "0.14.1"
+version = "0.15.0"

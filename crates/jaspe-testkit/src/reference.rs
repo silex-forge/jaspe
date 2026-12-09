@@ -20,6 +20,48 @@ fn diff_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/raster-diff")
 }
 
+/// Empreinte versée d'une grande image : `largeur hauteur fnv` (FNV-1a 64
+/// des octets, en hexadécimal), une ligne.
+fn digest_line(img: &Pnm) -> String {
+    format!("{} {} {:016x}\n", img.width, img.height, fnv1a64(&img.data))
+}
+
+/// Compare `actual` à l'empreinte versée `tests/ref/<name>.fnv` : pour les
+/// planches trop grandes pour un texte P2/P3. L'image elle-même est écrite
+/// en binaire (P5/P6) dans `target/raster-diff/<name>.<ext>` en cas d'écart
+/// et sous `JASPE_BLESS=1` (qui régénère l'empreinte), pour être relue.
+///
+/// # Panics
+/// Si l'empreinte manque ou diffère (sauf `JASPE_BLESS=1`).
+pub fn assert_digest(name: &str, actual: &Pnm) {
+    let path = reference_dir().join(format!("{name}.fnv"));
+    let line = digest_line(actual);
+    let image = diff_dir().join(format!("{name}.{}", actual.kind.extension()));
+    if std::env::var_os("JASPE_BLESS").is_some_and(|v| v == "1") {
+        std::fs::create_dir_all(reference_dir()).expect("création de tests/ref");
+        std::fs::write(&path, &line).expect("écriture de l'empreinte");
+        let _ = std::fs::create_dir_all(diff_dir());
+        let _ = std::fs::write(&image, actual.to_binary());
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "empreinte {} illisible ({e}) ; JASPE_BLESS=1 pour la créer",
+            path.display()
+        )
+    });
+    if expected != line {
+        let _ = std::fs::create_dir_all(diff_dir());
+        let _ = std::fs::write(&image, actual.to_binary());
+        panic!(
+            "image {name} différente de son empreinte : attendu {}, obtenu {} (écrit dans {})",
+            expected.trim_end(),
+            line.trim_end(),
+            image.display()
+        );
+    }
+}
+
 /// Compare `actual` à la référence `name` (sans extension).
 ///
 /// # Panics

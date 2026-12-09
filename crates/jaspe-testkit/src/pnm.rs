@@ -99,6 +99,18 @@ impl Pnm {
         out
     }
 
+    /// Binaire P5/P6 (en-tête texte, puis les octets bruts).
+    #[must_use]
+    pub fn to_binary(&self) -> Vec<u8> {
+        let magic = match self.kind {
+            PnmKind::Gray => "P5",
+            PnmKind::Rgb => "P6",
+        };
+        let mut out = format!("{magic}\n{} {}\n255\n", self.width, self.height).into_bytes();
+        out.extend_from_slice(&self.data);
+        out
+    }
+
     /// Lit un texte P2/P3 (commentaires `#` acceptés).
     ///
     /// # Errors
@@ -164,6 +176,15 @@ mod tests {
         assert_eq!(img.kind, PnmKind::Rgb);
         assert_eq!(img.data, vec![255, 0, 0, 0, 0, 255]);
         assert_eq!(Pnm::parse(&img.to_text()), Ok(img));
+    }
+
+    #[test]
+    fn binary_form_has_header_then_raw_bytes() {
+        let mut img = Pnm::new(PnmKind::Rgb, 2, 1);
+        img.data.copy_from_slice(&[1, 2, 3, 4, 5, 255]);
+        assert_eq!(img.to_binary(), b"P6\n2 1\n255\n\x01\x02\x03\x04\x05\xff");
+        let g = Pnm::new(PnmKind::Gray, 1, 1);
+        assert_eq!(g.to_binary(), b"P5\n1 1\n255\n\x00");
     }
 
     #[test]

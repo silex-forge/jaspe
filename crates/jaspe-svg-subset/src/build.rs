@@ -137,6 +137,12 @@ fn presentation(st: &mut Style, a: &Attr<'_>) -> Result<bool, ErrorKind> {
                 ],
             )?;
         }
+        // Sans `clipPath` dans le sous-ensemble, `clip-rule` n'a aucun
+        // effet (il ne vaut que pour les enfants d'un `clipPath`) : on le
+        // vérifie et on l'ignore.
+        b"clip-rule" => {
+            keyword(v, &[(b"nonzero", ()), (b"evenodd", ())])?;
+        }
         b"fill-opacity" => {
             let o = single(v)?;
             if (0.0..=0.01).contains(&o) {
@@ -308,15 +314,25 @@ impl Builder {
             }
             Kind::Rect => {
                 let (x, y, w, h) = (num(0)?, num(1)?, num(2)?, num(3)?);
-                if num(4)? != 0.0 || num(5)? != 0.0 || w < 0.0 || h < 0.0 {
+                let (rx, ry) = (num(4)?, num(5)?);
+                if w < 0.0 || h < 0.0 || rx < 0.0 || ry < 0.0 {
                     return Err(ErrorKind::BadValue);
                 }
+                // SVG 2, § 10.2 : un rayon absent vaut l'autre ; chacun est
+                // ramené à la moitié du côté correspondant.
+                let rx = if geo[4].is_none() { ry } else { rx };
+                let ry = if geo[5].is_none() { rx } else { ry };
+                let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
                 if w > 0.0 && h > 0.0 {
-                    pen.move_to((x, y))?;
-                    pen.line_to((x + w, y))?;
-                    pen.line_to((x + w, y + h))?;
-                    pen.line_to((x, y + h))?;
-                    pen.close();
+                    if rx > 0.0 && ry > 0.0 {
+                        pen.rounded_rect(x, y, w, h, rx, ry)?;
+                    } else {
+                        pen.move_to((x, y))?;
+                        pen.line_to((x + w, y))?;
+                        pen.line_to((x + w, y + h))?;
+                        pen.line_to((x, y + h))?;
+                        pen.close();
+                    }
                 }
             }
             Kind::Circle | Kind::Ellipse => {

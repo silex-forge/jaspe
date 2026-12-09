@@ -58,17 +58,20 @@ Attribution affichée dans « À propos » :
 Dans Jaspe (ajouté le 9 décembre 2026)
 --------------------------------------
 Ce dossier est recopié tel quel dans Jaspe, la boîte à outils graphique
-de Silex : mêmes 73 SVG, intacts, et même LICENSE. Ce qui est dit plus
-haut de outils/retouches.toml et des maquettes concerne l'arbre de Silex
-où les icônes ont été choisies ; ce fichier n'est pas recopié dans Jaspe.
+de Silex : mêmes 73 SVG, intacts, et même LICENSE. Le fichier des
+retouches cité plus haut est recopié lui aussi, dans
+design/outils/retouches.toml (mêmes sept retouches).
 
-Dérivation faite aujourd'hui par Jaspe, à la construction :
-  - crates/jaspe-iconpark/build.rs lit chaque SVG par jaspe-svg-subset
-    (contours aplatis en virgule fixe 24.8, couleurs réservées
-    rattachées à quatre emplacements) et l'encode dans un atlas binaire
-    (jaspe-icons) ; dix-neuf SVG que ce sous-ensemble refuse encore ne
-    sont pas dans l'atlas (liste : jaspe_iconpark::UNSUPPORTED) ;
+Dérivation faite par Jaspe, à la construction (crates/jaspe-iconpark) :
+  - derive.rs applique les retouches déclarées (point 2), puis la règle
+    du cœur (point 3) avec les mêmes paramètres (groupes à moins de
+    6 unités, débord de 4, retrait de 3 au bord du corps, aire minimale
+    36) ; les plaques obtenues sont celles des maquettes, à l'aplatissement
+    des courbes près (moins de 0,01 unité) ; la règle s'applique aux
+    73 dessins, la forme « trait » n'en montre rien ;
+  - build.rs lit le dessin dérivé par jaspe-svg-subset (contours aplatis
+    en virgule fixe 24.8, couleurs réservées rattachées à quatre
+    emplacements) et l'encode dans un atlas binaire (jaspe-icons) ; les
+    73 dessins y sont ;
   - à l'exécution, jaspe-icons recolore les quatre emplacements avec les
     couleurs du schéma (recoloration décrite au point 1 ci-dessus).
-Les retouches (point 2) et la règle du cœur (point 3) ne sont pas encore
-appliquées par Jaspe.

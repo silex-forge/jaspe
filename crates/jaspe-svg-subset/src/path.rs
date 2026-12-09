@@ -186,6 +186,34 @@ impl<'p> Pen<'p> {
         Ok(())
     }
 
+    /// Rectangle à coins arrondis (rayons déjà ramenés à la moitié des
+    /// côtés, strictement positifs), dans l'ordre du chemin équivalent de
+    /// SVG 2 : de `(x + rx, y)` vers la droite, coins en quarts d'ellipse.
+    #[allow(clippy::many_single_char_names)]
+    pub(crate) fn rounded_rect(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        rx: f64,
+        ry: f64,
+    ) -> Result<(), ErrorKind> {
+        let (kx, ky) = (rx * (1.0 - KAPPA), ry * (1.0 - KAPPA));
+        let (r, b) = (x + w, y + h);
+        self.move_to((x + rx, y))?;
+        self.line_to((r - rx, y))?;
+        self.cubic_to((r - kx, y), (r, y + ky), (r, y + ry))?;
+        self.line_to((r, b - ry))?;
+        self.cubic_to((r, b - ky), (r - kx, b), (r - rx, b))?;
+        self.line_to((x + rx, b))?;
+        self.cubic_to((x + kx, b), (x, b - ky), (x, b - ry))?;
+        self.line_to((x, y + ry))?;
+        self.cubic_to((x, y + ky), (x + kx, y), (x + rx, y))?;
+        self.close();
+        Ok(())
+    }
+
     /// Arc elliptique de SVG (paramétrage par les extrémités, annexe F.6),
     /// en cubiques d'au plus un quart de tour.
     #[allow(clippy::too_many_arguments, clippy::many_single_char_names)]

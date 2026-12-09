@@ -17,7 +17,7 @@ La piste préalable **6.0 sur l'hôte** (Q 18) est devenue le projet Jaspe ; l'�
 | `jaspe-raster` : chemins, couverture signée, non nul / pair-impair | aire = somme des couvertures ; translation entière exacte ; aplatissement ≤ 1/4 px |
 | `jaspe-raster` : bandes et tuiles | rendu découpé = rendu entier (octets identiques) ; Miri ; `loom` sur la répartition |
 | PPM/PGM, `--bless`, image de différence | lecture/écriture aller-retour ; somme FNV-1a stable |
-| `jaspe-svg-subset`, `jaspe-iconpark` | chaque SVG recopié se lit, ou figure dans la liste déclarée des refus (`UNSUPPORTED`) ; élément inconnu → erreur nommant l'icône ; banc de mutation |
+| `jaspe-svg-subset`, `jaspe-iconpark` | chaque SVG recopié se lit (les 73) après retouches et règle du cœur ; élément inconnu → erreur nommant l'icône ; banc de mutation |
 | `xtask tokens` : lecteur TOML réduit, dérivation OKLCH, contrastes, `.tokens` | mêmes valeurs que `construire.py` sur `sources.toml` ; échec sous le seuil |
 | `xtask icons` : retouches, règle du cœur, 4 masques de poids, atlas | 3 couleurs pour toute icône multicolore ; teinte par poids = SVG recoloré rendu directement |
 | `jaspe-theme`, `jaspe-icons` | `AppPalette` n'a pas `cadre_systeme` (test de compilation négatif) ; LRU borné |

@@ -14,7 +14,7 @@ mod reference;
 mod rng;
 
 pub use pnm::{Pnm, PnmError, PnmKind};
-pub use reference::{assert_reference, reference_dir};
+pub use reference::{assert_digest, assert_reference, reference_dir};
 pub use rng::Rng;
 
 /// Somme FNV-1a 64 bits d'une suite d'octets.

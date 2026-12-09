@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.15.0 — 2026-12-09 · « Les 73 icônes IconPark, trichromes »
+
+- **`jaspe-svg-subset`** :
+  - rectangles à coins arrondis : `rx` et `ry` selon SVG 2 (un rayon absent vaut l'autre, chacun ramené à la moitié du côté, rayon négatif refusé), contour qui part de `(x + rx, y)` en quarts d'ellipse cubiques, segments droits toujours calés sur la grille ;
+  - `clip-rule` est lu et vérifié (`nonzero`, `evenodd`), sans effet faute de `clipPath` dans le sous-ensemble.
+- **`jaspe-iconpark`** : les **73** icônes sont dans l'atlas (54 avant) ; `UNSUPPORTED` disparaît. Avant l'analyse, `derive.rs` (partagé par `build.rs` et les tests) applique :
+  - les retouches de `design/outils/retouches.toml`, recopié de l'arbre de Silex (sept dessins : `folder-open`, `notepad`, `picture`, `file-zip`, `voice`, `earth`, `great-wall`), lu par un petit lecteur TOML maison ;
+  - puis la règle du cœur de la charte (§ 5.2) : plaque D sous chaque groupe de traits intérieurs C (groupes à moins de 6 unités, débord de 4, retrait de 3 au bord du corps, aire minimale 36). Les boîtes viennent de `jaspe-svg-subset` lui-même : les plaques sont celles des maquettes à moins de 0,01 unité près (comparées aux sorties de `construire.py` sur les 73 dessins).
+  Les 16 icônes que la charte veut trichromes portent corps, traits et cœur ; la construction échoue si un dessin est refusé ou si une retouche vise une icône absente.
+- **Rendu trichrome** : les emplacements A, B, C, D se projettent sur `icone_encre`, `icone_1`, `icone_2`, `icone_3` (charte § 5.1) ; planches de référence des 73 icônes aux tailles de la charte (16 et 24 en trait, 24, 32, 48 et 64 en multicolore), schéma Étincelle, thèmes sombre et clair : empreintes dans `tests/ref/iconpark_planche_*.fnv`, images dans `design/captures/icones/`.
+- **`jaspe-testkit`** : `Pnm::to_binary` (P5/P6) et `assert_digest`, empreinte FNV-1a versée pour les grandes planches, image binaire écrite dans `target/raster-diff/` en cas d'écart ou sous `JASPE_BLESS=1`. `design/outils/ppm_vers_png.py` en fait des PNG (bibliothèque standard de Python).
+- **Mutations** tuées : rayon absent (`rx`, `ry`), rayon non ramené, mot-clé de `clip-rule`, constante de quart d'ellipse, point de départ ; marge, retrait, aire minimale, écart de groupe, choix de l'hôte, saut des dessins à cœur, ordre d'insertion, trait de 4 unités, emplacement de trait, remplissage, borne d'insertion.
+- `NOTICE` d'IconPark, `README.md`, `docs/architecture.md` et `docs/plans.md` à jour.
+
 ## 0.14.1 — 2026-12-09 · « Miri en parallèle »
 
 - **`check.sh`** : Miri passe test par test, chacun dans son propre processus, `MIRI_JOBS` à la fois (8 par défaut), après une compilation commune (`--no-run`) ; les tests de documentation passent aussi. La liste vient de `--list` sous Miri, les huit tests les plus lents sont affichés, et le journal de chaque échec est montré. Sur la machine de travail, Miri passe d'environ 25 min (sur un seul fil) à **5 min 25** ; `check.sh` complet tient sous 10 min.

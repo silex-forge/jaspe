@@ -292,6 +292,65 @@ fn circles_and_ellipses_have_the_right_area() {
 }
 
 #[test]
+fn rounded_rects_follow_svg_rules() {
+    // Aire d'un rectangle arrondi : w·h − (4 − π)·rx·ry.
+    let pi = std::f64::consts::PI;
+    let icon = ok(
+        r##"<rect x="4" y="8" width="40" height="30" rx="6" ry="3" fill="#2F88FF"/>
+        <rect x="4" y="8" width="40" height="30" rx="5" fill="#2F88FF"/>
+        <rect x="4" y="8" width="40" height="30" ry="5" fill="#2F88FF"/>
+        <rect x="4" y="8" width="40" height="30" rx="100" ry="100" fill="#2F88FF"/>
+        <rect x="4" y="8" width="40" height="30" rx="0" ry="7" fill="#2F88FF"/>"##,
+    );
+    let cases = [
+        (0, 1200.0 - (4.0 - pi) * 18.0),
+        // ry absent : vaut rx, et réciproquement.
+        (1, 1200.0 - (4.0 - pi) * 25.0),
+        (2, 1200.0 - (4.0 - pi) * 25.0),
+        // Rayons ramenés à la moitié des côtés : une ellipse pleine.
+        (3, pi * 20.0 * 15.0),
+        // Un rayon nul : coins droits.
+        (4, 1200.0),
+    ];
+    for (i, expected) in cases {
+        let a = filled_area(&icon, i);
+        assert!(
+            (a - expected).abs() < expected * 0.003,
+            "rect {i} : {a} contre {expected}"
+        );
+    }
+    // Le contour part de (x + rx, y), comme le chemin équivalent de SVG.
+    let p = pts(&icon.layers[0].contours[0]);
+    assert_eq!(p[0], (10.0, 8.0));
+    assert!(icon.layers[0].contours[0].closed);
+    // Les droites gardent leur calage sur la grille, pas les coins.
+    let c = &icon.layers[0].contours[0];
+    assert!(c.vertices[0].snap_y && !c.vertices[0].snap_x);
+    for layer in &icon.layers {
+        let p = pts(&layer.contours[0]);
+        assert!(
+            p.iter()
+                .all(|&(x, y)| (4.0..=44.0).contains(&x) && (8.0..=38.0).contains(&y)),
+            "contour hors du rectangle : {p:?}"
+        );
+    }
+}
+
+#[test]
+fn clip_rule_is_accepted_and_checked() {
+    // Sans `clipPath` (hors du sous-ensemble), `clip-rule` n'a aucun effet :
+    // il est lu, vérifié, et ne change pas le dessin.
+    let with = ok(r##"<path d="M4 4H44V44H4Z" fill="#2F88FF" clip-rule="evenodd"/>"##);
+    let without = ok(r##"<path d="M4 4H44V44H4Z" fill="#2F88FF"/>"##);
+    assert_eq!(with, without);
+    ok(r##"<g clip-rule="nonzero"><path d="M4 4H44V44H4Z" fill="#2F88FF"/></g>"##);
+    assert_eq!(
+        err(&svg(r#"<path d="M0 0" clip-rule="odd"/>"#)),
+        ErrorKind::BadValue
+    );
+}
+
+#[test]
 fn lines_polylines_and_polygons() {
     let icon = ok(r#"<line x1="4" y1="4" x2="44" y2="4" stroke="black"/>
         <polyline points="4,10 20,10 20,30" stroke="black"/>
@@ -422,7 +481,11 @@ fn unknown_or_unsupported_input_is_refused() {
             ErrorKind::BadValue,
         ),
         (
-            &svg(r#"<rect width="4" height="4" rx="1"/>"#),
+            &svg(r#"<rect width="4" height="4" rx="-1"/>"#),
+            ErrorKind::BadValue,
+        ),
+        (
+            &svg(r#"<rect width="4" height="4" ry="-1"/>"#),
             ErrorKind::BadValue,
         ),
         (&svg(r#"<path d="L0 0"/>"#), ErrorKind::BadPathData),

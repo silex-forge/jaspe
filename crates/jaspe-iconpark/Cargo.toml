@@ -12,6 +12,9 @@ jaspe-icons = { path = "../jaspe-icons" }
 jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 
 [dev-dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-testkit = { path = "../jaspe-testkit" }
+jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 jaspe-icons = { path = "../jaspe-icons" }
 jaspe-raster = { path = "../jaspe-raster" }
 jaspe-theme = { path = "../jaspe-theme" }

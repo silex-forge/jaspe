@@ -6,7 +6,7 @@ Silex est un système d'exploitation écrit en Rust. Il est découpé en projets
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le compositeur, la session et les applications du bureau restent dans Silex et s'appuieront sur ces crates.
 
-**État : 0.21.0, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.21.1, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## État, crate par crate
 
@@ -55,7 +55,7 @@ La chaîne stable vient de `rust-toolchain.toml` (1.96.0, avec rustfmt et clippy
 rustup toolchain install nightly-2026-12-06 --component miri rust-src
 ```
 
-Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`. Miri n'interprète que sur un fil : après une compilation commune, chaque test passe dans son propre processus, 8 à la fois (`MIRI_JOBS`), et les plus lents sont affichés. Chaque test est chronométré en temps de processeur (indépendant de la charge de la machine) : au-delà de 150 s (`MIRI_MAX_SECS`), le passage échoue même si tout est vert, pour que la dérive se voie avant de pousser ; un test lourd s'allège alors sous `cfg(miri)` sans perdre de chemin (moins de cas, des bandes d'image de référence au lieu de l'image entière). `MIRI_SHARD=k/n` ne lance que la k-ième tranche sur n (tests distribués tour à tour). L'intégration continue (`.github/workflows/ci.yml`) lance les mêmes étapes, Miri en quatre tranches parallèles de 20 minutes au plus, plafond de 300 s par test (les exécuteurs vont environ deux fois moins vite).
+Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`. Miri n'interprète que sur un fil : après une compilation commune, chaque test passe dans son propre processus, 8 à la fois (`MIRI_JOBS`), et les plus lents sont affichés. Chaque test est chronométré en temps de processeur (indépendant de la charge de la machine) : au-delà de 150 s (`MIRI_MAX_SECS`), le passage échoue même si tout est vert, pour que la dérive se voie avant de pousser ; un test lourd s'allège alors sous `cfg(miri)` sans perdre de chemin (moins de cas, des bandes d'image de référence au lieu de l'image entière). `MIRI_SHARD=k/n` ne lance que la k-ième tranche sur n (tests distribués tour à tour). L'intégration continue (`.github/workflows/ci.yml`) lance les mêmes étapes, Miri en six tranches parallèles de 20 minutes au plus, plafond de 300 s par test (les exécuteurs vont environ deux fois moins vite).
 
 Images de référence : `JASPE_BLESS=1 cargo test` les régénère. Une différence écrit l'image obtenue dans `target/raster-diff/`. Il faut les relire avant de les verser.
 

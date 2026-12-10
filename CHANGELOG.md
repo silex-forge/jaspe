@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.19.0 — 2026-12-10 · « Mise en page »
+
+Nouvelle crate `jaspe-layout` : la mise en page des fenêtres, bornée, incrémentale, en début et fin. L'ébauche d'origine (jamais compilée) est réécrite : sa mesure récursive pouvait devenir exponentielle avec la profondeur, sa répartition était quadratique, et elle n'avait ni budget ni texte.
+
+- **Arbre borné** : arène à identifiants générationnels, 65 536 nœuds et 64 niveaux au plus ; erreurs typées (`TooManyNodes`, `TooDeep`, `UnknownNode`, `HasParent`, `Cycle`, `NotAContainer`, `Exhausted`).
+- **Boîtes** : piles horizontales et verticales, grille à colonnes égales, superposition, feuilles fixes ou mesurées ; tailles intrinsèques, fixes ou pondérées (`Fill`), minimums et maximums ; marges et écarts en jetons d'espacement (`Space`) ; alignement, justification (dont `SpaceBetween`), défilement (vue, contenu, décalage borné, sans recalcul).
+- **Répartition** : `solve::distribute`, remplissage par niveau commun : niveau sans borne en temps linéaire dans le cas courant, sinon coudes triés et recherche dichotomique (k log k) ; rétrécissement proportionnel jusqu'aux minimums, reste de l'arrondi distribué ; débordement signalé par `overflows`, écarts réduits s'ils ne tiennent pas.
+- **Droite-à-gauche** : l'API ne parle que de début et de fin ; `absolute` rend le miroir exact, changer de sens ne recalcule rien.
+- **Incrémental** : largeur intrinsèque, hauteur par largeur et taille de placement gardées ; un nœud propre placé à la même taille est sauté. 10 001 nœuds, une feuille changée : 2 largeurs, 2 hauteurs, 3 placements (`Stats`), moins d'un vingtième des pas du calcul complet.
+- **Bornes** : travail compté dans le `Work` de `jaspe-text` (`Work::spend` devient public), budget par défaut 65 536 + 256 pas par nœud ; `Exhausted` sans rien garder de partiel ; rapport des pas entre n et 4 n nœuds ≤ 5 sur trois formes d'arbre (mesuré 4,0 à 4,4).
+- **Texte** : `text::TextMeasure` mesure des paragraphes par `Paragraph::with_work` dans le même budget ; taille sans limite gardée jusqu'au changement du texte (étiquettes et boutons sans nouvelle mise en forme), vérifiée égale à une mesure fraîche.
+- **Tests** : 37 tests (cas précis, propriétés sur arbres tirés au hasard : contenance, aucune superposition dans une pile, idempotence, incrémental ≡ complet sous mutations, miroir exact, budgets épuisés au hasard, styles hostiles) ; bancs de 10 001 nœuds et de 200 paragraphes.
+- **Mutations** tuées : saut sans regarder la saleté, saleté non propagée, hauteur gardée sans sa largeur, miroir faux, jamais de rétrécissement, écart jamais réduit, hauteur en travers non bornée, budget jamais épuisé, reste d'arrondi perdu, mesure épuisée gardée, parent propre malgré un enfant inachevé, taille naturelle resservie trop étroite, largeur intrinsèque jamais gardée, poids ignoré. Une mutation équivalente survit (comparaison stricte au coude de la recherche : au coude exact, les deux intervalles donnent le même niveau).
+
 ## 0.18.6 — 2026-12-10 · « Cas nominal regagné »
 
 Les corrections de la relecture n° 1 avaient alourdi le texte courant de 21 à 30 %. Le cas nominal (8 000 caractères de français, Atkinson à 14 px, 600 px) passe de 4,4 à 1,3 ms (meilleur de 20 en temps processeur du fil, machine partagée ; la version 0.16.1 d'avant la relecture, mesurée côte à côte, en prend 2,9) et de 39,7 à 24,4 pas comptés par octet, sans relâcher aucune borne.

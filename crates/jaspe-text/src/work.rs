@@ -98,8 +98,9 @@ impl Work {
     }
 
     /// Dépense `n` pas ; `false` dès que le budget est dépassé (et
-    /// ensuite toujours).
-    pub(crate) fn spend(&mut self, n: usize) -> bool {
+    /// ensuite toujours). Public pour que les crates qui appellent la mise
+    /// en forme (mise en page) comptent leur travail dans le même budget.
+    pub fn spend(&mut self, n: usize) -> bool {
         self.spent = self
             .spent
             .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));

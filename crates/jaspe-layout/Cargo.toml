@@ -1,0 +1,19 @@
+[package]
+name = "jaspe-layout"
+description = "Mise en page de Jaspe : piles, grilles, superpositions, contraintes min/max, tailles intrinsèques, espacements tirés des jetons, texte mesuré par jaspe-text, défilement, sens droite-à-gauche, calcul incrémental borné"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-text = { path = "../jaspe-text" }
+jaspe-theme = { path = "../jaspe-theme" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

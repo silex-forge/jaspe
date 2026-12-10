@@ -35,7 +35,7 @@ La piste préalable **6.0 sur l'hôte** (Q 18) est devenue le projet Jaspe ; l'�
 | repli par caractère, glyphe manquant, espaces fines | cadre hexadécimal pour un point de code absent ; U+202F = 0,2 em |
 | UAX 14 (tables par `xtask`), troncature début/milieu/fin | jeux de tests Unicode `LineBreakTest.txt` ; « CHANGELO….md » |
 | `GlyphCache` par fil, quart de pixel | LRU borné à 1 Mio ; mêmes pixels quel que soit le fil |
-| `jaspe-layout` : ligne, colonne, pile, min/max, fraction, miroir | deux passages au plus ; RTL inverse l'ordre ; aucune largeur tirée d'un texte |
+| `jaspe-layout` : ligne, colonne, pile, min/max, fraction, miroir (fait en 0.19.0, sur l'hôte : trois passes visitant chacune un nœud au plus une fois, incrémental prouvé par compteur, miroir exact) | travail linéaire prouvé par compteur ; RTL = miroir exact ; incrémental ≡ complet |
 | `jaspe-ui` : `WidgetId`, état, focus, liste d'affichage, dégâts, arbre sémantique | même `ui()` deux fois → aucun dégât ; changer un libellé → dégât = son rectangle |
 | `Label`, `Button` | états repos/survol/pressé/focus/inactif en images de référence ; `ui-tree:` attendu |
 | démonstration `ui-feasibility` (protocole `display`) | scénario QEMU d'É6 17 ; mesures consignées |

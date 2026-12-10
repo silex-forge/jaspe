@@ -1,0 +1,53 @@
+//! Cœur des widgets de Jaspe : l'arbre **retenu** des widgets d'une
+//! fenêtre, posé sur l'arbre de [`jaspe_layout`].
+//!
+//! - **Identités stables** : [`WidgetId`] générationnel ; une case
+//!   réutilisée ne ressuscite pas un ancien identifiant.
+//! - **Événements** ([`Input`] → [`Event`]) : pointeur routé au widget
+//!   interactif le plus haut sous lui, capturé de la pression au
+//!   relâchement ; molette du plus profond vers ses ancêtres, puis zone
+//!   défilante ; clavier au widget focalisé puis à ses ancêtres ;
+//!   Tab/Maj+Tab dans l'ordre de l'arbre (le même en droite-à-gauche).
+//! - **États** ([`State`]) : survol, pression, focus (anneau seulement
+//!   au clavier), inactif (hérité par le sous-arbre).
+//! - **Invalidation fine** : une réponse ([`Reply`]) salit le dessin ou
+//!   la mise en page du seul widget ; chaque widget garde sa liste
+//!   d'affichage ([`DisplayList`]) ; une liste identique n'abîme rien, une
+//!   liste changée abîme son ancienne et sa nouvelle emprise : les dégâts
+//!   sont minimaux à l'élément près.
+//! - **Rendu** ([`Ui::render`]) : par [`jaspe_raster`], couleurs tirées
+//!   des jetons de [`jaspe_theme`] au dessin ; `&self`, si bien que des
+//!   bandes disjointes se dessinent sur plusieurs fils.
+//! - **Bornes** : travail compté dans un [`jaspe_text::Work`] (mise en
+//!   page, un pas par widget visité et par élément dessiné, mises en
+//!   forme) ; au plus [`MAX_WIDGETS`] widgets, [`display::MAX_ITEMS`]
+//!   éléments par widget, [`text::MAX_TEXT_BYTES`] octets par texte,
+//!   [`widget::MAX_ACTIONS`] actions en attente. Aucune allocation en
+//!   régime établi : [`Ui::allocations`] le compte.
+//!
+//! `no_std` + `alloc`, sans `unsafe`, arithmétique vérifiée
+//! (`clippy::arithmetic_side_effects` refusé).
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
+
+pub mod display;
+pub mod event;
+pub mod text;
+mod ui;
+pub mod widget;
+
+pub use display::{DisplayList, Item};
+pub use event::{
+    Action, ActionKind, Button, Clipboard, Event, Input, Key, MemoryClipboard, Mods, NoClipboard,
+    Reply,
+};
+pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Space, Style};
+pub use text::{Fonts, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
+pub use ui::{
+    FrameStats, Group, MAX_WIDGETS, Resources, TEXT_OVERHANG, Ui, UiError, WORK_PER_WIDGET,
+    WidgetId, click, press,
+};
+pub use widget::{EventCx, PaintCx, Role, State, Widget};

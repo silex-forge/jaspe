@@ -3,7 +3,7 @@
 #![allow(clippy::cast_precision_loss)]
 
 use jaspe_theme::{
-    AppPalette, Rgb, Scheme, Theme, app_palette, height, pan, space, strate, stroke,
+    AppPalette, Rgb, Scheme, Theme, Token, app_palette, font, height, pan, space, strate, stroke,
 };
 
 /// Luminance relative WCAG 2.1 d'une couleur sRGB.
@@ -143,4 +143,41 @@ fn system_palette_adds_the_system_frame() {
     let s = system_palette(Scheme::Lapis, Theme::Dark);
     assert_eq!(s.app, app_palette(Scheme::Lapis, Theme::Dark));
     assert_ne!(s.cadre_systeme, s.app.surface);
+}
+
+#[test]
+fn tokens_name_every_palette_field() {
+    // Un jeton par champ de la palette d'application, dans l'ordre, et
+    // `get` lit le bon champ : les listes d'affichage ne portent que des
+    // jetons, la couleur se choisit au dessin.
+    let p = app_palette(Scheme::Etincelle, Theme::Dark);
+    assert_eq!(p.get(Token::Surface), p.surface);
+    assert_eq!(p.get(Token::TexteDoux), p.texte_doux);
+    assert_eq!(p.get(Token::Focus), p.focus);
+    assert_eq!(p.get(Token::SurAccent), p.sur_accent);
+    assert_eq!(
+        (Token::TexteDoux.name(), Token::Icone1.name()),
+        ("texte_doux", "icone_1")
+    );
+    let mut names: Vec<&str> = Token::ALL.iter().map(|t| t.name()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), Token::ALL.len(), "noms distincts");
+    assert!(
+        !names.contains(&"cadre_systeme"),
+        "le cadre système n'est pas un jeton d'application"
+    );
+}
+
+#[test]
+fn type_scale_comes_from_tokens_toml() {
+    let t = |f: font::Type| (f.size, f.line_height, f.weight);
+    assert_eq!(t(font::CORPS), (14, 20, 400));
+    assert_eq!(t(font::CORPS_FORT), (14, 20, 600));
+    assert_eq!(t(font::LEGENDE), (12, 16, 400));
+    assert_eq!(t(font::TITRE), (16, 24, 600));
+    assert_eq!(t(font::ENTETE), (20, 28, 600));
+    assert_eq!(t(font::AFFICHAGE), (28, 36, 600));
+    assert_eq!(t(font::CODE), (13, 20, 400));
+    assert_eq!(t(font::CODE_PETIT), (12, 16, 400));
 }

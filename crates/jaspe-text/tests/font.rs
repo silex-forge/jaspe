@@ -371,3 +371,14 @@ fn malformed_gpos_falls_back_or_skips() {
     d[kern_feature + 5] = 4;
     assert_eq!((k(&d, 1, 2), k(&d, 3, 4)), (0, -1));
 }
+
+/// Les polices et les paragraphes passent d'un fil à l'autre : le rendu en
+/// bandes de `jaspe-ui` les partage entre les fils de rastérisation (la
+/// mémoire des classes GDEF est en `AtomicU8`, et non en `Cell`).
+#[test]
+fn fonts_and_paragraphs_are_send_and_sync() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Font<'static>>();
+    shared::<jaspe_text::Paragraph>();
+    shared::<jaspe_text::GlyphCache>();
+}

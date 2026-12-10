@@ -1,0 +1,898 @@
+//! Cœur des widgets : identités, routage, focus, états, dégâts minimaux,
+//! rendu partiel égal au rendu entier, bandes sur plusieurs fils,
+//! régime établi sans allocation, budget.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
+use jaspe_geom::{Fixed, Point, Rect, Region, Size};
+use jaspe_icons::IconCache;
+use jaspe_raster::Surface;
+use jaspe_testkit::Rng;
+use jaspe_text::{Font, GlyphCache, Work};
+use jaspe_theme::{Scheme, Theme, Token, app_palette, font};
+use jaspe_ui::{
+    ActionKind, Axis, Button, Content, Dim, Dir, DisplayList, Event, EventCx, Fonts, Input, Item,
+    Key, Kind, MemoryClipboard, Mods, PaintCx, Reply, Resources, Role, Space, Style, TextId,
+    TextStyle, Ui, UiError, Widget, WidgetId, click, press,
+};
+
+const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
+
+fn px(v: i32) -> Fixed {
+    Fixed::from_int(v)
+}
+
+/// Widget d'essai : un pavé à pans, coloré selon l'état, avec un libellé
+/// facultatif ; consomme les touches de `eats`.
+#[derive(Default)]
+struct Probe {
+    label: Option<TextId>,
+    eats: Option<Key>,
+    focusable: bool,
+    clicks: u32,
+    keys: u32,
+    moves: u32,
+}
+
+impl Probe {
+    fn focusable() -> Self {
+        Self {
+            focusable: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl Widget for Probe {
+    fn role(&self) -> Role {
+        Role::Button
+    }
+
+    fn focusable(&self) -> bool {
+        self.focusable
+    }
+
+    fn interactive(&self) -> bool {
+        true
+    }
+
+    fn event(&mut self, event: &Event, cx: &mut EventCx<'_, '_, '_>) -> Reply {
+        match *event {
+            Event::PointerUp { inside: true, .. } => {
+                self.clicks += 1;
+                cx.emit(ActionKind::Activated);
+                Reply::HANDLED
+            }
+            Event::PointerMove { .. } => {
+                self.moves += 1;
+                Reply::IGNORED
+            }
+            Event::Key(k, _) if Some(k) == self.eats => {
+                self.keys += 1;
+                Reply::HANDLED
+            }
+            _ => Reply::IGNORED,
+        }
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let s = cx.state();
+        let fill = if s.disabled {
+            Token::Surface
+        } else if s.pressed {
+            Token::Accent
+        } else if s.hovered {
+            Token::Survol
+        } else {
+            Token::Champ
+        };
+        let r = cx.rect();
+        out.push(Item::Pan {
+            rect: r,
+            pan: 2,
+            color: fill,
+        });
+        if s.focus_visible {
+            out.push(Item::PanRing {
+                rect: r,
+                pan: 2,
+                width: 2,
+                color: Token::Focus,
+            });
+        }
+        if let Some(t) = self.label {
+            let w = Some(px(r.width() as i32));
+            cx.text(out, t, r.origin(), w, 1, Token::Texte);
+        }
+    }
+
+    fn name(&self) -> Option<TextId> {
+        self.label
+    }
+
+    fn texts(&self, out: &mut Vec<TextId>) {
+        out.extend(self.label);
+    }
+}
+
+fn fonts() -> (Vec<Font<'static>>, Vec<Font<'static>>) {
+    let f = Font::parse(ATKINSON).unwrap();
+    (vec![f.with_weight(400)], vec![f.with_weight(600)])
+}
+
+fn cell() -> Style {
+    Style {
+        width: Dim::Px(px(40)),
+        height: Dim::Px(px(32)),
+        ..Style::new(Kind::Leaf(Content::Fixed {
+            width: px(40),
+            height: px(32),
+        }))
+    }
+}
+
+/// Grille de `n` × `n` pavés de 40 × 32 séparés de 8 px, dans une racine
+/// verticale de 8 px de marge.
+fn grid<'f>(
+    f: &'f (Vec<Font<'static>>, Vec<Font<'static>>),
+    n: u16,
+) -> (Ui<'f, 'static>, Vec<WidgetId>) {
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut root = Style::new(Kind::Stack(Axis::Vertical));
+    root.padding = jaspe_ui::Edges::all(Space::S);
+    root.align = jaspe_ui::Align::Start;
+    let mut ui = Ui::new(fonts, root).unwrap();
+    let mut gs = Style::new(Kind::Grid { columns: n });
+    gs.gap = Space::S;
+    gs.width = Dim::Px(px(i32::from(n) * 48 - 8));
+    let g = ui.add(ui.root(), gs, jaspe_ui::Group::default()).unwrap();
+    let ids = (0..n * n)
+        .map(|_| ui.add(g, cell(), Probe::focusable()).unwrap())
+        .collect();
+    (ui, ids)
+}
+
+fn center(r: Rect) -> Point {
+    Point::new(
+        r.x0() + r.width() as i32 / 2,
+        r.y0() + r.height() as i32 / 2,
+    )
+}
+
+fn frame(ui: &mut Ui<'_, '_>, w: u32, h: u32) -> jaspe_ui::FrameStats {
+    let mut work = ui.default_work();
+    ui.frame(Size::new(w, h), &mut work).unwrap()
+}
+
+fn send(ui: &mut Ui<'_, '_>, input: Input) {
+    let mut work = ui.default_work();
+    ui.dispatch(input, &mut MemoryClipboard::default(), &mut work)
+        .unwrap();
+}
+
+#[test]
+fn ids_are_generational() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 2);
+    let old = ids[1];
+    ui.remove(old).unwrap();
+    assert!(!ui.contains(old));
+    assert_eq!(ui.remove(old), Err(UiError::UnknownWidget));
+    let parent = ui.parent(ids[0]).unwrap();
+    let new = ui.add(parent, cell(), Probe::default()).unwrap();
+    assert!(ui.contains(new));
+    assert!(
+        !ui.contains(old),
+        "la case réutilisée ne ressuscite pas l'ancien identifiant"
+    );
+    assert_ne!(new, old);
+    assert_eq!(ui.remove(ui.root()), Err(UiError::UnknownWidget));
+}
+
+#[test]
+fn unchanged_frame_paints_nothing() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 3);
+    let first = frame(&mut ui, 200, 200);
+    assert!(first.laid_out);
+    assert_eq!(first.painted, 11);
+    let d = ui.take_damage();
+    assert_eq!(d.bounds(), Rect::from_ltrb(0, 0, 200, 200));
+    let again = frame(&mut ui, 200, 200);
+    assert_eq!(again, jaspe_ui::FrameStats::default());
+    assert!(ui.take_damage().is_empty());
+    // Redessiné sans changement : liste identique, aucun dégât.
+    ui.repaint(ids[4]).unwrap();
+    assert_eq!(frame(&mut ui, 200, 200).painted, 1);
+    assert!(
+        ui.take_damage().is_empty(),
+        "liste identique : rien d'abîmé"
+    );
+}
+
+#[test]
+fn text_bounds_cover_ink_overhang() {
+    // L'encre d'un glyphe peut déborder de sa chasse (italiques, « f »,
+    // marques) : l'emprise d'un texte est élargie de TEXT_OVERHANG.
+    let f = fonts();
+    let (mut ui, _) = grid(&f, 1);
+    let t = ui
+        .add_text(b"Valider", TextStyle::label(font::CORPS), 1)
+        .unwrap();
+    let root = ui.root();
+    let id = ui
+        .add(
+            root,
+            cell(),
+            Probe {
+                label: Some(t),
+                ..Probe::focusable()
+            },
+        )
+        .unwrap();
+    frame(&mut ui, 200, 200);
+    let r = ui.rect(id).unwrap();
+    let b = ui.bounds(id).unwrap();
+    assert_eq!(jaspe_ui::TEXT_OVERHANG, 2);
+    assert_eq!(b.x0(), r.x0() - 2, "débord de 2 px au début");
+}
+
+#[test]
+fn hover_damages_only_the_hovered_widget() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 3);
+    frame(&mut ui, 200, 200);
+    ui.take_damage();
+    let r = ui.rect(ids[4]).unwrap();
+    assert_eq!(r, Rect::from_ltrb(56, 48, 96, 80));
+    send(&mut ui, Input::PointerMove(center(r)));
+    assert!(ui.state(ids[4]).unwrap().hovered);
+    let st = frame(&mut ui, 200, 200);
+    assert_eq!((st.painted, st.changed, st.laid_out), (1, 1, false));
+    let d = ui.take_damage();
+    assert_eq!(d.rects(), &[r], "seul le pavé survolé est abîmé");
+    // Bouger dans le même pavé ne change rien.
+    send(&mut ui, Input::PointerMove(center(r).offset(3, 1)));
+    assert_eq!(frame(&mut ui, 200, 200).painted, 0);
+    assert!(ui.take_damage().is_empty());
+    // Passer au voisin : les deux pavés, rien d'autre.
+    let r5 = ui.rect(ids[5]).unwrap();
+    send(&mut ui, Input::PointerMove(center(r5)));
+    frame(&mut ui, 200, 200);
+    let d = ui.take_damage();
+    assert_eq!(d.bounds(), r.union(&r5));
+    let area: u64 = d.rects().iter().map(Rect::area).sum();
+    assert_eq!(
+        area,
+        r.area() + r5.area(),
+        "aucun pixel entre les deux pavés"
+    );
+    send(&mut ui, Input::PointerLeave);
+    frame(&mut ui, 200, 200);
+    assert_eq!(ui.take_damage().rects(), &[r5]);
+}
+
+#[test]
+fn click_activates_and_capture_holds() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 2);
+    frame(&mut ui, 200, 200);
+    let a = center(ui.rect(ids[0]).unwrap());
+    let b = center(ui.rect(ids[1]).unwrap());
+    send(&mut ui, Input::PointerMove(a));
+    send(&mut ui, Input::PointerDown(a, Button::Primary));
+    assert_eq!(ui.captured(), Some(ids[0]));
+    assert!(ui.state(ids[0]).unwrap().pressed);
+    // Sortie pendant la capture : plus pressé, le voisin n'est pas survolé.
+    let moves = ui.get::<Probe>(ids[0]).unwrap().moves;
+    send(&mut ui, Input::PointerMove(b));
+    assert!(!ui.state(ids[0]).unwrap().pressed);
+    assert!(!ui.state(ids[1]).unwrap().hovered);
+    // Les déplacements vont au widget capturé, pas à celui du dessous.
+    assert_eq!(ui.get::<Probe>(ids[0]).unwrap().moves, moves + 1);
+    assert_eq!(ui.get::<Probe>(ids[1]).unwrap().moves, 0);
+    send(&mut ui, Input::PointerUp(b, Button::Primary));
+    assert_eq!(ui.captured(), None);
+    assert_eq!(
+        ui.drain_actions().count(),
+        0,
+        "relâché ailleurs : pas de clic"
+    );
+    assert!(ui.state(ids[1]).unwrap().hovered);
+    let mut work = ui.default_work();
+    click(&mut ui, a, &mut MemoryClipboard::default(), &mut work).unwrap();
+    let actions: Vec<_> = ui.drain_actions().collect();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].id, ids[0]);
+    assert_eq!(actions[0].kind, ActionKind::Activated);
+    assert_eq!(ui.get::<Probe>(ids[0]).unwrap().clicks, 1);
+    // Le clic au pointeur donne le focus sans anneau.
+    let s = ui.state(ids[0]).unwrap();
+    assert!(s.focused && !s.focus_visible);
+}
+
+#[test]
+fn keys_bubble_to_ancestors() {
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Vertical))).unwrap();
+    let outer = ui
+        .add(
+            ui.root(),
+            Style::new(Kind::Stack(Axis::Vertical)),
+            Probe {
+                eats: Some(Key::Escape),
+                ..Probe::default()
+            },
+        )
+        .unwrap();
+    let inner = ui.add(outer, cell(), Probe::focusable()).unwrap();
+    frame(&mut ui, 100, 100);
+    let mut work = ui.default_work();
+    ui.set_focus(Some(inner), true, &mut work).unwrap();
+    send(&mut ui, Input::KeyDown(Key::Escape, Mods::NONE));
+    assert_eq!(
+        ui.get::<Probe>(outer).unwrap().keys,
+        1,
+        "remontée au parent"
+    );
+    assert_eq!(ui.get::<Probe>(inner).unwrap().keys, 0);
+}
+
+/// Pile de groupes emboîtés : [a, [b, c(inactif), [d]], e].
+#[test]
+fn tab_order_follows_the_tree_and_skips_disabled() {
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Horizontal))).unwrap();
+    let root = ui.root();
+    let row = || Style::new(Kind::Stack(Axis::Horizontal));
+    let a = ui.add(root, cell(), Probe::focusable()).unwrap();
+    let g = ui.add(root, row(), jaspe_ui::Group::default()).unwrap();
+    let b = ui.add(g, cell(), Probe::focusable()).unwrap();
+    let c = ui.add(g, cell(), Probe::focusable()).unwrap();
+    let g2 = ui.add(g, row(), jaspe_ui::Group::default()).unwrap();
+    let d = ui.add(g2, cell(), Probe::focusable()).unwrap();
+    let e = ui.add(root, cell(), Probe::focusable()).unwrap();
+    ui.set_disabled(c, true).unwrap();
+    frame(&mut ui, 400, 40);
+    let mut seen = vec![];
+    for _ in 0..5 {
+        send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+        seen.push(ui.focused().unwrap());
+    }
+    assert_eq!(seen, [a, b, d, e, a]);
+    let s = ui.state(a).unwrap();
+    assert!(
+        s.focused && s.focus_visible,
+        "focus au clavier : anneau visible"
+    );
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::SHIFT));
+    assert_eq!(ui.focused(), Some(e));
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::SHIFT));
+    assert_eq!(ui.focused(), Some(d));
+    // Même ordre en droite-à-gauche.
+    ui.set_direction(Dir::Rtl);
+    frame(&mut ui, 400, 40);
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    assert_eq!(ui.focused(), Some(e));
+    // Rendre inactif le groupe : son sous-arbre perd le focus et n'est plus
+    // dans l'ordre.
+    let mut work = ui.default_work();
+    ui.set_focus(Some(d), true, &mut work).unwrap();
+    ui.set_disabled(g, true).unwrap();
+    assert_eq!(ui.focused(), None);
+    assert!(ui.state(d).unwrap().disabled);
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    assert_eq!(ui.focused(), Some(a));
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    assert_eq!(ui.focused(), Some(e));
+}
+
+#[test]
+fn rtl_mirrors_geometry_not_order() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 3);
+    frame(&mut ui, 200, 200);
+    let ltr: Vec<Rect> = ids.iter().map(|&i| ui.rect(i).unwrap()).collect();
+    ui.set_direction(Dir::Rtl);
+    let st = frame(&mut ui, 200, 200);
+    assert!(!st.laid_out, "le miroir ne remet rien en page");
+    for (i, &id) in ids.iter().enumerate() {
+        let r = ui.rect(id).unwrap();
+        assert_eq!(r, ltr[i].mirror_x(&Rect::from_ltrb(0, 0, 200, 200)));
+    }
+    // Le pointeur suit le miroir.
+    let c = center(ui.rect(ids[0]).unwrap());
+    send(&mut ui, Input::PointerMove(c));
+    assert_eq!(ui.hovered(), Some(ids[0]));
+}
+
+/// Zone défilante de 100 px de haut, dix lignes de 32 px.
+fn scroller<'f>(
+    f: &'f (Vec<Font<'static>>, Vec<Font<'static>>),
+) -> (Ui<'f, 'static>, WidgetId, Vec<WidgetId>) {
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut root = Style::new(Kind::Stack(Axis::Vertical));
+    root.align = jaspe_ui::Align::Start;
+    let mut ui = Ui::new(fonts, root).unwrap();
+    let mut s = Style::new(Kind::Stack(Axis::Vertical));
+    s.scroll = true;
+    s.height = Dim::Px(px(100));
+    s.width = Dim::Px(px(40));
+    let area = ui.add(ui.root(), s, jaspe_ui::Group::default()).unwrap();
+    let rows = (0..10)
+        .map(|_| ui.add(area, cell(), Probe::focusable()).unwrap())
+        .collect();
+    (ui, area, rows)
+}
+
+#[test]
+fn wheel_scrolls_the_nearest_scroll_area_with_bounded_damage() {
+    let f = fonts();
+    let (mut ui, area, rows) = scroller(&f);
+    frame(&mut ui, 100, 200);
+    ui.take_damage();
+    let at = Point::new(20, 50);
+    send(&mut ui, Input::Wheel { at, dx: 0, dy: 40 });
+    let st = frame(&mut ui, 100, 200);
+    assert!(!st.laid_out, "défiler ne remet rien en page");
+    assert_eq!(ui.rect(rows[0]).unwrap().y0(), -40);
+    let d = ui.take_damage();
+    assert!(
+        ui.rect(area).unwrap().contains_rect(&d.bounds()),
+        "les dégâts restent dans la vue : {:?}",
+        d.bounds()
+    );
+    // Une ligne cachée par le rognage ne reçoit pas le pointeur.
+    send(&mut ui, Input::PointerMove(Point::new(20, 110)));
+    assert_eq!(ui.hovered(), None);
+    send(&mut ui, Input::PointerMove(Point::new(20, 90)));
+    assert_eq!(ui.hovered(), Some(rows[4]));
+    // Borné à contenu − vue = 320 − 100.
+    for _ in 0..20 {
+        send(&mut ui, Input::Wheel { at, dx: 0, dy: 40 });
+    }
+    frame(&mut ui, 100, 200);
+    assert_eq!(ui.rect(rows[9]).unwrap().y1(), 100);
+    send(&mut ui, Input::Wheel { at, dx: 0, dy: -10 });
+    frame(&mut ui, 100, 200);
+    assert_eq!(
+        ui.rect(rows[9]).unwrap().y1(),
+        110,
+        "le dépassement ne s'accumule pas"
+    );
+}
+
+#[test]
+fn keyboard_focus_reveals_the_widget() {
+    let f = fonts();
+    let (mut ui, _, rows) = scroller(&f);
+    frame(&mut ui, 100, 200);
+    for _ in 0..5 {
+        send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    }
+    assert_eq!(ui.focused(), Some(rows[4]));
+    frame(&mut ui, 100, 200);
+    let r = ui.rect(rows[4]).unwrap();
+    assert_eq!(r.y1(), 100, "la ligne focalisée est amenée juste en vue");
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::SHIFT));
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::SHIFT));
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::SHIFT));
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::SHIFT));
+    frame(&mut ui, 100, 200);
+    assert_eq!(ui.rect(rows[0]).unwrap().y0(), 0);
+}
+
+#[test]
+fn disabled_widget_ignores_pointer_and_loses_focus() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 2);
+    frame(&mut ui, 200, 200);
+    let a = center(ui.rect(ids[0]).unwrap());
+    let mut work = ui.default_work();
+    click(&mut ui, a, &mut MemoryClipboard::default(), &mut work).unwrap();
+    ui.drain_actions().count();
+    assert_eq!(ui.focused(), Some(ids[0]));
+    ui.set_disabled(ids[0], true).unwrap();
+    assert_eq!(ui.focused(), None);
+    assert!(!ui.state(ids[0]).unwrap().hovered);
+    let mut work = ui.default_work();
+    click(&mut ui, a, &mut MemoryClipboard::default(), &mut work).unwrap();
+    assert_eq!(ui.drain_actions().count(), 0);
+    assert_eq!(ui.hovered(), None, "un widget inactif n'est pas survolé");
+    // Il cache quand même ce qu'il recouvre : la racine ne reçoit rien.
+    assert_eq!(ui.captured(), None);
+}
+
+#[test]
+fn removal_releases_focus_and_damages_old_pixels() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 2);
+    frame(&mut ui, 200, 200);
+    ui.take_damage();
+    let r = ui.rect(ids[3]).unwrap();
+    let mut work = ui.default_work();
+    ui.set_focus(Some(ids[3]), true, &mut work).unwrap();
+    ui.remove(ids[3]).unwrap();
+    assert_eq!(ui.focused(), None);
+    frame(&mut ui, 200, 200);
+    let d = ui.take_damage();
+    assert!(d.rects().iter().any(|q| q.contains_rect(&r)));
+}
+
+#[test]
+fn text_change_relayouts_and_shapes_only_its_owner() {
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut root = Style::new(Kind::Stack(Axis::Horizontal));
+    root.align = jaspe_ui::Align::Start;
+    let mut ui = Ui::new(fonts, root).unwrap();
+    let mut ids = vec![];
+    for word in ["Ouvrir", "Fermer", "Annuler"] {
+        let t = ui
+            .add_text(word.as_bytes(), TextStyle::label(font::CORPS), 1)
+            .unwrap();
+        let id = ui
+            .add(
+                ui.root(),
+                Style::new(Kind::Leaf(Content::Measured(t.key()))),
+                Probe {
+                    label: Some(t),
+                    ..Probe::default()
+                },
+            )
+            .unwrap();
+        ids.push((id, t));
+    }
+    frame(&mut ui, 400, 40);
+    ui.take_damage();
+    let shaped = ui.texts().shaped();
+    let (last, _) = ids[2];
+    let before_last = ui.rect(last).unwrap();
+    let (first, t) = ids[0];
+    ui.set_text(first, t, "Ouvrir le dossier".as_bytes())
+        .unwrap();
+    let st = frame(&mut ui, 400, 40);
+    assert!(st.laid_out);
+    assert!(
+        ui.texts().shaped() - shaped <= 2,
+        "seul le texte changé est mis en forme : {}",
+        ui.texts().shaped() - shaped
+    );
+    let after_last = ui.rect(last).unwrap();
+    assert!(
+        after_last.x0() > before_last.x0(),
+        "les voisins glissent : {before_last:?} {after_last:?} {:?}",
+        ui.rect(first)
+    );
+    // Sémantique : le nom suit le texte.
+    let mut s = String::new();
+    ui.write_tree(&mut s).unwrap();
+    assert!(
+        s.contains("ui-tree:   button \"Ouvrir le dossier\" enabled\n"),
+        "{s}"
+    );
+}
+
+#[test]
+fn semantic_tree_names_roles_and_states() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 2);
+    frame(&mut ui, 200, 200);
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    ui.set_disabled(ids[3], true).unwrap();
+    let mut s = String::new();
+    ui.write_tree(&mut s).unwrap();
+    assert_eq!(
+        s,
+        "ui-tree: group enabled\n\
+         ui-tree:   group enabled\n\
+         ui-tree:     button enabled focused\n\
+         ui-tree:     button enabled\n\
+         ui-tree:     button enabled\n\
+         ui-tree:     button disabled\n"
+    );
+}
+
+/// Rend `ui` entier dans une surface neuve.
+fn full_render(ui: &Ui<'_, '_>, size: Size, theme: Theme) -> Vec<u32> {
+    let mut s = Surface::new(
+        size.width,
+        size.height,
+        jaspe_raster::Color::from_argb(0xFF00_FF00),
+    )
+    .unwrap();
+    let mut region = Region::new();
+    region.add(Rect::from_origin_size(Point::ORIGIN, size));
+    let pal = app_palette(Scheme::DEFAULT, theme);
+    let mut glyphs = GlyphCache::new(1 << 20);
+    let mut icons = IconCache::new(1 << 20);
+    ui.render(
+        &mut s.canvas(),
+        Point::ORIGIN,
+        &region,
+        &mut Resources {
+            palette: pal,
+            glyphs: &mut glyphs,
+            icons: &mut icons,
+        },
+    );
+    s.data().to_vec()
+}
+
+#[test]
+fn partial_renders_equal_full_renders_under_random_events() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 4);
+    let size = Size::new(220, 220);
+    let pal = app_palette(Scheme::DEFAULT, Theme::Dark);
+    let mut glyphs = GlyphCache::new(1 << 20);
+    let mut icons = IconCache::new(1 << 20);
+    let mut screen = Surface::new(220, 220, jaspe_raster::Color::from_argb(0xFF00_FF00)).unwrap();
+    let mut rng = Rng::from_env(0x5EED_0001);
+    let rounds = if cfg!(miri) { 6 } else { 300 };
+    for round in 0..rounds {
+        frame(&mut ui, size.width, size.height);
+        let d = ui.take_damage();
+        ui.render(
+            &mut screen.canvas(),
+            Point::ORIGIN,
+            &d,
+            &mut Resources {
+                palette: pal,
+                glyphs: &mut glyphs,
+                icons: &mut icons,
+            },
+        );
+        assert_eq!(
+            screen.data(),
+            full_render(&ui, size, Theme::Dark).as_slice(),
+            "graine {:#x}, tour {round}",
+            rng.seed()
+        );
+        let id = ids[rng.below(ids.len() as u64) as usize];
+        let p = ui.rect(id).map_or(Point::new(1, 1), center);
+        let p = p.offset(rng.range_i32(-30, 30), rng.range_i32(-30, 30));
+        let input = match rng.below(7) {
+            0 => Input::PointerMove(p),
+            1 => Input::PointerDown(p, Button::Primary),
+            2 => Input::PointerUp(p, Button::Primary),
+            3 => Input::KeyDown(Key::Tab, if rng.coin() { Mods::SHIFT } else { Mods::NONE }),
+            4 => Input::PointerLeave,
+            5 => {
+                ui.set_disabled(id, rng.coin()).unwrap();
+                continue;
+            }
+            _ => {
+                ui.set_direction(if rng.coin() { Dir::Ltr } else { Dir::Rtl });
+                continue;
+            }
+        };
+        send(&mut ui, input);
+    }
+}
+
+#[test]
+fn bands_on_threads_equal_one_render() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 4);
+    let size = Size::new(220, 200);
+    frame(&mut ui, size.width, size.height);
+    let c = center(ui.rect(ids[5]).unwrap());
+    send(&mut ui, Input::PointerMove(c));
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    frame(&mut ui, size.width, size.height);
+    let whole = full_render(&ui, size, Theme::Light);
+    let pal = app_palette(Scheme::DEFAULT, Theme::Light);
+    let mut s = Surface::new(size.width, size.height, jaspe_raster::Color::from_argb(0)).unwrap();
+    let mut region = Region::new();
+    region.add(Rect::from_origin_size(Point::ORIGIN, size));
+    let rows = 32usize;
+    let width = size.width as usize;
+    let mut data = s.data().to_vec();
+    std::thread::scope(|scope| {
+        for (k, band) in data.chunks_mut(width * rows).enumerate() {
+            let ui = &ui;
+            let region = &region;
+            scope.spawn(move || {
+                let h = (band.len() / width) as u32;
+                let mut c = jaspe_raster::Canvas::new(band, width as u32, h, width).unwrap();
+                let mut glyphs = GlyphCache::new(1 << 20);
+                let mut icons = IconCache::new(1 << 20);
+                ui.render(
+                    &mut c,
+                    Point::new(0, (k * rows) as i32),
+                    region,
+                    &mut Resources {
+                        palette: pal,
+                        glyphs: &mut glyphs,
+                        icons: &mut icons,
+                    },
+                );
+            });
+        }
+    });
+    let _ = &mut s;
+    assert_eq!(
+        data, whole,
+        "bandes sur plusieurs fils = rendu d'un seul tenant"
+    );
+}
+
+#[test]
+fn steady_state_does_not_allocate() {
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut root = Style::new(Kind::Stack(Axis::Horizontal));
+    root.align = jaspe_ui::Align::Start;
+    root.gap = Space::S;
+    let mut ui = Ui::new(fonts, root).unwrap();
+    let mut ids = vec![];
+    for word in ["Ouvrir", "Fermer", "Annuler", "Supprimer"] {
+        let t = ui
+            .add_text(word.as_bytes(), TextStyle::label(font::CORPS), 1)
+            .unwrap();
+        ids.push(
+            ui.add(
+                ui.root(),
+                Style::new(Kind::Leaf(Content::Measured(t.key()))),
+                Probe {
+                    label: Some(t),
+                    focusable: true,
+                    ..Probe::default()
+                },
+            )
+            .unwrap(),
+        );
+    }
+    let size = Size::new(400, 40);
+    let pal = app_palette(Scheme::DEFAULT, Theme::Dark);
+    let mut glyphs = GlyphCache::new(1 << 20);
+    let mut icons = IconCache::new(1 << 20);
+    let mut screen = Surface::new(400, 40, jaspe_raster::Color::from_argb(0)).unwrap();
+    let mut cycle = |ui: &mut Ui<'_, '_>| {
+        for &id in &ids {
+            let p = center(ui.rect(id).unwrap_or(Rect::EMPTY));
+            for input in [
+                Input::PointerMove(p),
+                Input::PointerDown(p, Button::Primary),
+                Input::PointerUp(p, Button::Primary),
+                Input::KeyDown(Key::Tab, Mods::NONE),
+                Input::PointerLeave,
+            ] {
+                send(ui, input);
+                frame(ui, size.width, size.height);
+                let d = ui.take_damage();
+                ui.render(
+                    &mut screen.canvas(),
+                    Point::ORIGIN,
+                    &d,
+                    &mut Resources {
+                        palette: pal,
+                        glyphs: &mut glyphs,
+                        icons: &mut icons,
+                    },
+                );
+                ui.drain_actions().count();
+            }
+        }
+    };
+    frame(&mut ui, size.width, size.height);
+    cycle(&mut ui);
+    let before = ui.allocations();
+    let shaped = ui.texts().shaped();
+    for _ in 0..if cfg!(miri) { 1 } else { 50 } {
+        cycle(&mut ui);
+    }
+    assert_eq!(
+        ui.allocations(),
+        before,
+        "aucune allocation en régime établi"
+    );
+    assert_eq!(
+        ui.texts().shaped(),
+        shaped,
+        "aucune mise en forme en régime établi"
+    );
+}
+
+#[test]
+fn exhausted_budget_resumes_on_the_next_frame() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 3);
+    let mut tiny = Work::new(3);
+    assert_eq!(
+        ui.frame(Size::new(200, 200), &mut tiny),
+        Err(UiError::Exhausted)
+    );
+    let st = frame(&mut ui, 200, 200);
+    assert!(st.painted > 0);
+    let (mut fresh, _) = grid(&f, 3);
+    frame(&mut fresh, 200, 200);
+    for (i, &id) in ids.iter().enumerate() {
+        let _ = i;
+        assert_eq!(ui.display_list(id), fresh.display_list(id));
+    }
+    // Un budget épuisé pendant le dessin laisse le reste de la file pour
+    // le passage suivant : rien n'est perdu.
+    let c = center(ui.rect(ids[0]).unwrap());
+    send(&mut ui, Input::PointerMove(c));
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    let mut short = Work::new(1);
+    assert_eq!(
+        ui.frame(Size::new(200, 200), &mut short),
+        Err(UiError::Exhausted)
+    );
+    frame(&mut ui, 200, 200);
+    let l = ui.display_list(ids[0]).unwrap();
+    assert!(l.items().iter().any(|i| matches!(i, Item::PanRing { .. })));
+    assert!(l.items().iter().any(|i| matches!(
+        i,
+        Item::Pan {
+            color: Token::Survol,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn hostile_inputs_never_panic() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 3);
+    let mut rng = Rng::from_env(0x0BAD_0001);
+    let mut clip = MemoryClipboard::default();
+    for _ in 0..if cfg!(miri) { 30 } else { 3000 } {
+        let p = Point::new(rng.hostile_i32(), rng.hostile_i32());
+        let input = match rng.below(9) {
+            0 => Input::PointerMove(p),
+            1 => Input::PointerDown(p, Button::Primary),
+            2 => Input::PointerUp(p, Button::Secondary),
+            3 => Input::Wheel {
+                at: p,
+                dx: rng.hostile_i32(),
+                dy: rng.hostile_i32(),
+            },
+            4 => Input::KeyDown(Key::Tab, Mods::SHIFT),
+            5 => Input::Text('\u{202E}'),
+            6 => Input::Blur,
+            7 => {
+                let id = ids[rng.below(ids.len() as u64) as usize];
+                let _ = ui.remove(id);
+                continue;
+            }
+            _ => {
+                let w = rng.below(5000) as u32;
+                let h = rng.below(5000) as u32;
+                let mut work = ui.default_work();
+                let _ = ui.frame(Size::new(w, h), &mut work);
+                continue;
+            }
+        };
+        let mut work = ui.default_work();
+        let _ = ui.dispatch(input, &mut clip, &mut work);
+    }
+    let mut work = ui.default_work();
+    let _ = press(&mut ui, Key::Tab, &mut clip, &mut work);
+}

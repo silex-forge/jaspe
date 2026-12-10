@@ -9,7 +9,7 @@
 )]
 
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::read::{off16, sub, u16_at, u32_at};
 
@@ -93,7 +93,7 @@ pub struct Gdef<'a> {
     glyph_classes: Option<usize>,
     attach_classes: Option<usize>,
     mark_sets: Option<usize>,
-    memo: &'a [Cell<u8>],
+    memo: &'a [AtomicU8],
 }
 
 impl<'a> Gdef<'a> {
@@ -122,7 +122,7 @@ impl<'a> Gdef<'a> {
 
     /// La même table, qui garde les classes lues dans `memo` (indexée par
     /// glyphe ; les glyphes hors de `memo` sont lus à chaque fois).
-    pub fn with_memo<'m>(self, memo: &'m [Cell<u8>]) -> Gdef<'m>
+    pub fn with_memo<'m>(self, memo: &'m [AtomicU8]) -> Gdef<'m>
     where
         'a: 'm,
     {
@@ -137,7 +137,7 @@ impl<'a> Gdef<'a> {
     /// Classe du glyphe (0 : inconnue).
     pub fn glyph_class(&self, g: u16) -> u16 {
         let slot = self.memo.get(usize::from(g));
-        if let Some(v) = slot.map(Cell::get)
+        if let Some(v) = slot.map(|m| m.load(Ordering::Relaxed))
             && v != UNKNOWN_CLASS
         {
             return u16::from(v);
@@ -150,7 +150,7 @@ impl<'a> Gdef<'a> {
         if let (Some(s), Ok(v)) = (slot, u8::try_from(c))
             && v != UNKNOWN_CLASS
         {
-            s.set(v);
+            s.store(v, Ordering::Relaxed);
         }
         c
     }

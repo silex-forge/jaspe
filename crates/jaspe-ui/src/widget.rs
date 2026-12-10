@@ -1,0 +1,325 @@
+//! Le trait [`Widget`] et les contextes passés aux widgets.
+
+use alloc::vec::Vec;
+use core::any::Any;
+
+use jaspe_geom::{Fixed, Point, Rect};
+use jaspe_icons::{Atlas, IconId};
+use jaspe_layout::Dir;
+use jaspe_text::{Paragraph, Work};
+use jaspe_theme::Token;
+
+use crate::WidgetId;
+use crate::display::{DisplayList, Item};
+use crate::event::{Action, ActionKind, Clipboard, Event, Reply};
+use crate::text::{TextId, TextStore};
+
+/// Actions en attente au plus : au-delà, les plus récentes sont perdues et
+/// comptées.
+pub const MAX_ACTIONS: usize = 256;
+
+/// État d'interaction d'un widget, tenu par [`crate::Ui`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct State {
+    /// Le pointeur est au-dessus (et rien ne le capture ailleurs).
+    pub hovered: bool,
+    /// Bouton principal enfoncé sur le widget, pointeur au-dessus.
+    pub pressed: bool,
+    /// Le widget a le focus du clavier.
+    pub focused: bool,
+    /// Le focus vient du clavier : l'anneau de focus est dessiné.
+    pub focus_visible: bool,
+    /// Inactif : ni survol, ni pression, ni focus.
+    pub disabled: bool,
+}
+
+/// Rôle sémantique (arbre d'accessibilité, lignes `ui-tree:`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Groupe (conteneur).
+    Group,
+    /// Étiquette.
+    Label,
+    /// Bouton.
+    Button,
+    /// Case à cocher.
+    CheckBox,
+    /// Interrupteur (segment à deux états).
+    Switch,
+    /// Champ de saisie.
+    TextField,
+    /// Liste.
+    List,
+    /// Barre de défilement.
+    ScrollBar,
+}
+
+impl Role {
+    /// Nom dans les lignes `ui-tree:`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Group => "group",
+            Self::Label => "label",
+            Self::Button => "button",
+            Self::CheckBox => "checkbox",
+            Self::Switch => "switch",
+            Self::TextField => "textfield",
+            Self::List => "list",
+            Self::ScrollBar => "scrollbar",
+        }
+    }
+}
+
+/// Un widget : il réagit aux événements que [`crate::Ui`] lui route et
+/// produit sa liste d'affichage. `Send + Sync` : le rendu en bandes lit
+/// l'interface depuis plusieurs fils.
+pub trait Widget: Any + Send + Sync {
+    /// Rôle sémantique.
+    fn role(&self) -> Role;
+
+    /// Peut-il recevoir le focus du clavier ?
+    fn focusable(&self) -> bool {
+        false
+    }
+
+    /// Reçoit-il le pointeur (survol, pression) ? Par défaut : s'il est
+    /// focalisable.
+    fn interactive(&self) -> bool {
+        self.focusable()
+    }
+
+    /// Réagit à un événement.
+    fn event(&mut self, _event: &Event, _cx: &mut EventCx<'_, '_, '_>) -> Reply {
+        Reply::IGNORED
+    }
+
+    /// Produit la liste d'affichage dans `out` (vidée d'avance). `&mut` :
+    /// un widget peut y tenir à jour ce qui dépend de sa taille (lignes
+    /// visibles d'une liste virtualisée).
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList);
+
+    /// Nom accessible (texte du libellé).
+    fn name(&self) -> Option<TextId> {
+        None
+    }
+
+    /// État coché, pour une case ou un interrupteur.
+    fn checked(&self) -> Option<bool> {
+        None
+    }
+
+    /// Textes possédés, rendus avec le widget.
+    fn texts(&self, _out: &mut Vec<TextId>) {}
+}
+
+/// File d'actions bornée.
+#[derive(Debug, Default)]
+pub(crate) struct Actions {
+    pub(crate) queue: Vec<Action>,
+    pub(crate) lost: u32,
+}
+
+impl Actions {
+    pub(crate) fn push(&mut self, action: Action) {
+        if self.queue.len() >= MAX_ACTIONS {
+            self.lost = self.lost.saturating_add(1);
+        } else {
+            self.queue.push(action);
+        }
+    }
+}
+
+/// Demandes d'un widget pendant un événement.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Requests {
+    pub(crate) focus: bool,
+    pub(crate) reveal: Option<Rect>,
+}
+
+/// Contexte d'un événement.
+pub struct EventCx<'c, 'f, 'a> {
+    pub(crate) id: WidgetId,
+    pub(crate) rect: Rect,
+    pub(crate) state: State,
+    pub(crate) dir: Dir,
+    pub(crate) texts: &'c mut TextStore<'f, 'a>,
+    pub(crate) actions: &'c mut Actions,
+    pub(crate) clipboard: &'c mut dyn Clipboard,
+    pub(crate) work: &'c mut Work,
+    pub(crate) requests: Requests,
+}
+
+impl<'f, 'a> EventCx<'_, 'f, 'a> {
+    /// Widget qui reçoit l'événement.
+    #[must_use]
+    pub const fn id(&self) -> WidgetId {
+        self.id
+    }
+
+    /// Rectangle physique du widget.
+    #[must_use]
+    pub const fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// État d'interaction.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+
+    /// Sens de l'interface.
+    #[must_use]
+    pub const fn dir(&self) -> Dir {
+        self.dir
+    }
+
+    /// Signale une action à l'application.
+    pub fn emit(&mut self, kind: ActionKind) {
+        self.actions.push(Action { id: self.id, kind });
+    }
+
+    /// Demande le focus du clavier (après l'événement).
+    pub fn request_focus(&mut self) {
+        self.requests.focus = true;
+    }
+
+    /// Demande que `rect` (physique) soit rendu visible dans les zones
+    /// défilantes ancêtres.
+    pub fn reveal(&mut self, rect: Rect) {
+        self.requests.reveal = Some(rect);
+    }
+
+    /// Magasin des textes.
+    pub fn texts(&mut self) -> &mut TextStore<'f, 'a> {
+        self.texts
+    }
+
+    /// Presse-papiers.
+    pub fn clipboard(&mut self) -> &mut dyn Clipboard {
+        self.clipboard
+    }
+
+    /// Paragraphe d'un texte (mis en forme dans le budget de l'événement).
+    pub fn paragraph(
+        &mut self,
+        text: TextId,
+        width: Option<Fixed>,
+        lines: u8,
+    ) -> Option<&Paragraph> {
+        self.texts.paragraph(text, width, lines, self.work)?.ok()
+    }
+
+    /// Accès en écriture au texte ; [`EventCx::text_changed`] doit suivre.
+    pub fn text_bytes(&mut self, text: TextId) -> Option<&mut Vec<u8>> {
+        self.texts.bytes_mut(text)
+    }
+
+    /// Signale la modification d'un texte faite par
+    /// [`EventCx::text_bytes`].
+    pub fn text_changed(&mut self, text: TextId) {
+        self.texts.touch(text);
+    }
+}
+
+/// Contexte du dessin d'un widget.
+pub struct PaintCx<'c, 'f, 'a> {
+    pub(crate) id: WidgetId,
+    pub(crate) rect: Rect,
+    pub(crate) state: State,
+    pub(crate) dir: Dir,
+    pub(crate) texts: &'c mut TextStore<'f, 'a>,
+    pub(crate) atlas: Option<&'c Atlas<'a>>,
+    pub(crate) work: &'c mut Work,
+}
+
+impl<'f, 'a> PaintCx<'_, 'f, 'a> {
+    /// Icône `name` de l'atlas de l'interface ([`crate::Ui::set_atlas`]).
+    #[must_use]
+    pub fn icon(&self, name: &str) -> Option<IconId> {
+        self.atlas?.id(name)
+    }
+
+    /// Widget dessiné.
+    #[must_use]
+    pub const fn id(&self) -> WidgetId {
+        self.id
+    }
+
+    /// Rectangle physique du widget.
+    #[must_use]
+    pub const fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    /// État d'interaction.
+    #[must_use]
+    pub const fn state(&self) -> State {
+        self.state
+    }
+
+    /// Sens de l'interface.
+    #[must_use]
+    pub const fn dir(&self) -> Dir {
+        self.dir
+    }
+
+    /// Magasin des textes.
+    pub fn texts(&mut self) -> &mut TextStore<'f, 'a> {
+        self.texts
+    }
+
+    /// Paragraphe d'un texte, mis en forme si sa clé a changé.
+    pub fn paragraph(
+        &mut self,
+        text: TextId,
+        width: Option<Fixed>,
+        lines: u8,
+    ) -> Option<&Paragraph> {
+        self.texts.paragraph(text, width, lines, self.work)?.ok()
+    }
+
+    /// Ajoute le texte `text` à `out`, coin haut gauche de sa boîte en
+    /// `origin`, dans `width` sur au plus `lines` lignes, aligné au début
+    /// de son sens ; rend sa taille (largeur, hauteur) en pixels entiers,
+    /// ou `None` si le texte est inconnu ou le budget épuisé (rien n'est
+    /// ajouté). Un texte dont la largeur sans limite tient dans `width`
+    /// réutilise la mise en forme de la mise en page (aucune nouvelle) et
+    /// est poussé au bout de la boîte s'il se lit de droite à gauche (à
+    /// moins d'un pixel près : le cadre est arrondi au pixel).
+    pub fn text(
+        &mut self,
+        out: &mut DisplayList,
+        text: TextId,
+        origin: Point,
+        width: Option<Fixed>,
+        lines: u8,
+        color: Token,
+    ) -> Option<(i32, i32)> {
+        let rev = self.texts.rev(text)?;
+        let fits = match (width, self.texts.natural(text)) {
+            // Moins d'un pixel d'écart : l'arrondi du cadre au pixel.
+            (Some(w), Some((nw, _))) => nw <= w.saturating_add(Fixed::ONE),
+            _ => false,
+        };
+        let key = if fits { None } else { width };
+        let p = self.texts.paragraph(text, key, lines, self.work)?.ok()?;
+        let size = (p.width().ceil(), p.height().ceil());
+        let rtl = p.lines().first().is_some_and(|l| l.level % 2 == 1);
+        let origin = match width {
+            Some(w) if fits && rtl => origin.offset(w.saturating_sub(p.width()).floor(), 0),
+            _ => origin,
+        };
+        out.push(Item::Text {
+            origin,
+            text,
+            rev,
+            width: key,
+            lines,
+            color,
+        });
+        Some(size)
+    }
+}

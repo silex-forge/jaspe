@@ -2,7 +2,7 @@
 
 Rédigé le 9 décembre 2026 pour l'étape 6 de Silex (le bureau), mis à jour le même jour quand la boîte à outils est devenue le projet Jaspe (crates `jaspe-*`, ce dépôt) ; le compositeur, la session et les applications restent dans Silex. Il précise la conception de l'étape 6 (`docs/design/2026-12-07-silex-etape-6-bureau.md` du dépôt de Silex, citée « É6 ») et la charte (`design/charte.md`, citée « charte ») sans les contredire ; là où elles se contredisent entre elles ou avec la conception d'ensemble, la question est posée dans `questions-ouvertes.md` (citée « Q n ») et ce document suit la décision ou la recommandation qui y est faite. Les identifiants de code sont en anglais.
 
-Décisions reprises telles quelles : boîte à outils **à nous**, rendue **sur le processeur** (GPU plus tard, sans toucher aux widgets) ; mode immédiat ; logique `no_std` + `alloc`, liaison et applications en `std` ; icônes IconPark trichromes pré-rastérisées ; thèmes par jetons (`tokens.toml`), six schémas × clair/sombre ; autorisations explicites par application et cinq quotas ; applications confinées dans `config`, `cache`, `data` ; tout localisable ; multi-fil partout où l'ordre n'est pas l'argument de sécurité.
+Décisions reprises telles quelles : boîte à outils **à nous**, rendue **sur le processeur** (GPU plus tard, sans toucher aux widgets) ; arbre de widgets **retenu** (le mode immédiat d'É6 est abandonné en 0.20.0 : un arbre retenu garde l'identité, le focus, la capture et la liste d'affichage de chaque widget sans les reconstruire à chaque événement, et ne salit que ce qui change ; c'est ce qui rend les dégâts minimaux et le régime établi sans allocation) ; logique `no_std` + `alloc`, liaison et applications en `std` ; icônes IconPark trichromes pré-rastérisées ; thèmes par jetons (`tokens.toml`), six schémas × clair/sombre ; autorisations explicites par application et cinq quotas ; applications confinées dans `config`, `cache`, `data` ; tout localisable ; multi-fil partout où l'ordre n'est pas l'argument de sécurité.
 
 Décisions prises depuis (Q n et D n de `questions-ouvertes.md`) : quotas modifiés pris en compte **au prochain lancement**, avec « Relancer maintenant » (Q 1) ; fond du bureau **peint par le compositeur** depuis un masque 1 bit (Q 2) ; curseur du terminal en couleur **`encre`** (Q 3) ; **8 surfaces par application** (Q 4) ; cache de glyphes **par fil, 1 Mio** (Q 5) ; cibles de **24 px minimum, 32 visé**, boutons de fenêtre **32 × 32** (Q 6) ; mise en forme du texte **maison, par paliers**, sans `harfrust` ni `unicode-bidi` embarqués (D 1) ; virgule fixe **24.8** (D 2) ; crates **`jaspe-*`** (D 3).
 
@@ -48,11 +48,11 @@ Répertoires indicatifs d'É6 18 ; « hôte maintenant » = développable et tes
 | `jaspe-text` | magasin de polices, mise en forme, bidirectionnel, coupure UAX 14, repli par caractère, glyphe manquant, troncature, cache de glyphes | oui (+ `alloc`) | non | aucune (lecteur de polices, mise en forme et bidirectionnel maison, D 1 ; tables Unicode tirées à la construction) | **oui** | < 6 000 |
 | `jaspe-layout` | piles horizontales et verticales, grille à colonnes égales, superposition ; tailles intrinsèque, fixe, remplissage pondéré ; min/max ; marges et écarts en jetons ; alignements ; défilement ; début/fin, miroir ; calcul incrémental ; texte mesuré par `jaspe-text` | oui | non | `jaspe-geom`, `jaspe-text`, `jaspe-theme` | **oui** | < 1 900 (fait : 1 900 avec la documentation) |
 | `silex-l10n` | (étape 3) catalogues, pluriels, formateurs ; ici : pseudo-langues `qps-ploc` (+40 %) et `qps-plocm` (droite à gauche) | oui | non | — | **oui** (si l'étape 3 ne l'a pas encore écrite : la partie formateurs) | — |
-| `jaspe-ui` | `Ui`, `WidgetId`, magasin d'état des widgets, focus et ordre de tabulation, routage des entrées, liste d'affichage, comparaison et dégâts, arbre sémantique, infobulles, rendu en bandes | oui | non | les précédentes | **oui** | < 5 000 |
+| `jaspe-ui` *(livrée, 0.20.0)* | `Ui` : arbre **retenu** des widgets posé sur l'arbre de `jaspe-layout` (un nœud par widget), `WidgetId` générationnel, états (survol, pression, focus et focus visible, inactif hérité), routage (pointeur au plus haut interactif, capture de la pression au relâchement, molette du plus profond vers ses ancêtres puis zone défilante, clavier au focalisé puis à ses ancêtres), Tab/Maj+Tab dans l'ordre de l'arbre, révélation au clavier, liste d'affichage par widget, comparaison et dégâts, magasin des textes (une mise en forme gardée par texte), arbre sémantique `ui-tree:`, rendu par dégâts et par bandes sur plusieurs fils | oui | non | `jaspe-geom`, `jaspe-raster`, `jaspe-text`, `jaspe-layout`, `jaspe-theme`, `jaspe-icons` | **oui** | < 5 000 (fait : 3 000 avec la documentation) |
 | `jaspe-widgets` | les widgets d'É6 7.5 | oui | non | `jaspe-ui` | **oui** | < 5 000 |
 | `silex-proto-window`, `-notify`, `-netpolicy`, `-perm` | types des messages, encodage/décodage bornés, versions | oui | non | `jaspe-geom` | **oui** (codage, décodage, fuzzing) | < 800 chacune |
 | `silex-comp-core` *(proposée)* | logique pure du compositeur : arbre des surfaces et couches, z-ordre, focus et routage, dégâts, mise en page des décorations, automate des demandes (armement 500 ms + geste), contrôle des séries (presse-papiers, activation), un `commit` par fenêtre et par trame | oui | non | `jaspe-geom`, `silex-proto-window` | **oui** | < 3 500 |
-| `jaspe-ui-headless` *(proposée, test)* | fausse fenêtre : rejoue `ui()` avec des événements synthétiques, rastérise en mémoire, écrit des PPM et les lignes `ui-tree:` | non (`std` de l'hôte) | non | `jaspe-ui`, `jaspe-widgets` | **oui** | < 600 |
+| `jaspe-ui-headless` *(proposée, test)* | fausse fenêtre : rejoue une interface (`jaspe_ui::Ui`) avec des événements synthétiques, rastérise en mémoire, écrit des PPM et les lignes `ui-tree:` | non (`std` de l'hôte) | non | `jaspe-ui`, `jaspe-widgets` | **oui** | < 600 |
 | `jaspe-ui-window` | liaison au protocole : `hello`, surfaces, `commit`, anneau d'événements, presse-papiers, `theme_changed`, `locale` | non (`std` de Silex) | non | tout | non (attend l'étape 4) | < 1 500 |
 | `compositor` | binaire : pilotes, fils, `Renderer` processeur, couche système | non | non | `silex-comp-core`, `jaspe-raster`, `jaspe-text`, `jaspe-theme` (`system`), `jaspe-icons`, `jaspe-ui`, `jaspe-widgets` | non | < 6 000 avec `comp-core` |
 
@@ -64,28 +64,30 @@ Deux crates sont proposées en plus d'É6 7.2, toutes deux pour tester sur l'hô
 
 ### 3.1 La liste d'affichage
 
-`ui()` produit, par widget, une suite d'éléments ; c'est la seule interface entre widgets et rendu (le futur rendu GPU la consommera telle quelle, É6 7.10).
+Chaque widget produit, quand il est sali, une suite d'éléments ; c'est la seule interface entre widgets et rendu (le futur rendu GPU la consommera telle quelle, É6 7.10).
 
 ```rust
-pub enum DisplayItem {
+pub enum Item {                                                   // jaspe_ui::display
     Rect { rect: Rect, color: Token },
     Pan { rect: Rect, pan: u8, color: Token },                     // polygone à pans plein
-    PanRing { rect: Rect, pan: u8, width: u8, color: Token },      // contour : deux polygones emboîtés
-    Strate { rect: Rect, pan: u8, offset: u8 },                    // couleur `strate`, peinte d'abord
-    HLine { x: i32, y: i32, len: u32, width: u8, color: Token },
-    VLine { x: i32, y: i32, len: u32, width: u8, color: Token },
-    Text { origin: Point, run: TextRunId, color: Token },          // glyphes déjà mis en forme
-    Icon { origin: Point, icon: IconId, size: IconSize, form: IconForm },
-    PushClip(Clip), PopClip,                                        // rectangle ou PanRect
-    Scroll { area: Rect, dy: i32 },                                 // copie de bloc des pixels déjà dessinés
+    PanRing { rect: Rect, pan: u8, width: u8, color: Token },      // contour intérieur à pans
+    Strate { rect: Rect, pan: u8, offset: u8 },                    // couleur `strate`
+    Text { origin: Point, text: TextId, rev: u32,                  // paragraphe gardé par le
+           width: Option<Fixed>, lines: u8, color: Token },        //   magasin des textes
+    Icon { origin: Point, icon: IconId, size: IconSize, line: Option<Token> },
+    PushClip(Rect), PopClip,                                        // rognage (8 niveaux au plus)
 }
 ```
 
-Les couleurs sont des **jetons**, jamais des valeurs : la liste ne change pas quand le schéma change, seule la palette change. Chaque widget garde sa liste précédente (indexée par `WidgetId`) ; la comparaison est élément par élément, et un widget dont la liste et le rectangle sont identiques n'abîme rien.
+Au plus 256 éléments par widget (au-delà, ils sont comptés et perdus, jamais de panique). Les filets sont des `Rect` d'un pixel ; la copie de bloc des pixels déjà dessinés (`Scroll`) attend le compositeur, qui seul garde les tampons d'avant : aujourd'hui, un défilement redessine la zone.
+
+Les couleurs sont des **jetons**, jamais des valeurs : la liste ne change pas quand le schéma change, seule la palette change. Chaque widget garde sa liste précédente (indexée par `WidgetId`) ; la comparaison est élément par élément, et un widget dont la liste et l'emprise sont identiques n'abîme rien. Sinon il abîme son ancienne et sa nouvelle emprise (englobants des éléments, rognés par les zones défilantes, texte élargi de 2 px pour les débords d'encre) : les dégâts sont minimaux au widget près, et le test `hover_damages_only_the_hovered_widget` exige que le survol d'un bouton n'abîme que son rectangle.
+
+**Widgets retenus** (`jaspe-ui`) : l'application construit l'arbre une fois (`Ui::add`), puis le modifie (`set_text`, `update`, `set_disabled`, `remove`) ; chaque modification salit le dessin ou la mise en page du seul widget touché (`Reply::REPAINT`, `Reply::RELAYOUT`). `Ui::frame` refait la mise en page incrémentale, place les widgets de haut en bas (`Tree::place_child`, sans remonter la chaîne des parents), puis redessine les seuls widgets salis. Le rendu (`Ui::render(&self, …)`) ne modifie rien : des bandes disjointes se dessinent sur plusieurs fils (`bands_on_threads_equal_one_render`). Aucune allocation en régime établi : tampons réutilisés, croissance comptée (`Ui::allocations`, `TextStore::shaped`).
 
 ### 3.2 Des dégâts aux pixels
 
-1. `ui()` (au plus deux passages par événement, É6 7.3) → listes par widget.
+1. `Ui::frame` : mise en page incrémentale, placement, dessin des seuls widgets salis par les événements → listes par widget.
 2. Comparaison → `Region` abîmée (≤ 16 rectangles, fusionnés au-delà, en alignant sur 8 px horizontaux pour des copies alignées).
 3. Âge du tampon = 2 : on recopie d'abord dans le tampon libre les zones abîmées à l'avant-dernier rendu.
 4. Rastérisation des seules zones abîmées, en **bandes horizontales** de 32 lignes réparties sur la réserve quand la zone dépasse 64 Kpixels (É6 3.4) ; chaque bande parcourt la liste, rogne à sa bande, écrit ses lignes.
@@ -177,7 +179,7 @@ Un `Tree` par fenêtre : arène de nœuds à identifiants générationnels (une 
 
 ## 6. Thèmes, accessibilité, localisation
 
-**Thèmes.** `xtask` lit `tokens.toml` avec un lecteur TOML réduit écrit par nous (`xtask` reste sans dépendance tierce), génère `enum Token` et un binaire `resources/themes/<schéma>-<thème>.tokens` : en-tête (signature, version, somme), table plate de couleurs `[u32; N]` dans l'ordre de `Token`, puis les métriques. Changement : Réglages → `session.set_theme` → `compositor.set_theme` → `theme_changed` → la liaison relit la palette, jette les images teintées, rejoue `ui()` avec la fenêtre entière abîmée (cible < 100 ms, É6 16).
+**Thèmes.** `jaspe-theme/build.rs` lit `tokens.toml` avec un lecteur TOML réduit écrit par nous (sans dépendance tierce) et génère `enum Token` (fait en 0.20.0, avec `AppPalette::get` et l'échelle typographique `font`) ; `xtask` produira un binaire `resources/themes/<schéma>-<thème>.tokens` : en-tête (signature, version, somme), table plate de couleurs `[u32; N]` dans l'ordre de `Token`, puis les métriques. Changement : Réglages → `session.set_theme` → `compositor.set_theme` → `theme_changed` → la liaison relit la palette, jette les images teintées, redessine la fenêtre entière (les listes d'affichage, en jetons, ne changent pas) (cible < 100 ms, É6 16).
 
 **Accessibilité.** Chaque widget émet un nœud sémantique à côté de sa liste d'affichage :
 
@@ -189,7 +191,7 @@ pub struct SemNode { id: WidgetId, role: Role, name: MsgRef, value: Option<Value
 
 Navigation complète au clavier (Tab/Maj+Tab, flèches dans les listes, Espace, Entrée, Échap), anneau de focus toujours dessiné au clavier, cibles de 32 px visées au pointeur, 24 au minimum absolu, boutons de fenêtre 32 × 32 (décision Q 6). En build de test, l'arbre est écrit sur la série (`ui-tree: button "Refuser" enabled focused`) : c'est l'oracle des scénarios QEMU et des tests de l'hôte.
 
-**Localisation.** Toute chaîne est une entrée de catalogue avec paramètres nommés (`silex-l10n`) ; aucune largeur n'est calculée pour un texte ; changement de langue → rejouer `ui()`. La mise en page miroir est dans `jaspe-layout` (ordre des enfants, côté des barres de sélection et de défilement, icônes directionnelles) dès 6.1. Crochets IME réservés (`text_preedit`, `text_commit`, `set_text_input_area`).
+**Localisation.** Toute chaîne est une entrée de catalogue avec paramètres nommés (`silex-l10n`) ; aucune largeur n'est calculée pour un texte ; changement de langue → `Ui::set_text` sur chaque texte (seuls leurs propriétaires sont remis en page). La mise en page miroir est dans `jaspe-layout` (ordre des enfants, côté des barres de sélection et de défilement, icônes directionnelles) dès 6.1. Crochets IME réservés (`text_preedit`, `text_commit`, `set_text_input_area`).
 
 ## 7. Protocole client ↔ compositeur
 
@@ -240,9 +242,11 @@ client                        compositeur                          permd
 | Processus | Fils | Partage | Séquentiel par choix |
 |---|---|---|---|
 | compositeur | 1 d'entrée ; 1 de composition ; réserve de rastérisation (`rt::pool`, taille = masque d'affinité) ; `n` de service du protocole | arbre des surfaces écrit par le seul fil de composition ; `commit` reçus par canal MPSC borné ; le fil d'entrée lit un **instantané immuable** (géométrie, focus) publié par échange atomique de pointeur | focus, couche système, routage des entrées : un seul fil (argument de sécurité) |
-| application (boîte à outils) | fil d'interface (`ui()`, mise en page, mise en forme) ; rastérisation en bandes sur la réserve au-delà de 64 Kpixels ; texte > 64 Kio mis en forme par paragraphes sur la réserve | liste d'affichage immuable pendant la rastérisation ; bandes disjointes ; cache de glyphes par fil | `ui()` : séquentiel par nature, < 2 ms |
+| application (boîte à outils) | fil d'interface (événements, `Ui::frame` : mise en page, mise en forme) ; rastérisation en bandes sur la réserve au-delà de 64 Kpixels ; texte > 64 Kio mis en forme par paragraphes sur la réserve | liste d'affichage immuable pendant la rastérisation ; bandes disjointes ; cache de glyphes par fil | `Ui::frame` : séquentiel par nature, < 2 ms |
 | Fichiers | + fils de lecture des dossiers et de copie (tâches annulables, blocs de 1 Mio) | résultats par canal vers le fil d'interface, qui reste réactif | — |
 | Terminal | + 1 fil de lecture du programme | grille sous `Mutex` court (lecteur → grille → rendu) | analyse VT |
+
+`jaspe_text::Font` est `Sync` (mémoire des classes GDEF en `AtomicU8`, accès relâché : une valeur recalculée est la même) : une liste d'affichage, ses polices et la palette se partagent entre les fils de rastérisation ; chaque fil a son cache de glyphes et d'icônes.
 
 Sur un cœur, tout se replie sur le fil d'interface ou de composition, sans changement de résultat. Preuves : `loom` sur l'instantané du compositeur, le canal des `commit` et le découpage en bandes ; Miri sur toutes les crates pures ; images de référence identiques à 1 et 4 fils.
 
@@ -253,7 +257,7 @@ Sur un cœur, tout se replie sur le fil d'interface ou de composition, sans chan
 | Étape | 1280 × 800 (É6 16) | 1920 × 1080 |
 |---|---|---|
 | Entrée → événement au client | < 0,5 ms | < 0,5 ms |
-| `ui()` + mise en page (bouton cliqué) | < 1 ms | < 1 ms |
+| événement + `Ui::frame` (bouton cliqué) | < 1 ms | < 1 ms |
 | Rastérisation d'un widget changé | < 1 ms | < 1 ms |
 | Rastérisation d'une fenêtre pleine (texte dense) | < 4 ms | < 6 ms sur 1 fil, < 2 ms sur 4 |
 | `commit` (appel + copie des zones) | < 0,1 ms | < 0,1 ms |
@@ -331,6 +335,8 @@ Le texte et les polices sont des entrées hostiles : leur coût doit être prouv
 | texte courant, deux polices de la charte | linéaire, environ 23 pas par octet | `nominal_text_cost` |
 | cas nominal : 8 000 caractères de français, Atkinson 14 px, 600 px, graisses 400 et 600 | figé entre 20 et 25 pas par octet (24,4 et 23,4) : une recherche GSUB dont aucune couverture de tête ne touche le texte coûte un pas par glyphe et ne recopie rien ; l'avance d'une instance par défaut coûte un pas | `nominal_french_work_is_pinned` |
 | glyphes géants (englobant démesuré, petite taille) | masque ≤ 4 em + 4 px de côté ; échec gardé : une rastérisation par position sous le pixel, aucune au dessin suivant (I5) | `tests/glyph.rs` : `masks_are_bounded_by_the_requested_size`, `failures_are_cached`, `big_entries_do_not_evict_the_cache` |
+| interface (`jaspe-ui`) : une image | mise en page comptée comme ci-dessus, puis un pas par widget placé et par élément de liste d'affichage ; `Exhausted` sans rien perdre, l'image suivante reprend ; aucune allocation en régime établi (compteurs `Ui::allocations` et `TextStore::shaped` constants sur 50 cycles de survol, focus et rendu) | `crates/jaspe-ui/tests/ui.rs` : `exhausted_budget_resumes_on_the_next_frame`, `steady_state_does_not_allocate` |
+| interface : entrées hostiles | 65 536 widgets, 256 éléments par widget (au-delà, comptés et perdus), 8 rognages emboîtés, 64 Kio par texte, 256 actions en attente ; événements aléatoires (coordonnées extrêmes, touches, molette saturée) sans panique | `hostile_inputs_never_panic`, `partial_renders_equal_full_renders_under_random_events` |
 
 **`silex-comp-core` sur l'hôte** : scénarios rejoués sur une horloge simulée — une application tente de focaliser pendant une demande, clique avant 500 ms, colle sans geste, empile 100 `commit` dans une trame ; l'automate doit refuser.
 

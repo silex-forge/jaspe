@@ -18,7 +18,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::sync::atomic::AtomicU8;
 
 use jaspe_geom::Fixed;
 
@@ -227,7 +227,7 @@ const UNKNOWN_ADVANCE: u16 = u16::MAX;
 pub(crate) struct FontCache {
     lookups: Vec<([u8; 4], Vec<u16>, Vec<u16>)>,
     /// Classes GDEF lues ([`otl::UNKNOWN_CLASS`] sinon), si la police en a.
-    classes: Vec<Cell<u8>>,
+    classes: Vec<AtomicU8>,
     /// Avances d'une instance variable ([`UNKNOWN_ADVANCE`] sinon ; une
     /// avance de 65 535 unités n'est pas gardée, elle est recalculée).
     advances: Vec<u16>,
@@ -264,14 +264,16 @@ impl FontCache {
 
     /// Mémoire des classes GDEF de `font`, retirée du cache le temps d'une
     /// suite (rendue par [`Self::put_classes`]) ; vide sans classes.
-    fn take_classes(&mut self, font: &Font<'_>) -> Vec<Cell<u8>> {
+    fn take_classes(&mut self, font: &Font<'_>) -> Vec<AtomicU8> {
         if self.classes.is_empty() && font.gdef.has_classes() {
-            self.classes = alloc::vec![Cell::new(otl::UNKNOWN_CLASS); font.glyph_count()];
+            self.classes = (0..font.glyph_count())
+                .map(|_| AtomicU8::new(otl::UNKNOWN_CLASS))
+                .collect();
         }
         core::mem::take(&mut self.classes)
     }
 
-    fn put_classes(&mut self, classes: Vec<Cell<u8>>) {
+    fn put_classes(&mut self, classes: Vec<AtomicU8>) {
         self.classes = classes;
     }
 

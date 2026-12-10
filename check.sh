@@ -73,6 +73,9 @@ miri() {
     # Liste des tests : paquet, cible, nom (vide pour les tests de doc).
     for dir in crates/*/; do
         pkg="$(basename "$dir")"
+        # Seulement les membres de l'espace (un dossier en préparation,
+        # hors de `members`, n'est pas un paquet que cargo connaisse).
+        grep -q "\"crates/$pkg\"" Cargo.toml || continue
         local targets=()
         [[ -f "${dir}src/lib.rs" ]] && targets+=("--lib")
         for t in "${dir}"tests/*.rs; do

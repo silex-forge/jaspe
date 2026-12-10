@@ -16,6 +16,8 @@ enum Value {
     Str(String),
     Int(i64),
     StrArray(Vec<String>),
+    /// Table en ligne d'entiers : `{ taille = 12, interligne = 16 }`.
+    IntTable(Vec<(String, i64)>),
     Other,
 }
 
@@ -46,6 +48,18 @@ fn parse_value(raw: &str, where_: &str) -> Value {
     }
     if let Ok(v) = raw.parse::<i64>() {
         return Value::Int(v);
+    }
+    if let Some(inner) = raw.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
+        let items: Option<Vec<(String, i64)>> = inner
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let (k, v) = s.split_once('=')?;
+                Some((k.trim().to_string(), v.trim().parse::<i64>().ok()?))
+            })
+            .collect();
+        return items.map_or(Value::Other, Value::IntTable);
     }
     if let Some(inner) = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
         let items: Vec<&str> = inner
@@ -149,6 +163,11 @@ fn camel(id: &str) -> String {
     c.next()
         .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
         .unwrap_or_default()
+}
+
+/// `texte_doux` → `TexteDoux`, `icone_1` → `Icone1`.
+fn pascal(id: &str) -> String {
+    id.split('_').map(camel).collect()
 }
 
 fn theme_variant(id: &str) -> &'static str {
@@ -362,6 +381,21 @@ fn main() {
         writeln!(w, "    /// Jeton `{f}`.\n    pub {f}: Rgb,").unwrap();
     }
     writeln!(w, "}}\n").unwrap();
+    // Jetons nommés : ce que les listes d'affichage portent à la place
+    // des couleurs (la palette ne se lit qu'au dessin).
+    writeln!(w, "/// Jeton de couleur de la palette d'application (charte 2) : les listes\n/// d'affichage portent des jetons, la palette les résout au dessin.\n#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]\npub enum Token {{").unwrap();
+    for f in &fields {
+        writeln!(w, "    /// Jeton `{f}`.\n    {},", pascal(f)).unwrap();
+    }
+    writeln!(w, "}}\n\nimpl Token {{\n    /// Tous les jetons, dans l'ordre de `tokens.toml`.\n    pub const ALL: [Self; {}] = [{}];\n\n    /// Nom dans `tokens.toml`.\n    #[must_use]\n    pub const fn name(self) -> &'static str {{\n        match self {{", fields.len(), fields.iter().map(|f| format!("Self::{}", pascal(f))).collect::<Vec<_>>().join(", ")).unwrap();
+    for f in &fields {
+        writeln!(w, "            Self::{} => {f:?},", pascal(f)).unwrap();
+    }
+    writeln!(w, "        }}\n    }}\n}}\n\nimpl AppPalette {{\n    /// Couleur du jeton.\n    #[must_use]\n    pub const fn get(&self, token: Token) -> Rgb {{\n        match token {{").unwrap();
+    for f in &fields {
+        writeln!(w, "            Token::{} => self.{f},", pascal(f)).unwrap();
+    }
+    writeln!(w, "        }}\n    }}\n}}\n").unwrap();
     writeln!(
         w,
         "const APP: [[AppPalette; {}]; {}] = [",
@@ -410,6 +444,32 @@ fn main() {
         }
         writeln!(w, "}}\n").unwrap();
     }
+
+    // Échelle typographique (charte 3.2).
+    writeln!(w, "/// Échelle typographique (px à 1×), charte 3.2.\npub mod font {{\n    /// Une marche de l'échelle.\n    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]\n    pub struct Type {{\n        /// Taille (px par em).\n        pub size: u32,\n        /// Interligne (px).\n        pub line_height: u32,\n        /// Graisse (400 ou 600).\n        pub weight: u32,\n    }}\n").unwrap();
+    for (k, v) in table(&doc, "police.echelle") {
+        let Value::IntTable(t) = v else {
+            panic!("[police.echelle] {k} : table en ligne attendue");
+        };
+        let field = |name: &str| {
+            let v = t
+                .iter()
+                .find(|(n, _)| n == name)
+                .unwrap_or_else(|| panic!("[police.echelle] {k} sans {name}"))
+                .1;
+            u32::try_from(v).unwrap_or_else(|_| panic!("[police.echelle] {k}.{name} hors de u32"))
+        };
+        writeln!(
+            w,
+            "    /// Marche `police.echelle.{k}`.\n    pub const {}: Type = Type {{ size: {}, line_height: {}, weight: {} }};",
+            k.to_ascii_uppercase(),
+            field("taille"),
+            field("interligne"),
+            field("graisse")
+        )
+        .unwrap();
+    }
+    writeln!(w, "}}\n").unwrap();
 
     let dest = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("tokens.rs");
     std::fs::write(&dest, out).expect("écriture de tokens.rs");

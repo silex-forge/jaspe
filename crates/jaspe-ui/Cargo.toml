@@ -1,0 +1,22 @@
+[package]
+name = "jaspe-ui"
+description = "Cœur des widgets de Jaspe : arbre retenu au-dessus de jaspe-layout, identités stables, événements routés, focus et tabulation, états, liste d'affichage par widget, dégâts minimaux, rendu par jaspe-raster avec les jetons de jaspe-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-icons = { path = "../jaspe-icons" }
+jaspe-layout = { path = "../jaspe-layout" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-text = { path = "../jaspe-text" }
+jaspe-theme = { path = "../jaspe-theme" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

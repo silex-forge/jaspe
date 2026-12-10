@@ -725,6 +725,48 @@ fn right_to_left_is_the_exact_mirror() {
     }
 }
 
+/// `place` de haut en bas (un pas par nœud, sans allocation, ce que fait
+/// `jaspe-ui`) donne les cadres de `absolute`, défilements et sens
+/// compris ; `viewport_at` ceux de `viewport`.
+#[test]
+fn placing_top_down_equals_absolute() {
+    let mut rng = Rng::from_env(0x91AC_E0FF);
+    for _ in 0..cases(200) {
+        let flexible = rng.coin();
+        let (mut t, root, mut m) = random_tree(&mut rng, 40, flexible);
+        compute(
+            &mut t,
+            root,
+            rng.range_i32(0, 400),
+            rng.range_i32(0, 400),
+            &mut m,
+        );
+        for n in nodes(&t, root) {
+            t.set_scroll(n, px(rng.range_i32(-50, 400))).unwrap();
+        }
+        for dir in [Dir::Ltr, Dir::Rtl] {
+            t.set_direction(dir);
+            let mut placed: HashMap<NodeId, Frame> = HashMap::new();
+            for n in nodes(&t, root) {
+                let abs = match t.parent(n).unwrap() {
+                    None => {
+                        assert_eq!(
+                            t.place_child(Frame::default(), n),
+                            None,
+                            "une racine n'a pas de parent"
+                        );
+                        t.absolute(n).unwrap()
+                    }
+                    Some(p) => t.place_child(placed[&p], n).unwrap(),
+                };
+                assert_eq!(Some(abs), t.absolute(n), "{n:?}");
+                assert_eq!(t.viewport_at(abs, n), t.viewport(n));
+                placed.insert(n, abs);
+            }
+        }
+    }
+}
+
 #[test]
 fn computing_twice_changes_nothing() {
     let mut rng = Rng::from_env(0x1DE4_9073);

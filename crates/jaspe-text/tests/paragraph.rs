@@ -251,11 +251,13 @@ fn caret_positions_follow_clusters() {
 #[test]
 fn hostile_text_is_bounded() {
     let fonts = fonts();
-    let (s, mut l) = body(Some(300));
+    // Sous Miri, une colonne étroite : trois lignes pleines et une coupe
+    // avec quatre fois moins de texte.
+    let (s, mut l) = body(Some(if cfg!(miri) { 80 } else { 300 }));
     l.max_lines = Some(3);
     // 64 Kio sur une ligne, contrôles bidi et marques empilées.
     let mut t = String::new();
-    while t.len() < if cfg!(miri) { 1024 } else { 64 * 1024 } {
+    while t.len() < if cfg!(miri) { 256 } else { 64 * 1024 } {
         t.push_str("a\u{0301}\u{0301}\u{0301}\u{202E}x\u{2066}");
     }
     let p = Paragraph::new(&fonts, t.as_bytes(), &s, &l);

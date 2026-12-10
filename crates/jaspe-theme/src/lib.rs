@@ -2,7 +2,9 @@
 //! compilation (`build.rs`) et exposés en constantes typées : schémas et
 //! thèmes ([`Scheme`], [`Theme`]), palette d'application ([`AppPalette`],
 //! [`app_palette`]) et mesures entières en px à 1× ([`space`], [`stroke`],
-//! [`pan`], [`strate`], [`height`], [`text`]).
+//! [`pan`], [`strate`], [`height`], [`text`]) ; jetons de couleur nommés
+//! ([`Token`], lus dans une palette par [`AppPalette::get`]) et échelle
+//! typographique ([`font`]).
 //!
 //! **Séparation vérifiée par le compilateur** (charte, principe 3) :
 //! `AppPalette` n'a pas de champ `cadre_systeme`. Le cadre des surfaces

@@ -1399,49 +1399,57 @@ impl Tree {
     /// en miroir en droite-à-gauche, décalages de défilement appliqués.
     #[must_use]
     pub fn absolute(&self, id: NodeId) -> Option<Frame> {
-        let mut chain: Vec<NodeId> = Vec::new();
+        // Chaîne des ancêtres sur la pile (aucune allocation) : au plus
+        // MAX_DEPTH + 1 nœuds.
+        let mut chain = [id; MAX_DEPTH + 1];
+        let mut len = 0usize;
         let mut cur = Some(id);
         while let Some(n) = cur {
-            if chain.len() > MAX_DEPTH {
-                return None;
-            }
-            chain.push(n);
+            *chain.get_mut(len)? = n;
+            len = len.saturating_add(1);
             cur = self.at(n)?.parent;
         }
         let mut out = Frame::default();
-        let mut parent: Option<NodeId> = None;
-        for &n in chain.iter().rev() {
-            let f = self.at(n)?.frame;
-            let Some(pid) = parent else {
-                out = Frame {
+        for (k, &n) in chain.get(..len)?.iter().rev().enumerate() {
+            out = if k == 0 {
+                Frame {
                     x: Fixed::ZERO,
                     y: Fixed::ZERO,
-                    ..f
-                };
-                parent = Some(n);
-                continue;
+                    ..self.at(n)?.frame
+                }
+            } else {
+                self.place_child(out, n)?
             };
-            let pn = self.at(pid)?;
-            let off = self.scroll(pid).unwrap_or(Fixed::ZERO);
-            let (dx, dy) = match pn.style.kind {
-                Kind::Stack(Axis::Horizontal) => (off, Fixed::ZERO),
-                Kind::Stack(Axis::Vertical) => (Fixed::ZERO, off),
-                _ => (Fixed::ZERO, Fixed::ZERO),
-            };
-            let lx = sub(f.x, dx);
-            let x = match self.dir {
-                Dir::Ltr => lx,
-                Dir::Rtl => sub(pn.frame.width, add(lx, f.width)),
-            };
-            out = Frame {
-                x: add(out.x, x),
-                y: add(out.y, sub(f.y, dy)),
-                width: f.width,
-                height: f.height,
-            };
-            parent = Some(n);
         }
         Some(out)
+    }
+
+    /// Cadre physique d'un nœud qui a un parent, connaissant le cadre
+    /// physique de ce parent ([`Tree::absolute`] du parent) : un parcours
+    /// de haut en bas place tout l'arbre en un pas par nœud, sans
+    /// allocation. `None` pour une racine ou un identifiant périmé.
+    #[must_use]
+    pub fn place_child(&self, parent_abs: Frame, id: NodeId) -> Option<Frame> {
+        let f = self.at(id)?.frame;
+        let pid = self.at(id)?.parent?;
+        let pn = self.at(pid)?;
+        let off = self.scroll(pid).unwrap_or(Fixed::ZERO);
+        let (dx, dy) = match pn.style.kind {
+            Kind::Stack(Axis::Horizontal) => (off, Fixed::ZERO),
+            Kind::Stack(Axis::Vertical) => (Fixed::ZERO, off),
+            _ => (Fixed::ZERO, Fixed::ZERO),
+        };
+        let lx = sub(f.x, dx);
+        let x = match self.dir {
+            Dir::Ltr => lx,
+            Dir::Rtl => sub(pn.frame.width, add(lx, f.width)),
+        };
+        Some(Frame {
+            x: add(parent_abs.x, x),
+            y: add(parent_abs.y, sub(f.y, dy)),
+            width: f.width,
+            height: f.height,
+        })
     }
 
     /// Rectangle physique arrondi au pixel (chaque bord arrondi à part :
@@ -1460,7 +1468,14 @@ impl Tree {
     /// Zone visible d'un conteneur (sa boîte intérieure), physique.
     #[must_use]
     pub fn viewport(&self, id: NodeId) -> Option<Frame> {
-        let a = self.absolute(id)?;
+        self.viewport_at(self.absolute(id)?, id)
+    }
+
+    /// [`Tree::viewport`] connaissant le cadre physique `abs` du nœud
+    /// (sans remonter l'arbre).
+    #[must_use]
+    pub fn viewport_at(&self, abs: Frame, id: NodeId) -> Option<Frame> {
+        let a = abs;
         let i = self.at(id)?.inner;
         let x = match self.dir {
             Dir::Ltr => i.x,

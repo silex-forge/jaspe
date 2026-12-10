@@ -1,0 +1,1733 @@
+//! [`Ui`] : l'arbre retenu des widgets d'une fenêtre, au-dessus de
+//! l'arbre de mise en page.
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::any::Any;
+use core::fmt;
+
+use jaspe_geom::{Fixed, PanRect, Point, Rect, Region, Size};
+use jaspe_icons::{Atlas, IconCache, Paint};
+use jaspe_layout::{Axis, Dir, Frame, Kind, LayoutError, NodeId, Style, Tree};
+use jaspe_raster::{Canvas, Color};
+use jaspe_text::{GlyphCache, Work};
+use jaspe_theme::{AppPalette, Token};
+
+use crate::display::{DisplayList, Item, MAX_CLIP_DEPTH, item_bounds};
+use crate::event::{Action, Button, Clipboard, Event, Input, Key, Mods, Reply};
+use crate::text::{Fonts, TextId, TextStore, TextStyle};
+use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, State, Widget};
+
+/// Widgets vivants au plus (un nœud de mise en page chacun).
+pub const MAX_WIDGETS: usize = jaspe_layout::MAX_NODES;
+
+/// Pas d'un [`Ui::frame`] par widget, en plus de la mise en page et des
+/// textes : budget par défaut de [`Ui::default_work`].
+pub const WORK_PER_WIDGET: u64 = 1024;
+
+/// Marge horizontale ajoutée à la boîte d'un texte dans les dégâts : les
+/// glyphes peuvent dépasser leur avance (approches négatives).
+pub const TEXT_OVERHANG: i32 = 2;
+
+/// Identifiant stable d'un widget ; périmé quand le widget est retiré
+/// (une case réutilisée ne ressuscite pas l'ancien identifiant).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WidgetId {
+    index: u32,
+    generation: u32,
+}
+
+/// Erreurs de l'interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UiError {
+    /// Identifiant inconnu ou périmé.
+    UnknownWidget,
+    /// [`MAX_WIDGETS`] widgets vivants.
+    TooManyWidgets,
+    /// Refus de la mise en page (profondeur, feuille sans enfant…).
+    Layout(LayoutError),
+    /// Budget de travail épuisé : ce qui reste à faire l'est au passage
+    /// suivant.
+    Exhausted,
+}
+
+impl fmt::Display for UiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownWidget => f.write_str("widget inconnu"),
+            Self::TooManyWidgets => f.write_str("trop de widgets"),
+            Self::Layout(e) => write!(f, "mise en page : {e}"),
+            Self::Exhausted => f.write_str("budget de l'interface dépassé"),
+        }
+    }
+}
+
+impl From<LayoutError> for UiError {
+    fn from(e: LayoutError) -> Self {
+        match e {
+            LayoutError::Exhausted => Self::Exhausted,
+            LayoutError::TooManyNodes => Self::TooManyWidgets,
+            e => Self::Layout(e),
+        }
+    }
+}
+
+/// Compteurs d'un [`Ui::frame`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    /// La mise en page a été recalculée.
+    pub laid_out: bool,
+    /// Widgets dont la géométrie a été relue.
+    pub placed: u32,
+    /// Widgets redessinés (liste refaite).
+    pub painted: u32,
+    /// Widgets dont la liste a changé (dégâts posés).
+    pub changed: u32,
+}
+
+/// Une case de l'arène.
+struct Slot {
+    generation: u32,
+    live: bool,
+    widget: Option<Box<dyn Widget>>,
+    node: Option<NodeId>,
+    parent: Option<u32>,
+    children: Vec<u32>,
+    state: State,
+    /// Cadre physique (24.8) et rectangle arrondi au dernier passage.
+    frame: Frame,
+    rect: Rect,
+    /// Rognage hérité des zones défilantes ancêtres.
+    clip: Rect,
+    list: DisplayList,
+    /// Pixels touchés par la liste, rognage compris.
+    bounds: Rect,
+    queued: bool,
+}
+
+impl Slot {
+    const fn dead(generation: u32) -> Self {
+        Self {
+            generation,
+            live: false,
+            widget: None,
+            node: None,
+            parent: None,
+            children: Vec::new(),
+            state: State {
+                hovered: false,
+                pressed: false,
+                focused: false,
+                focus_visible: false,
+                disabled: false,
+            },
+            frame: Frame {
+                x: Fixed::ZERO,
+                y: Fixed::ZERO,
+                width: Fixed::ZERO,
+                height: Fixed::ZERO,
+            },
+            rect: Rect::EMPTY,
+            clip: Rect::EMPTY,
+            list: DisplayList::new(),
+            bounds: Rect::EMPTY,
+            queued: false,
+        }
+    }
+}
+
+/// Conteneur sans dessin, ou d'un fond uni.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Group {
+    /// Fond (aucun : transparent sur le parent).
+    pub background: Option<Token>,
+}
+
+impl Widget for Group {
+    fn role(&self) -> Role {
+        Role::Group
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        if let Some(color) = self.background {
+            out.push(Item::Rect {
+                rect: cx.rect(),
+                color,
+            });
+        }
+    }
+}
+
+/// Arrondi au pixel d'un cadre (chaque bord à part, comme
+/// [`Tree::rect`]).
+fn frame_rect(f: Frame) -> Rect {
+    let r = |v: Fixed| v.saturating_add(Fixed::from_raw(128)).floor();
+    Rect::from_ltrb(
+        r(f.x),
+        r(f.y),
+        r(f.x.saturating_add(f.width)),
+        r(f.y.saturating_add(f.height)),
+    )
+}
+
+/// L'interface d'une fenêtre.
+pub struct Ui<'f, 'a> {
+    tree: Tree,
+    texts: TextStore<'f, 'a>,
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    live: usize,
+    root: u32,
+    /// Ordre de dessin (préfixe) ; refait quand la structure change.
+    order: Vec<u32>,
+    order_dirty: bool,
+    layout_dirty: bool,
+    geometry_dirty: bool,
+    queue: Vec<u32>,
+    stack: Vec<u32>,
+    scratch: DisplayList,
+    owned: Vec<TextId>,
+    damage: Region,
+    size: Size,
+    dir: Dir,
+    background: Token,
+    pointer: Option<Point>,
+    hover: Option<u32>,
+    focus: Option<u32>,
+    capture: Option<u32>,
+    /// Zone à rendre visible au prochain passage : widget et rectangle
+    /// relatif à son coin haut gauche (la géométrie n'est à jour qu'après
+    /// la mise en page).
+    pending_reveal: Option<(u32, Rect)>,
+    actions: Actions,
+    atlas: Option<Atlas<'a>>,
+    growth: u64,
+}
+
+/// Ce que le rendu d'un fil emprunte : palette du thème courant et caches
+/// propres au fil (glyphes, icônes teintées).
+#[derive(Debug)]
+pub struct Resources<'r> {
+    /// Palette du schéma et du thème.
+    pub palette: AppPalette,
+    /// Cache de glyphes du fil.
+    pub glyphs: &'r mut GlyphCache,
+    /// Cache d'icônes du fil.
+    pub icons: &'r mut IconCache,
+}
+
+impl fmt::Debug for Ui<'_, '_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ui")
+            .field("widgets", &self.live)
+            .field("size", &self.size)
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Ajoute `v` à `vec` en comptant les agrandissements dans `growth`.
+fn push_counted<T>(vec: &mut Vec<T>, v: T, growth: &mut u64) {
+    if vec.len() == vec.capacity() {
+        *growth = growth.saturating_add(1);
+    }
+    vec.push(v);
+}
+
+impl<'f, 'a> Ui<'f, 'a> {
+    /// Interface vide : une racine [`Group`] de style `root`, peinte sur
+    /// le fond `surface`.
+    ///
+    /// # Errors
+    /// [`UiError::Layout`] si `root` est refusé.
+    pub fn new(fonts: Fonts<'f, 'a>, root: Style) -> Result<Self, UiError> {
+        let mut tree = Tree::new();
+        let node = tree.add(root)?;
+        let mut slot = Slot::dead(0);
+        slot.live = true;
+        slot.widget = Some(Box::new(Group::default()));
+        slot.node = Some(node);
+        slot.queued = true;
+        let slots = alloc::vec![slot];
+        let queue = alloc::vec![0];
+        Ok(Self {
+            tree,
+            texts: TextStore::new(fonts),
+            slots,
+            free: Vec::new(),
+            live: 1,
+            root: 0,
+            order: Vec::new(),
+            order_dirty: true,
+            layout_dirty: true,
+            geometry_dirty: true,
+            queue,
+            stack: Vec::new(),
+            scratch: DisplayList::new(),
+            owned: Vec::new(),
+            damage: Region::new(),
+            size: Size::new(0, 0),
+            dir: Dir::Ltr,
+            background: Token::Surface,
+            pointer: None,
+            hover: None,
+            focus: None,
+            capture: None,
+            pending_reveal: None,
+            actions: Actions::default(),
+            atlas: None,
+            growth: 0,
+        })
+    }
+
+    // ---- Identités ----------------------------------------------------
+
+    fn index(&self, id: WidgetId) -> Result<u32, UiError> {
+        let s = usize::try_from(id.index)
+            .ok()
+            .and_then(|i| self.slots.get(i))
+            .ok_or(UiError::UnknownWidget)?;
+        if s.live && s.generation == id.generation {
+            Ok(id.index)
+        } else {
+            Err(UiError::UnknownWidget)
+        }
+    }
+
+    fn slot(&self, i: u32) -> Option<&Slot> {
+        self.slots.get(usize::try_from(i).ok()?)
+    }
+
+    fn slot_mut(&mut self, i: u32) -> Option<&mut Slot> {
+        self.slots.get_mut(usize::try_from(i).ok()?)
+    }
+
+    fn id_of(&self, i: u32) -> WidgetId {
+        WidgetId {
+            index: i,
+            generation: self.slot(i).map_or(0, |s| s.generation),
+        }
+    }
+
+    /// Racine.
+    #[must_use]
+    pub fn root(&self) -> WidgetId {
+        self.id_of(self.root)
+    }
+
+    /// Widgets vivants.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.live
+    }
+
+    /// Seule la racine ?
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.live <= 1
+    }
+
+    /// L'identifiant désigne-t-il un widget vivant ?
+    #[must_use]
+    pub fn contains(&self, id: WidgetId) -> bool {
+        self.index(id).is_ok()
+    }
+
+    /// Parent.
+    #[must_use]
+    pub fn parent(&self, id: WidgetId) -> Option<WidgetId> {
+        let i = self.index(id).ok()?;
+        self.slot(i)?.parent.map(|p| self.id_of(p))
+    }
+
+    // ---- Structure ----------------------------------------------------
+
+    /// Ajoute `widget` à la fin des enfants de `parent`, avec le style de
+    /// mise en page `style`.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`], [`UiError::TooManyWidgets`],
+    /// [`UiError::Layout`] (profondeur, parent feuille).
+    pub fn add<W: Widget>(
+        &mut self,
+        parent: WidgetId,
+        style: Style,
+        widget: W,
+    ) -> Result<WidgetId, UiError> {
+        self.add_boxed(parent, style, Box::new(widget))
+    }
+
+    /// [`Ui::add`] d'un widget déjà en boîte.
+    ///
+    /// # Errors
+    /// Voir [`Ui::add`].
+    pub fn add_boxed(
+        &mut self,
+        parent: WidgetId,
+        style: Style,
+        widget: Box<dyn Widget>,
+    ) -> Result<WidgetId, UiError> {
+        let p = self.index(parent)?;
+        let pnode = self
+            .slot(p)
+            .and_then(|s| s.node)
+            .ok_or(UiError::UnknownWidget)?;
+        let node = self.tree.add(style)?;
+        if let Err(e) = self.tree.push_child(pnode, node) {
+            let _ = self.tree.remove(node);
+            return Err(e.into());
+        }
+        let i = if let Some(i) = self.free.pop() {
+            i
+        } else {
+            let Ok(i) = u32::try_from(self.slots.len()) else {
+                let _ = self.tree.remove(node);
+                return Err(UiError::TooManyWidgets);
+            };
+            push_counted(&mut self.slots, Slot::dead(0), &mut self.growth);
+            i
+        };
+        let disabled = self.slot(p).is_some_and(|s| s.state.disabled);
+        if let Some(s) = self.slot_mut(i) {
+            let generation = s.generation;
+            *s = Slot::dead(generation);
+            s.live = true;
+            s.widget = Some(widget);
+            s.node = Some(node);
+            s.parent = Some(p);
+            s.state.disabled = disabled;
+        }
+        if let Some(ps) = self.slots.get_mut(usize::try_from(p).unwrap_or(usize::MAX)) {
+            push_counted(&mut ps.children, i, &mut self.growth);
+        }
+        self.live = self.live.saturating_add(1);
+        self.order_dirty = true;
+        self.layout_dirty = true;
+        self.enqueue(i);
+        Ok(self.id_of(i))
+    }
+
+    /// Retire le widget et tout son sous-arbre ; leurs pixels sont
+    /// abîmés, leurs textes rendus, et le survol, la capture et le focus
+    /// qu'ils tenaient sont lâchés. La racine ne se retire pas.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`] (et pour la racine).
+    pub fn remove(&mut self, id: WidgetId) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        if i == self.root {
+            return Err(UiError::UnknownWidget);
+        }
+        let parent = self.slot(i).and_then(|s| s.parent);
+        let node = self.slot(i).and_then(|s| s.node);
+        if let Some(p) = parent.and_then(|p| self.slot_mut(p)) {
+            p.children.retain(|&c| c != i);
+        }
+        if let Some(n) = node {
+            self.tree.remove(n)?;
+        }
+        self.stack.clear();
+        push_counted(&mut self.stack, i, &mut self.growth);
+        while let Some(k) = self.stack.pop() {
+            let Some(s) = self.slots.get_mut(usize::try_from(k).unwrap_or(usize::MAX)) else {
+                continue;
+            };
+            let bounds = s.bounds;
+            let children = core::mem::take(&mut s.children);
+            let widget = s.widget.take();
+            let generation = s.generation.wrapping_add(1);
+            // La capacité de la liste est gardée pour la prochaine case.
+            let mut list = core::mem::take(&mut s.list);
+            list.clear();
+            *s = Slot::dead(generation);
+            s.list = list;
+            self.damage.add(bounds);
+            for c in children {
+                push_counted(&mut self.stack, c, &mut self.growth);
+            }
+            if let Some(w) = widget {
+                self.owned.clear();
+                w.texts(&mut self.owned);
+                for t in &self.owned {
+                    self.texts.remove(*t);
+                }
+            }
+            for held in [&mut self.hover, &mut self.focus, &mut self.capture] {
+                if *held == Some(k) {
+                    *held = None;
+                }
+            }
+            if self.pending_reveal.is_some_and(|(p, _)| p == k) {
+                self.pending_reveal = None;
+            }
+            push_counted(&mut self.free, k, &mut self.growth);
+            self.live = self.live.saturating_sub(1);
+        }
+        self.order_dirty = true;
+        self.layout_dirty = true;
+        Ok(())
+    }
+
+    /// Change le style de mise en page.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`], [`UiError::Layout`].
+    pub fn set_style(&mut self, id: WidgetId, style: Style) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        let node = self
+            .slot(i)
+            .and_then(|s| s.node)
+            .ok_or(UiError::UnknownWidget)?;
+        self.tree.set_style(node, style)?;
+        self.layout_dirty = true;
+        Ok(())
+    }
+
+    /// Sens de l'interface : cadres en miroir, textes des libellés dans ce
+    /// sens. Rien n'est remis en page (le miroir est exact) ; tout est
+    /// redessiné.
+    pub fn set_direction(&mut self, dir: Dir) {
+        if dir != self.dir {
+            self.dir = dir;
+            self.tree.set_direction(dir);
+            self.texts.set_dir(dir);
+            self.geometry_dirty = true;
+            for i in 0..self.slots.len() {
+                if let Ok(i) = u32::try_from(i) {
+                    self.enqueue(i);
+                }
+            }
+        }
+    }
+
+    /// Sens de l'interface.
+    #[must_use]
+    pub const fn direction(&self) -> Dir {
+        self.dir
+    }
+
+    /// Jeton du fond posé sous tout dégât avant le dessin (`surface` par
+    /// défaut).
+    pub fn set_background(&mut self, token: Token) {
+        if token != self.background {
+            self.background = token;
+            self.damage
+                .add(Rect::from_origin_size(Point::ORIGIN, self.size));
+        }
+    }
+
+    /// Atlas d'icônes de l'interface ; toutes les listes sont refaites.
+    pub fn set_atlas(&mut self, atlas: Atlas<'a>) {
+        self.atlas = Some(atlas);
+        for i in 0..self.slots.len() {
+            if let Ok(i) = u32::try_from(i) {
+                self.enqueue(i);
+            }
+        }
+    }
+
+    // ---- Textes -------------------------------------------------------
+
+    /// Ajoute un texte (voir [`TextStore::add`]).
+    ///
+    /// # Errors
+    /// [`UiError::TooManyWidgets`] au-delà de 2³² textes.
+    pub fn add_text(
+        &mut self,
+        text: &[u8],
+        style: TextStyle,
+        lines: u8,
+    ) -> Result<TextId, UiError> {
+        self.texts
+            .add(text, style, lines)
+            .ok_or(UiError::TooManyWidgets)
+    }
+
+    /// Magasin des textes.
+    #[must_use]
+    pub const fn texts(&self) -> &TextStore<'f, 'a> {
+        &self.texts
+    }
+
+    /// Magasin des textes, en écriture (mesure d'avance, textes sans
+    /// propriétaire unique) : un widget dont un texte change doit être
+    /// remis en page ([`Ui::relayout`]).
+    pub const fn texts_mut(&mut self) -> &mut TextStore<'f, 'a> {
+        &mut self.texts
+    }
+
+    /// Salit la mise en page et le dessin du widget.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`].
+    pub fn relayout(&mut self, id: WidgetId) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        self.relayout_index(i);
+        Ok(())
+    }
+
+    /// Salit le dessin du widget.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`].
+    pub fn repaint(&mut self, id: WidgetId) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        self.enqueue(i);
+        Ok(())
+    }
+
+    /// Remplace un texte possédé par `owner` : `owner` est remis en page
+    /// et redessiné s'il change.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`].
+    pub fn set_text(
+        &mut self,
+        owner: WidgetId,
+        text: TextId,
+        bytes: &[u8],
+    ) -> Result<bool, UiError> {
+        let i = self.index(owner)?;
+        let changed = self.texts.set(text, bytes);
+        if changed {
+            self.relayout_index(i);
+        }
+        Ok(changed)
+    }
+
+    // ---- Widgets ------------------------------------------------------
+
+    /// Widget de type `T`.
+    #[must_use]
+    pub fn get<T: Widget>(&self, id: WidgetId) -> Option<&T> {
+        let i = self.index(id).ok()?;
+        let w: &dyn Any = self.slot(i)?.widget.as_deref()?;
+        w.downcast_ref::<T>()
+    }
+
+    /// Modifie le widget de type `T` ; la réponse de `f` dit ce qui est à
+    /// refaire (dessin, mise en page).
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`] si le widget n'existe pas ou n'est pas un
+    /// `T`.
+    pub fn update<T: Widget, R>(
+        &mut self,
+        id: WidgetId,
+        f: impl FnOnce(&mut T, &mut TextStore<'f, 'a>) -> (Reply, R),
+    ) -> Result<R, UiError> {
+        let i = self.index(id)?;
+        let s = self
+            .slots
+            .get_mut(usize::try_from(i).unwrap_or(usize::MAX))
+            .ok_or(UiError::UnknownWidget)?;
+        let w: &mut dyn Any = s.widget.as_deref_mut().ok_or(UiError::UnknownWidget)?;
+        let w = w.downcast_mut::<T>().ok_or(UiError::UnknownWidget)?;
+        let (reply, r) = f(w, &mut self.texts);
+        self.apply(i, reply);
+        Ok(r)
+    }
+
+    /// État d'interaction.
+    #[must_use]
+    pub fn state(&self, id: WidgetId) -> Option<State> {
+        let i = self.index(id).ok()?;
+        self.slot(i).map(|s| s.state)
+    }
+
+    /// Rectangle physique au dernier [`Ui::frame`].
+    #[must_use]
+    pub fn rect(&self, id: WidgetId) -> Option<Rect> {
+        let i = self.index(id).ok()?;
+        self.slot(i).map(|s| s.rect)
+    }
+
+    /// Pixels touchés par la liste du widget au dernier [`Ui::frame`].
+    #[must_use]
+    pub fn bounds(&self, id: WidgetId) -> Option<Rect> {
+        let i = self.index(id).ok()?;
+        self.slot(i).map(|s| s.bounds)
+    }
+
+    /// Liste d'affichage au dernier [`Ui::frame`].
+    #[must_use]
+    pub fn display_list(&self, id: WidgetId) -> Option<&DisplayList> {
+        let i = self.index(id).ok()?;
+        self.slot(i).map(|s| &s.list)
+    }
+
+    /// Rend le widget et son sous-arbre inactifs (ou actifs) : un widget
+    /// inactif perd survol, pression, capture et focus.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`].
+    pub fn set_disabled(&mut self, id: WidgetId, disabled: bool) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        self.stack.clear();
+        push_counted(&mut self.stack, i, &mut self.growth);
+        while let Some(k) = self.stack.pop() {
+            let Some(s) = self.slots.get_mut(usize::try_from(k).unwrap_or(usize::MAX)) else {
+                continue;
+            };
+            if s.state.disabled != disabled {
+                s.state.disabled = disabled;
+                if disabled {
+                    s.state.hovered = false;
+                    s.state.pressed = false;
+                    s.state.focused = false;
+                    s.state.focus_visible = false;
+                }
+                self.enqueue(k);
+            }
+            let n = self.slot(k).map_or(0, |s| s.children.len());
+            for c in 0..n {
+                let child = self.slot(k).and_then(|s| s.children.get(c).copied());
+                if let Some(child) = child {
+                    push_counted(&mut self.stack, child, &mut self.growth);
+                }
+            }
+            if disabled {
+                for held in [&mut self.hover, &mut self.focus, &mut self.capture] {
+                    if *held == Some(k) {
+                        *held = None;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Widget focalisé.
+    #[must_use]
+    pub fn focused(&self) -> Option<WidgetId> {
+        self.focus.map(|i| self.id_of(i))
+    }
+
+    /// Widget survolé.
+    #[must_use]
+    pub fn hovered(&self) -> Option<WidgetId> {
+        self.hover.map(|i| self.id_of(i))
+    }
+
+    /// Widget qui capture le pointeur.
+    #[must_use]
+    pub fn captured(&self) -> Option<WidgetId> {
+        self.capture.map(|i| self.id_of(i))
+    }
+
+    /// Donne le focus (programme) ; `visible` : anneau dessiné. `None` :
+    /// plus aucun focus.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`] si le widget n'existe pas, est inactif ou
+    /// ne prend pas le focus.
+    pub fn set_focus(
+        &mut self,
+        id: Option<WidgetId>,
+        visible: bool,
+        work: &mut Work,
+    ) -> Result<(), UiError> {
+        let target = match id {
+            Some(id) => {
+                let i = self.index(id)?;
+                if !self.focusable(i) {
+                    return Err(UiError::UnknownWidget);
+                }
+                Some(i)
+            }
+            None => None,
+        };
+        self.move_focus(target, visible, &mut crate::event::NoClipboard, work)
+    }
+
+    // ---- Actions ------------------------------------------------------
+
+    /// Vide et rend les actions signalées par les widgets, dans l'ordre.
+    pub fn drain_actions(&mut self) -> impl Iterator<Item = Action> + '_ {
+        self.actions.queue.drain(..)
+    }
+
+    /// Actions perdues parce que la file était pleine.
+    #[must_use]
+    pub const fn lost_actions(&self) -> u32 {
+        self.actions.lost
+    }
+
+    // ---- Compteurs ----------------------------------------------------
+
+    /// Agrandissements de tampons et mises en forme depuis la création :
+    /// constant en régime établi (aucune allocation par image).
+    #[must_use]
+    pub fn allocations(&self) -> u64 {
+        let lists = self
+            .slots
+            .iter()
+            .map(|s| u64::from(s.list.grew()))
+            .fold(u64::from(self.scratch.grew()), u64::saturating_add);
+        self.growth
+            .saturating_add(lists)
+            .saturating_add(self.texts.shaped())
+    }
+
+    /// Budget par défaut d'un [`Ui::frame`] ou d'un [`Ui::dispatch`] :
+    /// celui de la mise en page, plus [`WORK_PER_WIDGET`] pas par widget
+    /// et 256 par octet de texte.
+    #[must_use]
+    pub fn default_work(&self) -> Work {
+        let widgets = u64::try_from(self.live).unwrap_or(u64::MAX);
+        Work::new(
+            self.tree
+                .default_work()
+                .saturating_add(widgets.saturating_mul(WORK_PER_WIDGET)),
+        )
+    }
+
+    // ---- Invalidation -------------------------------------------------
+
+    fn enqueue(&mut self, i: u32) {
+        let Some(s) = self.slots.get_mut(usize::try_from(i).unwrap_or(usize::MAX)) else {
+            return;
+        };
+        if s.live && !s.queued {
+            s.queued = true;
+            push_counted(&mut self.queue, i, &mut self.growth);
+        }
+    }
+
+    fn relayout_index(&mut self, i: u32) {
+        if let Some(n) = self.slot(i).and_then(|s| s.node) {
+            let _ = self.tree.mark_dirty(n);
+            self.layout_dirty = true;
+        }
+        self.enqueue(i);
+    }
+
+    fn apply(&mut self, i: u32, reply: Reply) {
+        if reply.layout {
+            self.relayout_index(i);
+        } else if reply.paint {
+            self.enqueue(i);
+        }
+    }
+
+    fn set_state(&mut self, i: u32, f: impl FnOnce(&mut State)) {
+        let Some(s) = self.slots.get_mut(usize::try_from(i).unwrap_or(usize::MAX)) else {
+            return;
+        };
+        let before = s.state;
+        f(&mut s.state);
+        if s.state != before {
+            self.enqueue(i);
+        }
+    }
+
+    // ---- Passage d'image -----------------------------------------------
+
+    /// Met l'interface à jour pour une fenêtre de `size` : mise en page si
+    /// besoin, géométrie relue si elle a pu changer, listes refaites pour
+    /// les seuls widgets salis ; les pixels à refaire s'accumulent dans la
+    /// région de [`Ui::take_damage`].
+    ///
+    /// # Errors
+    /// [`UiError::Exhausted`] si `work` est dépassé : ce qui n'est pas fait
+    /// le sera au passage suivant ; [`UiError::Layout`].
+    pub fn frame(&mut self, size: Size, work: &mut Work) -> Result<FrameStats, UiError> {
+        let mut stats = FrameStats::default();
+        if size != self.size {
+            let old = Rect::from_origin_size(Point::ORIGIN, self.size);
+            let new = Rect::from_origin_size(Point::ORIGIN, size);
+            // La zone découverte n'est couverte par aucune liste.
+            self.damage.add(new);
+            let _ = old;
+            self.size = size;
+            self.layout_dirty = true;
+        }
+        if self.order_dirty {
+            self.rebuild_order();
+        }
+        if self.layout_dirty {
+            let root = self
+                .slot(self.root)
+                .and_then(|s| s.node)
+                .ok_or(UiError::UnknownWidget)?;
+            let w = Fixed::from_int(i32::try_from(size.width).unwrap_or(i32::MAX));
+            let h = Fixed::from_int(i32::try_from(size.height).unwrap_or(i32::MAX));
+            self.tree.compute_with(root, w, h, &mut self.texts, work)?;
+            self.layout_dirty = false;
+            self.geometry_dirty = true;
+            stats.laid_out = true;
+        }
+        if self.geometry_dirty {
+            stats.placed = self.place_all(work)?;
+            self.geometry_dirty = false;
+        }
+        if let Some((i, rel)) = self.pending_reveal.take() {
+            if let Some(o) = self.slot(i).filter(|s| s.live).map(|s| s.rect.origin()) {
+                self.reveal(i, rel.translate(o.x, o.y));
+            }
+            if self.geometry_dirty {
+                stats.placed = stats.placed.saturating_add(self.place_all(work)?);
+                self.geometry_dirty = false;
+            }
+        }
+        let (painted, changed) = self.paint_queued(work)?;
+        stats.painted = painted;
+        stats.changed = changed;
+        Ok(stats)
+    }
+
+    fn rebuild_order(&mut self) {
+        self.order.clear();
+        self.stack.clear();
+        push_counted(&mut self.stack, self.root, &mut self.growth);
+        while let Some(i) = self.stack.pop() {
+            push_counted(&mut self.order, i, &mut self.growth);
+            let Some(s) = self.slots.get(usize::try_from(i).unwrap_or(usize::MAX)) else {
+                continue;
+            };
+            for &c in s.children.iter().rev() {
+                if self.stack.len() == self.stack.capacity() {
+                    self.growth = self.growth.saturating_add(1);
+                }
+                self.stack.push(c);
+            }
+        }
+        self.order_dirty = false;
+    }
+
+    /// Relit les cadres de haut en bas (l'ordre préfixe place le parent
+    /// avant ses enfants) ; un widget déplacé ou dont le rognage change est
+    /// redessiné.
+    fn place_all(&mut self, work: &mut Work) -> Result<u32, UiError> {
+        let mut placed = 0u32;
+        let window = Rect::from_origin_size(Point::ORIGIN, self.size);
+        for k in 0..self.order.len() {
+            if !work.spend(1) {
+                return Err(UiError::Exhausted);
+            }
+            let Some(&i) = self.order.get(k) else { break };
+            let Some(s) = self.slot(i) else { continue };
+            let Some(node) = s.node else { continue };
+            let (frame, clip) = match s.parent.and_then(|p| self.slot(p)) {
+                None => (
+                    self.tree.frame(node).map_or(Frame::default(), |f| Frame {
+                        x: Fixed::ZERO,
+                        y: Fixed::ZERO,
+                        ..f
+                    }),
+                    window,
+                ),
+                Some(p) => {
+                    let pnode = p.node.ok_or(UiError::UnknownWidget)?;
+                    let frame = self
+                        .tree
+                        .place_child(p.frame, node)
+                        .ok_or(UiError::UnknownWidget)?;
+                    let scrolls = self.tree.style(pnode).is_ok_and(|st| st.scroll);
+                    let clip = if scrolls {
+                        let vp = self.tree.viewport_at(p.frame, pnode).unwrap_or(p.frame);
+                        p.clip.intersect(&frame_rect(vp))
+                    } else {
+                        p.clip
+                    };
+                    (frame, clip)
+                }
+            };
+            let rect = frame_rect(frame);
+            let s = self
+                .slots
+                .get_mut(usize::try_from(i).unwrap_or(usize::MAX))
+                .ok_or(UiError::UnknownWidget)?;
+            s.frame = frame;
+            if s.rect != rect || s.clip != clip {
+                s.rect = rect;
+                s.clip = clip;
+                self.enqueue(i);
+            }
+            placed = placed.saturating_add(1);
+        }
+        Ok(placed)
+    }
+
+    /// Pixels touchés par une liste (rognages compris).
+    fn list_bounds(texts: &TextStore<'_, '_>, list: &DisplayList, clip: Rect) -> Rect {
+        let mut clips = [Rect::EMPTY; MAX_CLIP_DEPTH];
+        let mut depth = 0usize;
+        let mut current = clip;
+        let mut out = Rect::EMPTY;
+        let size = |t: TextId, width: Option<Fixed>, lines: u8| -> (u32, u32) {
+            texts.cached(t, width, lines).map_or((0, 0), |p| {
+                let w = width.unwrap_or(p.width());
+                (
+                    u32::try_from(w.ceil()).unwrap_or(0),
+                    u32::try_from(p.height().ceil()).unwrap_or(0),
+                )
+            })
+        };
+        for item in list.items() {
+            match *item {
+                Item::PushClip(r) => {
+                    if let Some(slot) = clips.get_mut(depth) {
+                        *slot = current;
+                        depth = depth.saturating_add(1);
+                    }
+                    current = current.intersect(&r);
+                }
+                Item::PopClip => {
+                    if depth > 0 {
+                        depth = depth.saturating_sub(1);
+                        current = clips.get(depth).copied().unwrap_or(clip);
+                    }
+                }
+                Item::Text {
+                    text, width, lines, ..
+                } => {
+                    let b = item_bounds(item, &|t| size(t, width, lines));
+                    let b = Rect::from_ltrb(
+                        b.x0().saturating_sub(TEXT_OVERHANG),
+                        b.y0(),
+                        b.x1().saturating_add(TEXT_OVERHANG),
+                        b.y1(),
+                    );
+                    let _ = text;
+                    out = out.union(&b.intersect(&current));
+                }
+                _ => {
+                    let b = item_bounds(item, &|_| (0, 0));
+                    out = out.union(&b.intersect(&current));
+                }
+            }
+        }
+        out
+    }
+
+    /// Refait la liste des widgets salis ; une liste qui change abîme son
+    /// ancienne et sa nouvelle emprise.
+    fn paint_queued(&mut self, work: &mut Work) -> Result<(u32, u32), UiError> {
+        let mut painted = 0u32;
+        let mut changed = 0u32;
+        let mut k = 0usize;
+        while let Some(&i) = self.queue.get(k) {
+            if !work.spend(1) {
+                // Le reste de la file attend le passage suivant.
+                self.queue.drain(..k);
+                return Err(UiError::Exhausted);
+            }
+            k = k.saturating_add(1);
+            let idx = usize::try_from(i).unwrap_or(usize::MAX);
+            let Some(s) = self.slots.get_mut(idx) else {
+                continue;
+            };
+            s.queued = false;
+            if !s.live {
+                continue;
+            }
+            let Some(mut widget) = s.widget.take() else {
+                continue;
+            };
+            let (rect, clip, state) = (s.rect, s.clip, s.state);
+            self.scratch.clear();
+            let mut cx = PaintCx {
+                id: WidgetId {
+                    index: i,
+                    generation: s.generation,
+                },
+                rect,
+                state,
+                dir: self.dir,
+                texts: &mut self.texts,
+                atlas: self.atlas.as_ref(),
+                work,
+            };
+            widget.paint(&mut cx, &mut self.scratch);
+            let items = self.scratch.items().len();
+            let s = self.slots.get_mut(idx).ok_or(UiError::UnknownWidget)?;
+            s.widget = Some(widget);
+            if !work.spend(items) {
+                // La liste refaite n'est pas gardée : le widget reste sale.
+                s.queued = true;
+                self.queue.drain(..k.saturating_sub(1));
+                return Err(UiError::Exhausted);
+            }
+            painted = painted.saturating_add(1);
+            let bounds = Self::list_bounds(&self.texts, &self.scratch, clip);
+            let s = self.slots.get_mut(idx).ok_or(UiError::UnknownWidget)?;
+            if s.list.same_items(&self.scratch) && s.bounds == bounds {
+                continue;
+            }
+            changed = changed.saturating_add(1);
+            self.damage.add(s.bounds);
+            self.damage.add(bounds);
+            s.bounds = bounds;
+            s.list.assign(&self.scratch);
+        }
+        self.queue.clear();
+        Ok((painted, changed))
+    }
+
+    /// Rend et vide la région abîmée depuis le dernier appel (rognée à la
+    /// fenêtre).
+    pub fn take_damage(&mut self) -> Region {
+        let mut d = core::mem::take(&mut self.damage);
+        d.clip(&Rect::from_origin_size(Point::ORIGIN, self.size));
+        d
+    }
+
+    /// Région abîmée en attente (sans la vider).
+    #[must_use]
+    pub const fn damage(&self) -> &Region {
+        &self.damage
+    }
+
+    // ---- Rendu --------------------------------------------------------
+
+    /// Dessine dans `canvas` les zones `region` ; le pixel (0, 0) du
+    /// canevas est le point `origin` de la fenêtre (rendu d'une bande :
+    /// des bandes disjointes se dessinent sur des fils différents, `&self`
+    /// est partagé). Chaque zone reçoit d'abord le fond, puis les listes
+    /// des widgets qui la touchent, dans l'ordre de l'arbre. Textes et
+    /// icônes passent par les caches du fil (`res`).
+    pub fn render(
+        &self,
+        canvas: &mut Canvas<'_>,
+        origin: Point,
+        region: &Region,
+        res: &mut Resources<'_>,
+    ) {
+        let palette = res.palette;
+        let color = |t: Token| Color::from_argb(palette.get(t).argb());
+        let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
+        let (dx, dy) = (origin.x.saturating_neg(), origin.y.saturating_neg());
+        for r in region.rects() {
+            let area = r.intersect(&band);
+            if area.is_empty() {
+                continue;
+            }
+            canvas.set_clip(PanRect::plain(area.translate(dx, dy)));
+            canvas.fill_rect(area.translate(dx, dy), color(self.background));
+            for &i in &self.order {
+                let Some(s) = self.slot(i) else { continue };
+                if !s.live || !s.bounds.intersects(&area) {
+                    continue;
+                }
+                let base = area.intersect(&s.clip);
+                self.draw_list(canvas, &s.list, base, (dx, dy), &color, res);
+            }
+        }
+        canvas.reset_clip();
+    }
+
+    fn draw_list(
+        &self,
+        canvas: &mut Canvas<'_>,
+        list: &DisplayList,
+        base: Rect,
+        (dx, dy): (i32, i32),
+        color: &dyn Fn(Token) -> Color,
+        res: &mut Resources<'_>,
+    ) {
+        let mut clips = [Rect::EMPTY; MAX_CLIP_DEPTH];
+        let mut depth = 0usize;
+        let mut current = base;
+        let set =
+            |canvas: &mut Canvas<'_>, c: Rect| canvas.set_clip(PanRect::plain(c.translate(dx, dy)));
+        set(canvas, current);
+        for item in list.items() {
+            if current.is_empty() && !matches!(item, Item::PopClip) {
+                if let Item::PushClip(_) = item
+                    && let Some(slot) = clips.get_mut(depth)
+                {
+                    *slot = current;
+                    depth = depth.saturating_add(1);
+                }
+                continue;
+            }
+            match *item {
+                Item::Rect { rect, color: c } => canvas.fill_rect(rect.translate(dx, dy), color(c)),
+                Item::Pan {
+                    rect,
+                    pan,
+                    color: c,
+                } => {
+                    canvas.fill_pan(
+                        &PanRect::new(rect.translate(dx, dy), u32::from(pan)),
+                        color(c),
+                    );
+                }
+                Item::PanRing {
+                    rect,
+                    pan,
+                    width,
+                    color: c,
+                } => canvas.stroke_pan(
+                    &PanRect::new(rect.translate(dx, dy), u32::from(pan)),
+                    u32::from(width),
+                    color(c),
+                ),
+                Item::Strate { rect, pan, offset } => canvas.fill_strate(
+                    &PanRect::new(rect.translate(dx, dy), u32::from(pan)),
+                    u32::from(offset),
+                    color(Token::Strate),
+                ),
+                Item::Text {
+                    origin,
+                    text,
+                    width,
+                    lines,
+                    color: c,
+                    ..
+                } => {
+                    if let Some(p) = self.texts.cached(text, width, lines) {
+                        let (fonts, id) = self.texts.fonts_of(text);
+                        let _ = p.draw(
+                            fonts,
+                            res.glyphs,
+                            id,
+                            canvas,
+                            origin.offset(dx, dy),
+                            color(c),
+                            color(Token::TexteDoux),
+                        );
+                    }
+                }
+                Item::Icon {
+                    origin,
+                    icon,
+                    size,
+                    line,
+                } => {
+                    let paint = match line {
+                        Some(t) => Paint::Line(color(t)),
+                        None => Paint::from_palette(&res.palette),
+                    };
+                    if let Some(atlas) = self.atlas.as_ref()
+                        && let Ok(img) = res.icons.image(atlas, icon, size, 1, &paint)
+                    {
+                        img.draw(canvas, origin.offset(dx, dy));
+                    }
+                }
+                Item::PushClip(r) => {
+                    if let Some(slot) = clips.get_mut(depth) {
+                        *slot = current;
+                        depth = depth.saturating_add(1);
+                    }
+                    current = current.intersect(&r);
+                    set(canvas, current);
+                }
+                Item::PopClip => {
+                    if depth > 0 {
+                        depth = depth.saturating_sub(1);
+                        current = clips.get(depth).copied().unwrap_or(base);
+                        set(canvas, current);
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Entrées ------------------------------------------------------
+
+    fn focusable(&self, i: u32) -> bool {
+        self.slot(i).is_some_and(|s| {
+            s.live && !s.state.disabled && s.widget.as_ref().is_some_and(|w| w.focusable())
+        })
+    }
+
+    /// Widget interactif le plus haut sous `p` (le dernier dessiné), même
+    /// inactif : un widget inactif cache ceux qu'il recouvre.
+    fn hit(&self, p: Point, work: &mut Work) -> Result<Option<u32>, UiError> {
+        for &i in self.order.iter().rev() {
+            if !work.spend(1) {
+                return Err(UiError::Exhausted);
+            }
+            let Some(s) = self.slot(i) else { continue };
+            if s.live
+                && s.rect.contains(p)
+                && s.clip.contains(p)
+                && s.widget.as_ref().is_some_and(|w| w.interactive())
+            {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Widget le plus profond sous `p`, interactif ou non (molette).
+    fn deepest(&self, p: Point, work: &mut Work) -> Result<Option<u32>, UiError> {
+        for &i in self.order.iter().rev() {
+            if !work.spend(1) {
+                return Err(UiError::Exhausted);
+            }
+            let Some(s) = self.slot(i) else { continue };
+            if s.live && s.rect.contains(p) && s.clip.contains(p) {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Livre `event` au widget `i` ; rend sa réponse.
+    fn call(
+        &mut self,
+        i: u32,
+        event: &Event,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Reply {
+        let idx = usize::try_from(i).unwrap_or(usize::MAX);
+        let Some(s) = self.slots.get_mut(idx) else {
+            return Reply::IGNORED;
+        };
+        if !s.live {
+            return Reply::IGNORED;
+        }
+        let Some(mut widget) = s.widget.take() else {
+            return Reply::IGNORED;
+        };
+        let mut cx = EventCx {
+            id: WidgetId {
+                index: i,
+                generation: s.generation,
+            },
+            rect: s.rect,
+            state: s.state,
+            dir: self.dir,
+            texts: &mut self.texts,
+            actions: &mut self.actions,
+            clipboard,
+            work,
+            requests: Requests::default(),
+        };
+        let reply = widget.event(event, &mut cx);
+        let requests = cx.requests;
+        if let Some(s) = self.slots.get_mut(idx) {
+            s.widget = Some(widget);
+        }
+        self.apply(i, reply);
+        if let Some(r) = requests.reveal {
+            let o = self.slot(i).map_or(Point::ORIGIN, |s| s.rect.origin());
+            self.pending_reveal =
+                Some((i, r.translate(o.x.saturating_neg(), o.y.saturating_neg())));
+        }
+        if requests.focus && self.focusable(i) && self.focus != Some(i) {
+            let visible = self.slot(i).is_some_and(|s| s.state.focus_visible);
+            let _ = self.move_focus(Some(i), visible, clipboard, work);
+        }
+        reply
+    }
+
+    /// Livre `event` à `i` puis à ses ancêtres tant qu'il n'est pas
+    /// consommé ; rend `true` s'il l'est.
+    fn bubble(
+        &mut self,
+        mut i: u32,
+        event: &Event,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Result<bool, UiError> {
+        loop {
+            if !work.spend(1) {
+                return Err(UiError::Exhausted);
+            }
+            let inactive = self.slot(i).is_none_or(|s| s.state.disabled);
+            if !inactive && self.call(i, event, clipboard, work).handled {
+                return Ok(true);
+            }
+            match self.slot(i).and_then(|s| s.parent) {
+                Some(p) => i = p,
+                None => return Ok(false),
+            }
+        }
+    }
+
+    fn move_focus(
+        &mut self,
+        to: Option<u32>,
+        visible: bool,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Result<(), UiError> {
+        let from = self.focus;
+        if from == to {
+            if let Some(i) = to {
+                self.set_state(i, |s| s.focus_visible = visible);
+            }
+            return Ok(());
+        }
+        self.focus = to;
+        if let Some(i) = from {
+            self.set_state(i, |s| {
+                s.focused = false;
+                s.focus_visible = false;
+            });
+            self.call(i, &Event::FocusOut, clipboard, work);
+        }
+        if let Some(i) = to {
+            self.set_state(i, |s| {
+                s.focused = true;
+                s.focus_visible = visible;
+            });
+            self.call(i, &Event::FocusIn, clipboard, work);
+            if visible {
+                let size = self.slot(i).map_or(Size::new(0, 0), |s| s.rect.size());
+                self.pending_reveal = Some((i, Rect::from_origin_size(Point::ORIGIN, size)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fait défiler les zones défilantes ancêtres de `i` pour que `r` soit
+    /// visible (le moins possible).
+    fn reveal(&mut self, i: u32, r: Rect) {
+        let mut cur = self.slot(i).and_then(|s| s.parent);
+        let mut r = r;
+        while let Some(p) = cur {
+            let Some(s) = self.slot(p) else { break };
+            cur = s.parent;
+            let Some(node) = s.node else { continue };
+            let Ok(style) = self.tree.style(node) else {
+                continue;
+            };
+            let Kind::Stack(axis) = style.kind else {
+                continue;
+            };
+            if !style.scroll {
+                continue;
+            }
+            let Some(vp) = self.tree.viewport_at(s.frame, node).map(frame_rect) else {
+                continue;
+            };
+            let (lo, hi, vlo, vhi) = match axis {
+                Axis::Vertical => (r.y0(), r.y1(), vp.y0(), vp.y1()),
+                Axis::Horizontal => (r.x0(), r.x1(), vp.x0(), vp.x1()),
+            };
+            let delta = if lo < vlo {
+                lo.saturating_sub(vlo)
+            } else if hi > vhi {
+                hi.saturating_sub(vhi).min(lo.saturating_sub(vlo))
+            } else {
+                0
+            };
+            // En droite-à-gauche, le défilement horizontal avance vers la
+            // gauche.
+            let delta = if axis == Axis::Horizontal && self.dir == Dir::Rtl {
+                delta.saturating_neg()
+            } else {
+                delta
+            };
+            if delta != 0 {
+                let off = self.tree.scroll(node).unwrap_or(Fixed::ZERO);
+                let _ = self
+                    .tree
+                    .set_scroll(node, off.saturating_add(Fixed::from_int(delta)));
+                self.geometry_dirty = true;
+                r = match axis {
+                    Axis::Vertical => r.translate(0, delta.saturating_neg()),
+                    Axis::Horizontal => r.translate(delta.saturating_neg(), 0),
+                };
+            }
+        }
+    }
+
+    /// Prochain widget focalisable dans l'ordre de l'arbre (sens logique,
+    /// le même en droite-à-gauche), en bouclant.
+    fn next_focus(&self, back: bool, work: &mut Work) -> Result<Option<u32>, UiError> {
+        let n = self.order.len();
+        if n == 0 {
+            return Ok(None);
+        }
+        let start = self
+            .focus
+            .and_then(|f| self.order.iter().position(|&i| i == f));
+        for step in 1..=n {
+            if !work.spend(1) {
+                return Err(UiError::Exhausted);
+            }
+            let k = match (start, back) {
+                (Some(s), false) => s.saturating_add(step).checked_rem(n).unwrap_or(0),
+                (Some(s), true) => s
+                    .saturating_add(n.saturating_mul(2))
+                    .saturating_sub(step)
+                    .checked_rem(n)
+                    .unwrap_or(0),
+                (None, false) => step.saturating_sub(1),
+                (None, true) => n.saturating_sub(step),
+            };
+            if let Some(&i) = self.order.get(k)
+                && self.focusable(i)
+            {
+                return Ok(Some(i));
+            }
+        }
+        Ok(None)
+    }
+
+    fn update_hover(&mut self, at: Option<Point>, work: &mut Work) -> Result<(), UiError> {
+        let hit = match at {
+            Some(p) => self.hit(p, work)?,
+            None => None,
+        };
+        // Pendant une capture, seul le widget capturant peut être survolé.
+        let hit = match self.capture {
+            Some(c) if hit != Some(c) => None,
+            _ => hit,
+        };
+        let hit = hit.filter(|&i| self.slot(i).is_some_and(|s| !s.state.disabled));
+        if hit != self.hover {
+            if let Some(old) = self.hover {
+                self.set_state(old, |s| s.hovered = false);
+            }
+            if let Some(new) = hit {
+                self.set_state(new, |s| s.hovered = true);
+            }
+            self.hover = hit;
+        }
+        if let Some(c) = self.capture {
+            let inside = hit == Some(c);
+            self.set_state(c, |s| s.pressed = inside);
+        }
+        Ok(())
+    }
+
+    /// Route une entrée : pointeur au widget capturant ou à celui sous le
+    /// pointeur, molette du plus profond vers ses ancêtres, clavier au
+    /// widget focalisé puis à ses ancêtres ; Tab et Maj+Tab font tourner
+    /// le focus si personne ne les consomme. Les géométries utilisées sont
+    /// celles du dernier [`Ui::frame`].
+    ///
+    /// # Errors
+    /// [`UiError::Exhausted`] si `work` est dépassé.
+    pub fn dispatch(
+        &mut self,
+        input: Input,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Result<(), UiError> {
+        if self.order_dirty {
+            self.rebuild_order();
+        }
+        match input {
+            Input::PointerMove(p) => {
+                self.pointer = Some(p);
+                self.update_hover(Some(p), work)?;
+                if let Some(t) = self.capture.or(self.hover) {
+                    self.call(t, &Event::PointerMove { at: p }, clipboard, work);
+                }
+            }
+            Input::PointerLeave => {
+                self.pointer = None;
+                self.update_hover(None, work)?;
+            }
+            Input::PointerDown(p, button) => {
+                self.pointer = Some(p);
+                if self.capture.is_some() {
+                    return Ok(());
+                }
+                let target = self.hit(p, work)?;
+                let Some(t) = target.filter(|&t| self.slot(t).is_some_and(|s| !s.state.disabled))
+                else {
+                    return Ok(());
+                };
+                if button == Button::Primary {
+                    self.capture = Some(t);
+                    self.set_state(t, |s| s.pressed = true);
+                }
+                if self.focusable(t) {
+                    self.move_focus(Some(t), false, clipboard, work)?;
+                } else if let Some(f) = self.focus {
+                    self.set_state(f, |s| s.focus_visible = false);
+                }
+                self.update_hover(Some(p), work)?;
+                self.bubble(t, &Event::PointerDown { at: p, button }, clipboard, work)?;
+            }
+            Input::PointerUp(p, button) => {
+                self.pointer = Some(p);
+                let Some(c) = self.capture else { return Ok(()) };
+                if button != Button::Primary {
+                    return Ok(());
+                }
+                let inside = self.hit(p, work)? == Some(c);
+                self.capture = None;
+                self.set_state(c, |s| s.pressed = false);
+                self.call(
+                    c,
+                    &Event::PointerUp {
+                        at: p,
+                        button,
+                        inside,
+                    },
+                    clipboard,
+                    work,
+                );
+                self.update_hover(Some(p), work)?;
+            }
+            Input::Wheel { at, dx, dy } => {
+                let Some(t) = self.deepest(at, work)? else {
+                    return Ok(());
+                };
+                if !self.bubble(t, &Event::Wheel { dx, dy }, clipboard, work)? {
+                    self.scroll_ancestors(t, dx, dy);
+                }
+                self.pointer = Some(at);
+            }
+            Input::KeyDown(key, mods) => {
+                let target = self.focus.unwrap_or(self.root);
+                let handled = self.bubble(target, &Event::Key(key, mods), clipboard, work)?;
+                if !handled && key == Key::Tab && !mods.ctrl && !mods.alt {
+                    let next = self.next_focus(mods.shift, work)?;
+                    if next.is_some() {
+                        self.move_focus(next, true, clipboard, work)?;
+                    }
+                }
+            }
+            Input::Text(c) => {
+                if let Some(f) = self.focus {
+                    self.bubble(f, &Event::Text(c), clipboard, work)?;
+                }
+            }
+            Input::Blur => {
+                if let Some(c) = self.capture.take() {
+                    self.set_state(c, |s| s.pressed = false);
+                }
+                self.update_hover(None, work)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Molette non consommée : la zone défilante ancêtre la plus proche
+    /// qui peut encore avancer dans ce sens défile.
+    fn scroll_ancestors(&mut self, from: u32, dx: i32, dy: i32) {
+        let mut cur = Some(from);
+        while let Some(i) = cur {
+            let Some(s) = self.slot(i) else { break };
+            cur = s.parent;
+            let Some(node) = s.node else { continue };
+            let Ok(style) = self.tree.style(node) else {
+                continue;
+            };
+            let Kind::Stack(axis) = style.kind else {
+                continue;
+            };
+            if !style.scroll {
+                continue;
+            }
+            let d = match axis {
+                Axis::Vertical => dy,
+                Axis::Horizontal => match self.dir {
+                    Dir::Ltr => dx,
+                    Dir::Rtl => dx.saturating_neg(),
+                },
+            };
+            if d == 0 {
+                continue;
+            }
+            let before = self.tree.scroll(node).unwrap_or(Fixed::ZERO);
+            let wanted = before.saturating_add(Fixed::from_int(d));
+            let _ = self.tree.set_scroll(node, wanted);
+            let after = self.tree.scroll(node).unwrap_or(Fixed::ZERO);
+            // Garder la valeur bornée : un dépassement ne s'accumule pas.
+            let _ = self.tree.set_scroll(node, after);
+            if after != before {
+                self.geometry_dirty = true;
+                return;
+            }
+        }
+    }
+
+    /// Pointeur connu (dernière position dans la fenêtre).
+    #[must_use]
+    pub const fn pointer(&self) -> Option<Point> {
+        self.pointer
+    }
+
+    // ---- Sémantique ---------------------------------------------------
+
+    /// Écrit l'arbre sémantique, une ligne par widget dans l'ordre de
+    /// l'arbre : `ui-tree: button "Refuser" enabled focused`, retrait de
+    /// deux espaces par niveau.
+    ///
+    /// # Errors
+    /// Celles de `w`.
+    pub fn write_tree(&self, w: &mut dyn fmt::Write) -> fmt::Result {
+        for &i in &self.order {
+            let Some(s) = self.slot(i) else { continue };
+            let Some(widget) = s.widget.as_ref() else {
+                continue;
+            };
+            let mut depth = 0usize;
+            let mut p = s.parent;
+            while let Some(q) = p {
+                depth = depth.saturating_add(1);
+                p = self.slot(q).and_then(|s| s.parent);
+            }
+            w.write_str("ui-tree: ")?;
+            for _ in 0..depth {
+                w.write_str("  ")?;
+            }
+            w.write_str(widget.role().name())?;
+            if let Some(name) = widget.name().and_then(|t| self.texts.get(t)) {
+                w.write_str(" \"")?;
+                for c in core::str::from_utf8(name).unwrap_or("").chars() {
+                    // Le nom vient de l'application : ni guillemet ni
+                    // contrôle ne sortent tels quels.
+                    if c == '"' || c == '\\' || c.is_control() {
+                        write!(w, "\\u{{{:x}}}", u32::from(c))?;
+                    } else {
+                        w.write_char(c)?;
+                    }
+                }
+                w.write_str("\"")?;
+            }
+            w.write_str(if s.state.disabled {
+                " disabled"
+            } else {
+                " enabled"
+            })?;
+            match widget.checked() {
+                Some(true) => w.write_str(" checked")?,
+                Some(false) => w.write_str(" unchecked")?,
+                None => {}
+            }
+            if s.state.focused {
+                w.write_str(" focused")?;
+            }
+            if s.state.hovered {
+                w.write_str(" hovered")?;
+            }
+            if s.state.pressed {
+                w.write_str(" pressed")?;
+            }
+            w.write_str("\n")?;
+        }
+        Ok(())
+    }
+}
+
+/// Raccourci : un clic primaire (pression puis relâchement) en `p`.
+///
+/// # Errors
+/// Voir [`Ui::dispatch`].
+pub fn click(
+    ui: &mut Ui<'_, '_>,
+    p: Point,
+    clipboard: &mut dyn Clipboard,
+    work: &mut Work,
+) -> Result<(), UiError> {
+    ui.dispatch(Input::PointerMove(p), clipboard, work)?;
+    ui.dispatch(Input::PointerDown(p, Button::Primary), clipboard, work)?;
+    ui.dispatch(Input::PointerUp(p, Button::Primary), clipboard, work)
+}
+
+/// Raccourci : une touche sans modificateur.
+///
+/// # Errors
+/// Voir [`Ui::dispatch`].
+pub fn press(
+    ui: &mut Ui<'_, '_>,
+    key: Key,
+    clipboard: &mut dyn Clipboard,
+    work: &mut Work,
+) -> Result<(), UiError> {
+    ui.dispatch(Input::KeyDown(key, Mods::NONE), clipboard, work)
+}

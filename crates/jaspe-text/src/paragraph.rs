@@ -549,13 +549,19 @@ impl Paragraph {
                     c.1.saturating_add(start) < forced.unwrap_or(last).min(end)
                 });
                 let line_levels = bidi.line_levels(a..b.max(a));
-                let levels = line_glyphs
-                    .iter()
-                    .map(|g| {
-                        let k = char_of(g.cluster as usize);
-                        line_levels.get(k.wrapping_sub(a)).copied().unwrap_or(level)
-                    })
-                    .collect();
+                // Ligne d'un seul niveau, celui du paragraphe (texte sans
+                // bidirectionnel) : aucun glyphe à rattacher à son caractère.
+                let levels = if line_levels.iter().all(|&l| l == level) {
+                    alloc::vec![level; line_glyphs.len()]
+                } else {
+                    line_glyphs
+                        .iter()
+                        .map(|g| {
+                            let k = char_of(g.cluster as usize);
+                            line_levels.get(k.wrapping_sub(a)).copied().unwrap_or(level)
+                        })
+                        .collect()
+                };
                 raw.push(Raw {
                     glyphs: line_glyphs,
                     levels,

@@ -18,6 +18,7 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use jaspe_geom::Fixed;
 
@@ -212,20 +213,80 @@ pub fn shape_with(
 /// Pas comptés pour un contour ou une avance variable calculés.
 const OUTLINE_COST: usize = 64;
 
+/// Avance pas encore calculée dans [`FontCache::advances`].
+const UNKNOWN_ADVANCE: u16 = u16::MAX;
+
 /// Caches d'une police le temps d'un appel : recherches par écriture,
-/// avances et englobants par glyphe (une instance variable les calcule
-/// par `gvar` ou `HVAR`, au plus une fois par glyphe distinct).
+/// classes GDEF, avances et englobants par glyphe (une instance variable
+/// calcule les avances par `gvar` ou `HVAR`, au plus une fois par glyphe
+/// distinct). Les tableaux par glyphe ont une case par glyphe de la police
+/// (au plus 65 535) : 1 octet par classe, 2 par avance, alloués au premier
+/// besoin ; avec les [`KERN_SLOTS`] paires de crénage (12 octets chacune),
+/// au plus 204 Kio par police et par appel.
 #[derive(Default)]
 pub(crate) struct FontCache {
     lookups: Vec<([u8; 4], Vec<u16>, Vec<u16>)>,
-    advances: BTreeMap<u16, u16>,
+    /// Classes GDEF lues ([`otl::UNKNOWN_CLASS`] sinon), si la police en a.
+    classes: Vec<Cell<u8>>,
+    /// Avances d'une instance variable ([`UNKNOWN_ADVANCE`] sinon ; une
+    /// avance de 65 535 unités n'est pas gardée, elle est recalculée).
+    advances: Vec<u16>,
+    /// Crénage des dernières paires vues, à correspondance directe : une
+    /// case par empreinte de la paire (gauche, droite), la plus récente
+    /// gagne. Le résultat est celui de [`Font::kerning`], case trouvée ou non.
+    kern: Vec<Option<(u32, i32)>>,
     items: BTreeMap<(usize, usize), i64>,
     bounds: BTreeMap<u16, Option<Bounds>>,
 }
 
+/// Cases du cache de crénage (puissance de deux).
+const KERN_SLOTS: usize = 1024;
+
 impl FontCache {
+    /// Crénage entre `l` et `r` (unités), gardé pour les paires suivantes.
+    fn kerning(&mut self, font: &Font<'_>, l: u16, r: u16) -> i32 {
+        if self.kern.is_empty() {
+            self.kern = alloc::vec![None; KERN_SLOTS];
+        }
+        let key = (u32::from(l) << 16) | u32::from(r);
+        // Empreinte de Fibonacci : les 10 bits de poids fort du produit.
+        let slot = usize::try_from(key.wrapping_mul(0x9E37_79B1).wrapping_shr(22)).unwrap_or(0);
+        match self.kern.get_mut(slot) {
+            Some(Some((k, v))) if *k == key => *v,
+            Some(entry) => {
+                let v = font.kerning(GlyphId(l), GlyphId(r));
+                *entry = Some((key, v));
+                v
+            }
+            None => font.kerning(GlyphId(l), GlyphId(r)),
+        }
+    }
+
+    /// Mémoire des classes GDEF de `font`, retirée du cache le temps d'une
+    /// suite (rendue par [`Self::put_classes`]) ; vide sans classes.
+    fn take_classes(&mut self, font: &Font<'_>) -> Vec<Cell<u8>> {
+        if self.classes.is_empty() && font.gdef.has_classes() {
+            self.classes = alloc::vec![Cell::new(otl::UNKNOWN_CLASS); font.glyph_count()];
+        }
+        core::mem::take(&mut self.classes)
+    }
+
+    fn put_classes(&mut self, classes: Vec<Cell<u8>>) {
+        self.classes = classes;
+    }
+
     fn advance(&mut self, font: &Font<'_>, g: u16, work: &mut Work) -> u16 {
-        if let Some(&a) = self.advances.get(&g) {
+        if !font.is_varied() {
+            // Instance par défaut : une lecture de `hmtx`, rien à garder.
+            work.spend(1);
+            return font.advance(GlyphId(g));
+        }
+        if self.advances.is_empty() {
+            self.advances = alloc::vec![UNKNOWN_ADVANCE; font.glyph_count()];
+        }
+        if let Some(&a) = self.advances.get(usize::from(g))
+            && a != UNKNOWN_ADVANCE
+        {
             return a;
         }
         let a = if let Some((outer, inner, rc)) = font.hvar_item(GlyphId(g)) {
@@ -245,7 +306,9 @@ impl FontCache {
             work.spend(OUTLINE_COST);
             font.advance(GlyphId(g))
         };
-        self.advances.insert(g, a);
+        if let Some(slot) = self.advances.get_mut(usize::from(g)) {
+            *slot = a;
+        }
         a
     }
 
@@ -412,7 +475,8 @@ fn shape_run(
             mark: unicode::char_class(it.c) == CharClass::Mark,
         })
         .collect();
-    let gdef = font.gdef;
+    let classes = cache.take_classes(font);
+    let gdef = font.gdef.with_memo(&classes);
     let (gsub_lookups, gpos_lookups) = cache.lookups(font, script, style.tabular);
     if let Some(t) = font.gsub {
         let mut ctx = gsub::Ctx {
@@ -452,7 +516,7 @@ fn shape_run(
             && let (Some(&ga), Some(&gb)) = (glyphs.get(a), glyphs.get(b))
             && let Some(x) = adv.get_mut(a)
         {
-            *x = x.saturating_add(i64::from(font.kerning(GlyphId(ga), GlyphId(gb))));
+            *x = x.saturating_add(i64::from(cache.kerning(font, ga, gb)));
         }
     }
     // Attache des marques.
@@ -468,6 +532,7 @@ fn shape_run(
             work,
         );
     }
+    cache.put_classes(classes);
     fallback_marks(font, &glyphs, &is_mark, &mut attach, work, cache);
     // Positions : origine de la marque = origine de sa base + attache.
     let mut pen = 0i64;

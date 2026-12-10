@@ -598,3 +598,56 @@ fn random_text_never_panics_and_keeps_clusters_ordered() {
         let _ = shape_bytes(&fonts, &bytes, &style(14));
     }
 }
+
+/// Le cache de crénage d'un appel (1 024 cases à correspondance directe)
+/// rend exactement [`Font::kerning`] : 3 844 paires distinctes, bien plus
+/// que de cases, donc des collisions, aux graisses 400 et 600.
+#[test]
+fn kerning_cache_is_exact() {
+    let letters: Vec<char> = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
+    let mut text = String::new();
+    for &a in &letters {
+        for &b in &letters {
+            text.push(a);
+            text.push(b);
+        }
+    }
+    let text: String = if cfg!(miri) {
+        text.chars().take(160).collect()
+    } else {
+        text
+    };
+    let size = Fixed::from_int(16);
+    for weight in [400, 600] {
+        let font = Font::parse(ATKINSON).unwrap().with_weight(weight);
+        let out = shape(core::slice::from_ref(&font), &text, &Style::new(16));
+        let ids: Vec<u16> = out
+            .iter()
+            .map(|g| match g.kind {
+                GlyphKind::Glyph(id) => id.0,
+                k => panic!("glyphe inattendu : {k:?}"),
+            })
+            .collect();
+        assert_eq!(ids.len(), text.chars().count());
+        let upem = i64::from(font.units_per_em());
+        let mut kerned = 0;
+        for (i, g) in out.iter().enumerate() {
+            let id = jaspe_text::GlyphId(ids[i]);
+            let kern = ids
+                .get(i + 1)
+                .map_or(0, |&r| font.kerning(id, jaspe_text::GlyphId(r)));
+            kerned += usize::from(kern != 0);
+            let units = i64::from(font.advance(id)) + i64::from(kern);
+            let raw = (units * i64::from(size.raw()) + upem / 2).div_euclid(upem);
+            assert_eq!(
+                g.advance.raw(),
+                i32::try_from(raw).unwrap(),
+                "graisse {weight}, glyphe {i}"
+            );
+        }
+        assert!(
+            kerned > if cfg!(miri) { 5 } else { 100 },
+            "trop peu de paires crénées : {kerned}"
+        );
+    }
+}

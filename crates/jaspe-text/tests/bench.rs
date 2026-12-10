@@ -132,6 +132,66 @@ Le bureau se dessine sur le processeur, sans carte graphique ; chaque fenêtre a
     }
 }
 
+/// Texte du cas nominal : 8 000 caractères de français.
+fn nominal_text() -> String {
+    let unit = "Silex est un système d'exploitation écrit en Rust : sûreté, performance, \
+légèreté. Le bureau se dessine sur le processeur, sans carte graphique ; chaque fenêtre a \
+son tampon, et le texte décide de la taille des boîtes. ";
+    unit.chars().cycle().take(8000).collect()
+}
+
+/// Temps processeur du fil courant (secondes), l'horloge murale à défaut.
+fn thread_time() -> f64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+        .map_or_else(
+            || START.get_or_init(Instant::now).elapsed().as_secs_f64(),
+            |ns| ns as f64 * 1e-9,
+        )
+}
+
+/// Cas nominal suivi d'une version à l'autre : 8 000 caractères de français,
+/// Atkinson à 14 px, largeur 600 px, aux graisses 400 et 600. Donne le
+/// meilleur de 20 échantillons (50 tours chacun), la médiane et le pire (dispersion), et les pas comptés.
+/// Le temps est celui du processeur pour ce fil (`/proc/thread-self/schedstat`,
+/// l'horloge murale à défaut) : une machine chargée l'allonge moins.
+#[test]
+#[ignore = "mesure, à lancer en --release"]
+fn bench_nominal_french() {
+    use jaspe_text::{Layout, Paragraph, Style, Work};
+    let text = nominal_text();
+    for weight in [400, 600] {
+        let fonts = [Font::parse(ATKINSON).unwrap().with_weight(weight)];
+        let mut layout = Layout::new(20);
+        layout.max_width = Some(Fixed::from_int(600));
+        let style = Style::new(14);
+        let mut samples = Vec::with_capacity(20);
+        for _ in 0..21 {
+            let t = thread_time();
+            for _ in 0..50 {
+                black_box(Paragraph::new(&fonts, text.as_bytes(), &style, &layout));
+            }
+            // Temps compté au tic de l'ordonnanceur : 50 tours par échantillon.
+            samples.push((thread_time() - t) * 1e3 / 50.0);
+        }
+        samples.remove(0);
+        samples.sort_by(f64::total_cmp);
+        let mut work = Work::for_text(text.len());
+        Paragraph::with_work(&fonts, text.as_bytes(), &style, &layout, &mut work).unwrap();
+        println!(
+            "nominal, graisse {weight} : meilleur {:.3} ms, médiane {:.3} ms, pire {:.3} ms ; {} pas ({:.1} par octet)",
+            samples[0],
+            samples[10],
+            samples[19],
+            work.spent(),
+            work.spent() as f64 / text.len() as f64
+        );
+    }
+}
+
 #[test]
 #[ignore = "mesure, à lancer en --release"]
 fn bench_paragraph_8000_chars() {

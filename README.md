@@ -6,7 +6,7 @@ Silex est un système d'exploitation écrit en Rust. Il est découpé en projets
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le compositeur, la session et les applications du bureau restent dans Silex et s'appuieront sur ces crates.
 
-**État : 0.18.5, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.18.6, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## État, crate par crate
 
@@ -67,7 +67,7 @@ cargo test --release -p jaspe-text --test bench -- --ignored --nocapture
 Mesures sur un fil, sur l'hôte, en 1920 × 1080 :
 
 - **Rastériseur** : aplat plein écran 0,18 ms ; fenêtre type avec strate, pans et 40 contrôles 0,21 ms ; copie de bloc plein écran 0,33 ms ; 8 000 glyphes teintés 2,3 ms.
-- **Texte** : écran de 8 000 glyphes à 14 px, 3,8 ms cache froid et 3,0 ms cache chaud (Atkinson, graisse 400) ; paragraphe de 8 000 caractères mis en forme et coupé, 2,8 ms.
+- **Texte** : écran de 8 000 glyphes à 14 px, 3,8 ms cache froid et 3,0 ms cache chaud (Atkinson, graisse 400) ; paragraphe de 8 000 caractères mis en forme et coupé, 1,5 ms ; cas nominal (8 000 caractères de français, 600 px, graisses 400 et 600), 1,3 ms de temps processeur, 24 pas comptés par octet.
 - **Icônes** : atlas des 9 icônes de test vérifié en 2,7 µs ; rendu froid à 24 px, 0,19 ms pour les 9.
 
 Budget de l'architecture : une fenêtre pleine de texte dense en moins de 6 ms sur un fil.

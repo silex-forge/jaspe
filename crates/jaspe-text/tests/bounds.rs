@@ -120,9 +120,21 @@ fn stacked_marks_attach_in_linear_work() {
             .iter()
             .all(|x| x.x_offset == g[1].x_offset && x.y_offset == g[1].y_offset)
     );
-    for (name, bytes) in [("Atkinson", ATKINSON), ("JetBrains Mono", MONO)] {
+    // Sous Miri, une seule police réelle (l'instance variable) : la
+    // linéarité des quatre est prouvée sur l'hôte.
+    let reals: &[(&str, &[u8], i32)] = if cfg!(miri) {
+        &[("Atkinson", ATKINSON, 600)]
+    } else {
+        &[
+            ("Atkinson", ATKINSON, 400),
+            ("Atkinson", ATKINSON, 600),
+            ("JetBrains Mono", MONO, 400),
+            ("JetBrains Mono", MONO, 600),
+        ]
+    };
+    for &(name, bytes, w) in reals {
         let real = Font::parse(bytes).unwrap();
-        for w in [400, 600] {
+        {
             let f = [real.with_weight(w)];
             assert_linear(
                 &format!("C1 {name} {w}, a + N × U+0301"),
@@ -278,6 +290,36 @@ fn nominal_text_cost() {
         |k| para_spent(&fonts, &unit.repeat(reps * k), &l),
         256,
     );
+}
+
+/// Travail du cas nominal figé : du français courant (le texte du banc
+/// `bench_nominal_french`), Atkinson à 14 px, 600 px, aux graisses 400 et
+/// 600. Une régression du chemin courant (recherche GSUB relue alors
+/// qu'aucune de ses couvertures de tête ne touche le texte, avance d'une
+/// instance par défaut payée comme un contour…) se voit ici sans horloge.
+#[test]
+fn nominal_french_work_is_pinned() {
+    let unit = "Silex est un système d'exploitation écrit en Rust : sûreté, performance, \
+légèreté. Le bureau se dessine sur le processeur, sans carte graphique ; chaque fenêtre a \
+son tampon, et le texte décide de la taille des boîtes. ";
+    let text: String = unit.chars().cycle().take(n(8_000)).collect();
+    let mut l = Layout::new(20);
+    l.max_width = Some(Fixed::from_int(600));
+    for weight in [400, 600] {
+        let f = [Font::parse(ATKINSON).unwrap().with_weight(weight)];
+        let mut w = Work::for_text(text.len());
+        let r = Paragraph::with_work(&f, text.as_bytes(), &Style::new(14), &l, &mut w);
+        assert!(r.is_ok());
+        let per_byte = w.spent() as f64 / text.len() as f64;
+        eprintln!(
+            "graisse {weight} : {} pas, {per_byte:.2} par octet",
+            w.spent()
+        );
+        assert!(
+            (20.0..=25.0).contains(&per_byte),
+            "graisse {weight} : {per_byte:.2} pas par octet, attendu entre 20 et 25"
+        );
+    }
 }
 
 // ------------------------------------------------------------ paragraphes

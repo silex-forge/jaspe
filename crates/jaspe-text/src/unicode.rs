@@ -16,6 +16,39 @@ fn lookup(table: &[u32], cp: u32) -> u8 {
         .map_or(0, |&e| (e & 0xFF).to_le_bytes()[0])
 }
 
+/// Valeurs des 256 premiers points de code (Latin-1) d'une table de
+/// plages, calculées à la compilation : le texte courant évite la
+/// recherche dichotomique.
+const fn latin1(table: &[u32]) -> [u8; 256] {
+    let mut out = [0u8; 256];
+    let mut rest = table;
+    let mut current = 0u8;
+    let mut cp = 0usize;
+    while cp < out.len() {
+        while let [e, tail @ ..] = rest {
+            if (*e >> 8) as usize > cp {
+                break;
+            }
+            current = (*e & 0xFF).to_le_bytes()[0];
+            rest = tail;
+        }
+        out[cp] = current;
+        cp = cp.wrapping_add(1);
+    }
+    out
+}
+
+static GENERAL_LATIN1: [u8; 256] = latin1(&tables::GENERAL);
+static BIDI_LATIN1: [u8; 256] = latin1(&tables::BIDI);
+
+/// [`lookup`], par la table Latin-1 `fast` sous U+0100.
+fn lookup_fast(table: &[u32], fast: &[u8; 256], cp: u32) -> u8 {
+    match usize::try_from(cp).ok().and_then(|i| fast.get(i)) {
+        Some(&v) => v,
+        None => lookup(table, cp),
+    }
+}
+
 /// Classe d'un caractère pour la mise en forme (catégorie générale
 /// réduite).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +74,7 @@ pub enum CharClass {
 /// Classe de `c`.
 #[must_use]
 pub fn char_class(c: char) -> CharClass {
-    match lookup(&tables::GENERAL, u32::from(c)) {
+    match lookup_fast(&tables::GENERAL, &GENERAL_LATIN1, u32::from(c)) {
         1 => CharClass::Mark,
         2 => CharClass::Format,
         3 => CharClass::Control,
@@ -85,7 +118,7 @@ pub fn script(c: char) -> Option<[u8; 4]> {
 
 /// Indice de classe bidirectionnelle (ordre de `bidi::BidiClass`).
 pub(crate) fn bidi_class_raw(c: char) -> u8 {
-    lookup(&tables::BIDI, c as u32)
+    lookup_fast(&tables::BIDI, &BIDI_LATIN1, c as u32)
 }
 
 /// Glyphe miroir, en point de code.
@@ -106,4 +139,22 @@ pub(crate) fn bracket_raw(c: char) -> Option<(u32, bool)> {
         .ok()
         .and_then(|i| tables::BRACKETS.get(i))
         .map(|&(_, p, o)| (p, o))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BIDI_LATIN1, GENERAL_LATIN1, lookup, tables};
+
+    #[test]
+    fn latin1_tables_match_the_ranges() {
+        for cp in 0..256u32 {
+            let i = usize::try_from(cp).unwrap();
+            assert_eq!(
+                GENERAL_LATIN1[i],
+                lookup(&tables::GENERAL, cp),
+                "U+{cp:04X}"
+            );
+            assert_eq!(BIDI_LATIN1[i], lookup(&tables::BIDI, cp), "U+{cp:04X}");
+        }
+    }
 }

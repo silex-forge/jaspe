@@ -9,6 +9,7 @@
 )]
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use crate::read::{off16, sub, u16_at, u32_at};
 
@@ -79,14 +80,20 @@ pub const CLASS_LIGATURE: u16 = 2;
 /// Marque.
 pub const CLASS_MARK: u16 = 3;
 
+/// Classe pas encore lue dans la mémoire des classes.
+pub const UNKNOWN_CLASS: u8 = u8::MAX;
+
 /// Table GDEF : classes de glyphes, classes d'attache des marques et jeux
-/// de marques (version 1.2).
+/// de marques (version 1.2), avec une mémoire facultative des classes de
+/// glyphes (une case par glyphe, [`UNKNOWN_CLASS`] tant qu'elle n'est pas
+/// lue) : une recherche dans la table par glyphe distinct et par appel.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Gdef<'a> {
     data: &'a [u8],
     glyph_classes: Option<usize>,
     attach_classes: Option<usize>,
     mark_sets: Option<usize>,
+    memo: &'a [Cell<u8>],
 }
 
 impl<'a> Gdef<'a> {
@@ -109,7 +116,17 @@ impl<'a> Gdef<'a> {
             } else {
                 None
             },
+            memo: &[],
         }
+    }
+
+    /// La même table, qui garde les classes lues dans `memo` (indexée par
+    /// glyphe ; les glyphes hors de `memo` sont lus à chaque fois).
+    pub fn with_memo<'m>(self, memo: &'m [Cell<u8>]) -> Gdef<'m>
+    where
+        'a: 'm,
+    {
+        Gdef { memo, ..self }
     }
 
     /// GDEF présente avec des classes de glyphes ?
@@ -119,9 +136,23 @@ impl<'a> Gdef<'a> {
 
     /// Classe du glyphe (0 : inconnue).
     pub fn glyph_class(&self, g: u16) -> u16 {
-        self.glyph_classes
+        let slot = self.memo.get(usize::from(g));
+        if let Some(v) = slot.map(Cell::get)
+            && v != UNKNOWN_CLASS
+        {
+            return u16::from(v);
+        }
+        let c = self
+            .glyph_classes
             .and_then(|at| class(self.data, at, g))
-            .unwrap_or(0)
+            .unwrap_or(0);
+        // Une classe hors de 0..255 n'est pas gardée : relue à chaque fois.
+        if let (Some(s), Ok(v)) = (slot, u8::try_from(c))
+            && v != UNKNOWN_CLASS
+        {
+            s.set(v);
+        }
+        c
     }
 
     fn attach_class(&self, g: u16) -> u16 {

@@ -14,14 +14,19 @@ fn pf(x: i32, y: i32) -> PointF {
 fn hostile_tiles_equal_whole() {
     let mut rng = Rng::from_env(0xBEEF);
     let mut fails = 0;
-    let iters = if cfg!(miri) { 20 } else { 4_000 };
+    // Sous Miri : peu de tours, coordonnées modérées et tuiles d'au moins
+    // 12 px (une courbe hostile aplatie dans des tuiles d'un pixel coûte
+    // des dizaines de minutes à l'interprète) ; les cas hostiles tournent
+    // sur l'hôte.
+    let miri = cfg!(miri);
+    let iters = if miri { 6 } else { 4_000 };
     for it in 0..iters {
         let mut ras = Rasterizer::new();
         for _ in 0..rng.range_i32(1, 3) {
             let n = rng.range_i32(2, 12);
             let mut pts = Vec::new();
             for _ in 0..n {
-                let p = match rng.below(3) {
+                let p = match if miri { 2 } else { rng.below(3) } {
                     0 => pf(rng.hostile_i32(), rng.hostile_i32()),
                     1 => pf(
                         rng.range_i32(-200_000, 200_000),
@@ -50,7 +55,8 @@ fn hostile_tiles_equal_whole() {
         let mut whole = Surface::new(48, 36, Color::rgb(0, 0, 0)).unwrap();
         whole.canvas().fill_path(&mut ras, rule, c);
         let mut tiled = Surface::new(48, 36, Color::rgb(0, 0, 0)).unwrap();
-        let (tw, th) = (rng.range_i32(1, 20), rng.range_i32(1, 20));
+        let lo = if miri { 12 } else { 1 };
+        let (tw, th) = (rng.range_i32(lo, 20), rng.range_i32(lo, 20));
         {
             let mut cv = tiled.canvas();
             for ty in (0..36).step_by(usize::try_from(th).unwrap()) {

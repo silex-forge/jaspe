@@ -2,6 +2,19 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.18.6 — 2026-12-10 · « Cas nominal regagné »
+
+Les corrections de la relecture n° 1 avaient alourdi le texte courant de 21 à 30 %. Le cas nominal (8 000 caractères de français, Atkinson à 14 px, 600 px) passe de 4,4 à 1,3 ms (meilleur de 20 en temps processeur du fil, machine partagée ; la version 0.16.1 d'avant la relecture, mesurée côte à côte, en prend 2,9) et de 39,7 à 24,4 pas comptés par octet, sans relâcher aucune borne.
+
+- **GSUB, couvertures de tête** : une sous-table ne s'applique en un glyphe que si ce glyphe est dans sa couverture de tête (couverture de la sous-table, première couverture d'entrée du format 3 chaîné). Chaque recherche cherche d'abord le premier glyphe qui y est : sans lui, elle coûte un pas par glyphe et ne recopie pas le tampon ; avec lui, le début est recopié tel quel et seuls les glyphes couverts sont essayés.
+- **Classes GDEF mémorisées** : `Gdef::with_memo` garde la classe de chaque glyphe lue pendant l'appel (une recherche dans la table par glyphe distinct, et non trois par glyphe et par recherche).
+- **Caches à tableau** : avances d'une instance variable dans un tableau par glyphe (l'instance par défaut lit `hmtx`, un pas, rien à garder) ; crénage des paires dans 1 024 cases à correspondance directe. Au plus 204 Kio par police et par appel, documentés dans `docs/architecture.md`.
+- **Latin-1 sans recherche** : classes Unicode et bidirectionnelles des 256 premiers points de code tirées d'un tableau calculé à la compilation.
+- **Ligne d'un seul niveau** : sans bidirectionnel, les niveaux d'une ligne sont remplis sans rattacher chaque glyphe à son caractère.
+- **Compteur figé** : `nominal_french_work_is_pinned` exige entre 20 et 25 pas par octet aux graisses 400 et 600 ; `kerning_cache_is_exact` compare 3 844 paires (collisions comprises) à `Font::kerning` ; le banc `bench_nominal_french` donne meilleur, médiane, pire et pas comptés.
+- **Mutations** tuées : préfiltre absent (premier glyphe forcé à 0, ou boucle sans couvertures de tête), clé de crénage ignorée, table Latin-1 décalée, chemin des lignes d'un niveau toujours pris, classe mémorisée faussée, avance par défaut payée comme un contour.
+- **Miri tenu sous la limite de la CI** : la tâche Miri de 0.18.5 dépassait ses 40 minutes, retenue par `hostile_tiles_equal_whole` (courbes hostiles aplaties dans des tuiles d'un pixel, plus de 25 minutes sous l'interprète). Sous Miri, ce test garde des coordonnées modérées et des tuiles d'au moins 12 px, l'attache des marques empilées ne mesure qu'une police réelle (l'instance variable) et `kerning_cache_is_exact` 80 paires ; les versions complètes tournent sur l'hôte.
+
 ## 0.18.5 — 2026-12-09 · « Crénage variable, pile de polices vérifiée, références indépendantes »
 
 Corrige les constats I6, M2, M3, M6 et M8 de la relecture n° 1.

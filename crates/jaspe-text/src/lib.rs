@@ -395,6 +395,12 @@ impl<'a> Font<'a> {
         self.coords.get(..n).unwrap_or_default()
     }
 
+    /// Instance autre que celle par défaut (avances et contours modifiés
+    /// par `HVAR` ou `gvar`) ?
+    pub(crate) fn is_varied(&self) -> bool {
+        self.var.is_some() && self.coords().iter().any(|&c| c != 0)
+    }
+
     /// Instance autre que celle par défaut, avec des écarts à appliquer ?
     fn varied(&self) -> Option<glyf::VarCtx<'_, 'a>> {
         let v = self.var.as_ref()?;

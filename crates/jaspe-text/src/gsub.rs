@@ -175,6 +175,21 @@ pub fn apply(ctx: &mut Ctx<'_, '_, '_>, lookups: &[u16], buf: &mut Vec<Info>) {
             continue;
         };
         let n = buf.len();
+        // Premier glyphe où une sous-table peut s'appliquer (il est dans sa
+        // couverture de tête) : un pas par glyphe. Sans lui, la recherche ne
+        // change rien et le tampon n'est ni relu ni recopié.
+        if !ctx.spend(n) {
+            return;
+        }
+        let heads = heads(ctx.table, &l);
+        let table = ctx.table;
+        let in_heads = |g: u16| heads.iter().any(|&c| coverage(table, c, g).is_some());
+        let Some(first) = buf
+            .iter()
+            .position(|x| in_heads(x.glyph) && !l.skips(ctx.gdef, x.glyph))
+        else {
+            continue;
+        };
         // Liens « suivant non sauté » : un pas par glyphe.
         if !ctx.spend(n) {
             return;
@@ -201,7 +216,11 @@ pub fn apply(ctx: &mut Ctx<'_, '_, '_>, lookups: &[u16], buf: &mut Vec<Info>) {
             glyphs: Vec::with_capacity(n),
             prev: vec![None],
         };
-        let mut i = 0usize;
+        // Avant `first`, aucune sous-table ne s'applique : recopie telle quelle.
+        for &x in input.glyphs.get(..first).unwrap_or_default() {
+            out.push(ctx, &l, x);
+        }
+        let mut i = first;
         let mut stopped = false;
         while let Some(&x) = input.glyphs.get(i) {
             if stopped || !ctx.spend(1) {
@@ -217,7 +236,7 @@ pub fn apply(ctx: &mut Ctx<'_, '_, '_>, lookups: &[u16], buf: &mut Vec<Info>) {
                 i = i.saturating_add(1);
                 continue;
             }
-            if l.skips(ctx.gdef, x.glyph) {
+            if !in_heads(x.glyph) || l.skips(ctx.gdef, x.glyph) {
                 out.push(ctx, &l, x);
                 i = i.saturating_add(1);
                 continue;
@@ -235,6 +254,32 @@ pub fn apply(ctx: &mut Ctx<'_, '_, '_>, lookups: &[u16], buf: &mut Vec<Info>) {
             return;
         }
     }
+}
+
+/// Couvertures de tête des sous-tables de `l` : une sous-table ne s'applique
+/// en `i` que si le glyphe de `i` y est (substitutions simple et multiple,
+/// ligature, contexte chaîné des formats 1 et 2 : couverture de la
+/// sous-table ; format 3 : première couverture d'entrée). Les types non
+/// traités et les sous-tables illisibles ne s'appliquent jamais.
+fn heads(t: &[u8], l: &Lookup) -> Vec<usize> {
+    l.subtables
+        .iter()
+        .filter_map(|&s| match l.kind {
+            1 | 2 | 4 => off16(t, s, s + 2),
+            6 => match u16_at(t, s)? {
+                1 | 2 => off16(t, s, s + 2),
+                3 => {
+                    let ia = s + 4 + 2 * usize::from(u16_at(t, s + 2)?);
+                    if u16_at(t, ia)? == 0 {
+                        return None;
+                    }
+                    off16(t, s, ia + 2)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// Tente chaque sous-table de `l` en `i` dans une passe ; rend la position

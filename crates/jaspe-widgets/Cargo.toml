@@ -1,0 +1,23 @@
+[package]
+name = "jaspe-widgets"
+description = "Widgets de Jaspe sur jaspe-ui : étiquette, bouton, case à cocher, interrupteur, champ de saisie d'une ligne, liste virtualisée, barre de défilement ; états et dessin de la charte"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-icons = { path = "../jaspe-icons" }
+jaspe-text = { path = "../jaspe-text" }
+jaspe-theme = { path = "../jaspe-theme" }
+jaspe-ui = { path = "../jaspe-ui" }
+
+[dev-dependencies]
+jaspe-iconpark = { path = "../jaspe-iconpark" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

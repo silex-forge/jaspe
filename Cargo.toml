@@ -14,10 +14,11 @@ members = [
     "crates/jaspe-testkit",
     "crates/jaspe-text",
     "crates/jaspe-ui",
+    "crates/jaspe-widgets",
 ]
 
 [workspace.package]
-version = "0.20.0"
+version = "0.21.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.96"

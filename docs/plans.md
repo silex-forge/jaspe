@@ -37,7 +37,7 @@ La piste préalable **6.0 sur l'hôte** (Q 18) est devenue le projet Jaspe ; l'�
 | `GlyphCache` par fil, quart de pixel | LRU borné à 1 Mio ; mêmes pixels quel que soit le fil |
 | `jaspe-layout` : ligne, colonne, pile, min/max, fraction, miroir (fait en 0.19.0, sur l'hôte : trois passes visitant chacune un nœud au plus une fois, incrémental prouvé par compteur, miroir exact) | travail linéaire prouvé par compteur ; RTL = miroir exact ; incrémental ≡ complet |
 | `jaspe-ui` : `WidgetId`, état, focus, liste d'affichage, dégâts, arbre sémantique (fait en 0.20.0, sur l'hôte : arbre retenu sur `jaspe-layout`, capture, tabulation, révélation, dégâts minimaux prouvés, rendu en bandes sur plusieurs fils, aucune allocation en régime établi) | même `ui()` deux fois → aucun dégât ; changer un libellé → dégât = son rectangle |
-| `Label`, `Button` | états repos/survol/pressé/focus/inactif en images de référence ; `ui-tree:` attendu |
+| `Label`, `Button` (faits en 0.21.0 avec `CheckBox`, `Switch` en segment, `TextField`, `List` virtualisée et sa barre) | états repos/survol/pressé/focus/inactif en images de référence ; `ui-tree:` attendu |
 | démonstration `ui-feasibility` (protocole `display`) | scénario QEMU d'É6 17 ; mesures consignées |
 
 ## 6.2 — 0.35.0 — Compositeur minimal

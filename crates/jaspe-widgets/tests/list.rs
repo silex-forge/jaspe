@@ -1,0 +1,482 @@
+//! Liste virtualisée et barre de défilement : lectures bornées du modèle,
+//! clavier, pointeur, molette, poignée, dessin par état, régime établi.
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+
+mod common;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::{Env, frame};
+use jaspe_geom::{Point, Rect};
+use jaspe_testkit::Rng;
+use jaspe_theme::{Theme, Token};
+use jaspe_ui::{
+    ActionKind, Axis, Button as Mouse, Dir, Input, Item, Key, MemoryClipboard, Mods, Ui, WidgetId,
+};
+use jaspe_widgets::{List, ListModel, MAX_POOL};
+
+/// Modèle de `len` rangées « Rangée n » qui compte ses lectures.
+struct Rows {
+    len: usize,
+    reads: Arc<AtomicUsize>,
+}
+
+impl ListModel for Rows {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn text(&self, index: usize, out: &mut Vec<u8>) {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        out.extend_from_slice(format!("Rangée {index}").as_bytes());
+    }
+}
+
+const W: u32 = 300;
+const H: u32 = 216;
+
+fn setup(env: &Env, len: usize, dense: bool) -> (Ui<'_, 'static>, WidgetId, Arc<AtomicUsize>) {
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let model = Box::new(Rows {
+        len,
+        reads: reads.clone(),
+    });
+    let l = List::add(&mut ui, root, model, dense).unwrap();
+    frame(&mut ui, W, H);
+    (ui, l, reads)
+}
+
+fn send(ui: &mut Ui<'_, '_>, input: Input) {
+    let mut work = ui.default_work();
+    ui.dispatch(input, &mut MemoryClipboard::default(), &mut work)
+        .unwrap();
+}
+
+fn list<'u>(ui: &'u Ui<'_, '_>, l: WidgetId) -> &'u List {
+    ui.get::<List>(l).unwrap()
+}
+
+fn items(ui: &Ui<'_, '_>, l: WidgetId) -> Vec<Item> {
+    ui.display_list(l).unwrap().items().to_vec()
+}
+
+#[test]
+fn a_million_rows_cost_one_view() {
+    let env = Env::new();
+    let (mut ui, l, reads) = setup(&env, 1_000_000, false);
+    let r = ui.rect(l).unwrap();
+    assert_eq!(r.height(), H - 16, "pleine hauteur");
+    let pool = (r.height() as usize) / 32 + 2;
+    assert_eq!(list(&ui, l).pooled(), pool);
+    assert!(reads.load(Ordering::Relaxed) <= pool);
+    let texts = items(&ui, l)
+        .iter()
+        .filter(|i| matches!(i, Item::Text { .. }))
+        .count();
+    assert!(
+        texts <= pool,
+        "seules les rangées visibles sont dessinées : {texts}"
+    );
+    // Au bout : quelques lectures de plus, pas un million.
+    let mut work = ui.default_work();
+    ui.set_focus(Some(l), true, &mut work).unwrap();
+    send(&mut ui, Input::KeyDown(Key::End, Mods::NONE));
+    frame(&mut ui, W, H);
+    assert_eq!(list(&ui, l).selected(), Some(999_999));
+    assert_eq!(list(&ui, l).offset(), 1_000_000 * 32 - r.height() as i32);
+    assert!(
+        reads.load(Ordering::Relaxed) <= 3 * pool,
+        "{}",
+        reads.load(Ordering::Relaxed)
+    );
+    assert!(list(&ui, l).pooled() <= MAX_POOL);
+}
+
+#[test]
+fn keyboard_moves_the_choice_and_keeps_it_visible() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 50, false);
+    let mut work = ui.default_work();
+    ui.set_focus(Some(l), true, &mut work).unwrap();
+    let view = ui.rect(l).unwrap().height() as i32;
+    send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
+    send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
+    assert_eq!(list(&ui, l).selected(), Some(1));
+    send(&mut ui, Input::KeyDown(Key::PageDown, Mods::NONE));
+    let page = usize::try_from(view / 32 - 1).unwrap();
+    assert_eq!(list(&ui, l).selected(), Some(1 + page));
+    let sel = list(&ui, l).selected().unwrap() as i32;
+    let off = list(&ui, l).offset();
+    assert!(
+        sel * 32 >= off && sel * 32 + 32 <= off + view,
+        "rangée visible"
+    );
+    send(&mut ui, Input::KeyDown(Key::End, Mods::NONE));
+    assert_eq!(list(&ui, l).offset(), 50 * 32 - view);
+    send(&mut ui, Input::KeyDown(Key::Home, Mods::NONE));
+    assert_eq!(
+        (list(&ui, l).selected(), list(&ui, l).offset()),
+        (Some(0), 0)
+    );
+    send(&mut ui, Input::KeyDown(Key::Up, Mods::NONE));
+    assert_eq!(list(&ui, l).selected(), Some(0), "le haut reste le haut");
+    send(&mut ui, Input::KeyDown(Key::Enter, Mods::NONE));
+    let acts: Vec<_> = ui.drain_actions().map(|a| a.kind).collect();
+    assert_eq!(
+        acts,
+        [
+            ActionKind::Selected(0),
+            ActionKind::Selected(1),
+            ActionKind::Selected(1 + page),
+            ActionKind::Selected(49),
+            ActionKind::Selected(0),
+            ActionKind::Activated
+        ]
+    );
+    // Tab quitte la liste (les flèches ne sont pas des tabulations).
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    assert_eq!(
+        ui.focused(),
+        Some(l),
+        "seul widget : le focus boucle sur lui"
+    );
+}
+
+#[test]
+fn pointer_and_wheel() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 50, false);
+    let r = ui.rect(l).unwrap();
+    let p = Point::new(r.x0() + 40, r.y0() + 32 * 2 + 5);
+    send(&mut ui, Input::PointerMove(p));
+    send(&mut ui, Input::PointerDown(p, Mouse::Primary));
+    send(&mut ui, Input::PointerUp(p, Mouse::Primary));
+    assert_eq!(list(&ui, l).selected(), Some(2));
+    assert_eq!(ui.focused(), Some(l));
+    send(
+        &mut ui,
+        Input::Wheel {
+            at: p,
+            dx: 0,
+            dy: 40,
+        },
+    );
+    assert_eq!(list(&ui, l).offset(), 40);
+    send(
+        &mut ui,
+        Input::Wheel {
+            at: p,
+            dx: 0,
+            dy: -400,
+        },
+    );
+    assert_eq!(list(&ui, l).offset(), 0, "borné en haut");
+    send(
+        &mut ui,
+        Input::Wheel {
+            at: p,
+            dx: 0,
+            dy: 1 << 30,
+        },
+    );
+    assert_eq!(
+        list(&ui, l).offset(),
+        50 * 32 - r.height() as i32,
+        "borné en bas"
+    );
+    // Survol dessiné sur la rangée sous le pointeur.
+    send(
+        &mut ui,
+        Input::PointerMove(Point::new(r.x0() + 40, r.y0() + 5)),
+    );
+    frame(&mut ui, W, H);
+    assert!(items(&ui, l).iter().any(|i| matches!(i, Item::Rect { color: Token::Survol, rect } if rect.y0() <= r.y0() + 5 && rect.y1() > r.y0() + 5)));
+}
+
+#[test]
+fn scrollbar_appears_on_overflow_and_drags() {
+    let env = Env::new();
+    let (ui, short, _) = setup(&env, 3, false);
+    assert!(
+        !items(&ui, short).iter().any(|i| matches!(
+            i,
+            Item::Rect {
+                color: Token::Bordure,
+                ..
+            }
+        )),
+        "pas de barre sans débordement"
+    );
+    drop(ui);
+    let (mut ui, l, _) = setup(&env, 100, false);
+    let r = ui.rect(l).unwrap();
+    let view = r.height() as i32;
+    let max = 100 * 32 - view;
+    let thumb = |ui: &Ui<'_, '_>| {
+        items(ui, l)
+            .into_iter()
+            .find_map(|i| match i {
+                Item::Pan { rect, color, .. } if rect.x0() >= r.x1() - 12 => Some((rect, color)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (t, c) = thumb(&ui);
+    assert_eq!((t.width(), c), (6, Token::BordureForte));
+    assert!(t.x1() <= r.x1() && t.x0() >= r.x1() - 12);
+    // Survol puis saisie : 8 px, texte_doux puis encre.
+    let grab = Point::new(r.x1() - 6, t.y0() + 4);
+    send(&mut ui, Input::PointerMove(grab));
+    frame(&mut ui, W, H);
+    assert_eq!(thumb(&ui).1, Token::TexteDoux);
+    assert_eq!(thumb(&ui).0.width(), 8);
+    send(&mut ui, Input::PointerDown(grab, Mouse::Primary));
+    frame(&mut ui, W, H);
+    assert_eq!(thumb(&ui).1, Token::Encre);
+    // Glisser jusqu'en bas, même hors de la liste : au bout.
+    send(
+        &mut ui,
+        Input::PointerMove(Point::new(r.x1() + 50, r.y1() + 300)),
+    );
+    assert_eq!(list(&ui, l).offset(), max);
+    send(
+        &mut ui,
+        Input::PointerMove(Point::new(r.x1() - 6, r.y0() - 300)),
+    );
+    assert_eq!(list(&ui, l).offset(), 0);
+    send(&mut ui, Input::PointerUp(grab, Mouse::Primary));
+    assert_eq!(list(&ui, l).selected(), None, "la barre ne choisit rien");
+    // Clic dans la piste sous la poignée : une page plus bas.
+    send(
+        &mut ui,
+        Input::PointerDown(Point::new(r.x1() - 6, r.y1() - 4), Mouse::Primary),
+    );
+    send(
+        &mut ui,
+        Input::PointerUp(Point::new(r.x1() - 6, r.y1() - 4), Mouse::Primary),
+    );
+    assert_eq!(list(&ui, l).offset(), view - view / 8);
+    // Droite-à-gauche : barre à gauche, filet à sa droite.
+    ui.set_direction(Dir::Rtl);
+    frame(&mut ui, W, H);
+    assert!(items(&ui, l).iter().any(|i| matches!(i, Item::Rect { color: Token::Bordure, rect } if rect.x0() == r.x0() + 11 && rect.width() == 1)));
+}
+
+#[test]
+fn chosen_row_and_focus_follow_the_charter() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 10, false);
+    let mut work = ui.default_work();
+    ui.set_focus(Some(l), true, &mut work).unwrap();
+    send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
+    frame(&mut ui, W, H);
+    let r = ui.rect(l).unwrap();
+    let it = items(&ui, l);
+    // Dix rangées débordent : la barre prend 12 px au bout.
+    let row = Rect::from_ltrb(r.x0(), r.y0(), r.x1() - 12, r.y0() + 32);
+    assert!(
+        it.iter()
+            .any(|i| matches!(i, Item::Rect { rect, color: Token::Selection } if *rect == row))
+    );
+    assert!(it.iter().any(|i| matches!(i, Item::Rect { rect, color: Token::Encre } if rect.width() == 3 && rect.x0() == r.x0())));
+    assert!(it.iter().any(
+        |i| matches!(i, Item::PanRing { rect, width: 2, color: Token::Focus, .. } if *rect == row)
+    ));
+    // Le texte choisi est en 600 : un autre texte que celui de la réserve.
+    let texts: Vec<_> = it
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { text, .. } => Some(*text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 7, "200 px : sept rangées entamées");
+    let weight = |t| ui.texts().style(t).unwrap().kind.weight;
+    assert_eq!(weight(texts[0]), 600);
+    assert!(texts[1..].iter().all(|&t| weight(t) == 400));
+    ui.set_direction(Dir::Rtl);
+    frame(&mut ui, W, H);
+    assert!(items(&ui, l).iter().any(|i| matches!(i, Item::Rect { rect, color: Token::Encre } if rect.width() == 3 && rect.x1() == r.x1())));
+    // Dense : 28 px.
+    let (ui, l, _) = setup(&env, 10, true);
+    let first = items(&ui, l)
+        .into_iter()
+        .find_map(|i| match i {
+            Item::Text { origin, .. } => Some(origin.y),
+            _ => None,
+        })
+        .unwrap();
+    let second = items(&ui, l)
+        .into_iter()
+        .filter_map(|i| match i {
+            Item::Text { origin, .. } => Some(origin.y),
+            _ => None,
+        })
+        .nth(1)
+        .unwrap();
+    assert_eq!(second - first, 28);
+}
+
+#[test]
+fn partial_renders_equal_full_renders() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 200, false);
+    // Sous Miri, une vue de trois rangées : deux rendus entiers de moins
+    // de pixels, les mêmes chemins.
+    let h = if cfg!(miri) { 112 } else { H };
+    frame(&mut ui, W, h);
+    let mut r = env.renderer(W, h, Theme::Light);
+    r.draw_all(&ui);
+    let rect = ui.rect(l).unwrap();
+    let mut rng = Rng::from_env(0x0115_7E57);
+    for _ in 0..if cfg!(miri) { 4 } else { 300 } {
+        let p = Point::new(
+            rng.range_i32(rect.x0() - 10, rect.x1() + 10),
+            rng.range_i32(rect.y0() - 10, rect.y1() + 10),
+        );
+        let input = match rng.below(6) {
+            0 => Input::PointerMove(p),
+            1 => Input::PointerDown(p, Mouse::Primary),
+            2 => Input::PointerUp(p, Mouse::Primary),
+            3 => Input::Wheel {
+                at: p,
+                dx: 0,
+                dy: rng.range_i32(-100, 100),
+            },
+            4 => Input::KeyDown(
+                [Key::Up, Key::Down, Key::PageDown, Key::Home, Key::End][rng.below(5) as usize],
+                Mods::NONE,
+            ),
+            _ => Input::PointerLeave,
+        };
+        send(&mut ui, input);
+        frame(&mut ui, W, h);
+        r.draw(&mut ui);
+    }
+    assert!(r.equals_full(&ui), "rendu partiel = rendu entier");
+}
+
+#[test]
+fn steady_state_does_not_allocate() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 200, false);
+    let mut r = env.renderer(W, H, Theme::Light);
+    // Sous Miri, sans pixels : le rendu est vérifié par le test précédent
+    // et ne touche pas aux compteurs de l'interface.
+    let draw = |ui: &mut Ui<'_, '_>, r: &mut common::Renderer| {
+        if !cfg!(miri) {
+            r.draw(ui);
+        }
+    };
+    if !cfg!(miri) {
+        r.draw_all(&ui);
+    }
+    let rect = ui.rect(l).unwrap();
+    // Régime établi : survols sans défilement, rien n'est alloué ni remis
+    // en forme (sous Miri, trois rangées au lieu de six).
+    let hover = |ui: &mut Ui<'_, '_>, r: &mut common::Renderer| {
+        for k in 0..if cfg!(miri) { 3 } else { 6 } {
+            send(
+                ui,
+                Input::PointerMove(Point::new(rect.x0() + 20, rect.y0() + 5 + 32 * k)),
+            );
+            frame(ui, W, H);
+            draw(ui, r);
+        }
+        send(ui, Input::PointerLeave);
+        frame(ui, W, H);
+        draw(ui, r);
+    };
+    hover(&mut ui, &mut r);
+    let (a, s) = (ui.allocations(), ui.texts().shaped());
+    for _ in 0..if cfg!(miri) { 1 } else { 10 } {
+        hover(&mut ui, &mut r);
+    }
+    assert_eq!((ui.allocations(), ui.texts().shaped()), (a, s));
+}
+
+/// Planche : liste au repos, survolée, avec choix et focus, dense, et la
+/// barre dans ses trois états.
+fn planche(env: &Env, theme: Theme) -> jaspe_testkit::Pnm {
+    let shots: Vec<Vec<common::Shot>> = [(false, 0u8), (false, 1), (false, 2), (true, 3)]
+        .iter()
+        .map(|&(dense, state)| {
+            let mut ui = env.ui(Axis::Vertical);
+            let root = ui.root();
+            let names: Vec<String> = [
+                "Documents",
+                "Images",
+                "Musique",
+                "Téléchargements",
+                "Vidéos",
+                "Archives",
+                "notes-de-reunion-du-comité-de-pilotage-trimestriel.txt",
+                "Projets",
+            ]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+            let l = List::add(&mut ui, root, Box::new(names), dense).unwrap();
+            let (w, h) = (240, 6 * 32 + 16 - 4);
+            frame(&mut ui, w, h);
+            let r = ui.rect(l).unwrap();
+            let mut work = ui.default_work();
+            match state {
+                1 => send(
+                    &mut ui,
+                    Input::PointerMove(Point::new(r.x0() + 30, r.y0() + 40)),
+                ),
+                2 => {
+                    ui.set_focus(Some(l), true, &mut work).unwrap();
+                    send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
+                    send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
+                    send(
+                        &mut ui,
+                        Input::PointerMove(Point::new(r.x1() - 6, r.y0() + 10)),
+                    );
+                }
+                3 => {
+                    ui.update::<List, _>(l, |l, _| {
+                        l.select(Some(5));
+                        (jaspe_ui::Reply::REPAINT, ())
+                    })
+                    .unwrap();
+                    send(
+                        &mut ui,
+                        Input::PointerMove(Point::new(r.x1() - 6, r.y0() + 10)),
+                    );
+                    send(
+                        &mut ui,
+                        Input::PointerDown(Point::new(r.x1() - 6, r.y0() + 10), Mouse::Primary),
+                    );
+                }
+                _ => {}
+            }
+            frame(&mut ui, w, h);
+            let mut rd = env.renderer(w, h, theme);
+            rd.draw_all(&ui);
+            vec![common::Shot::crop(&rd, r)]
+        })
+        .collect();
+    common::snap_row(&[shots.into_iter().flatten().collect()], theme)
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "planches : rendu entier trop lent sous Miri, couvert par les autres tests"
+)]
+fn list_sheets_match_their_digest() {
+    let env = Env::new();
+    jaspe_testkit::assert_digest(
+        "widgets_listes_etincelle_sombre",
+        &planche(&env, Theme::Dark),
+    );
+    jaspe_testkit::assert_digest(
+        "widgets_listes_etincelle_clair",
+        &planche(&env, Theme::Light),
+    );
+}

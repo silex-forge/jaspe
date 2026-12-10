@@ -1,0 +1,41 @@
+//! Widgets de Jaspe, sur [`jaspe_ui`] : chacun tient son état, réagit aux
+//! événements que l'interface lui route, et produit sa liste d'affichage
+//! avec les jetons et les mesures de la charte (`design/charte.md`, 6, et
+//! `design/mockups/composants.html`).
+//!
+//! - [`Label`] : texte de l'interface, passe à la ligne.
+//! - [`Button`] : normal, principal, danger, destructif ; compact, avec
+//!   icône, icône seule, large (choix d'une demande).
+//! - [`CheckBox`] : case à cocher.
+//! - [`Switch`] : interrupteur, en segment à deux options (charte 14).
+//! - [`TextField`] : champ de saisie d'une ligne (curseur visuel,
+//!   sélection, bidirectionnel, presse-papiers abstrait).
+//! - [`List`] : liste défilante virtualisée, avec sa [`ScrollBar`].
+//!
+//! Navigation complète au clavier : Tab et Maj+Tab (par [`jaspe_ui`]),
+//! Espace et Entrée activent, flèches dans l'interrupteur. Cibles de
+//! 24 px au moins (charte 4.5).
+//!
+//! `no_std` + `alloc`, sans `unsafe`, arithmétique vérifiée.
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
+
+mod button;
+mod checkbox;
+mod field;
+mod label;
+mod list;
+pub mod look;
+pub mod scroll;
+mod switch;
+
+pub use button::{Button, ButtonKind, ButtonShape};
+pub use checkbox::CheckBox;
+pub use field::{MAX_FIELD_BYTES, TextField};
+pub use label::Label;
+pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES};
+pub use scroll::ScrollBar;
+pub use switch::Switch;

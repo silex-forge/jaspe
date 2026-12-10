@@ -164,7 +164,15 @@ fn targeted_shaping_and_variation_fuzz() {
             };
         }
         let Ok(f) = Font::parse(&b) else { continue };
-        for w in [400, 600, 1000] {
+        // Sous Miri, une graisse par police (l'instance par défaut pour
+        // l'une, une instance variable pour l'autre) : les deux chemins
+        // des variations restent parcourus.
+        let weights: &[i32] = match (cfg!(miri), k % 2) {
+            (false, _) => &[400, 600, 1000],
+            (true, 0) => &[1000],
+            (true, _) => &[400],
+        };
+        for &w in weights {
             let fonts = [f.with_weight(w)];
             let mut work = Work::for_text(text.len());
             let limit = work.limit();

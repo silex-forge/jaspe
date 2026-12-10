@@ -52,7 +52,7 @@ fn every_icon_renders_in_both_forms() {
     let color = Paint::from_palette(&app_palette(Scheme::Etincelle, Theme::Dark));
     let line = Paint::Line(Color::rgb(230, 230, 230));
     // Sous Miri, un échantillon suffit : le rendu est couvert par jaspe-icons.
-    let step = if cfg!(miri) { 18 } else { 1 };
+    let step = if cfg!(miri) { 36 } else { 1 };
     for name in NAMES.iter().step_by(step) {
         let icon = atlas.icon(atlas.id(name).unwrap()).unwrap();
         for (size, paint) in [(IconSize::S24, &color), (IconSize::S16, &line)] {

@@ -8,7 +8,7 @@
 
 use jaspe_geom::{Fixed, Point};
 use jaspe_raster::{Color, Surface};
-use jaspe_testkit::{Pnm, PnmKind, Rng, assert_reference};
+use jaspe_testkit::{Pnm, PnmKind, Rng, assert_reference, assert_reference_rows};
 use jaspe_text::bidi::Direction;
 use jaspe_text::{
     Align, Arrow, Caret, DEFAULT_GLYPH_CACHE_BYTES, Font, GlyphCache, GlyphKind, Layout, Paragraph,
@@ -255,19 +255,20 @@ fn hostile_text_is_bounded() {
     l.max_lines = Some(3);
     // 64 Kio sur une ligne, contrôles bidi et marques empilées.
     let mut t = String::new();
-    while t.len() < if cfg!(miri) { 2048 } else { 64 * 1024 } {
+    while t.len() < if cfg!(miri) { 1024 } else { 64 * 1024 } {
         t.push_str("a\u{0301}\u{0301}\u{0301}\u{202E}x\u{2066}");
     }
     let p = Paragraph::new(&fonts, t.as_bytes(), &s, &l);
     assert_eq!(p.lines().len(), 3);
-    let bytes: Vec<u8> = (0..if cfg!(miri) { 256u32 } else { 4096 })
+    let bytes: Vec<u8> = (0..if cfg!(miri) { 128u32 } else { 4096 })
         .map(|i| (i * 37 % 251) as u8)
         .collect();
     let _ = Paragraph::new(&fonts, &bytes, &s, &l);
 }
 
-#[test]
-fn paragraph_matches_reference() {
+/// Planche `text_paragraph` : le corps (passage à la ligne, marques,
+/// cyrillique, grec, glyphe manquant) et le titre (élidé, aligné à la fin).
+fn paragraph_scene(body_on: bool, title_on: bool) -> Pnm {
     let fonts = fonts();
     let (w, h) = (360u32, 132u32);
     let mut surface = Surface::new(w, h, Color::rgb(31, 35, 41)).unwrap();
@@ -279,10 +280,12 @@ fn paragraph_matches_reference() {
     let body = "Le texte décide de la taille : il passe à la ligne, \
                 e\u{0301}crit les marques, cite Жук et Ωμέγα, montre \u{4E00} \
                 manquant et 1\u{202F}000 octets.";
-    let p = Paragraph::new(&fonts, body.as_bytes(), &Style::new(14), &l);
     let mut cv = surface.canvas();
-    p.draw(&fonts, &mut cache, 0, &mut cv, Point::new(8, 6), text, soft)
-        .unwrap();
+    if body_on {
+        let p = Paragraph::new(&fonts, body.as_bytes(), &Style::new(14), &l);
+        p.draw(&fonts, &mut cache, 0, &mut cv, Point::new(8, 6), text, soft)
+            .unwrap();
+    }
     l.max_lines = Some(1);
     l.align = Align::End;
     let title = Paragraph::new(
@@ -294,22 +297,35 @@ fn paragraph_matches_reference() {
             ..l
         },
     );
-    title
-        .draw(
-            &fonts,
-            &mut cache,
-            0,
-            &mut cv,
-            Point::new(8, 100),
-            text,
-            soft,
-        )
-        .unwrap();
+    if title_on {
+        title
+            .draw(
+                &fonts,
+                &mut cache,
+                0,
+                &mut cv,
+                Point::new(8, 100),
+                text,
+                soft,
+            )
+            .unwrap();
+    }
     let mut out = Pnm::new(PnmKind::Gray, w as usize, h as usize);
     for (i, px) in surface.data().iter().enumerate() {
         out.data[i] = (px >> 8) as u8;
     }
-    assert_reference("text_paragraph", &out);
+    out
+}
+
+#[test]
+fn paragraph_matches_reference() {
+    // Sous Miri, le titre seul (élision, alignement à la fin), comparé
+    // dans sa bande ; l'hôte vérifie l'image entière, et que la bande du
+    // titre seul donne les mêmes pixels.
+    assert_reference_rows("text_paragraph", &paragraph_scene(false, true), 90..132);
+    if !cfg!(miri) {
+        assert_reference("text_paragraph", &paragraph_scene(true, true));
+    }
 }
 
 // ------------------------------------------------------- bidirectionnel
@@ -605,7 +621,7 @@ fn reachable(p: &Paragraph) -> Vec<Caret> {
 #[test]
 fn visual_motion_properties_on_random_mixed_text() {
     let mut rng = Rng::from_env(0x0B1D_CA2E);
-    let cases = if cfg!(miri) { 4 } else { 300 };
+    let cases = if cfg!(miri) { 2 } else { 300 };
     for _ in 0..cases {
         // Un même sens pour tous les paragraphes durs : l'aller-retour vaut
         // aussi d'une ligne à l'autre.
@@ -809,7 +825,9 @@ fn large_cache_ids_do_not_share_entries() {
         .chars()
         .filter_map(|c| {
             let g = atk[0].glyph_index(c)?;
-            (0x20..0x3000)
+            // Sous Miri, la recherche s'arrête au latin étendu : quatre
+            // jumeaux sur six y sont (G, Ș, ā, Ș), assez pour le constat.
+            (0x20..if cfg!(miri) { 0x250 } else { 0x3000 })
                 .filter_map(char::from_u32)
                 .find(|&d| mono[0].glyph_index(d) == Some(g))
         })
@@ -819,21 +837,18 @@ fn large_cache_ids_do_not_share_entries() {
     let alone = |p: &Paragraph, f: &[Font<'_>]| {
         drawn(p, f, &mut GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES), 0).unwrap()
     };
+    // Chaque image seule une fois ; puis les deux piles dans un même
+    // cache, à des clés voisines du bout (2³² et 2²⁸, le seuil du constat).
+    let (lone_a, lone_m) = (alone(&a, &atk), alone(&m, &mono));
     let mut shared = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
-    assert_eq!(
-        drawn(&a, &atk, &mut shared, u32::MAX - 1).unwrap(),
-        alone(&a, &atk)
-    );
-    assert_eq!(
-        drawn(&m, &mono, &mut shared, u32::MAX).unwrap(),
-        alone(&m, &mono)
-    );
-    assert_eq!(
-        drawn(&a, &atk, &mut shared, 1 << 28).unwrap(),
-        alone(&a, &atk)
-    );
-    assert_eq!(
-        drawn(&m, &mono, &mut shared, (1 << 28) + 1).unwrap(),
-        alone(&m, &mono)
-    );
+    // Sous Miri, la paire au seuil de 2²⁸ suffit (la même saturation).
+    let keys: &[(u32, u32)] = if cfg!(miri) {
+        &[(1 << 28, (1 << 28) + 1)]
+    } else {
+        &[(u32::MAX - 1, u32::MAX), (1 << 28, (1 << 28) + 1)]
+    };
+    for &(ka, km) in keys {
+        assert_eq!(drawn(&a, &atk, &mut shared, ka).unwrap(), lone_a);
+        assert_eq!(drawn(&m, &mono, &mut shared, km).unwrap(), lone_m);
+    }
 }

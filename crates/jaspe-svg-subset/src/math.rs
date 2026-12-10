@@ -132,7 +132,9 @@ mod tests {
                 abs(sqrt(s) - s.sqrt()) <= 1e-12 * s.sqrt().max(1.0),
                 "sqrt {s}"
             );
-            x += 0.0137;
+            // Sous Miri, dix fois moins de points : les mêmes branches
+            // (quadrants, réductions d'angle) sont parcourues.
+            x += if cfg!(miri) { 0.137 } else { 0.0137 };
         }
         for v in [1e-300, 1e-10, 2.0, 1e10, 1e300] {
             assert!(abs(sqrt(v) / v.sqrt() - 1.0) < 1e-14, "sqrt {v}");

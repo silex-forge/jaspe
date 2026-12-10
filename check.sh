@@ -5,7 +5,8 @@
 #         ./check.sh --miri-only  (Miri seul)
 # REQUIRE_MIRI=1 : échec si la chaîne de Miri manque (au lieu de sauter).
 # Compilation bornée à 8 tâches par défaut (CARGO_BUILD_JOBS pour changer) ;
-# Miri, 8 tests à la fois (MIRI_JOBS pour changer).
+# Miri, 8 tests à la fois (MIRI_JOBS pour changer), plafond de 150 s de
+# processeur par test (MIRI_MAX_SECS), tranche k sur n (MIRI_SHARD=k/n).
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -47,16 +48,27 @@ fi
 
 # Miri interprète sur un seul fil : chaque test passe dans son propre
 # processus, MIRI_JOBS à la fois (8 par défaut), après une compilation
-# commune. Les durées des tests les plus lents sont affichées à la fin.
+# commune. MIRI_SHARD=k/n ne garde que la k-ième tranche sur n (tests
+# distribués tour à tour dans l'ordre de la liste : les tests lourds d'un
+# même fichier, voisins, tombent dans des tranches différentes) ; la CI
+# lance les n tranches en parallèle. Un test qui dépasse MIRI_MAX_SECS
+# secondes de processeur (150 par défaut) fait échouer le passage même s'il est vert :
+# la dérive se voit avant de pousser. Les plus lents sont affichés à la fin.
 miri() {
     export MIRIFLAGS="${MIRIFLAGS:-} -Zmiri-disable-isolation"
     local cargo=(cargo "+${MIRI_TOOLCHAIN}" miri test --quiet)
-    local jobs="${MIRI_JOBS:-8}" dir pkg t name target
+    local jobs="${MIRI_JOBS:-8}" max="${MIRI_MAX_SECS:-150}" shard="${MIRI_SHARD:-1/1}"
+    local k="${shard%/*}" n="${shard#*/}" dir pkg t name target
+    if ! [[ "$k" =~ ^[0-9]+$ && "$n" =~ ^[0-9]+$ ]] || ((n < 1 || k < 1 || k > n)); then
+        echo "MIRI_SHARD invalide : $shard (attendu k/n, 1 ≤ k ≤ n)" >&2
+        return 2
+    fi
     # Journaux sous target/ (et non sous /tmp) : ils restent lisibles après
     # la fin, jusqu'au passage suivant, même après un redémarrage.
     local work="target/miri-check"
     rm -rf "$work"
     mkdir -p "$work"
+    : >"$work/times"
     "${cargo[@]}" --workspace --no-run
     # Liste des tests : paquet, cible, nom (vide pour les tests de doc).
     for dir in crates/*/; do
@@ -71,27 +83,32 @@ miri() {
                 | sed -n 's/: test$//p' \
                 | while IFS= read -r name; do
                     printf '%s\t%s\t%s\n' "$pkg" "$target" "$name"
-                done >>"$work/list"
+                done >>"$work/all"
         done
-        [[ -f "${dir}src/lib.rs" ]] && printf '%s\t--doc\t\n' "$pkg" >>"$work/list"
+        [[ -f "${dir}src/lib.rs" ]] && printf '%s\t--doc\t\n' "$pkg" >>"$work/all"
     done
+    awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' "$work/all" >"$work/list"
+    # Durée comptée en temps de processeur (utilisateur + système, enfants
+    # compris) : elle ne dépend pas de la charge de la machine, le
+    # plafond ne bat donc pas au rythme des autres travaux.
     run_one() {
-        local start=$SECONDS log
+        # LC_ALL=C : un point décimal, que awk lit (et non « 0,5 »).
+        local log cpu spent LC_ALL=C TIMEFORMAT='%U %S'
         log="$work/$(printf '%s' "$1$2$3" | tr -c 'A-Za-z0-9_' '_').log"
-        if [[ -n "$3" ]]; then
-            "${cargo[@]}" -p "$1" "$2" -- --exact "$3" >"$log" 2>&1 || {
-                echo "$1 $2 $3" >>"$work/failed"
-                return
-            }
-        else
-            "${cargo[@]}" -p "$1" "$2" >"$log" 2>&1 || {
-                echo "$1 $2" >>"$work/failed"
-                return
-            }
+        local args=("$2")
+        [[ -n "$3" ]] && args+=(-- --exact "$3")
+        if ! { time "${cargo[@]}" -p "$1" "${args[@]}" >"$log" 2>&1; } 2>"$log.cpu"; then
+            echo "$1 $2 $3" >>"$work/failed"
+            return
         fi
-        echo "$((SECONDS - start)) s  $1 $2 $3" >>"$work/times"
+        cpu="$(tail -n 1 "$log.cpu")"
+        spent="$(awk '{ printf "%d", $1 + $2 + 0.5 }' <<<"$cpu")"
+        echo "$spent s  $1 $2 $3" >>"$work/times"
+        if ((spent > max)); then
+            echo "$spent s  $1 $2 $3" >>"$work/slow"
+        fi
     }
-    echo "$(wc -l <"$work/list") tests sous Miri, $jobs à la fois"
+    echo "$(wc -l <"$work/list") tests sous Miri (tranche $k/$n sur $(wc -l <"$work/all")), $jobs à la fois, plafond $max s par test"
     while IFS=$'\t' read -r pkg target name; do
         while (($(jobs -rp | wc -l) >= jobs)); do
             wait -n || true
@@ -103,14 +120,21 @@ miri() {
     # sed lit toute l'entrée : avec head, sort peut mourir de SIGPIPE et
     # pipefail ferait échouer le script alors que tout est vert.
     sort -rn "$work/times" | sed -n 1,8p
+    local status=0
     if [[ -s "$work/failed" ]]; then
         echo "Échecs sous Miri :" >&2
         while IFS= read -r f; do
             echo "--- $f" >&2
             tail -n 40 "$work/$(printf '%s' "${f// /}" | tr -c 'A-Za-z0-9_' '_').log" >&2 || true
         done <"$work/failed"
-        return 1
+        status=1
     fi
+    if [[ -s "$work/slow" ]]; then
+        echo "Tests sous Miri au-delà du plafond de $max s (à alléger sous cfg(miri)) :" >&2
+        sort -rn "$work/slow" >&2
+        status=1
+    fi
+    return "$status"
 }
 
 if [[ "$MODE" == "--no-miri" ]]; then

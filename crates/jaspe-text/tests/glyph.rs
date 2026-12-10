@@ -12,7 +12,7 @@ mod common;
 use common::{FontBuilder, Glyph, table_range};
 use jaspe_geom::{Fixed, Point};
 use jaspe_raster::{Color, Surface};
-use jaspe_testkit::{Pnm, PnmKind, assert_reference};
+use jaspe_testkit::{Pnm, PnmKind, assert_reference, assert_reference_rows};
 use jaspe_text::{
     DEFAULT_GLYPH_CACHE_BYTES, Font, FontError, GlyphCache, GlyphId, MAX_PX_PER_EM, SUBPIXELS,
     rasterize, split_subpixel,
@@ -300,43 +300,63 @@ fn line(s: &mut Surface, f: &Font<'_>, text: &str, size: i32, at: Point, color: 
     }
 }
 
-#[test]
-fn text_lines_match_reference() {
+/// Les trois lignes de la planche `text_lines` : (police Mono ?, texte,
+/// taille, origine).
+const TEXT_LINES: [(bool, &str, i32, (i32, i32)); 3] = [
+    (false, "Silex — Voilà, écrire « AVTo » 0123", 20, (8, 28)),
+    (
+        false,
+        "Corps 14 : la boîte à outils, sans fioriture.",
+        14,
+        (8, 52),
+    ),
+    (true, "$ cargo test -p jaspe-text  ─│┼█", 13, (8, 76)),
+];
+
+/// Planche des lignes `which`, en niveaux de gris (canal vert : la teinte
+/// claire est presque grise).
+fn text_lines(which: &[usize]) -> Pnm {
     let (w, h) = (420u32, 96u32);
     let mut s = Surface::new(w, h, Color::rgb(31, 35, 41)).unwrap();
     let a = Font::parse(ATKINSON).unwrap();
     let m = Font::parse(MONO).unwrap();
     let text = Color::rgb(231, 238, 245);
-    line(
-        &mut s,
-        &a,
-        "Silex — Voilà, écrire « AVTo » 0123",
-        20,
-        Point::new(8, 28),
-        text,
-    );
-    line(
-        &mut s,
-        &a,
-        "Corps 14 : la boîte à outils, sans fioriture.",
-        14,
-        Point::new(8, 52),
-        text,
-    );
-    line(
-        &mut s,
-        &m,
-        "$ cargo test -p jaspe-text  ─│┼█",
-        13,
-        Point::new(8, 76),
-        text,
-    );
+    for &k in which {
+        let (mono, t, size, (x, y)) = TEXT_LINES[k];
+        line(
+            &mut s,
+            if mono { &m } else { &a },
+            t,
+            size,
+            Point::new(x, y),
+            text,
+        );
+    }
     let mut out = Pnm::new(PnmKind::Gray, w as usize, h as usize);
     for (i, p) in s.data().iter().enumerate() {
-        // Canal vert : la teinte claire est presque grise.
         out.data[i] = (p >> 8) as u8;
     }
-    assert_reference("text_lines", &out);
+    out
+}
+
+#[test]
+fn text_lines_match_reference() {
+    // Sous Miri, la planche entière coûte trop : la dernière ligne seule
+    // (Mono et ses filets ; Atkinson et son crénage sont dessinés par
+    // `paragraph_matches_reference` et comparés par `kerning_cache_is_exact`),
+    // comparée dans sa bande. L'hôte vérifie l'image entière, et que la
+    // première et la dernière ligne seules donnent les mêmes pixels dans
+    // leurs bandes.
+    if cfg!(miri) {
+        assert_reference_rows("text_lines", &text_lines(&[2]), 60..96);
+    } else {
+        let bands = text_lines(&[0, 2]);
+        assert_reference_rows("text_lines", &bands, 0..36);
+        assert_reference_rows("text_lines", &bands, 60..96);
+    }
+    if !cfg!(miri) {
+        assert_reference("text_lines", &text_lines(&[0, 1, 2]));
+    }
 }
 
 // ------------------------------------- I5 : glyphes géants, cache borné

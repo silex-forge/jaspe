@@ -105,7 +105,7 @@ fn gpos_mark_font() -> Vec<u8> {
 fn stacked_marks_attach_in_linear_work() {
     let data = gpos_mark_font();
     let f = [Font::parse(&data).unwrap()];
-    let base = n(16_000);
+    let base = if cfg!(miri) { 32 } else { 16_000 };
     assert_linear(
         "C1 police forgée, a + N × U+0301",
         |k| 1 + 2 * base * k,
@@ -281,7 +281,8 @@ fn nominal_text_cost() {
     let unit = "Le texte décide de la taille : il passe à la ligne, écrit les marques, \
                 cite Жук et Ωμέγα, et 1 000 octets. ffi fl -> == ";
     let fonts = [Font::parse(ATKINSON).unwrap(), Font::parse(MONO).unwrap()];
-    let reps = n(64);
+    // Sous Miri, une répétition (le paragraphe passe encore à la ligne).
+    let reps = if cfg!(miri) { 1 } else { 64 };
     let mut l = Layout::new(20);
     l.max_width = Some(Fixed::from_int(400));
     assert_linear(
@@ -351,7 +352,8 @@ fn giant_cluster_wraps_in_linear_work() {
 fn paragraph_separators_cost_linear_work() {
     // I2 : U+001C (classe B) répété.
     let f = [Font::parse(ATKINSON).unwrap()];
-    let base = n(5_000);
+    // Sous Miri, chaque paragraphe coûte cher : 16 séparateurs suffisent.
+    let base = if cfg!(miri) { 16 } else { 5_000 };
     assert_linear(
         "I2 « a U+001C » × N",
         |k| 2 * base * k,

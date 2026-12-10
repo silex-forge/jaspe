@@ -1,6 +1,6 @@
-# Intégration continue de Jaspe : les mêmes étapes que ./check.sh, en deux
-# jobs parallèles (vérifications sur la chaîne stable, Miri sur la chaîne
-# nocturne figée).
+# Intégration continue de Jaspe : les mêmes étapes que ./check.sh, en cinq
+# jobs parallèles (vérifications sur la chaîne stable, Miri en quatre
+# tranches sur la chaîne nocturne figée).
 name: CI
 
 # Pas de déclencheur sur les tags : un tag ne pose que sur un SHA déjà vert
@@ -53,11 +53,18 @@ jobs:
         run: ./check.sh --no-miri
 
   miri:
-    name: Miri
+    name: Miri (tranche ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    # check.sh lance un processus Miri par test, MIRI_JOBS à la fois (les
-    # exécuteurs ont 4 cœurs) ; le test le plus lent fixe la durée.
-    timeout-minutes: 40
+    # Quatre tranches en parallèle (tests distribués tour à tour par
+    # check.sh, MIRI_SHARD) ; dans chacune, un processus Miri par test,
+    # MIRI_JOBS à la fois (les exécuteurs ont 4 cœurs). Un test au-delà de
+    # MIRI_MAX_SECS secondes de processeur fait échouer la tranche : la
+    # dérive se voit avant d'atteindre le délai.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: Chaîne nocturne et Miri
@@ -68,4 +75,8 @@ jobs:
         env:
           REQUIRE_MIRI: "1"
           MIRI_JOBS: "4"
+          MIRI_SHARD: "${{ matrix.shard }}/4"
+          # Les exécuteurs vont environ deux fois moins vite que la machine
+          # de travail (plafond local : 150 s).
+          MIRI_MAX_SECS: "300"
         run: ./check.sh --miri-only

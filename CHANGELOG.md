@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.19.1 — 2026-12-10 · « Miri en tranches »
+
+La tâche Miri de la CI de 0.19.0 a été annulée par son délai de 40 minutes (les tests étaient verts) ; c'était la deuxième fois, après 0.18.5. **v0.19.0 ne sera pas taguée** : 0.19.1 la remplace, avec le même code et une vérification Miri qui tient.
+
+- **Durées mesurées en temps de processeur** : `check.sh` chronomètre chaque test sous Miri en temps utilisateur + système (enfants compris), indépendant de la charge de la machine. Un test au-delà de `MIRI_MAX_SECS` (150 s par défaut) fait échouer le passage même s'il est vert, et la liste des tests trop lents est affichée : la dérive se voit en local avant de pousser.
+- **Tranches** : `MIRI_SHARD=k/n` ne lance que la k-ième tranche sur n, tests distribués tour à tour (les tests lourds d'un même fichier, voisins dans la liste, tombent dans des tranches différentes). La CI lance quatre tranches en parallèle, 20 minutes au plus chacune, plafond de 300 s par test (les exécuteurs vont environ deux fois moins vite que la machine de travail).
+- **Tests allégés sous `cfg(miri)`**, sans chemin perdu (les versions complètes tournent sur l'hôte) :
+  - `text_lines_match_reference` et `paragraph_matches_reference` : sous Miri, une seule ligne est dessinée (la ligne Mono et ses filets ; le titre élidé et aligné à la fin), comparée dans sa bande de l'image de référence par le nouveau `jaspe_testkit::assert_reference_rows`, qui compare le texte des rangées sans relire l'image en nombres (relire 40 000 nombres coûtait à lui seul plus d'une minute sous l'interprète) ; l'hôte vérifie l'image entière, et que les lignes seules donnent les mêmes pixels dans leurs bandes (une bande trop large, mutation volontaire, échoue).
+  - `nominal_text_cost` (1 répétition au lieu de 8), `stacked_marks_attach_in_linear_work` (32 marques au lieu de 250), `paragraph_separators_cost_linear_work` (16 séparateurs), `hostile_text_is_bounded` (1 Kio au lieu de 2), `targeted_shaping_and_variation_fuzz` (une graisse par police : l'instance par défaut de l'une, une instance variable de l'autre), `visual_motion_properties_on_random_mixed_text` (2 cas).
+  - `large_cache_ids_do_not_share_entries` : chaque image seule n'est plus dessinée qu'une fois (aussi sur l'hôte) ; sous Miri, la paire de clés au seuil de 2²⁸ seule, et les glyphes jumeaux cherchés jusqu'au latin étendu (quatre sur six y sont).
+  - `jaspe-layout` : `incremental_equals_full_under_random_mutations` sur des arbres de 16 nœuds au lieu de 50, `work_is_linear_in_the_number_of_nodes` de 24 à 96 nœuds.
+  - `every_icon_renders_in_both_forms` : 3 icônes au lieu de 5 ; `functions_match_std` : un pas dix fois plus grand.
+- **Mesures** (machine de travail, 4 cœurs, temps de processeur) : 349 tests, environ 3 600 s en tout (6 400 s avant) ; le plus lent passe de 791 à 116 s (`point_count_is_bounded`, inchangé) ; les quatre de `jaspe-text` qui dépassaient encore le plafond au premier passage (469, 312, 164 et 161 s) tombent à 73, 99, 72 et 84 s. Par tranche de CI : environ 900 s de processeur sur 4 fils.
+
 ## 0.19.0 — 2026-12-10 · « Mise en page »
 
 Nouvelle crate `jaspe-layout` : la mise en page des fenêtres, bornée, incrémentale, en début et fin. L'ébauche d'origine (jamais compilée) est réécrite : sa mesure récursive pouvait devenir exponentielle avec la profondeur, sa répartition était quadratique, et elle n'avait ni budget ni texte.

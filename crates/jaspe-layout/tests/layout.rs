@@ -775,7 +775,10 @@ fn incremental_equals_full_under_random_mutations() {
     let mut rng = Rng::from_env(0x14C2_E3E7);
     for _ in 0..cases(150) {
         let flexible = rng.coin();
-        let (mut t, root, mut m) = random_tree(&mut rng, 50, flexible);
+        // Sous Miri, des arbres plus petits : mêmes mutations, même
+        // comparaison, moins de nœuds à interpréter.
+        let size = if cfg!(miri) { 16 } else { 50 };
+        let (mut t, root, mut m) = random_tree(&mut rng, size, flexible);
         let (w, h) = (px(rng.range_i32(50, 400)), px(rng.range_i32(50, 400)));
         t.set_direction(if rng.coin() { Dir::Ltr } else { Dir::Rtl });
         t.compute(root, w, h, &mut m).unwrap();
@@ -970,7 +973,7 @@ fn work_is_linear_in_the_number_of_nodes() {
                 .unwrap();
             work.spent()
         };
-        let n = if cfg!(miri) { 64 } else { 2_048 };
+        let n = if cfg!(miri) { 24 } else { 2_048 };
         let (a, b) = (make(n), make(4 * n));
         eprintln!(
             "forme {shape} : {a} → {b} pas (×{:.2})",

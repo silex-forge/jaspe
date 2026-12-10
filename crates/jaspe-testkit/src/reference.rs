@@ -96,3 +96,55 @@ pub fn assert_reference(name: &str, actual: &Pnm) {
         );
     }
 }
+
+/// Compare les rangées `rows` de `actual` à celles de la référence `name`
+/// (même taille d'image exigée) ; ne l'écrit jamais. Sert sous Miri, où
+/// une image entière coûte trop : on ne dessine que ce qui tombe dans une
+/// bande, et l'hôte vérifie que la bande seule donne les mêmes pixels. La
+/// comparaison se fait sur le texte des rangées (une ligne de texte par
+/// rangée, celui qu'écrit [`Pnm::to_text`]) : rien n'est relu en nombres.
+///
+/// # Panics
+/// Si la référence manque, n'a pas la taille de `actual`, ou diffère
+/// dans la bande.
+pub fn assert_reference_rows(name: &str, actual: &Pnm, rows: std::ops::Range<usize>) {
+    use std::fmt::Write as _;
+    let path = reference_dir().join(format!("{name}.{}", actual.kind.extension()));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("référence {} illisible ({e})", path.display()));
+    let mut lines = text.lines();
+    let magic = match actual.kind {
+        crate::PnmKind::Gray => "P2",
+        crate::PnmKind::Rgb => "P3",
+    };
+    let header = [
+        magic.to_owned(),
+        format!("{} {}", actual.width, actual.height),
+        "255".to_owned(),
+    ];
+    for h in &header {
+        assert_eq!(
+            lines.next(),
+            Some(h.as_str()),
+            "{name} : en-tête différent de la référence"
+        );
+    }
+    let row_len = actual.width * actual.kind.channels();
+    let mut line = String::new();
+    for (y, expected) in lines.enumerate().take(rows.end).skip(rows.start) {
+        line.clear();
+        for (i, v) in actual.data[y * row_len..(y + 1) * row_len]
+            .iter()
+            .enumerate()
+        {
+            if i > 0 {
+                line.push(' ');
+            }
+            let _ = write!(line, "{v}");
+        }
+        assert!(
+            expected == line,
+            "{name} : rangée {y} différente de la référence"
+        );
+    }
+}

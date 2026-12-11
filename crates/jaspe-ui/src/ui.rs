@@ -13,7 +13,7 @@ use jaspe_raster::{Canvas, Color};
 use jaspe_text::{GlyphCache, Work};
 use jaspe_theme::{AppPalette, Token};
 
-use crate::display::{ClipStack, DisplayList, Item, item_bounds};
+use crate::display::{ClipStack, DisplayList, Item, Material, item_bounds};
 use crate::event::{Action, Button, Clipboard, Event, Input, Key, Mods, Reply};
 use crate::text::{Fonts, TextId, TextStore, TextStyle};
 use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, State, Widget};
@@ -81,10 +81,36 @@ impl From<WidgetId> for Anchor {
     }
 }
 
+/// Effets d'une couche flottante, réservés pour une version future
+/// (`docs/design/effets.md`) : posés par [`Ui::set_layer_effects`], ils
+/// mettent un [`Item::Effect`] en tête de la liste de la racine ; le rendu
+/// actuel les ignore (repli opaque). Par défaut : opaque, à plat, sans
+/// matériau — et rien n'est ajouté ni compté.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LayerEffects {
+    /// Opacité de groupe (255 : opaque).
+    pub opacity: u8,
+    /// Élévation (0 : à plat).
+    pub elevation: u8,
+    /// Matériau d'arrière-plan déclaré.
+    pub material: Option<Material>,
+}
+
+impl Default for LayerEffects {
+    fn default() -> Self {
+        Self {
+            opacity: u8::MAX,
+            elevation: 0,
+            material: None,
+        }
+    }
+}
+
 /// Une couche flottante ouverte.
 #[derive(Clone, Copy, Debug)]
 struct Layer {
     root: u32,
+    effects: LayerEffects,
     anchor: Anchor,
     /// Derniers bords de l'ancre (gauche, haut, droite, bas) : ceux d'un
     /// point sont confondus, ce qu'un [`Rect`] vide ne garderait pas.
@@ -153,6 +179,9 @@ pub struct FrameStats {
     pub painted: u32,
     /// Widgets dont la liste a changé (dégâts posés).
     pub changed: u32,
+    /// Listes redessinées qui portent un [`Item::Effect`] (0 tant
+    /// qu'aucune couche n'a d'effets : ils ne coûtent rien inutilisés).
+    pub effects: u32,
 }
 
 /// Une case de l'arène.
@@ -678,6 +707,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 placement,
                 opener,
                 start: 0,
+                effects: LayerEffects::default(),
             },
             &mut self.growth,
         );
@@ -685,6 +715,37 @@ impl<'f, 'a> Ui<'f, 'a> {
         self.layout_dirty = true;
         self.enqueue(i);
         Ok(self.id_of(i))
+    }
+
+    /// Effets de la couche de racine `id` (réservés : le rendu actuel les
+    /// ignore, `docs/design/effets.md`) ; la racine est redessinée.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`] si `id` n'est pas la racine d'une couche
+    /// ouverte.
+    pub fn set_layer_effects(
+        &mut self,
+        id: WidgetId,
+        effects: LayerEffects,
+    ) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        let layer = self
+            .layers
+            .iter_mut()
+            .find(|l| l.root == i)
+            .ok_or(UiError::UnknownWidget)?;
+        if layer.effects != effects {
+            layer.effects = effects;
+            self.enqueue(i);
+        }
+        Ok(())
+    }
+
+    /// Effets de la couche de racine `id` (`None` hors d'une racine).
+    #[must_use]
+    pub fn layer_effects(&self, id: WidgetId) -> Option<LayerEffects> {
+        let i = self.index(id).ok()?;
+        self.layers.iter().find(|l| l.root == i).map(|l| l.effects)
     }
 
     /// Ferme la couche de racine `id` et celles qui sont au-dessus ; le
@@ -1426,9 +1487,10 @@ impl<'f, 'a> Ui<'f, 'a> {
                 self.geometry_dirty = false;
             }
         }
-        let (painted, changed) = self.paint_queued(work)?;
+        let (painted, changed, effects) = self.paint_queued(work)?;
         stats.painted = painted;
         stats.changed = changed;
+        stats.effects = effects;
         Ok(stats)
     }
 
@@ -1616,9 +1678,10 @@ impl<'f, 'a> Ui<'f, 'a> {
 
     /// Refait la liste des widgets salis ; une liste qui change abîme son
     /// ancienne et sa nouvelle emprise.
-    fn paint_queued(&mut self, work: &mut Work) -> Result<(u32, u32), UiError> {
+    fn paint_queued(&mut self, work: &mut Work) -> Result<(u32, u32, u32), UiError> {
         let mut painted = 0u32;
         let mut changed = 0u32;
+        let mut effects = 0u32;
         let mut k = 0usize;
         while let Some(&i) = self.queue.get(k) {
             if !work.spend(1) {
@@ -1640,6 +1703,21 @@ impl<'f, 'a> Ui<'f, 'a> {
             };
             let (rect, clip, state) = (s.rect, s.clip, s.state);
             self.scratch.clear();
+            if let Some(e) = self
+                .layers
+                .iter()
+                .find(|l| l.root == i)
+                .map(|l| l.effects)
+                .filter(|e| *e != LayerEffects::default())
+            {
+                self.scratch.push(Item::Effect {
+                    rect,
+                    opacity: e.opacity,
+                    elevation: e.elevation,
+                    material: e.material,
+                });
+                effects = effects.saturating_add(1);
+            }
             let mut cx = PaintCx {
                 id: WidgetId {
                     index: i,
@@ -1680,7 +1758,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             s.list.assign(&self.scratch);
         }
         self.queue.clear();
-        Ok((painted, changed))
+        Ok((painted, changed, effects))
     }
 
     /// Rend et vide la région abîmée depuis le dernier appel (rognée à la
@@ -1851,7 +1929,8 @@ impl<'f, 'a> Ui<'f, 'a> {
                         img.draw(canvas, origin.offset(dx, dy));
                     }
                 }
-                Item::PushClip(_) | Item::PopClip => {}
+                // Repli opaque : les effets réservés ne dessinent rien.
+                Item::PushClip(_) | Item::PopClip | Item::Effect { .. } => {}
             }
         }
         missing

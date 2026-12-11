@@ -3,7 +3,8 @@
 #![allow(clippy::cast_precision_loss)]
 
 use jaspe_theme::{
-    AppPalette, Rgb, Scheme, Theme, Token, app_palette, font, height, pan, space, strate, stroke,
+    AppPalette, EffectPrefs, Effects, Rgb, Scheme, Theme, Token, app_palette, font, height, pan,
+    space, strate, stroke,
 };
 
 /// Luminance relative WCAG 2.1 d'une couleur sRGB.
@@ -187,4 +188,91 @@ fn type_scale_comes_from_tokens_toml() {
     assert_eq!(t(font::AFFICHAGE), (28, 36, 600));
     assert_eq!(t(font::CODE), (13, 20, 400));
     assert_eq!(t(font::CODE_PETIT), (12, 16, 400));
+}
+
+#[test]
+fn effects_come_from_the_effect_tokens() {
+    let e = Effects::derive(Theme::Dark, EffectPrefs::default());
+    assert_eq!((e.blur_menu, e.blur_panel), (12, 16));
+    assert_eq!(e.frost_opacity, 230);
+    assert_eq!(e.shadow, (8, 4, 115));
+    assert_eq!(e.durations, (80, 120));
+    assert_eq!(e.open_scale, 980);
+    assert_eq!(e.curve, [0, 0, 580, 1000]);
+    assert_eq!(
+        Effects::derive(Theme::Light, EffectPrefs::default())
+            .shadow
+            .2,
+        64
+    );
+    // Une surface givrée reste une cible : son opacité dépasse le seuil
+    // sous lequel les clics passent au travers.
+    assert!(e.frost_opacity >= e.input_opacity_min);
+    assert!(e.blur_panel <= jaspe_theme::effects::FLOU_RAYON_MAX);
+}
+
+#[test]
+fn reduced_preferences_turn_the_effects_off() {
+    for theme in Theme::ALL {
+        let full = Effects::derive(theme, EffectPrefs::default());
+        let opaque = Effects::derive(
+            theme,
+            EffectPrefs {
+                reduce_transparency: true,
+                reduce_motion: false,
+            },
+        );
+        assert_eq!((opaque.blur_menu, opaque.blur_panel), (0, 0));
+        assert_eq!(opaque.frost_opacity, 255);
+        assert_eq!(opaque.shadow, (0, 0, 0));
+        assert_eq!(opaque.durations, full.durations, "mouvement gardé");
+        let still = Effects::derive(
+            theme,
+            EffectPrefs {
+                reduce_transparency: false,
+                reduce_motion: true,
+            },
+        );
+        assert_eq!(still.durations, (0, 0));
+        assert_eq!(
+            (still.tilt_max, still.press_depth, still.open_scale),
+            (0, 0, 1000)
+        );
+        assert_eq!(still.frost_opacity, full.frost_opacity, "verre gardé");
+    }
+}
+
+/// Texte sur le verre givré, au pire : la teinte `eleve` à l'opacité du
+/// givre sur un fond noir et sur un fond blanc (mélange en sRGB encodé,
+/// comme le rastériseur). Texte et texte doux gardent 4,5:1 dans les douze
+/// palettes, quoi qu'il y ait derrière.
+#[test]
+fn text_on_frost_keeps_its_contrast_over_any_background() {
+    let mix = |fg: Rgb, bg: u8, a: u8| {
+        let m = |c: u8| {
+            (u32::from(c) * u32::from(a) + u32::from(bg) * (255 - u32::from(a)) + 127) / 255
+        };
+        Rgb::from_hex((m(fg.r()) << 16) | (m(fg.g()) << 8) | m(fg.b()))
+    };
+    let mut failures = Vec::new();
+    for scheme in Scheme::ALL {
+        for theme in Theme::ALL {
+            let p = app_palette(scheme, theme);
+            let a = Effects::derive(theme, EffectPrefs::default()).frost_opacity;
+            for bg in [0u8, 255] {
+                let glass = mix(p.eleve, bg, a);
+                for (name, fg) in [("texte", p.texte), ("texte_doux", p.texte_doux)] {
+                    let c = contrast(fg, glass);
+                    if c < 4.5 {
+                        failures.push(format!(
+                            "{}/{} {name} sur givre ({bg}) : {c:.2}",
+                            scheme.id(),
+                            theme.id()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

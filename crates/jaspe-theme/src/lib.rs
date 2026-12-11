@@ -80,3 +80,96 @@ pub const fn system_palette(scheme: Scheme, theme: Theme) -> SystemPalette {
         cadre_systeme: SYSTEM_FRAME[theme as usize],
     }
 }
+
+/// Préférences d'accessibilité qui coupent les effets (Réglages ›
+/// Accessibilité) ; transmises avec le thème.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EffectPrefs {
+    /// « Réduire la transparence » (impliqué par le contraste élevé, et
+    /// forcé quand le budget des effets n'est pas tenu).
+    pub reduce_transparency: bool,
+    /// « Réduire les animations ».
+    pub reduce_motion: bool,
+}
+
+/// Valeurs des effets réservés (`docs/design/effets.md`) pour un thème et
+/// des préférences : tirées des jetons `effets.*`. Sous « Réduire la
+/// transparence », tout est opaque et sans flou ; sous « Réduire les
+/// animations », aucune durée, inclinaison ni mise à l'échelle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Effects {
+    /// Rayon du flou d'arrière-plan d'un menu (px ; 0 : pas de flou).
+    pub blur_menu: u32,
+    /// Rayon du flou du panneau et du lanceur (px).
+    pub blur_panel: u32,
+    /// Opacité de la teinte du verre givré (255 : opaque).
+    pub frost_opacity: u8,
+    /// Opacité effective sous laquelle une région laisse passer les clics.
+    pub input_opacity_min: u8,
+    /// Ombre douce : rayon, décalage (px), opacité (0 : la strate seule).
+    pub shadow: (u32, u32, u8),
+    /// Élévation la plus haute.
+    pub elevation_max: u8,
+    /// Inclinaison au survol (degrés).
+    pub tilt_max: u32,
+    /// Enfoncement d'un bouton pressé (px).
+    pub press_depth: u32,
+    /// Durées : fondu, ouverture (ms).
+    pub durations: (u32, u32),
+    /// Échelle de départ d'une ouverture (millièmes ; 1 000 : aucune).
+    pub open_scale: u32,
+    /// Courbe « sortie » : cubique de Bézier (millièmes).
+    pub curve: [u32; 4],
+}
+
+fn opacity(v: u32) -> u8 {
+    u8::try_from(v).unwrap_or(u8::MAX)
+}
+
+impl Effects {
+    /// Valeurs du thème `theme` sous les préférences `prefs`.
+    #[must_use]
+    pub fn derive(theme: Theme, prefs: EffectPrefs) -> Self {
+        let dark = matches!(theme, Theme::Dark);
+        let (frost, shadow) = if dark {
+            (effects::GIVRE_OPACITE_SOMBRE, effects::OMBRE_OPACITE_SOMBRE)
+        } else {
+            (effects::GIVRE_OPACITE_CLAIR, effects::OMBRE_OPACITE_CLAIR)
+        };
+        let mut e = Self {
+            blur_menu: effects::FLOU_RAYON_MENU.min(effects::FLOU_RAYON_MAX),
+            blur_panel: effects::FLOU_RAYON_PANNEAU.min(effects::FLOU_RAYON_MAX),
+            frost_opacity: opacity(frost),
+            input_opacity_min: opacity(effects::ENTREE_OPACITE_MIN),
+            shadow: (
+                effects::OMBRE_RAYON,
+                effects::OMBRE_DECALAGE,
+                opacity(shadow),
+            ),
+            elevation_max: opacity(effects::ELEVATION_MAX),
+            tilt_max: effects::INCLINAISON_MAX,
+            press_depth: effects::ENFONCEMENT,
+            durations: (effects::FONDU, effects::OUVERTURE),
+            open_scale: effects::ECHELLE_OUVERTURE,
+            curve: [
+                effects::COURBE_X1,
+                effects::COURBE_Y1,
+                effects::COURBE_X2,
+                effects::COURBE_Y2,
+            ],
+        };
+        if prefs.reduce_transparency {
+            e.blur_menu = 0;
+            e.blur_panel = 0;
+            e.frost_opacity = u8::MAX;
+            e.shadow = (0, 0, 0);
+        }
+        if prefs.reduce_motion {
+            e.tilt_max = 0;
+            e.press_depth = 0;
+            e.durations = (0, 0);
+            e.open_scale = 1000;
+        }
+        e
+    }
+}

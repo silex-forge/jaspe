@@ -890,7 +890,7 @@ Redessin : seulement quand quelque chose a changé, et seulement la zone changé
 
 ### 13.2 Ce dont elle n'a pas besoin
 
-Ces fonctions sont exclues ; ne pas les écrire garde la boîte à outils petite :
+Ces fonctions sont exclues du premier thème ; ne pas les écrire garde la boîte à outils petite. Transparence, flou, ombres douces et élévation sont prévus pour une version future (14, `docs/design/effets.md`) : la liste d'affichage leur réserve déjà sa place, sans rien coûter tant qu'ils ne servent pas.
 - dégradés ;
 - flou, sous toutes ses formes ;
 - transparence partielle de surfaces, opacité de groupe, voile de dialogue ;
@@ -951,7 +951,7 @@ Les widgets ne connaissent que des noms de rôle (`surface`, `encre`, `selection
 ## 14. Ce que le premier thème laisse de côté
 
 - Fond d'écran image (le motif est le seul fond), et icônes sur le bureau.
-- Transparence, flou, ombres floues, dégradés, coins arrondis (définitivement, pas seulement pour ce thème).
+- Transparence, flou, ombres douces et micro-effets 3D (élévation, légère inclinaison, fondus) : **prévus pour une version future** de Jaspe, dans des lieux choisis et toujours avec un repli opaque (« Réduire la transparence », « Réduire les animations », budget dépassé) ; la couche système reste opaque. Leur conception et ce qui est déjà réservé : `docs/design/effets.md`. Dégradés et coins arrondis restent exclus : les pans à 45° sont la signature.
 - Animations de fenêtre (ouverture, réduction).
 - Interrupteur (switch) : remplacé par le segment à deux options, qui nomme les deux états.
 - Bouton radio : remplacé par le segment. (La case à cocher, elle, est dans le thème : 6.11.)

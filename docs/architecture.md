@@ -114,7 +114,7 @@ Débit de référence pour les calculs : écriture mémoire ≈ 8 Go/s par cœur
 | Défilement | `copy_within` par ligne, puis seule la bande découverte est rastérisée | une copie par ligne |
 | Motif du fond | masque 1 bit pré-rastérisé par taille d'écran (≈ 253 Kio en 1080p), développé par plages | celui de l'aplat, sur la zone abîmée |
 
-Pas de flou, de dégradé, de transparence, de rayon, de transformation (charte 13.2) : il n'y a donc **aucune passe hors écran**, aucun tampon intermédiaire, et aucune ombre à mettre en cache — la strate n'est qu'un polygone.
+Pas de flou, de dégradé, de transparence, de rayon, de transformation (charte 13.2) : il n'y a donc **aucune passe hors écran**, aucun tampon intermédiaire, et aucune ombre à mettre en cache — la strate n'est qu'un polygone. Transparence, flou d'arrière-plan (calculé par le compositeur seul), ombres douces et élévation sont **prévus** pour une version future : la liste d'affichage leur réserve `Item::Effect` (que le rendu actuel ignore, mêmes pixels), chaque couche flottante des `LayerEffects`, et les jetons `effets.*` leurs valeurs ; tant qu'ils ne servent pas, rien ne coûte (`FrameStats::effects` = 0). Conception, coûts mesurés et replis : `docs/design/effets.md`.
 
 ### 3.4 Composition
 

@@ -50,7 +50,7 @@ pub mod text;
 mod ui;
 pub mod widget;
 
-pub use display::{DisplayList, Item};
+pub use display::{DisplayList, Item, Material};
 pub use event::{
     Action, ActionKind, Button, Clipboard, ClipboardError, Event, Input, Key, MemoryClipboard,
     Mods, NoClipboard, Reply,
@@ -58,7 +58,7 @@ pub use event::{
 pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Shed, Space, Style};
 pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
 pub use ui::{
-    Anchor, FrameStats, Group, MAX_FOCUS_ROUNDS, MAX_LAYERS, MAX_WIDGETS, Placement, Resources, Ui,
-    UiError, WORK_PER_WIDGET, WidgetId, click, press,
+    Anchor, FrameStats, Group, LayerEffects, MAX_FOCUS_ROUNDS, MAX_LAYERS, MAX_WIDGETS, Placement,
+    Resources, Ui, UiError, WORK_PER_WIDGET, WidgetId, click, press,
 };
 pub use widget::{EventCx, PaintCx, Role, Roving, State, Widget};

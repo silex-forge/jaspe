@@ -11,8 +11,8 @@ use jaspe_text::Font;
 use jaspe_theme::Token;
 use jaspe_ui::{
     ActionKind, Align, Anchor, Axis, Button, Content, Dir, DisplayList, Event, EventCx, Fonts,
-    Input, Item, Key, Kind, MAX_LAYERS, MemoryClipboard, Mods, PaintCx, Placement, Reply, Role,
-    Shed, Style, Ui, UiError, Widget, WidgetId,
+    Input, Item, Key, Kind, LayerEffects, MAX_LAYERS, Material, MemoryClipboard, Mods, PaintCx,
+    Placement, Reply, Role, Shed, Style, Ui, UiError, Widget, WidgetId,
 };
 
 const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
@@ -561,4 +561,70 @@ fn shed_widgets_are_told_apart_from_hidden_ones() {
     assert_eq!(s.ui.shed(s.c), Some(false));
     assert_eq!(s.ui.shed(s.b), Some(true));
     assert_eq!(s.ui.shed(s.a), Some(false), "toujours là");
+}
+
+/// Effets réservés d'une couche (opacité, élévation, matériau déclaré) :
+/// sans eux, rien ne change et rien n'est compté ; avec eux, la racine
+/// commence par un élément `Effect` que le rendu actuel ignore (repli
+/// opaque, mêmes pixels).
+#[test]
+fn layer_effects_cost_nothing_until_used() {
+    let f = fonts();
+    let mut s = scene(&f);
+    let opener = s.a;
+    let (layer, _) = menu(&mut s, opener, Placement::Below);
+    assert_eq!(s.ui.layer_effects(layer), Some(LayerEffects::default()));
+    assert_eq!(LayerEffects::default().opacity, 255);
+    let effect = |ui: &Ui<'_, '_>| {
+        ui.display_list(layer)
+            .unwrap()
+            .items()
+            .iter()
+            .filter(|i| matches!(i, Item::Effect { .. }))
+            .count()
+    };
+    // Sans effet : aucun élément, aucun compte, image après image.
+    let mut work = s.ui.default_work();
+    for _ in 0..3 {
+        let st = s.ui.frame(Size::new(W, H), &mut work).unwrap();
+        assert_eq!(st.effects, 0);
+    }
+    s.ui.repaint(layer).unwrap();
+    assert_eq!(s.ui.frame(Size::new(W, H), &mut work).unwrap().effects, 0);
+    assert_eq!(effect(&s.ui), 0);
+    let plain = s.ui.display_list(layer).unwrap().clone();
+    // Avec : un élément en tête, compté au passage qui le dessine.
+    let fx = LayerEffects {
+        opacity: 200,
+        elevation: 2,
+        material: Some(Material::Frost),
+    };
+    s.ui.set_layer_effects(layer, fx).unwrap();
+    let st = s.ui.frame(Size::new(W, H), &mut work).unwrap();
+    assert_eq!(st.effects, 1);
+    let r = s.ui.rect(layer).unwrap();
+    assert_eq!(
+        s.ui.display_list(layer).unwrap().items().first(),
+        Some(&Item::Effect {
+            rect: r,
+            opacity: 200,
+            elevation: 2,
+            material: Some(Material::Frost),
+        })
+    );
+    assert_eq!(
+        &s.ui.display_list(layer).unwrap().items()[1..],
+        plain.items()
+    );
+    assert_eq!(s.ui.layer_effects(layer), Some(fx));
+    // Rien de plus à l'emprise (le repli ne dessine rien de plus).
+    assert_eq!(s.ui.bounds(layer), Some(r));
+    // Retour au défaut : l'élément disparaît.
+    s.ui.set_layer_effects(layer, LayerEffects::default())
+        .unwrap();
+    assert_eq!(s.ui.frame(Size::new(W, H), &mut work).unwrap().effects, 0);
+    assert_eq!(effect(&s.ui), 0);
+    // Seule une racine de couche porte des effets.
+    assert_eq!(s.ui.set_layer_effects(s.b, fx), Err(UiError::UnknownWidget));
+    assert_eq!(s.ui.layer_effects(s.b), None);
 }

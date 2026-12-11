@@ -90,8 +90,33 @@ pub enum Item {
     },
     /// Rognage jusqu'au [`Item::PopClip`] correspondant.
     PushClip(Rect),
+    /// Effets de la surface `rect` (réservés pour une version future,
+    /// `docs/design/effets.md`) : opacité, élévation, matériau d'arrière-plan
+    /// **déclaré** (le flou est calculé par le compositeur seul, jamais par
+    /// l'application). Posé par [`crate::Ui`] en tête de la liste d'une
+    /// racine de couche dont les effets ne sont pas ceux par défaut. Le rendu
+    /// actuel ne dessine rien de plus (repli opaque) : mêmes pixels.
+    Effect {
+        /// Surface.
+        rect: Rect,
+        /// Opacité de groupe (255 : opaque).
+        opacity: u8,
+        /// Élévation (0 : à plat ; l'ombre douce et l'écart en découlent).
+        elevation: u8,
+        /// Matériau d'arrière-plan déclaré.
+        material: Option<Material>,
+    },
     /// Fin du dernier rognage.
     PopClip,
+}
+
+/// Matériau d'arrière-plan d'une surface, jeton du système (jamais une
+/// valeur libre) : le compositeur le réalise, ou le remplace par son jeton
+/// opaque (« Réduire la transparence », budget dépassé, couche système).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Material {
+    /// Verre givré : flou de ce qui est dessous et teinte de la surface.
+    Frost,
 }
 
 /// Liste d'affichage bornée ; sa capacité est gardée d'une image à
@@ -240,6 +265,6 @@ pub(crate) fn item_bounds(item: &Item, text_size: &dyn Fn(TextId) -> (u32, u32))
         Item::Icon { origin, size, .. } => {
             Rect::from_origin_size(origin, Size::new(size.px(), size.px()))
         }
-        Item::PushClip(_) | Item::PopClip => Rect::EMPTY,
+        Item::PushClip(_) | Item::PopClip | Item::Effect { .. } => Rect::EMPTY,
     }
 }

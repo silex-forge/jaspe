@@ -216,6 +216,11 @@ const METRICS: &[(&str, &str, &str)] = &[
         "text",
         "Bornes de largeur liées au texte (px à 1×), charte 11.",
     ),
+    (
+        "effets",
+        "effects",
+        "Effets réservés pour une version future (`docs/design/effets.md`).",
+    ),
 ];
 
 fn main() {

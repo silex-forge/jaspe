@@ -627,3 +627,33 @@ fn menu_sheets_match_their_digest() {
     assert_digest("menu_planche_sombre", &planche(&env, Theme::Dark));
     assert_digest("menu_planche_clair", &planche(&env, Theme::Light));
 }
+
+/// Effets réservés sur la couche d'un menu : le rendu actuel les ignore
+/// (repli opaque), l'image est la même au pixel ; sans eux, aucun passage
+/// n'en compte.
+#[test]
+fn reserved_effects_leave_the_menu_pixels_unchanged() {
+    let env = Env::new();
+    let shot = |fx: Option<jaspe_ui::LayerEffects>| {
+        let mut s = scene(&env, Dir::Ltr);
+        let o = open(&mut s, true);
+        if let Some(fx) = fx {
+            s.ui.set_layer_effects(o.menu, fx).unwrap();
+        }
+        let st = frame(&mut s.ui, W, H);
+        assert_eq!(st.effects, u32::from(fx.is_some()));
+        // Sous Miri, la comparaison des pixels (deux rendus entiers) est sautée.
+        if cfg!(miri) {
+            return Vec::new();
+        }
+        let mut rd = env.renderer(W, H, Theme::Dark);
+        rd.draw_all(&s.ui);
+        common::Shot::crop(&rd, s.ui.rect(o.menu).unwrap()).px
+    };
+    let fx = jaspe_ui::LayerEffects {
+        opacity: 230,
+        elevation: 2,
+        material: Some(jaspe_ui::Material::Frost),
+    };
+    assert_eq!(shot(None), shot(Some(fx)));
+}

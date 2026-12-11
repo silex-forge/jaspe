@@ -51,7 +51,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
     for target in x86_64-unknown-uefi x86_64-unknown-none; do
         step "cargo build --target $target (sous-ensemble de démarrage)"
         cargo build --release --target "$target" \
-            -p jaspe-geom -p jaspe-raster -p jaspe-theme -p jaspe-display -p jaspe-text \
+            -p jaspe-geom -p jaspe-raster -p jaspe-theme -p jaspe-display -p jaspe-atlas -p jaspe-text \
             -p jaspe-icons -p jaspe-iconpark -p jaspe-layout -p jaspe-ui -p jaspe-widgets
     done
 

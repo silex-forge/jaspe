@@ -1,0 +1,26 @@
+[package]
+name = "jaspe-atlas"
+description = "Atlas de glyphes pré-rendus de Jaspe, sans moteur de polices : tables engendrées à la construction et vérifiées à la compilation, accès bornés, mise en page d'un paragraphe et dessin identiques au moteur aux tailles de l'atlas (glyphes en position entière)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-raster = { path = "../jaspe-raster" }
+
+[build-dependencies]
+jaspe-atlas-build = { path = "../jaspe-atlas-build" }
+jaspe-theme = { path = "../jaspe-theme" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+jaspe-text = { path = "../jaspe-text" }
+jaspe-theme = { path = "../jaspe-theme" }
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "jaspe-atlas-build"
+description = "Construction de l'atlas de glyphes de Jaspe (outil de construction, std) : glyphes rastérisés par jaspe-text pour un jeu de caractères et des tailles déclarés, masques compressés par plages, avances et crénage en unités, rendus en source Rust vérifiée à la compilation par jaspe-atlas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-text = { path = "../jaspe-text" }
+
+[lints]
+workspace = true

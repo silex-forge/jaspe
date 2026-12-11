@@ -526,3 +526,54 @@ fn a_composite_outside_its_declared_box_is_not_clipped() {
         img.top()
     );
 }
+
+/// `Font::ink` rend, sans destination de contour, exactement l'englobant
+/// réel que rend `Font::outline` : glyphes simples et composites, polices
+/// variables à deux graisses et police fixe, glyphes vides et absents.
+#[test]
+fn ink_equals_the_outline_bounds() {
+    struct Nop;
+    impl jaspe_text::OutlineSink for Nop {
+        fn move_to(&mut self, _: i32, _: i32) {}
+        fn line_to(&mut self, _: i32, _: i32) {}
+        fn quad_to(&mut self, _: i32, _: i32, _: i32, _: i32) {}
+        fn close(&mut self) {}
+    }
+    let a = Font::parse(ATKINSON).unwrap();
+    let m = Font::parse(MONO).unwrap();
+    let fonts = [a.with_weight(400), a.with_weight(600), m.with_weight(700)];
+    // Sous Miri, un glyphe sur 97 (simples, composites et vides compris).
+    let step = if cfg!(miri) { 97 } else { 1 };
+    let mut seen = 0;
+    for f in &fonts {
+        let n = u16::try_from(f.glyph_count()).unwrap();
+        for g in (0..n.saturating_add(2)).step_by(step) {
+            let g = GlyphId(g);
+            assert_eq!(f.ink(g), f.outline(g, &mut Nop), "glyphe {}", g.0);
+            seen += 1;
+        }
+    }
+    assert!(seen > 20);
+    // Composite qui sort de son englobant déclaré.
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 300 });
+    fb.glyph(Glyph::Simple {
+        contours: vec![vec![
+            (0, 0, true),
+            (100, 0, true),
+            (100, 100, true),
+            (0, 100, true),
+        ]],
+        advance: 500,
+    });
+    fb.glyph(Glyph::Composite {
+        parts: vec![(1, -300, -250, None), (1, 250, 700, None)],
+        advance: 500,
+    });
+    let data = fb.build();
+    let f = Font::parse(&data).unwrap();
+    let b = f.ink(GlyphId(2)).unwrap().unwrap();
+    assert_eq!((b.x_min, b.y_min, b.x_max, b.y_max), (-300, -250, 350, 800));
+    assert_eq!(f.ink(GlyphId(0)), Ok(None));
+    assert_eq!(f.ink(GlyphId(9)), Err(FontError::NoGlyph));
+}

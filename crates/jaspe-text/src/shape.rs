@@ -242,6 +242,69 @@ pub(crate) struct FontCache {
 /// Cases du cache de crénage (puissance de deux).
 const KERN_SLOTS: usize = 1024;
 
+/// Entrées au plus des mémoires d'écarts variables et d'englobants d'un
+/// [`FontCache`] : au-delà, la mémoire est vidée (un cache gardé d'un appel
+/// à l'autre, [`ShapeCache`], reste borné).
+pub const MAX_KEPT: usize = 4096;
+
+/// Caches de mise en forme d'une pile de polices, gardés d'un paragraphe à
+/// l'autre ([`crate::Paragraph::with_cache`]) : recherches par écriture,
+/// classes GDEF, avances, crénage et englobants ne sont lus qu'une fois
+/// pour tous les textes d'une fenêtre. Le résultat d'une mise en forme ne
+/// dépend pas de ce que le cache contient ; seul le travail compté baisse.
+/// Le cache se vide quand la pile change (empreinte
+/// [`crate::Font::stack_fingerprint`]). Mémoire bornée : par police, les
+/// tableaux de [`FontCache`] (au plus 204 Kio) et [`MAX_KEPT`] entrées dans
+/// chaque mémoire.
+#[derive(Default)]
+pub struct ShapeCache {
+    stack: Option<u64>,
+    fonts: Vec<FontCache>,
+    resets: u64,
+}
+
+impl core::fmt::Debug for ShapeCache {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ShapeCache")
+            .field("stack", &self.stack)
+            .field("fonts", &self.fonts.len())
+            .field("resets", &self.resets)
+            .finish()
+    }
+}
+
+impl ShapeCache {
+    /// Cache vide.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            stack: None,
+            fonts: Vec::new(),
+            resets: 0,
+        }
+    }
+
+    /// Fois où le cache a été (re)fait pour une pile depuis sa création
+    /// (compteur : une par pile tant qu'elle ne change pas).
+    #[must_use]
+    pub const fn resets(&self) -> u64 {
+        self.resets
+    }
+
+    /// Caches de la pile `fonts`, vidés si la pile a changé.
+    pub(crate) fn for_stack(&mut self, fonts: &[Font<'_>]) -> &mut [FontCache] {
+        let fp = Font::stack_fingerprint(fonts);
+        if self.stack != Some(fp) {
+            self.fonts.clear();
+            self.fonts
+                .extend((0..fonts.len().min(MAX_FONTS)).map(|_| FontCache::default()));
+            self.stack = Some(fp);
+            self.resets = self.resets.saturating_add(1);
+        }
+        &mut self.fonts
+    }
+}
+
 impl FontCache {
     /// Crénage entre `l` et `r` (unités), gardé pour les paires suivantes.
     fn kerning(&mut self, font: &Font<'_>, l: u16, r: u16) -> i32 {
@@ -299,6 +362,9 @@ impl FontCache {
             } else {
                 work.spend(rc.saturating_add(1));
                 let d = font.hvar_item_delta(outer, inner);
+                if self.items.len() >= MAX_KEPT {
+                    self.items.clear();
+                }
                 self.items.insert((outer, inner), d);
                 d
             };
@@ -322,6 +388,9 @@ impl FontCache {
         // forfaitairement, une fois par glyphe distinct.
         work.spend(OUTLINE_COST);
         let b = font.bounds(GlyphId(g)).ok().flatten();
+        if self.bounds.len() >= MAX_KEPT {
+            self.bounds.clear();
+        }
         self.bounds.insert(g, b);
         b
     }

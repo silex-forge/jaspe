@@ -103,6 +103,17 @@ impl Tf {
     }
 }
 
+/// Ce qu'[`emit`] envoie au puits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emit {
+    /// Les contours (`move_to`, `line_to`, `quad_to`, `close`).
+    Contours,
+    /// Les seuls points du glyphe, chacun par `move_to`, sans contour :
+    /// pour un englobant (les milieux implicites d'un contour sont dans
+    /// l'enveloppe de ses points), sans les parcourir.
+    Points,
+}
+
 /// Émet le contour du glyphe `gid` transformé par `tf`.
 #[allow(clippy::too_many_arguments)]
 pub fn emit<'a>(
@@ -113,6 +124,7 @@ pub fn emit<'a>(
     work: &mut usize,
     var: Option<VarCtx<'_, '_>>,
     sink: &mut dyn OutlineSink,
+    what: Emit,
 ) -> Result<(), FontError> {
     let d = glyph(gid)?;
     if d.is_empty() {
@@ -120,7 +132,7 @@ pub fn emit<'a>(
     }
     let n = i16_at(d, 0).ok_or(FontError::BadGlyph)?;
     if let Ok(contours) = usize::try_from(n) {
-        return simple(d, gid, contours, tf, work, var, sink);
+        return simple(d, gid, contours, tf, work, var, sink, what);
     }
     if depth >= MAX_COMPOSITE_DEPTH {
         return Err(FontError::TooDeep);
@@ -141,7 +153,16 @@ pub fn emit<'a>(
         }
     }
     for (child, local, _) in &parts {
-        emit(glyph, *child, &tf.then(local)?, depth + 1, work, var, sink)?;
+        emit(
+            glyph,
+            *child,
+            &tf.then(local)?,
+            depth + 1,
+            work,
+            var,
+            sink,
+            what,
+        )?;
     }
     Ok(())
 }
@@ -218,7 +239,8 @@ fn components(d: &[u8], work: &mut usize) -> Result<Vec<(u16, Tf, bool)>, FontEr
     }
 }
 
-/// Glyphe simple : points décodés puis contours émis.
+/// Glyphe simple : points décodés puis contours (ou points) émis.
+#[allow(clippy::too_many_arguments)]
 fn simple(
     d: &[u8],
     gid: u16,
@@ -227,6 +249,7 @@ fn simple(
     work: &mut usize,
     var: Option<VarCtx<'_, '_>>,
     sink: &mut dyn OutlineSink,
+    what: Emit,
 ) -> Result<(), FontError> {
     let bad = FontError::BadGlyph;
     if contours == 0 {
@@ -260,7 +283,6 @@ fn simple(
             flags.push(f);
         }
     }
-    let mut pts: Vec<(i64, i64, bool)> = Vec::with_capacity(n);
     let mut raw: Vec<(i32, i32)> = Vec::with_capacity(n + PHANTOMS);
     let mut v = 0i32;
     for &f in &flags {
@@ -285,6 +307,16 @@ fn simple(
             p.1 = to_i32(i64::from(p.1) + round_delta(dl.1))?;
         }
     }
+    if what == Emit::Points {
+        // Chaque point est émis par un contour (sur la courbe, contrôle
+        // ou départ) : mêmes points, mêmes erreurs de conversion.
+        for &(x, y) in &raw {
+            let (tx, ty) = tf.apply(x, y);
+            sink.move_to(to_i32(tx)?, to_i32(ty)?);
+        }
+        return Ok(());
+    }
+    let mut pts: Vec<(i64, i64, bool)> = Vec::with_capacity(n);
     for (&f, &(x, y)) in flags.iter().zip(&raw) {
         let (tx, ty) = tf.apply(x, y);
         pts.push((tx, ty, f & ON_CURVE != 0));

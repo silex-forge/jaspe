@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use jaspe_geom::{Fixed, Rect};
 use jaspe_layout::{Dir, Measure};
 use jaspe_text::{
-    Bounds, Exhausted, Font, GlyphId, GlyphKind, Layout, OutlineSink, Paragraph, Work,
+    Bounds, Exhausted, Font, GlyphId, GlyphKind, Layout, Paragraph, ShapeCache, Work,
     bidi::Direction,
 };
 use jaspe_theme::font::Type;
@@ -105,6 +105,11 @@ pub const MAX_INK_GLYPHS: usize = 4096;
 /// rendu rogne de toute façon le texte à l'emprise : rien n'en sort.
 const INK_MARGIN: i32 = 1;
 
+/// Cases de la mémoire directe (sur la pile, indexée par les bits bas du
+/// glyphe) des englobants mis à l'échelle pendant le calcul d'une encre,
+/// moins un.
+const INK_MEMO_MASK: usize = 63;
+
 /// Un texte et ses trois mises en forme. Celle de la mise en page
 /// (`layout`) et celle du dessin (`drawn`) ne se remplacent jamais l'une
 /// l'autre : remesurer un texte sans le redessiner ne retire rien à ce que
@@ -140,44 +145,6 @@ impl Entry {
     }
 }
 
-/// Puits de contour qui ne garde que l'englobant des points (contrôles
-/// compris, qui enferment les courbes) : l'encre réelle, jamais
-/// l'englobant déclaré par la police.
-struct InkSink(Option<Bounds>);
-
-impl InkSink {
-    fn add(&mut self, x: i32, y: i32) {
-        self.0 = Some(match self.0 {
-            None => Bounds {
-                x_min: x,
-                y_min: y,
-                x_max: x,
-                y_max: y,
-            },
-            Some(b) => Bounds {
-                x_min: b.x_min.min(x),
-                y_min: b.y_min.min(y),
-                x_max: b.x_max.max(x),
-                y_max: b.y_max.max(y),
-            },
-        });
-    }
-}
-
-impl OutlineSink for InkSink {
-    fn move_to(&mut self, x: i32, y: i32) {
-        self.add(x, y);
-    }
-    fn line_to(&mut self, x: i32, y: i32) {
-        self.add(x, y);
-    }
-    fn quad_to(&mut self, cx: i32, cy: i32, x: i32, y: i32) {
-        self.add(cx, cy);
-        self.add(x, y);
-    }
-    fn close(&mut self) {}
-}
-
 /// Les deux piles de polices de l'interface (graisses 400 et 600).
 #[derive(Clone, Copy, Debug)]
 pub struct Fonts<'f, 'a> {
@@ -195,12 +162,21 @@ pub struct TextStore<'f, 'a> {
     free: Vec<u32>,
     dir: Dir,
     shaped: u64,
+    /// Mises en forme reprises d'une autre largeur ([`TextStore::rewrapped`]).
+    rewrapped: u64,
+    /// Caches de mise en forme gardés d'un texte à l'autre, graisses 400
+    /// et 600 : recherches, classes, avances et crénage lus une fois pour
+    /// la fenêtre.
+    shaping: [ShapeCache; 2],
     live: usize,
     /// Englobants réels des glyphes déjà vus (au plus
     /// [`MAX_INK_GLYPHS`]).
     ink: BTreeMap<InkKey, Option<Bounds>>,
     /// Contours lus pour l'encre depuis la création (compteur).
     outlines: u64,
+    /// Recherches dans le cache des englobants depuis la création
+    /// (compteur : une par glyphe distinct d'un paragraphe).
+    ink_lookups: u64,
 }
 
 /// Coupe `text` à [`MAX_TEXT_BYTES`] sur une frontière de caractère UTF-8.
@@ -225,9 +201,12 @@ impl<'f, 'a> TextStore<'f, 'a> {
             free: Vec::new(),
             dir: Dir::Ltr,
             shaped: 0,
+            rewrapped: 0,
+            shaping: [ShapeCache::new(), ShapeCache::new()],
             live: 0,
             ink: BTreeMap::new(),
             outlines: 0,
+            ink_lookups: 0,
         }
     }
 
@@ -236,6 +215,14 @@ impl<'f, 'a> TextStore<'f, 'a> {
     #[must_use]
     pub const fn ink_outlines(&self) -> u64 {
         self.outlines
+    }
+
+    /// Recherches dans le cache des englobants de glyphes depuis la
+    /// création : une par glyphe distinct de chaque paragraphe dessiné
+    /// (les répétitions sont lues dans une mémoire du paragraphe).
+    #[must_use]
+    pub const fn ink_lookups(&self) -> u64 {
+        self.ink_lookups
     }
 
     /// Textes vivants.
@@ -248,6 +235,23 @@ impl<'f, 'a> TextStore<'f, 'a> {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.live == 0
+    }
+
+    /// Paragraphes remis en page d'une mise en forme gardée, sans mise en
+    /// forme nouvelle, depuis la création (compris dans
+    /// [`TextStore::shaped`]).
+    #[must_use]
+    pub const fn rewrapped(&self) -> u64 {
+        self.rewrapped
+    }
+
+    /// Caches de mise en forme (re)faits depuis la création : un par
+    /// graisse employée, la pile de polices ne changeant pas.
+    #[must_use]
+    pub const fn shaping_resets(&self) -> u64 {
+        self.shaping[0]
+            .resets()
+            .saturating_add(self.shaping[1].resets())
     }
 
     /// Mises en forme faites depuis la création (compteur : un texte
@@ -446,7 +450,25 @@ impl<'f, 'a> TextStore<'f, 'a> {
             line_height: Fixed::from_int(i32::try_from(e.style.kind.line_height).unwrap_or(0)),
         };
         let style = jaspe_text::Style::new(i32::try_from(e.style.kind.size).unwrap_or(0));
-        let para = match Paragraph::with_work(fonts, &e.text, &style, &layout, work) {
+        // La mise en forme ne dépend pas de la largeur : une mise en forme
+        // gardée du même texte est remise en page plutôt que refaite.
+        let reused = [&e.drawn, &e.pending, &e.layout]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.rev == e.rev)
+            .find_map(|s| s.para.rewrap(fonts, &e.text, &layout, work));
+        let built = match reused {
+            Some(r) => {
+                self.rewrapped = self.rewrapped.saturating_add(1);
+                r
+            }
+            None => {
+                let [regular, strong] = &mut self.shaping;
+                let cache = if e.style.strong() { strong } else { regular };
+                Paragraph::with_cache(fonts, &e.text, &style, &layout, work, cache)
+            }
+        };
+        let para = match built {
             Ok(p) => p,
             Err(x) => return Some(Err(x)),
         };
@@ -614,6 +636,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
     /// glyphe, gardé ; un pas de travail par contour lu.
     fn glyph_ink(&mut self, strong: bool, font: u8, g: GlyphId, work: &mut Work) -> Option<Bounds> {
         let key = (u8::from(strong), font, g.0);
+        self.ink_lookups = self.ink_lookups.saturating_add(1);
         if let Some(b) = self.ink.get(&key) {
             return *b;
         }
@@ -622,11 +645,10 @@ impl<'f, 'a> TextStore<'f, 'a> {
         } else {
             self.fonts.regular
         };
-        let mut sink = InkSink(None);
         let b = stack
             .get(usize::from(font))
-            .and_then(|f| f.outline(g, &mut sink).ok())
-            .and(sink.0);
+            .and_then(|f| f.ink(g).ok())
+            .flatten();
         work.spend(1);
         self.outlines = self.outlines.saturating_add(1);
         if self.ink.len() >= MAX_INK_GLYPHS {
@@ -652,6 +674,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
         let strong = style.strong();
         let size = i64::from(Fixed::from_int(i32::try_from(style.kind.size).unwrap_or(0)).raw());
         let mut ink = Rect::EMPTY;
+        let mut memo = [(u32::MAX, None); INK_MEMO_MASK + 1];
         for line in para.lines() {
             let mut pen = i64::from(line.pen.raw());
             let y = line.baseline.floor();
@@ -674,21 +697,44 @@ impl<'f, 'a> TextStore<'f, 'a> {
                 };
                 let r = match g.kind {
                     GlyphKind::Glyph(id) => {
-                        let Some(b) = self.glyph_ink(strong, g.font, id, work) else {
+                        // Englobant mis à l'échelle : mémorisé pour le
+                        // paragraphe, un glyphe répété ne refait ni la
+                        // recherche dans le cache ni les divisions.
+                        let key = (u32::from(g.font) << 16) | u32::from(id.0);
+                        let slot = usize::from(id.0) & INK_MEMO_MASK;
+                        let hit = memo.get(slot).filter(|m| m.0 == key).map(|m| m.1);
+                        let scaled = if let Some(s) = hit {
+                            s
+                        } else {
+                            let s = self.glyph_ink(strong, g.font, id, work).map(|b| {
+                                let upem = self
+                                    .fonts_of_style(strong)
+                                    .get(usize::from(g.font))
+                                    .map_or(1, |f| i64::from(f.units_per_em().max(1)));
+                                let scale =
+                                    |u: i32| i64::from(u).saturating_mul(size).div_euclid(upem);
+                                [
+                                    scale(b.x_min),
+                                    scale(b.y_min),
+                                    scale(b.x_max),
+                                    scale(b.y_max),
+                                ]
+                            });
+                            if let Some(m) = memo.get_mut(slot) {
+                                *m = (key, s);
+                            }
+                            s
+                        };
+                        let Some([x_min, y_min, x_max, y_max]) = scaled else {
                             pen = pen.saturating_add(i64::from(g.advance.raw()));
                             continue;
                         };
-                        let upem = self
-                            .fonts_of_style(strong)
-                            .get(usize::from(g.font))
-                            .map_or(1, |f| i64::from(f.units_per_em().max(1)));
-                        let scale = |u: i32| i64::from(u).saturating_mul(size).div_euclid(upem);
                         Rect::from_ltrb(
-                            px(gx.saturating_add(scale(b.x_min)), false).saturating_sub(INK_MARGIN),
-                            px(gy.saturating_mul(256).saturating_sub(scale(b.y_max)), false)
+                            px(gx.saturating_add(x_min), false).saturating_sub(INK_MARGIN),
+                            px(gy.saturating_mul(256).saturating_sub(y_max), false)
                                 .saturating_sub(INK_MARGIN),
-                            px(gx.saturating_add(scale(b.x_max)), true).saturating_add(INK_MARGIN),
-                            px(gy.saturating_mul(256).saturating_sub(scale(b.y_min)), true)
+                            px(gx.saturating_add(x_max), true).saturating_add(INK_MARGIN),
+                            px(gy.saturating_mul(256).saturating_sub(y_min), true)
                                 .saturating_add(INK_MARGIN),
                         )
                     }

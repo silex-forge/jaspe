@@ -62,7 +62,9 @@ pub use paragraph::{
     Align, Arrow, Caret, FontsMismatch, Highlight, Layout, Line, MAX_LINE_HEIGHT, Paragraph,
     measure,
 };
-pub use shape::{GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_bytes, shape_with};
+pub use shape::{
+    GlyphKind, MAX_FONTS, MAX_KEPT, ShapeCache, ShapedGlyph, Style, shape, shape_bytes, shape_with,
+};
 pub use work::{Exhausted, Work};
 
 /// Nombre maximal de tables lues dans l'en-tête.
@@ -584,6 +586,34 @@ impl<'a> Font<'a> {
             &mut work,
             self.varied(),
             &mut tee,
+            glyf::Emit::Contours,
+        )?;
+        Ok(b.0)
+    }
+
+    /// Englobant réel du glyphe `g`, le même que rend [`Font::outline`],
+    /// sans destination de contour : l'encre d'un texte se calcule ainsi
+    /// d'une seule lecture des points, sans détour par un puits.
+    ///
+    /// # Errors
+    /// Celles de [`Font::outline`].
+    pub fn ink(&self, g: GlyphId) -> Result<Option<Bounds>, FontError> {
+        let d = self.glyph_data(g.0)?;
+        if d.is_empty() {
+            return Ok(None);
+        }
+        let mut work = MAX_OUTLINE_WORK;
+        let get = |id: u16| self.glyph_data(id);
+        let mut b = BoundsSink(None);
+        glyf::emit(
+            &get,
+            g.0,
+            &glyf::Tf::IDENTITY,
+            0,
+            &mut work,
+            self.varied(),
+            &mut b,
+            glyf::Emit::Points,
         )?;
         Ok(b.0)
     }

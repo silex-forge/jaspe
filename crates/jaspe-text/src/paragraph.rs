@@ -37,7 +37,7 @@ use jaspe_raster::{Canvas, Color};
 use crate::Font;
 use crate::bidi::{self, BidiParagraph, Direction};
 use crate::glyph::{GlyphCache, MAX_PX_PER_EM, split_subpixel};
-use crate::shape::{FontCache, GlyphKind, MAX_FONTS, ShapedGlyph, Style, shape, shape_cached};
+use crate::shape::{FontCache, GlyphKind, ShapeCache, ShapedGlyph, Style, shape, shape_cached};
 use crate::unicode::{self, CharClass};
 use crate::work::{Exhausted, Work};
 
@@ -440,6 +440,89 @@ fn visual(glyphs: Vec<ShapedGlyph>, levels: &[u8]) -> (Vec<ShapedGlyph>, Vec<u8>
     (out, out_levels)
 }
 
+/// Niveaux bidirectionnels des lignes d'un paragraphe dur : ceux de sa
+/// résolution (`bidi`, avec ses caractères et leur octet), ou `level`
+/// partout (`None` : paragraphe d'un seul niveau).
+struct LineLevels<'b, 'c> {
+    bidi: Option<(&'b BidiParagraph, &'c [(char, usize)])>,
+    level: u8,
+}
+
+/// Coupe les glyphes `glyphs` (ordre logique) du paragraphe dur
+/// `(start, end, next)` en lignes de `max_width` au plus et les ajoute à
+/// `raw`, jusqu'à `enough` lignes.
+#[allow(clippy::too_many_arguments)]
+fn push_lines(
+    raw: &mut Vec<Raw>,
+    glyphs: &[ShapedGlyph],
+    text: &[u8],
+    (start, end, next): (usize, usize, usize),
+    levels: &LineLevels<'_, '_>,
+    max_width: Option<Fixed>,
+    enough: Option<usize>,
+    work: &mut Work,
+) {
+    let level = levels.level;
+    let ranges = wrap(glyphs, text, max_width, work);
+    let count = ranges.len();
+    for (n, (r, forced)) in ranges.into_iter().enumerate() {
+        if enough.is_some_and(|e| raw.len() >= e) {
+            break;
+        }
+        let first = glyphs.get(r.start).map_or(start, |g| g.cluster as usize);
+        let last = if n.saturating_add(1) == count {
+            next
+        } else if let Some(ls) = forced {
+            ls.saturating_add('\u{2028}'.len_utf8())
+        } else {
+            glyphs.get(r.end).map_or(end, |g| g.cluster as usize)
+        };
+        work.spend(r.len());
+        let line_glyphs = glyphs.get(r).unwrap_or_default().to_vec();
+        let line_levels = match levels.bidi {
+            None => alloc::vec![level; line_glyphs.len()],
+            Some((bidi, chars)) => {
+                // Indice du caractère qui contient l'octet `b` du texte.
+                let char_of = |b: usize| {
+                    chars
+                        .partition_point(|c| c.1.saturating_add(start) <= b)
+                        .saturating_sub(1)
+                };
+                // L1 sur les caractères de la ligne.
+                let a = if chars.is_empty() { 0 } else { char_of(first) };
+                let b = chars.partition_point(|c| {
+                    c.1.saturating_add(start) < forced.unwrap_or(last).min(end)
+                });
+                let line_levels = bidi.line_levels(a..b.max(a));
+                // Ligne d'un seul niveau, celui du paragraphe (texte sans
+                // bidirectionnel) : aucun glyphe à rattacher à son caractère.
+                if line_levels.iter().all(|&l| l == level) {
+                    alloc::vec![level; line_glyphs.len()]
+                } else {
+                    line_glyphs
+                        .iter()
+                        .map(|g| {
+                            let k = char_of(g.cluster as usize);
+                            line_levels.get(k.wrapping_sub(a)).copied().unwrap_or(level)
+                        })
+                        .collect()
+                }
+            }
+        };
+        raw.push(Raw {
+            glyphs: line_glyphs,
+            levels: line_levels,
+            level,
+            text: first.min(last)..last,
+            end_stop: if n.saturating_add(1) == count {
+                Some(end)
+            } else {
+                forced
+            },
+        });
+    }
+}
+
 /// Largeur visible : espaces de fin exclues.
 fn visible_width(glyphs: &[ShapedGlyph], text: &[u8]) -> Fixed {
     let end = glyphs
@@ -456,7 +539,16 @@ impl Paragraph {
     /// dit).
     #[must_use]
     pub fn new(fonts: &[Font<'_>], text: &[u8], style: &Style, layout: &Layout) -> Self {
-        Self::build(fonts, text, style, layout, &mut Work::for_text(text.len()))
+        let mut cache = ShapeCache::new();
+        let caches = cache.for_stack(fonts);
+        Self::build(
+            fonts,
+            text,
+            style,
+            layout,
+            &mut Work::for_text(text.len()),
+            caches,
+        )
     }
 
     /// Comme [`Paragraph::new`], dans le budget `work`.
@@ -470,7 +562,25 @@ impl Paragraph {
         layout: &Layout,
         work: &mut Work,
     ) -> Result<Self, Exhausted> {
-        let p = Self::build(fonts, text, style, layout, work);
+        Self::with_cache(fonts, text, style, layout, work, &mut ShapeCache::new())
+    }
+
+    /// Comme [`Paragraph::with_work`], avec les caches de mise en forme
+    /// `cache` gardés d'un appel à l'autre (même résultat, moins de
+    /// travail).
+    ///
+    /// # Errors
+    /// [`Exhausted`] si le budget est dépassé.
+    pub fn with_cache(
+        fonts: &[Font<'_>],
+        text: &[u8],
+        style: &Style,
+        layout: &Layout,
+        work: &mut Work,
+        cache: &mut ShapeCache,
+    ) -> Result<Self, Exhausted> {
+        let caches = cache.for_stack(fonts);
+        let p = Self::build(fonts, text, style, layout, work, caches);
         work.check().map(|()| p)
     }
 
@@ -480,6 +590,7 @@ impl Paragraph {
         style: &Style,
         layout: &Layout,
         work: &mut Work,
+        caches: &mut [FontCache],
     ) -> Self {
         // Champs publics non vérifiés ailleurs : bornés ici.
         let style = &Style {
@@ -496,9 +607,6 @@ impl Paragraph {
                 .min(Fixed::from_int(MAX_LINE_HEIGHT)),
             ..*layout
         };
-        let mut caches: Vec<FontCache> = (0..fonts.len().min(MAX_FONTS))
-            .map(|_| FontCache::default())
-            .collect();
         // Au-delà de `max_lines` + 1 lignes, le reste n'est pas mis en page.
         let enough = layout.max_lines.map(|m| m.max(1).saturating_add(1));
         work.spend(text.len());
@@ -514,67 +622,123 @@ impl Paragraph {
             work.spend(scalars.len());
             let bidi = BidiParagraph::new(&scalars, layout.direction);
             let level = bidi.paragraph_level(0);
-            // Indice du caractère qui contient l'octet `b` du texte.
-            let char_of = |b: usize| {
-                chars
-                    .partition_point(|c| c.1.saturating_add(start) <= b)
-                    .saturating_sub(1)
-            };
-            let mut glyphs =
-                shape_levels(fonts, seg, &chars, bidi.levels(), style, work, &mut caches);
+            let mut glyphs = shape_levels(fonts, seg, &chars, bidi.levels(), style, work, caches);
             for g in &mut glyphs {
                 g.cluster = g
                     .cluster
                     .saturating_add(u32::try_from(start).unwrap_or(u32::MAX));
             }
-            let ranges = wrap(&glyphs, text, layout.max_width, work);
-            let count = ranges.len();
-            for (n, (r, forced)) in ranges.into_iter().enumerate() {
-                if enough.is_some_and(|e| raw.len() >= e) {
+            let levels = LineLevels {
+                bidi: Some((&bidi, &chars)),
+                level,
+            };
+            push_lines(
+                &mut raw,
+                &glyphs,
+                text,
+                (start, end, next),
+                &levels,
+                layout.max_width,
+                enough,
+                work,
+            );
+        }
+        Self::finish(raw, fonts, style, layout, text, work)
+    }
+
+    /// Remet en page `text`, déjà mis en forme dans `self`, selon `layout`,
+    /// sans refaire la mise en forme : le résultat est exactement
+    /// [`Paragraph::with_work`] avec le même texte, la même pile, le même
+    /// style et `layout` (la mise en forme d'un paragraphe dur ne dépend
+    /// pas de la largeur). Seul un paragraphe gauche-à-droite d'un seul
+    /// niveau, sans élision ni séparateur de ligne (U+2028), et une
+    /// mise en page qui n'impose pas la droite-à-gauche s'y prêtent :
+    /// `None` sinon (autre pile, autre longueur de texte), à refaire en
+    /// entier. `text` doit être celui de `self`.
+    ///
+    /// # Errors
+    /// [`Exhausted`] si le budget est dépassé.
+    pub fn rewrap(
+        &self,
+        fonts: &[Font<'_>],
+        text: &[u8],
+        layout: &Layout,
+        work: &mut Work,
+    ) -> Option<Result<Self, Exhausted>> {
+        let plain = !self.ellipsized
+            && self.len == text.len()
+            && self.fonts == Font::stack_fingerprint(fonts)
+            && layout.direction != Direction::Rtl
+            && self.levels.iter().all(|&l| l == 0)
+            && self.lines.iter().all(|l| l.level == 0)
+            && !text.windows(3).any(|w| w == "\u{2028}".as_bytes());
+        if !plain {
+            return None;
+        }
+        let layout = &Layout {
+            line_height: layout
+                .line_height
+                .max(Fixed::ZERO)
+                .min(Fixed::from_int(MAX_LINE_HEIGHT)),
+            ..*layout
+        };
+        let enough = layout.max_lines.map(|m| m.max(1).saturating_add(1));
+        work.spend(text.len());
+        let flat = LineLevels {
+            bidi: None,
+            level: 0,
+        };
+        let mut raw: Vec<Raw> = Vec::new();
+        let mut lines = self.lines.iter().peekable();
+        let mut glyphs: Vec<ShapedGlyph> = Vec::new();
+        for (start, end, next) in hard_lines(text) {
+            if enough.is_some_and(|e| raw.len() >= e) {
+                break;
+            }
+            // Lignes de ce paragraphe dur, dans l'ordre : leurs glyphes,
+            // bout à bout, sont ceux de sa mise en forme (ordre logique et
+            // visuel confondus à un seul niveau gauche-à-droite).
+            glyphs.clear();
+            let mut covered = start;
+            while let Some(l) = lines.next_if(|l| l.text.start < next || l.text.start == start) {
+                if l.text.start != covered {
+                    return None;
+                }
+                glyphs.extend_from_slice(self.glyphs.get(l.glyphs.clone())?);
+                covered = l.text.end;
+                if covered >= next {
                     break;
                 }
-                let first = glyphs.get(r.start).map_or(start, |g| g.cluster as usize);
-                let last = if n.saturating_add(1) == count {
-                    next
-                } else if let Some(ls) = forced {
-                    ls.saturating_add('\u{2028}'.len_utf8())
-                } else {
-                    glyphs.get(r.end).map_or(end, |g| g.cluster as usize)
-                };
-                work.spend(r.len());
-                let line_glyphs = glyphs.get(r).unwrap_or_default().to_vec();
-                // L1 sur les caractères de la ligne.
-                let a = if chars.is_empty() { 0 } else { char_of(first) };
-                let b = chars.partition_point(|c| {
-                    c.1.saturating_add(start) < forced.unwrap_or(last).min(end)
-                });
-                let line_levels = bidi.line_levels(a..b.max(a));
-                // Ligne d'un seul niveau, celui du paragraphe (texte sans
-                // bidirectionnel) : aucun glyphe à rattacher à son caractère.
-                let levels = if line_levels.iter().all(|&l| l == level) {
-                    alloc::vec![level; line_glyphs.len()]
-                } else {
-                    line_glyphs
-                        .iter()
-                        .map(|g| {
-                            let k = char_of(g.cluster as usize);
-                            line_levels.get(k.wrapping_sub(a)).copied().unwrap_or(level)
-                        })
-                        .collect()
-                };
-                raw.push(Raw {
-                    glyphs: line_glyphs,
-                    levels,
-                    level,
-                    text: first.min(last)..last,
-                    end_stop: if n.saturating_add(1) == count {
-                        Some(end)
-                    } else {
-                        forced
-                    },
-                });
             }
+            if covered != next {
+                return None;
+            }
+            work.spend(glyphs.len());
+            push_lines(
+                &mut raw,
+                &glyphs,
+                text,
+                (start, end, next),
+                &flat,
+                layout.max_width,
+                enough,
+                work,
+            );
         }
+        let p = Self::finish(raw, fonts, &self.style, layout, text, work);
+        Some(work.check().map(|()| p))
+    }
+
+    /// Fin commune de la mise en page : élision au-delà de `max_lines`,
+    /// puis placement.
+    fn finish(
+        mut raw: Vec<Raw>,
+        fonts: &[Font<'_>],
+        style: &Style,
+        layout: &Layout,
+        text: &[u8],
+        work: &mut Work,
+    ) -> Self {
         let mut ellipsized = false;
         if let Some(max_lines) = layout.max_lines
             && raw.len() > max_lines.max(1)

@@ -20,6 +20,7 @@ use jaspe_ui::{
 };
 
 const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
+const MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono[wght].ttf");
 
 fn px(v: i32) -> Fixed {
     Fixed::from_int(v)
@@ -285,6 +286,173 @@ fn measuring_a_text_keeps_the_shaping_the_render_draws() {
     }
 }
 
+/// Le texte `s` dans un widget : son emprise contient chaque pixel que son
+/// paragraphe peint seul, et le rendu rogné à l'emprise est le même.
+fn assert_ink_covers(
+    f: &(Vec<Font<'static>>, Vec<Font<'static>>),
+    s: &str,
+    kind: jaspe_theme::font::Type,
+    k: usize,
+) {
+    let mut root = Style::new(Kind::Stack(Axis::Vertical));
+    root.padding = jaspe_ui::Edges::all(Space::L);
+    root.align = jaspe_ui::Align::Start;
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, root).unwrap();
+    let t = ui.add_text(s.as_bytes(), TextStyle::user(kind), 1).unwrap();
+    let root = ui.root();
+    let mut st = cell();
+    st.width = Dim::Px(px(160));
+    let id = ui
+        .add(
+            root,
+            st,
+            Probe {
+                label: Some(t),
+                bare: true,
+                ..Probe::default()
+            },
+        )
+        .unwrap();
+    frame(&mut ui, 240, 120);
+    let b = ui.bounds(id).unwrap();
+    let Some(&Item::Text {
+        origin,
+        width,
+        lines,
+        ..
+    }) = ui
+        .display_list(id)
+        .unwrap()
+        .items()
+        .iter()
+        .find(|i| matches!(i, Item::Text { .. }))
+    else {
+        panic!("pas de texte");
+    };
+    let pal = app_palette(Scheme::DEFAULT, Theme::Light);
+    let color = |t: Token| jaspe_raster::Color::from_argb(pal.get(t).argb());
+    // Paragraphe seul, sans rognage, sur le fond.
+    let mut alone = Surface::new(240, 120, color(Token::Surface)).unwrap();
+    let bg = alone.pixel(0, 0);
+    let stack = if kind.weight >= 600 { &f.1 } else { &f.0 };
+    let mut glyphs = GlyphCache::new(1 << 20);
+    ui.texts()
+        .cached(t, width, lines)
+        .unwrap()
+        .draw(
+            stack,
+            &mut glyphs,
+            0,
+            &mut alone.canvas(),
+            origin,
+            color(Token::Texte),
+            color(Token::TexteDoux),
+        )
+        .unwrap();
+    // Le rendu de l'interface (rogné à l'emprise) est le même.
+    let mut rendered = Surface::new(240, 120, color(Token::Surface)).unwrap();
+    render_all(&ui, &mut rendered);
+    assert!(
+        rendered.data() == alone.data(),
+        "texte {k} : le rognage à l'emprise coupe de l'encre"
+    );
+    let mut painted = 0;
+    for y in 0..120 {
+        for x in 0..240 {
+            if alone.pixel(x, y) != bg {
+                painted += 1;
+                assert!(
+                    b.contains(Point::new(x, y)),
+                    "texte {k} : pixel ({x}, {y}) hors de l'emprise {b:?}"
+                );
+            }
+        }
+    }
+    assert!(painted > 0, "texte {k} : rien de peint");
+}
+
+/// Mémoire d'encre d'un paragraphe : deux glyphes de même numéro venus de
+/// deux polices de la pile (le second par repli) gardent chacun leur
+/// encre. La paire est cherchée : un caractère d'Atkinson et un caractère
+/// que seule JetBrains Mono porte, au même numéro de glyphe.
+#[test]
+fn fallback_glyphs_keep_their_own_ink() {
+    let a = Font::parse(ATKINSON).unwrap();
+    let m = Font::parse(MONO).unwrap();
+    let mut by_glyph = std::collections::BTreeMap::new();
+    for c in (0x21u32..0x3000).filter_map(char::from_u32) {
+        if let Some(g) = a.glyph_index(c) {
+            by_glyph.entry(g.0).or_insert(c);
+        }
+    }
+    let pairs: Vec<(char, char)> = (0x80u32..0x3000)
+        .filter_map(char::from_u32)
+        .filter(|&c| a.glyph_index(c).is_none())
+        .filter_map(|c| Some((*by_glyph.get(&m.glyph_index(c)?.0)?, c)))
+        .take(if cfg!(miri) { 1 } else { 4 })
+        .collect();
+    assert!(!pairs.is_empty(), "aucune paire de même numéro");
+    let f = (
+        vec![a.with_weight(400), m.with_weight(400)],
+        vec![a.with_weight(600), m.with_weight(600)],
+    );
+    for (k, (ca, cm)) in pairs.into_iter().enumerate() {
+        assert_ink_covers(&f, &format!("{ca}{cm}"), font::TITRE, k);
+    }
+}
+
+/// Remettre un texte en page à une autre largeur reprend sa mise en forme
+/// (`Paragraph::rewrap`) au lieu de la refaire : même paragraphe qu'une
+/// mise en forme neuve, compté dans `rewrapped`. Un texte de droite à
+/// gauche est refait en entier.
+#[test]
+fn a_new_width_reuses_the_shaping() {
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Vertical))).unwrap();
+    let long = b"Un libell\xc3\xa9 assez long pour passer \xc3\xa0 la ligne";
+    let t = ui.add_text(long, TextStyle::user(font::CORPS), 0).unwrap();
+    let r = ui
+        .add_text("שלום עולם".as_bytes(), TextStyle::user(font::CORPS), 0)
+        .unwrap();
+    let mut work = Work::new(1 << 20);
+    let store = ui.texts_mut();
+    store.paragraph(t, None, 0, &mut work).unwrap().unwrap();
+    store.paragraph(r, None, 0, &mut work).unwrap().unwrap();
+    let before = (store.shaped(), store.rewrapped());
+    let p = format!(
+        "{:?}",
+        store
+            .paragraph(t, Some(px(90)), 2, &mut work)
+            .unwrap()
+            .unwrap()
+    );
+    assert_eq!(store.rewrapped(), before.1 + 1);
+    let mut l = jaspe_text::Layout::new(font::CORPS.line_height as i32);
+    l.max_width = Some(px(90));
+    l.max_lines = Some(2);
+    let fresh = jaspe_text::Paragraph::new(
+        &f.0,
+        long,
+        &jaspe_text::Style::new(font::CORPS.size as i32),
+        &l,
+    );
+    assert_eq!(p, format!("{fresh:?}"));
+    store
+        .paragraph(r, Some(px(30)), 0, &mut work)
+        .unwrap()
+        .unwrap();
+    assert_eq!(store.rewrapped(), before.1 + 1, "droite-à-gauche : refait");
+    assert_eq!(store.shaped(), before.0 + 2);
+}
+
 /// Textes dont l'encre sort de la boîte des lignes : marques empilées
 /// au-dessus et au-dessous, approches négatives, glyphe manquant.
 const INKY: [&str; 6] = [
@@ -312,85 +480,7 @@ fn text_bounds_contain_every_painted_pixel() {
     };
     for (k, s) in inky.iter().enumerate() {
         for &kind in kinds {
-            let mut root = Style::new(Kind::Stack(Axis::Vertical));
-            root.padding = jaspe_ui::Edges::all(Space::L);
-            root.align = jaspe_ui::Align::Start;
-            let fonts = Fonts {
-                regular: &f.0,
-                strong: &f.1,
-            };
-            let mut ui = Ui::new(fonts, root).unwrap();
-            let t = ui.add_text(s.as_bytes(), TextStyle::user(kind), 1).unwrap();
-            let root = ui.root();
-            let mut st = cell();
-            st.width = Dim::Px(px(160));
-            let id = ui
-                .add(
-                    root,
-                    st,
-                    Probe {
-                        label: Some(t),
-                        bare: true,
-                        ..Probe::default()
-                    },
-                )
-                .unwrap();
-            frame(&mut ui, 240, 120);
-            let b = ui.bounds(id).unwrap();
-            let Some(&Item::Text {
-                origin,
-                width,
-                lines,
-                ..
-            }) = ui
-                .display_list(id)
-                .unwrap()
-                .items()
-                .iter()
-                .find(|i| matches!(i, Item::Text { .. }))
-            else {
-                panic!("pas de texte");
-            };
-            let pal = app_palette(Scheme::DEFAULT, Theme::Light);
-            let color = |t: Token| jaspe_raster::Color::from_argb(pal.get(t).argb());
-            // Paragraphe seul, sans rognage, sur le fond.
-            let mut alone = Surface::new(240, 120, color(Token::Surface)).unwrap();
-            let bg = alone.pixel(0, 0);
-            let stack = if kind.weight >= 600 { &f.1 } else { &f.0 };
-            let mut glyphs = GlyphCache::new(1 << 20);
-            ui.texts()
-                .cached(t, width, lines)
-                .unwrap()
-                .draw(
-                    stack,
-                    &mut glyphs,
-                    0,
-                    &mut alone.canvas(),
-                    origin,
-                    color(Token::Texte),
-                    color(Token::TexteDoux),
-                )
-                .unwrap();
-            // Le rendu de l'interface (rogné à l'emprise) est le même.
-            let mut rendered = Surface::new(240, 120, color(Token::Surface)).unwrap();
-            render_all(&ui, &mut rendered);
-            assert!(
-                rendered.data() == alone.data(),
-                "texte {k} : le rognage à l'emprise coupe de l'encre"
-            );
-            let mut painted = 0;
-            for y in 0..120 {
-                for x in 0..240 {
-                    if alone.pixel(x, y) != bg {
-                        painted += 1;
-                        assert!(
-                            b.contains(Point::new(x, y)),
-                            "texte {k} : pixel ({x}, {y}) hors de l'emprise {b:?}"
-                        );
-                    }
-                }
-            }
-            assert!(painted > 0, "texte {k} : rien de peint");
+            assert_ink_covers(&f, s, kind, k);
         }
     }
 }

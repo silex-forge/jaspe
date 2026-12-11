@@ -2,6 +2,23 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.27.0 — 2026-12-11 · « Premier passage regagné »
+
+Le premier passage de l'image typique (31 widgets, 800 × 1 400) avait pris 15 % avec les corrections de la deuxième relecture (encre réelle des textes, trois places de mise en forme). Il est regagné, et au-delà, sans rien retirer de ces corrections. Mesures sur un fil, profil d'énergie « performance », meilleur de 41 échantillons, deux passages :
+
+| | 0.21.1 | 0.26.0 | 0.27.0 |
+|---|---|---|---|
+| Premier passage | 242 à 267 µs | 290 à 304 µs | 235 à 253 µs |
+| Rendu entier | 865 à 871 µs | 844 à 880 µs | 864 à 897 µs |
+| Fenêtre 800 → 240 → 800 px | 280 µs | 285 à 298 µs | 68 µs |
+
+- **Caches de mise en forme gardés** (`jaspe-text`) : `ShapeCache` et `Paragraph::with_cache` gardent d'un texte à l'autre les caches par police (recherches GSUB et GPOS par écriture, classes GDEF, avances variables, crénage, englobants), qu'un appel refaisait à chaque paragraphe. Le cache se vide quand la pile de polices change ; ses mémoires d'écarts et d'englobants sont bornées à 4 096 entrées (`MAX_KEPT`). Le résultat ne dépend pas du contenu du cache : propriété `a_kept_shaping_cache_changes_nothing` sur des textes tirés au hasard, deux piles alternées. Le magasin des textes de `jaspe-ui` en garde un par graisse.
+- **Remise en page sans mise en forme** (`jaspe-text`) : `Paragraph::rewrap` coupe à nouveau les glyphes d'un paragraphe gauche-à-droite d'un seul niveau, sans élision ni U+2028, pour une autre largeur ; elle rend exactement le paragraphe d'une mise en forme neuve (propriété `rewrapping_equals_a_fresh_layout`, 400 tirages, sens, élision, alignements, interlignes) et refuse tout le reste. Le magasin des textes s'en sert quand une mise en forme gardée du même texte existe (`TextStore::rewrapped`) : une fenêtre d'étiquettes repliées se redimensionne quatre fois plus vite.
+- **Encre en une lecture** : `Font::ink` rend l'englobant réel d'un glyphe (le même que `Font::outline`, vérifié sur tous les glyphes des deux polices de la charte) en ne parcourant que ses points (`glyf::Emit::Points`), sans contours ni puits. L'encre d'un paragraphe garde, le temps du calcul, les englobants mis à l'échelle de ses glyphes distincts (une mémoire de 64 cases sur la pile) : ni recherche répétée dans le cache ni division par glyphe dessiné.
+- **Garde-fou par compteurs**, pas par horloge (`jaspe-widgets/tests/bench.rs`, `first_pass_work_is_bounded`, aussi sous Miri sur une rangée) : une mise en forme par texte, au plus un cache par graisse (`TextStore::shaping_resets`), 35 contours lus pour l'encre, 60 recherches d'englobant par rangée (`TextStore::ink_lookups`, contre 147 glyphes dessinés), 3 460 pas de travail par rangée ; la fenêtre rétrécie ne fait aucune mise en forme neuve. Mesure chronométrée dans le même fichier (`--ignored`).
+- **Test** : deux glyphes de même numéro venus de deux polices de la pile gardent chacun leur encre (`fallback_glyphs_keep_their_own_ink`).
+- **Mutations** tuées (24) : points sans transformation, englobant déclaré, variations ignorées ; chacune des conditions de `rewrap` retirée, `max_lines` ignoré, trou non vérifié, budget non vérifié ; pile du cache non vérifiée ; remise en page jamais prise ou prise d'une autre révision ; cache neuf par texte, une seule graisse ; mémoire d'encre sans police dans sa clé, jamais remplie ; compteurs oubliés.
+
 ## 0.26.0 — 2026-12-11 · « Englobants réels »
 
 Corrections de la deuxième relecture : M3, M5, M7 ; reprise de M5 de la première relecture, notée incomplète.

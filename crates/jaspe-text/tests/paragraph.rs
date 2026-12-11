@@ -854,3 +854,162 @@ fn large_cache_ids_do_not_share_entries() {
         assert_eq!(drawn(&m, &mono, &mut shared, km).unwrap(), lone_m);
     }
 }
+
+/// Remettre en page un paragraphe déjà mis en forme (`rewrap`) donne
+/// exactement le paragraphe neuf de la nouvelle mise en page, sans refaire
+/// la mise en forme ; un paragraphe qui ne s'y prête pas (droite-à-gauche,
+/// séparateur de ligne, élision, autre pile ou autre taille) est refusé.
+#[test]
+fn rewrapping_equals_a_fresh_layout() {
+    use jaspe_text::Work;
+    let mut rng = Rng::from_env(0x5EED_0031);
+    let words = [
+        "Silex",
+        "pierre",
+        "taillée",
+        "e\u{0301}",
+        "Жук",
+        "\u{4E00}",
+        "a-b",
+        "fi",
+        "\u{200B}",
+        "WWWWWWWW",
+        "  ",
+        "\t",
+        "\u{00A0}",
+        "שלום",
+        "\u{2028}",
+        "x\u{FFFD}",
+    ];
+    let fonts = fonts();
+    let (mut taken, mut refused) = (0, 0);
+    for _ in 0..if cfg!(miri) { 6 } else { 400 } {
+        let n = rng.below(10) as usize;
+        let mut t = String::new();
+        for i in 0..n {
+            if i > 0 {
+                t.push(if rng.below(6) == 0 { '\n' } else { ' ' });
+            }
+            // Un mot sur quatre peut venir de toute la liste, les autres
+            // sont latins et cyrilliques (gauche-à-droite).
+            let k = if rng.below(4) == 0 { words.len() } else { 6 };
+            t.push_str(words[rng.below(k as u64) as usize]);
+        }
+        let layout = |rng: &mut Rng| {
+            let mut l = Layout::new(rng.range_i32(0, 30));
+            l.max_width = (rng.below(4) != 0).then(|| Fixed::from_raw(rng.range_i32(0, 300 * 256)));
+            l.max_lines = (rng.below(3) == 0).then(|| rng.below(4) as usize);
+            l.align = [Align::Start, Align::Center, Align::End][rng.below(3) as usize];
+            l.direction = [Direction::Auto, Direction::Ltr, Direction::Rtl][rng.below(3) as usize];
+            l
+        };
+        let s = Style::new(rng.range_i32(8, 30));
+        let (from, to) = (layout(&mut rng), layout(&mut rng));
+        let src = Paragraph::new(&fonts, t.as_bytes(), &s, &from);
+        let fresh = Paragraph::new(&fonts, t.as_bytes(), &s, &to);
+        let mut work = Work::for_text(t.len());
+        match src.rewrap(&fonts, t.as_bytes(), &to, &mut work) {
+            Some(Ok(r)) => {
+                assert_eq!(
+                    format!("{r:?}"),
+                    format!("{fresh:?}"),
+                    "{t:?} {from:?} {to:?}"
+                );
+                taken += 1;
+            }
+            Some(Err(e)) => panic!("budget épuisé : {e}"),
+            None => {
+                // Refus seulement pour un paragraphe qui ne s'y prête pas.
+                let plain = !t.contains(['ש', 'ל', 'ו', 'ם', '\u{2028}'])
+                    && from.direction != Direction::Rtl
+                    && to.direction != Direction::Rtl
+                    && !src.is_ellipsized();
+                assert!(!plain, "refusé à tort : {t:?} {from:?}");
+                refused += 1;
+            }
+        }
+    }
+    // Un tiers environ des tirages s'y prête (sens, élision, mots).
+    assert!(cfg!(miri) || taken * 4 > refused, "{taken} {refused}");
+    // Autre pile de polices, ou budget trop court.
+    let t = "Un libellé assez long pour passer à la ligne";
+    let (s, l) = body(None);
+    let src = Paragraph::new(&fonts, t.as_bytes(), &s, &l);
+    let (_, narrow) = body(Some(80));
+    let other = [Font::parse(MONO).unwrap()];
+    assert!(
+        src.rewrap(&other, t.as_bytes(), &narrow, &mut Work::for_text(t.len()))
+            .is_none()
+    );
+    assert!(matches!(
+        src.rewrap(&fonts, t.as_bytes(), &narrow, &mut Work::new(3)),
+        Some(Err(_))
+    ));
+}
+
+/// Un cache de mise en forme gardé d'un paragraphe à l'autre
+/// (`Paragraph::with_cache`) ne change aucun paragraphe : mêmes résultats
+/// qu'une mise en forme neuve, piles de polices alternées (le cache se vide
+/// quand la pile change), avec moins de travail compté.
+#[test]
+fn a_kept_shaping_cache_changes_nothing() {
+    use jaspe_text::{ShapeCache, Work};
+    let mut rng = Rng::from_env(0x5EED_0032);
+    let words = [
+        "Silex",
+        "pierre",
+        "taillée",
+        "e\u{0301}",
+        "Жук",
+        "\u{4E00}",
+        "fi",
+        "WAVE",
+        "שלום",
+        "\u{0627}\u{0644}\u{0639}\u{0631}\u{0628}\u{064A}\u{0629}",
+        "1\u{202F}000",
+        "x\u{FFFD}",
+    ];
+    let a = Font::parse(ATKINSON).unwrap();
+    let m = Font::parse(MONO).unwrap();
+    let stacks = [
+        vec![a.with_weight(400), m.clone()],
+        vec![a.with_weight(600), m.with_weight(700)],
+    ];
+    let mut cache = ShapeCache::new();
+    let (mut kept, mut fresh) = (0u64, 0u64);
+    for _ in 0..if cfg!(miri) { 4 } else { 150 } {
+        let n = rng.below(8) as usize;
+        let mut t = String::new();
+        for i in 0..n {
+            if i > 0 {
+                t.push(' ');
+            }
+            t.push_str(words[rng.below(words.len() as u64) as usize]);
+        }
+        let fonts = &stacks[rng.below(2) as usize];
+        let mut l = Layout::new(20);
+        l.max_width = (rng.below(2) == 0).then(|| Fixed::from_int(rng.range_i32(10, 200)));
+        let s = Style::new(rng.range_i32(8, 30));
+        let mut w1 = Work::for_text(t.len());
+        let p1 = Paragraph::with_cache(fonts, t.as_bytes(), &s, &l, &mut w1, &mut cache).unwrap();
+        let mut w2 = Work::for_text(t.len());
+        let p2 = Paragraph::with_work(fonts, t.as_bytes(), &s, &l, &mut w2).unwrap();
+        assert_eq!(format!("{p1:?}"), format!("{p2:?}"), "{t:?}");
+        kept += w1.spent();
+        fresh += w2.spent();
+    }
+    assert!(cfg!(miri) || kept < fresh, "{kept} {fresh}");
+    // Refait seulement quand la pile change.
+    let before = cache.resets();
+    let t = b"Silex";
+    let l = Layout::new(20);
+    let s = Style::new(14);
+    for _ in 0..3 {
+        Paragraph::with_cache(&stacks[0], t, &s, &l, &mut Work::new(1 << 20), &mut cache).unwrap();
+    }
+    let after = cache.resets();
+    assert!(after - before <= 1);
+    Paragraph::with_cache(&stacks[1], t, &s, &l, &mut Work::new(1 << 20), &mut cache).unwrap();
+    Paragraph::with_cache(&stacks[1], t, &s, &l, &mut Work::new(1 << 20), &mut cache).unwrap();
+    assert_eq!(cache.resets(), after + 1);
+}

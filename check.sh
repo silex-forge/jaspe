@@ -44,6 +44,21 @@ if [[ "$MODE" != "--miri-only" ]]; then
     # `system` : on la teste à part, sans l'activer pour le reste de l'espace.
     step "cargo test -p jaspe-theme --features system"
     cargo test -p jaspe-theme --features system
+
+    # Galet (chargeur UEFI) et les cibles nues : le sous-ensemble qu'un
+    # chargeur embarquerait se construit sans `std`, avec `alloc` seul
+    # (docs/design/galet.md, exigence J-G1).
+    for target in x86_64-unknown-uefi x86_64-unknown-none; do
+        step "cargo build --target $target (sous-ensemble de démarrage)"
+        cargo build --release --target "$target" \
+            -p jaspe-geom -p jaspe-raster -p jaspe-theme -p jaspe-text \
+            -p jaspe-icons -p jaspe-iconpark -p jaspe-layout -p jaspe-ui -p jaspe-widgets
+    done
+
+    # Taille de chaque variante dans un binaire UEFI optimisé pour la
+    # taille, et plafond du code de la variante (a) (exigence J-G7).
+    step "mesures/galet/mesurer.sh"
+    mesures/galet/mesurer.sh
 fi
 
 # Miri interprète sur un seul fil : chaque test passe dans son propre

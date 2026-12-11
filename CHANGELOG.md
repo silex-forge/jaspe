@@ -2,6 +2,16 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.32.0 — 2026-12-11 · « Jaspe pour Galet »
+
+Exigence de l'utilisateur : le chargeur de démarrage Galet (UEFI, `no_std`) utilise Jaspe. Mesures d'abord, puis la variante qui tient dans le budget.
+
+- **Cibles nues** : `check.sh`, donc l'intégration continue, construit `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, `jaspe-text`, `jaspe-icons`, `jaspe-iconpark`, `jaspe-layout`, `jaspe-ui` et `jaspe-widgets` pour `x86_64-unknown-uefi` et `x86_64-unknown-none`, `alloc` seul (J-G1) ; les deux cibles sont déclarées dans `rust-toolchain.toml`.
+- **Mesure** : `mesures/galet/` (harnais à part, jamais embarqué) compile un menu de démarrage en binaire UEFI optimisé pour la taille, par variante : tracé seul 4 608 o ; **(a)** tracé, thème et glyphes pré-rastérisés **49 664 o** (atlas de 392 glyphes, deux graisses, 42 737 o compressé par plages ; code 6 927 o) ; (b) avec le texte vectoriel 262 656 o (147 968 o sans police) ; (c) avec mise en page, cœur d'interface et widgets 392 704 o (278 016 o sans police). `mesurer.sh` les affiche à chaque vérification et échoue si le code de (a) dépasse 48 Kio (J-G7).
+- **Conception** : `docs/design/galet.md` — budget (256 Kio, Galet 86 016 o), répartition du code par crate, variante **(a) retenue** (135 680 o avec Galet), objection écrite pour (c), qui dépasse le budget même sans police, et ses deux voies ; découpage proposé de `jaspe-text` par fonctionnalités avec le gain et le coût de chaque retrait ; formats de pixels du GOP, tampon de la seule taille du panneau sans double tampon, clavier ; état de J-G1 à J-G8 (J-G2 et J-G3 pour la suite, l'atlas étant prototypé).
+- **Exemple** `menu-demarrage` : le menu de démarrage tel que la variante (a) le dessine, dans un tampon au format du GOP, avec son état (`BootMenu` : flèches bouclantes, Début, Fin, Entrée, Échap, compte à rebours arrêté par toute touche) et la conversion BGRX/RGBX ; images de référence en attente et après une touche dans les deux thèmes (`tests/menu_demarrage.rs`), captures dans `design/captures/galet/`.
+- Aucune API de `jaspe-geom`, `jaspe-raster` ni `jaspe-theme` ne change. Désormais, tout changement d'API de ces crates est noté « touche Galet » (J-G6).
+
 ## 0.31.0 — 2026-12-11 · « Effets réservés »
 
 Exigence de l'utilisateur : prévoir transparence, flou et micro-effets 3D pour une version future. Rien n'est dessiné de plus : leur place est réservée pour qu'ils entrent sans rupture d'interface, et rien ne coûte tant qu'ils ne servent pas.

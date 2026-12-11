@@ -1,0 +1,50 @@
+# Mesure du sous-ensemble de Jaspe qu'embarquerait le chargeur Galet
+# (docs/design/galet.md) : un binaire UEFI par variante, optimisé pour la
+# taille. Hors de l'espace de travail de Jaspe (son propre `[workspace]`) :
+# ce harnais n'est jamais embarqué. Lancé par `mesures/galet/mesurer.sh`.
+[package]
+name = "galet-mesure"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "galet-mesure"
+path = "src/main.rs"
+test = false
+bench = false
+
+[features]
+# (a) tracé + thème + glyphes pré-rastérisés (atlas A8 compressé par plages).
+a = []
+# (b) (a) + texte vectoriel : jaspe-text et une police embarquée.
+b = ["a", "dep:jaspe-text"]
+# (c) (b) + mise en page + cœur d'interface + widgets liste, bouton, étiquette.
+c = ["b", "dep:jaspe-layout", "dep:jaspe-ui", "dep:jaspe-widgets", "dep:jaspe-icons", "dep:jaspe-iconpark"]
+# Sans les octets de la police (pour séparer code et données).
+sans-police = []
+
+[dependencies]
+jaspe-geom = { path = "../../crates/jaspe-geom" }
+jaspe-raster = { path = "../../crates/jaspe-raster" }
+jaspe-theme = { path = "../../crates/jaspe-theme" }
+jaspe-text = { path = "../../crates/jaspe-text", optional = true }
+jaspe-layout = { path = "../../crates/jaspe-layout", optional = true }
+jaspe-ui = { path = "../../crates/jaspe-ui", optional = true }
+jaspe-widgets = { path = "../../crates/jaspe-widgets", optional = true }
+jaspe-icons = { path = "../../crates/jaspe-icons", optional = true }
+jaspe-iconpark = { path = "../../crates/jaspe-iconpark", optional = true }
+
+[build-dependencies]
+jaspe-geom = { path = "../../crates/jaspe-geom" }
+jaspe-text = { path = "../../crates/jaspe-text" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true

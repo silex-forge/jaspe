@@ -4,6 +4,7 @@ description = "Cœur des widgets de Jaspe : arbre retenu au-dessus de jaspe-layo
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

@@ -4,6 +4,7 @@ description = "Mise en page de Jaspe : piles, grilles, superpositions, contraint
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

@@ -4,6 +4,7 @@ description = "Widgets de Jaspe sur jaspe-ui : étiquette, bouton, case à coche
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 

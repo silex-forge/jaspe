@@ -1,12 +1,12 @@
 # Jaspe
 
-**Jaspe est la boîte à outils graphique de [Silex](https://github.com/yrbane/silex), rendue sur le processeur, et son système de design.**
+**Jaspe est la boîte à outils graphique de [Silex](https://github.com/silex-forge/silex), rendue sur le processeur, et son système de design.**
 
 Silex est un système d'exploitation écrit en Rust. Il est découpé en projets qui portent des noms de pierres : **Silex** (le système), **Basalte** (le noyau), **Pyrite** (le compilateur Rust) et **Jaspe** (ce dépôt). Le jaspe est une pierre de la famille du silex, qu'on taille et qu'on polit pour l'ornement. La direction artistique s'appelle d'ailleurs « pierre taillée » : surfaces opaques, coins à pans à 45°, strates, icônes trichromes.
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le compositeur, la session et les applications du bureau restent dans Silex et s'appuieront sur ces crates.
 
-**État : 0.29.0, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.29.1, crates pures en cours.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## Aperçu
 

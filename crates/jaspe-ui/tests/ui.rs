@@ -1242,3 +1242,28 @@ fn text_a_fraction_wider_than_its_box_is_clipped_to_it() {
         "aucun texte n'atteignait la colonne au-delà de sa boîte"
     );
 }
+
+/// I5 : la lecture du presse-papiers est bornée par celui qui la demande,
+/// avec une erreur typée pour un contenu trop long ou refusé.
+#[test]
+fn clipboard_reads_at_most_the_bound() {
+    use jaspe_ui::{Clipboard, ClipboardError, NoClipboard};
+    let mut c = MemoryClipboard::default();
+    let mut out = vec![b'x'; 3];
+    assert_eq!(c.read(&mut out, 8), Err(ClipboardError::Refused));
+    assert!(out.is_empty());
+    c.write(b"abcdefghij");
+    assert_eq!(
+        c.read(&mut out, 4),
+        Err(ClipboardError::TooLarge { len: 10 })
+    );
+    assert_eq!(out, b"abcd");
+    assert_eq!(c.read(&mut out, 10), Ok(()));
+    assert_eq!(out, b"abcdefghij");
+    assert_eq!(
+        c.read(&mut out, 0),
+        Err(ClipboardError::TooLarge { len: 10 })
+    );
+    assert!(out.is_empty());
+    assert_eq!(NoClipboard.read(&mut out, 8), Err(ClipboardError::Refused));
+}

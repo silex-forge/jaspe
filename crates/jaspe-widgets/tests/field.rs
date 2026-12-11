@@ -508,3 +508,69 @@ fn hover_after_a_cancelled_press_does_not_drag() {
         assert_eq!(sel1, sel0, "{cancel:?} : le survol a sélectionné");
     }
 }
+
+/// Presse-papiers d'essai au contenu virtuel de `len` octets (« a » répété) :
+/// rien n'est alloué en proportion ; garde la plus grande borne demandée.
+/// `hostile` : passe outre la borne (jusqu'à 64 Kio de plus).
+struct Huge {
+    len: usize,
+    asked: usize,
+    hostile: bool,
+}
+
+impl Clipboard for Huge {
+    fn write(&mut self, _text: &[u8]) {}
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) -> Result<(), jaspe_ui::ClipboardError> {
+        self.asked = self.asked.max(max);
+        out.clear();
+        let n = if self.hostile {
+            self.len.min(max + 65_536)
+        } else {
+            self.len.min(max)
+        };
+        out.resize(n, b'a');
+        if n < self.len {
+            Err(jaspe_ui::ClipboardError::TooLarge { len: self.len })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// I5 (preuve P5 de la relecture 2) : un collage de 64 Mio n'est jamais
+/// lu en entier ; le champ ne demande que sa borne, garde le début du
+/// texte, et ne retient pas plus de mémoire que sa borne, même face à un
+/// presse-papiers qui passe outre.
+#[test]
+fn huge_paste_reads_only_the_field_bound() {
+    let env = Env::new();
+    for hostile in [false, true] {
+        let (mut ui, f) = setup(&env, "");
+        let mut clip = Huge {
+            len: 64 << 20,
+            asked: 0,
+            hostile,
+        };
+        let mut work = ui.default_work();
+        ui.dispatch(
+            Input::KeyDown(Key::Char('v'), Mods::CTRL),
+            &mut clip,
+            &mut work,
+        )
+        .unwrap();
+        assert_eq!(clip.asked, MAX_FIELD_BYTES, "borne demandée");
+        assert_eq!(value(&ui, f).len(), MAX_FIELD_BYTES);
+        let kept = ui.get::<TextField>(f).unwrap().retained();
+        assert!(kept <= MAX_FIELD_BYTES, "{hostile} : {kept}");
+    }
+    // Refusé : rien ne change.
+    let (mut ui, f) = setup(&env, "abc");
+    let mut work = ui.default_work();
+    ui.dispatch(
+        Input::KeyDown(Key::Char('v'), Mods::CTRL),
+        &mut jaspe_ui::NoClipboard,
+        &mut work,
+    )
+    .unwrap();
+    assert_eq!(value(&ui, f), "abc");
+}

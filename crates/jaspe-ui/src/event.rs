@@ -229,14 +229,35 @@ pub struct Action {
     pub kind: ActionKind,
 }
 
+/// Lecture du presse-papiers refusée ou tronquée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardError {
+    /// Rien à lire (vide, ou le compositeur refuse) : `out` est vide.
+    Refused,
+    /// Le contenu a `len` octets, plus que la borne demandée : `out` en
+    /// tient les premiers, borne comprise (le reste n'est jamais recopié).
+    TooLarge {
+        /// Taille du contenu.
+        len: usize,
+    },
+}
+
 /// Presse-papiers abstrait : la liaison au compositeur l'implémente
 /// (`clipboard_set`, `clipboard_get` avec la série de l'événement), les
-/// tests par une mémoire.
+/// tests par une mémoire. Le contenu vient d'une autre application : il
+/// n'est jamais lu en entier, mais au plus jusqu'à la borne de celui qui
+/// le demande (la liaison ne demande au compositeur que cette tranche).
 pub trait Clipboard {
     /// Remplace le contenu.
     fn write(&mut self, text: &[u8]);
-    /// Recopie le contenu dans `out` (vidé d'abord) ; rien si refusé.
-    fn read(&mut self, out: &mut Vec<u8>);
+    /// Recopie au plus `max` octets du début du contenu dans `out` (vidé
+    /// d'abord).
+    ///
+    /// # Errors
+    /// [`ClipboardError::Refused`] si rien n'est lisible,
+    /// [`ClipboardError::TooLarge`] si le contenu dépasse `max` (les `max`
+    /// premiers octets sont recopiés).
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) -> Result<(), ClipboardError>;
 }
 
 /// Presse-papiers en mémoire (tests, fenêtres sans compositeur).
@@ -252,9 +273,19 @@ impl Clipboard for MemoryClipboard {
         self.text.extend_from_slice(text);
     }
 
-    fn read(&mut self, out: &mut Vec<u8>) {
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) -> Result<(), ClipboardError> {
         out.clear();
-        out.extend_from_slice(&self.text);
+        if self.text.is_empty() {
+            return Err(ClipboardError::Refused);
+        }
+        let n = self.text.len().min(max);
+        out.extend_from_slice(self.text.get(..n).unwrap_or(&[]));
+        if n < self.text.len() {
+            return Err(ClipboardError::TooLarge {
+                len: self.text.len(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -265,7 +296,8 @@ pub struct NoClipboard;
 impl Clipboard for NoClipboard {
     fn write(&mut self, _text: &[u8]) {}
 
-    fn read(&mut self, out: &mut Vec<u8>) {
+    fn read(&mut self, out: &mut Vec<u8>, _max: usize) -> Result<(), ClipboardError> {
         out.clear();
+        Err(ClipboardError::Refused)
     }
 }

@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.24.0 — 2026-12-11 · « Collage borné »
+
+Correction de la deuxième relecture : I5.
+
+- **I5, collage géant gardé à vie** : le champ recopiait le presse-papiers **en entier** (64 Mio dans la preuve P5), puis gardait ce tampon, capacité comprise, jusqu'à sa destruction. `Clipboard::read(out, max)` ne recopie plus que les `max` premiers octets et dit pourquoi elle s'arrête (`ClipboardError::Refused`, `ClipboardError::TooLarge { len }`) ; la liaison au compositeur ne demandera que cette tranche. Le champ ne demande que sa borne (1 Kio par défaut, 64 Kio au plus) et rend la mémoire au-delà (`TextField::retained`, au plus la borne), même face à une implémentation qui passerait outre.
+- **Tests** : un presse-papiers d'essai au contenu **virtuel** de 64 Mio (rien n'est alloué en proportion) : borne demandée égale à celle du champ, début du texte collé, mémoire gardée bornée, aussi face à un presse-papiers qui renvoie 64 Kio de trop ; collage refusé sans effet ; `MemoryClipboard` et `NoClipboard` (bornes 0, exacte, plus courte).
+- **Mutations** tuées : lecture sans borne, mémoire non rendue, `MemoryClipboard` qui ignore la borne. Une coupe redondante (le texte est déjà coupé à la place qui reste) est retirée.
+- **Rupture** : `Clipboard::read` prend une borne et rend un `Result`.
+
 ## 0.23.0 — 2026-12-11 · « Capture annulée »
 
 Corrections de la deuxième relecture : I6 et M6.

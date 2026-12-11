@@ -21,8 +21,8 @@ use jaspe_geom::{Fixed, Point, Rect};
 use jaspe_text::{Arrow, Caret, unicode::extends_cluster};
 use jaspe_theme::{Token, font, height};
 use jaspe_ui::{
-    ActionKind, Content, Dim, Dir, DisplayList, Event, EventCx, Item, Key, Kind, Mods, PaintCx,
-    Reply, Role, Style, TextId, TextStyle, Ui, UiError, Widget, WidgetId,
+    ActionKind, ClipboardError, Content, Dim, Dir, DisplayList, Event, EventCx, Item, Key, Kind,
+    Mods, PaintCx, Reply, Role, Style, TextId, TextStyle, Ui, UiError, Widget, WidgetId,
 };
 
 use crate::look;
@@ -197,6 +197,13 @@ impl TextField {
         self.caret.min(self.anchor)..self.caret.max(self.anchor)
     }
 
+    /// Octets gardés par le tampon de collage entre deux collages : au
+    /// plus la borne du champ, quelle que soit la taille du presse-papiers.
+    #[must_use]
+    pub const fn retained(&self) -> usize {
+        self.paste.capacity()
+    }
+
     /// Marque le champ en erreur (contour `danger` de 2 px) ; l'appelant
     /// redessine ([`Ui::update`]).
     pub const fn set_error(&mut self, error: bool) {
@@ -266,7 +273,12 @@ impl TextField {
 
     fn paste(&mut self, cx: &mut EventCx<'_, '_, '_>) -> Reply {
         let mut buf = core::mem::take(&mut self.paste);
-        cx.clipboard().read(&mut buf);
+        // Jamais plus que la borne du champ : le contenu vient d'une autre
+        // application. Trop long, il est coupé comme une saisie.
+        let max = self.max;
+        if cx.clipboard().read(&mut buf, max) == Err(ClipboardError::Refused) {
+            buf.clear();
+        }
         let valid = match core::str::from_utf8(&buf) {
             Ok(_) => buf.len(),
             Err(e) => e.valid_up_to(),
@@ -285,7 +297,12 @@ impl TextField {
             Ok(s) if !s.is_empty() => self.replace(cx, s),
             _ => Reply::HANDLED,
         };
+        // Une implémentation qui passerait outre la borne ne fait pas
+        // grossir le champ pour autant : le tampon gardé ne dépasse pas la
+        // borne (mémoire rendue) ; `replace` coupe le texte à la place
+        // qui reste.
         buf.clear();
+        buf.shrink_to(max);
         self.paste = buf;
         reply
     }

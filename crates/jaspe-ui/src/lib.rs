@@ -44,8 +44,8 @@ pub mod widget;
 
 pub use display::{DisplayList, Item};
 pub use event::{
-    Action, ActionKind, Button, Clipboard, Event, Input, Key, MemoryClipboard, Mods, NoClipboard,
-    Reply,
+    Action, ActionKind, Button, Clipboard, ClipboardError, Event, Input, Key, MemoryClipboard,
+    Mods, NoClipboard, Reply,
 };
 pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Space, Style};
 pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};

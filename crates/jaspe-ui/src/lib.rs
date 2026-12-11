@@ -50,6 +50,7 @@ pub use event::{
 pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Space, Style};
 pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
 pub use ui::{
-    FrameStats, Group, MAX_WIDGETS, Resources, Ui, UiError, WORK_PER_WIDGET, WidgetId, click, press,
+    FrameStats, Group, MAX_FOCUS_ROUNDS, MAX_WIDGETS, Resources, Ui, UiError, WORK_PER_WIDGET,
+    WidgetId, click, press,
 };
 pub use widget::{EventCx, PaintCx, Role, State, Widget};

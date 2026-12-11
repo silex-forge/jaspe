@@ -2,6 +2,14 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.22.2 — 2026-12-11 · « Focus différé »
+
+Correction de la deuxième relecture : I3.
+
+- **I3, réentrance du focus** : une demande de focus (`EventCx::request_focus`) rappelait le changement de focus au milieu de celui en cours (`FocusOut` déjà livré, `focus` déjà écrit). Un widget qui redemande le focus en le perdant (validation « reste ici ») laissait deux widgets focalisés, dont l'un que l'interface ne désignait pas ; deux tels widgets faisaient déborder la pile et arrêtaient le processus. Les demandes sont désormais différées : la dernière faite pendant une entrée est appliquée à sa fin (`dispatch`, `set_focus`, même après un budget épuisé), un tour par changement, au plus `MAX_FOCUS_ROUNDS` (4) tours ; au-delà, elles sont comptées et perdues (`Ui::dropped_focus_requests`). Chaque tour coûte un pas. Aucune récursion : la profondeur de pile ne dépend plus des widgets. Le focus repris garde l'anneau de celui qu'il remplace.
+- **Tests** (`crates/jaspe-ui/tests/focus.rs`) : la preuve P8 retournée (un seul widget focalisé, l'ordre exact des `FocusOut` et `FocusIn`, l'arbre `ui-tree:` qui n'en montre qu'un) ; la preuve P9 (deux widgets qui se disputent le focus) au programme, au clavier et à la souris : au plus 2 × (1 + 4) événements de focus par entrée, demandes perdues comptées, état cohérent ; une demande pour soi-même n'en fait aucun.
+- **Mutations** tuées : tours non bornés, demandes perdues non comptées, demandes non appliquées après `dispatch` ou après `set_focus`, anneau perdu au focus repris.
+
 ## 0.22.1 — 2026-12-11 · « Largeur intrinsèque à jour »
 
 Correction de la deuxième relecture : I1.

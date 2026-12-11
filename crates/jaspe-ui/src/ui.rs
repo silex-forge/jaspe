@@ -21,6 +21,14 @@ use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, State, Widget};
 /// Widgets vivants au plus (un nœud de mise en page chacun).
 pub const MAX_WIDGETS: usize = jaspe_layout::MAX_NODES;
 
+/// Changements de focus demandés par les widgets (`EventCx::request_focus`)
+/// appliqués au plus pour une entrée, après celui qu'elle fait elle-même.
+/// Les demandes sont différées : faites pendant `FocusIn` ou `FocusOut`,
+/// elles ne réentrent jamais dans le changement en cours ; au-delà de ce
+/// nombre de tours (deux widgets qui se disputent le focus), elles sont
+/// comptées et perdues ([`Ui::dropped_focus_requests`]).
+pub const MAX_FOCUS_ROUNDS: usize = 4;
+
 /// Pas d'un [`Ui::frame`] par widget, en plus de la mise en page et des
 /// textes : budget par défaut de [`Ui::default_work`].
 pub const WORK_PER_WIDGET: u64 = 1024;
@@ -201,6 +209,11 @@ pub struct Ui<'f, 'a> {
     /// relatif à son coin haut gauche (la géométrie n'est à jour qu'après
     /// la mise en page).
     pending_reveal: Option<(u32, Rect)>,
+    /// Demande de focus différée (la dernière l'emporte) : widget et
+    /// anneau visible.
+    focus_request: Option<u32>,
+    /// Demandes de focus perdues au-delà de [`MAX_FOCUS_ROUNDS`].
+    dropped_focus: u64,
     actions: Actions,
     atlas: Option<Atlas<'a>>,
     growth: u64,
@@ -278,6 +291,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             focus: None,
             capture: None,
             pending_reveal: None,
+            focus_request: None,
+            dropped_focus: 0,
             actions: Actions::default(),
             atlas: None,
             growth: 0,
@@ -464,6 +479,9 @@ impl<'f, 'a> Ui<'f, 'a> {
             }
             if self.pending_reveal.is_some_and(|(p, _)| p == k) {
                 self.pending_reveal = None;
+            }
+            if self.focus_request == Some(k) {
+                self.focus_request = None;
             }
             push_counted(&mut self.free, k, &mut self.growth);
             self.live = self.live.saturating_sub(1);
@@ -746,7 +764,17 @@ impl<'f, 'a> Ui<'f, 'a> {
             }
             None => None,
         };
-        self.move_focus(target, visible, &mut crate::event::NoClipboard, work)
+        let clipboard = &mut crate::event::NoClipboard;
+        let moved = self.move_focus(target, visible, clipboard, work);
+        let settled = self.settle_focus(clipboard, work);
+        moved.and(settled)
+    }
+
+    /// Demandes de focus perdues depuis la création : au-delà de
+    /// [`MAX_FOCUS_ROUNDS`] changements demandés pour une même entrée.
+    #[must_use]
+    pub const fn dropped_focus_requests(&self) -> u64 {
+        self.dropped_focus
     }
 
     // ---- Actions ------------------------------------------------------
@@ -1344,9 +1372,10 @@ impl<'f, 'a> Ui<'f, 'a> {
             self.pending_reveal =
                 Some((i, r.translate(o.x.saturating_neg(), o.y.saturating_neg())));
         }
-        if requests.focus && self.focusable(i) && self.focus != Some(i) {
-            let visible = self.slot(i).is_some_and(|s| s.state.focus_visible);
-            let _ = self.move_focus(Some(i), visible, clipboard, work);
+        // Différée : appliquée par `settle_focus` à la fin de l'entrée,
+        // jamais au milieu d'un changement de focus.
+        if requests.focus {
+            self.focus_request = Some(i);
         }
         reply
     }
@@ -1373,6 +1402,39 @@ impl<'f, 'a> Ui<'f, 'a> {
                 None => return Ok(false),
             }
         }
+    }
+
+    /// Applique les demandes de focus différées, au plus
+    /// [`MAX_FOCUS_ROUNDS`] tours (un changement par tour ; ses `FocusIn`
+    /// et `FocusOut` peuvent en demander un autre, appliqué au tour
+    /// suivant). Rien n'est récursif : la profondeur de pile ne dépend
+    /// pas des widgets.
+    fn settle_focus(
+        &mut self,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Result<(), UiError> {
+        for _ in 0..MAX_FOCUS_ROUNDS {
+            let Some(i) = self.focus_request.take() else {
+                return Ok(());
+            };
+            if !work.spend(1) {
+                return Err(UiError::Exhausted);
+            }
+            if self.focusable(i) && self.focus != Some(i) {
+                // L'anneau suit celui du focus qui part : au clavier, il
+                // reste visible.
+                let visible = self
+                    .focus
+                    .and_then(|f| self.slot(f))
+                    .is_some_and(|s| s.state.focus_visible);
+                self.move_focus(Some(i), visible, clipboard, work)?;
+            }
+        }
+        if self.focus_request.take().is_some() {
+            self.dropped_focus = self.dropped_focus.saturating_add(1);
+        }
+        Ok(())
     }
 
     fn move_focus(
@@ -1533,6 +1595,20 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// # Errors
     /// [`UiError::Exhausted`] si `work` est dépassé.
     pub fn dispatch(
+        &mut self,
+        input: Input,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Result<(), UiError> {
+        let routed = self.route(input, clipboard, work);
+        // Même après un budget épuisé : les demandes faites pendant
+        // l'entrée sont appliquées ou perdues, jamais gardées pour une
+        // autre entrée.
+        let settled = self.settle_focus(clipboard, work);
+        routed.and(settled)
+    }
+
+    fn route(
         &mut self,
         input: Input,
         clipboard: &mut dyn Clipboard,

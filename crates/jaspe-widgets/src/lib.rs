@@ -8,8 +8,9 @@
 //!   icône, icône seule, large (choix d'une demande).
 //! - [`CheckBox`] : case à cocher.
 //! - [`Switch`] : interrupteur, en segment à deux options (charte 14).
-//! - [`TextField`] : champ de saisie d'une ligne (curseur visuel,
-//!   sélection, bidirectionnel, presse-papiers abstrait).
+//! - `TextField` : champ de saisie d'une ligne (curseur visuel,
+//!   sélection, bidirectionnel, presse-papiers abstrait) ; avec le
+//!   moteur de polices seulement (fonctionnalité `engine`, par défaut).
 //! - [`List`] : liste défilante virtualisée, avec sa [`ScrollBar`].
 //! - [`Toolbar`] : barre d'outils, un seul arrêt de tabulation parcouru
 //!   aux flèches ; boutons d'outil, [`Separator`], place extensible ;
@@ -32,6 +33,7 @@ extern crate alloc;
 
 mod button;
 mod checkbox;
+#[cfg(feature = "engine")]
 mod field;
 mod label;
 mod list;
@@ -43,6 +45,7 @@ mod toolbar;
 
 pub use button::{Button, ButtonKind, ButtonShape};
 pub use checkbox::CheckBox;
+#[cfg(feature = "engine")]
 pub use field::{MAX_FIELD_BYTES, TextField};
 pub use label::Label;
 pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES, MAX_ROWS};

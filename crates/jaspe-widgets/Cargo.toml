@@ -11,14 +11,28 @@ publish.workspace = true
 [dependencies]
 jaspe-geom = { path = "../jaspe-geom" }
 jaspe-icons = { path = "../jaspe-icons" }
-jaspe-text = { path = "../jaspe-text" }
+jaspe-text = { path = "../jaspe-text", optional = true }
 jaspe-theme = { path = "../jaspe-theme" }
-jaspe-ui = { path = "../jaspe-ui" }
+jaspe-ui = { path = "../jaspe-ui", default-features = false }
+
+[features]
+default = ["engine"]
+# Source du texte de jaspe-ui : moteur de polices (et `TextField`, qui
+# en a besoin pour le curseur et la sélection) ou atlas pré-rendu (profil
+# de démarrage : étiquette, bouton, liste…, sans champ de saisie).
+engine = ["jaspe-ui/engine", "dep:jaspe-text"]
+atlas = ["jaspe-ui/atlas"]
 
 [dev-dependencies]
+jaspe-atlas = { path = "../jaspe-atlas" }
+jaspe-text = { path = "../jaspe-text" }
 jaspe-iconpark = { path = "../jaspe-iconpark" }
 jaspe-raster = { path = "../jaspe-raster" }
 jaspe-testkit = { path = "../jaspe-testkit" }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "vitrine"
+required-features = ["engine"]

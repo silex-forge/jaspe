@@ -1,5 +1,7 @@
 //! Non-régression des constats de la deuxième relecture (rendu) : tests
 //! de preuve repris et retournés (ils échouaient à 0.21.1).
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

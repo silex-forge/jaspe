@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "jaspe-atlas"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-atlas-build",
  "jaspe-geom",
@@ -16,15 +16,30 @@ dependencies = [
 
 [[package]]
 name = "jaspe-atlas-build"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-text",
 ]
 
 [[package]]
+name = "jaspe-boot"
+version = "0.35.0"
+dependencies = [
+ "jaspe-atlas",
+ "jaspe-geom",
+ "jaspe-icons",
+ "jaspe-raster",
+ "jaspe-testkit",
+ "jaspe-text",
+ "jaspe-theme",
+ "jaspe-ui",
+ "jaspe-widgets",
+]
+
+[[package]]
 name = "jaspe-display"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-iconpark",
@@ -36,14 +51,14 @@ dependencies = [
 
 [[package]]
 name = "jaspe-geom"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-testkit",
 ]
 
 [[package]]
 name = "jaspe-iconpark"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-icons",
@@ -55,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-icons"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -66,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-layout"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-testkit",
@@ -76,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-raster"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-testkit",
@@ -84,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-svg-subset"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -93,11 +108,11 @@ dependencies = [
 
 [[package]]
 name = "jaspe-testkit"
-version = "0.34.0"
+version = "0.35.0"
 
 [[package]]
 name = "jaspe-text"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -107,12 +122,13 @@ dependencies = [
 
 [[package]]
 name = "jaspe-theme"
-version = "0.34.0"
+version = "0.35.0"
 
 [[package]]
 name = "jaspe-ui"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
+ "jaspe-atlas",
  "jaspe-display",
  "jaspe-geom",
  "jaspe-icons",
@@ -125,8 +141,9 @@ dependencies = [
 
 [[package]]
 name = "jaspe-widgets"
-version = "0.34.0"
+version = "0.35.0"
 dependencies = [
+ "jaspe-atlas",
  "jaspe-geom",
  "jaspe-iconpark",
  "jaspe-icons",

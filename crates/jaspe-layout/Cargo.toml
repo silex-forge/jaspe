@@ -10,8 +10,15 @@ publish.workspace = true
 
 [dependencies]
 jaspe-geom = { path = "../jaspe-geom" }
-jaspe-text = { path = "../jaspe-text" }
+jaspe-text = { path = "../jaspe-text", optional = true }
 jaspe-theme = { path = "../jaspe-theme" }
+
+[features]
+default = ["text"]
+# Feuilles de texte mesurées par jaspe-text (`text::TextMeasure`) ; sans
+# elle, la mise en page ne dépend d'aucun moteur de polices (profil de
+# démarrage, docs/design/galet.md).
+text = ["dep:jaspe-text"]
 
 [dev-dependencies]
 jaspe-testkit = { path = "../jaspe-testkit" }

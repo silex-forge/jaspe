@@ -5,16 +5,15 @@
 //! rendu dessine est gardée à part de celle que la mise en page mesure :
 //! l'une ne remplace jamais l'autre.
 
-use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use jaspe_geom::{Fixed, Rect};
+use jaspe_geom::{Exhausted, Fixed, Point, Rect, Work};
 use jaspe_layout::{Dir, Measure};
-use jaspe_text::{
-    Bounds, Exhausted, Font, GlyphId, GlyphKind, Layout, Paragraph, ShapeCache, Work,
-    bidi::Direction,
-};
+use jaspe_raster::{Canvas, Color};
 use jaspe_theme::font::Type;
+
+pub use crate::source::Fonts;
+use crate::source::{GlyphCache, Paragraph, Shaper};
 
 pub use jaspe_display::TextId;
 
@@ -53,7 +52,7 @@ impl TextStyle {
         }
     }
 
-    const fn strong(&self) -> bool {
+    pub(crate) const fn strong(&self) -> bool {
         self.kind.weight >= 600
     }
 }
@@ -77,25 +76,9 @@ impl Shaped {
     }
 }
 
-/// Clé de cache d'un englobant de glyphe : pile (0 : 400, 1 : 600), rang
-/// de la police dans la pile, glyphe.
-type InkKey = (u8, u8, u16);
-
 /// Englobants de glyphes gardés au plus : au-delà, le cache est vidé
 /// (mémoire bornée, recalcul au besoin).
 pub const MAX_INK_GLYPHS: usize = 4096;
-
-/// Marge, en pixels, ajoutée autour de l'englobant d'un glyphe : la
-/// position du glyphe est arrondie au quart de pixel au dessin (écart d'au
-/// plus 1/8 px que l'arrondi vers l'extérieur couvre déjà) ; ce pixel est
-/// une sûreté, l'emprise reste ainsi juste au-delà de l'encre exacte. Le
-/// rendu rogne de toute façon le texte à l'emprise : rien n'en sort.
-const INK_MARGIN: i32 = 1;
-
-/// Cases de la mémoire directe (sur la pile, indexée par les bits bas du
-/// glyphe) des englobants mis à l'échelle pendant le calcul d'une encre,
-/// moins un.
-const INK_MEMO_MASK: usize = 63;
 
 /// Un texte et ses trois mises en forme. Celle de la mise en page
 /// (`layout`) et celle du dessin (`drawn`) ne se remplacent jamais l'une
@@ -132,15 +115,6 @@ impl Entry {
     }
 }
 
-/// Les deux piles de polices de l'interface (graisses 400 et 600).
-#[derive(Clone, Copy, Debug)]
-pub struct Fonts<'f, 'a> {
-    /// Graisse 400.
-    pub regular: &'f [Font<'a>],
-    /// Graisse 600.
-    pub strong: &'f [Font<'a>],
-}
-
 /// Magasin des textes d'une fenêtre.
 #[derive(Debug)]
 pub struct TextStore<'f, 'a> {
@@ -151,19 +125,10 @@ pub struct TextStore<'f, 'a> {
     shaped: u64,
     /// Mises en forme reprises d'une autre largeur ([`TextStore::rewrapped`]).
     rewrapped: u64,
-    /// Caches de mise en forme gardés d'un texte à l'autre, graisses 400
-    /// et 600 : recherches, classes, avances et crénage lus une fois pour
-    /// la fenêtre.
-    shaping: [ShapeCache; 2],
     live: usize,
-    /// Englobants réels des glyphes déjà vus (au plus
-    /// [`MAX_INK_GLYPHS`]).
-    ink: BTreeMap<InkKey, Option<Bounds>>,
-    /// Contours lus pour l'encre depuis la création (compteur).
-    outlines: u64,
-    /// Recherches dans le cache des englobants depuis la création
-    /// (compteur : une par glyphe distinct d'un paragraphe).
-    ink_lookups: u64,
+    /// Mise en forme, encre et dessin de la source (moteur ou atlas) et
+    /// leurs caches.
+    shaper: Shaper,
 }
 
 /// Coupe `text` à [`MAX_TEXT_BYTES`] sur une frontière de caractère UTF-8.
@@ -189,11 +154,8 @@ impl<'f, 'a> TextStore<'f, 'a> {
             dir: Dir::Ltr,
             shaped: 0,
             rewrapped: 0,
-            shaping: [ShapeCache::new(), ShapeCache::new()],
             live: 0,
-            ink: BTreeMap::new(),
-            outlines: 0,
-            ink_lookups: 0,
+            shaper: Shaper::new(),
         }
     }
 
@@ -201,7 +163,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
     /// (compteur : un glyphe déjà vu n'en coûte aucun).
     #[must_use]
     pub const fn ink_outlines(&self) -> u64 {
-        self.outlines
+        self.shaper.ink_outlines()
     }
 
     /// Recherches dans le cache des englobants de glyphes depuis la
@@ -209,7 +171,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
     /// (les répétitions sont lues dans une mémoire du paragraphe).
     #[must_use]
     pub const fn ink_lookups(&self) -> u64 {
-        self.ink_lookups
+        self.shaper.ink_lookups()
     }
 
     /// Textes vivants.
@@ -236,9 +198,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
     /// graisse employée, la pile de polices ne changeant pas.
     #[must_use]
     pub const fn shaping_resets(&self) -> u64 {
-        self.shaping[0]
-            .resets()
-            .saturating_add(self.shaping[1].resets())
+        self.shaper.shaping_resets()
     }
 
     /// Mises en forme faites depuis la création (compteur : un texte
@@ -358,11 +318,30 @@ impl<'f, 'a> TextStore<'f, 'a> {
         self.at(id).map(|e| e.style)
     }
 
-    /// Pile de polices du texte et son rang de cache de glyphes.
-    pub(crate) fn fonts_of(&self, id: TextId) -> (&'f [Font<'a>], u32) {
-        match self.at(id) {
-            Some(e) if e.style.strong() => (self.fonts.strong, 1),
-            _ => (self.fonts.regular, 0),
+    /// Dessine `para`, mise en forme du texte `id`, coin haut gauche en
+    /// `origin` (glyphes par `glyphs`, le cache du fil).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw(
+        &self,
+        id: TextId,
+        para: &Paragraph,
+        glyphs: &mut GlyphCache,
+        canvas: &mut Canvas<'_>,
+        origin: Point,
+        color: Color,
+        soft: Color,
+    ) {
+        if let Some(e) = self.at(id) {
+            Shaper::draw(
+                &self.fonts,
+                para,
+                e.style,
+                glyphs,
+                canvas,
+                origin,
+                color,
+                soft,
+            );
         }
     }
 
@@ -414,44 +393,31 @@ impl<'f, 'a> TextStore<'f, 'a> {
     ) -> Option<Result<Shaped, Exhausted>> {
         let dir = self.dir;
         let e = self.entries.get(index)?;
-        let fonts = if e.style.strong() {
-            self.fonts.strong
-        } else {
-            self.fonts.regular
-        };
-        let layout = Layout {
-            max_width: width,
-            max_lines: (lines > 0).then_some(usize::from(lines)),
-            align: jaspe_text::Align::Start,
-            direction: if e.style.auto_dir {
-                Direction::Auto
-            } else {
-                match dir {
-                    Dir::Ltr => Direction::Ltr,
-                    Dir::Rtl => Direction::Rtl,
-                }
-            },
-            line_height: Fixed::from_int(i32::try_from(e.style.kind.line_height).unwrap_or(0)),
-        };
-        let style = jaspe_text::Style::new(i32::try_from(e.style.kind.size).unwrap_or(0));
         // La mise en forme ne dépend pas de la largeur : une mise en forme
         // gardée du même texte est remise en page plutôt que refaite.
-        let reused = [&e.drawn, &e.pending, &e.layout]
+        let reuse = [&e.drawn, &e.pending, &e.layout]
             .into_iter()
             .flatten()
             .filter(|s| s.rev == e.rev)
-            .find_map(|s| s.para.rewrap(fonts, &e.text, &layout, work));
-        let built = match reused {
-            Some(r) => {
-                self.rewrapped = self.rewrapped.saturating_add(1);
-                r
-            }
-            None => {
-                let [regular, strong] = &mut self.shaping;
-                let cache = if e.style.strong() { strong } else { regular };
-                Paragraph::with_cache(fonts, &e.text, &style, &layout, work, cache)
-            }
-        };
+            .map(|s| &s.para);
+        let built = self
+            .shaper
+            .shape(
+                &self.fonts,
+                &e.text,
+                e.style,
+                width,
+                lines,
+                dir,
+                reuse,
+                work,
+            )
+            .map(|(p, rewrapped)| {
+                if rewrapped {
+                    self.rewrapped = self.rewrapped.saturating_add(1);
+                }
+                p
+            });
         let para = match built {
             Ok(p) => p,
             Err(x) => return Some(Err(x)),
@@ -545,7 +511,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
         };
         let mut shaped = slot(self.entries.get_mut(index)?)?;
         if shaped.ink.is_none() {
-            match self.ink_of(&shaped.para, style, work) {
+            match self.shaper.ink(&self.fonts, &shaped.para, style, work) {
                 Ok(ink) => shaped.ink = Some(ink),
                 Err(x) => {
                     let e = self.entries.get_mut(index)?;
@@ -614,141 +580,6 @@ impl<'f, 'a> TextStore<'f, 'a> {
         let s = self.at(id)?.drawn.as_ref()?;
         s.is(rev, width, lines, dir)
             .then(|| (&s.para, s.ink.unwrap_or(Rect::EMPTY)))
-    }
-
-    /// Englobant réel (points du contour, variations comprises) d'un
-    /// glyphe, gardé ; un pas de travail par contour lu.
-    fn glyph_ink(&mut self, strong: bool, font: u8, g: GlyphId, work: &mut Work) -> Option<Bounds> {
-        let key = (u8::from(strong), font, g.0);
-        self.ink_lookups = self.ink_lookups.saturating_add(1);
-        if let Some(b) = self.ink.get(&key) {
-            return *b;
-        }
-        let stack = if strong {
-            self.fonts.strong
-        } else {
-            self.fonts.regular
-        };
-        let b = stack
-            .get(usize::from(font))
-            .and_then(|f| f.ink(g).ok())
-            .flatten();
-        work.spend(1);
-        self.outlines = self.outlines.saturating_add(1);
-        if self.ink.len() >= MAX_INK_GLYPHS {
-            self.ink.clear();
-        }
-        self.ink.insert(key, b);
-        b
-    }
-
-    /// Encre d'un paragraphe, relative au coin haut gauche de sa boîte :
-    /// union des englobants réels de ses glyphes posés comme
-    /// [`Paragraph::draw`] les pose, élargis de [`INK_MARGIN`], et des
-    /// cadres des glyphes manquants.
-    ///
-    /// # Errors
-    /// [`Exhausted`] si le budget est dépassé.
-    fn ink_of(
-        &mut self,
-        para: &Paragraph,
-        style: TextStyle,
-        work: &mut Work,
-    ) -> Result<Rect, Exhausted> {
-        let strong = style.strong();
-        let size = i64::from(Fixed::from_int(i32::try_from(style.kind.size).unwrap_or(0)).raw());
-        let mut ink = Rect::EMPTY;
-        let mut memo = [(u32::MAX, None); INK_MEMO_MASK + 1];
-        for line in para.lines() {
-            let mut pen = i64::from(line.pen.raw());
-            let y = line.baseline.floor();
-            for g in para.glyphs().get(line.glyphs.clone()).unwrap_or_default() {
-                if !work.spend(1) {
-                    return Err(Exhausted {
-                        spent: work.spent(),
-                        limit: work.limit(),
-                    });
-                }
-                let gx = pen.saturating_add(i64::from(g.x_offset.raw()));
-                let gy = i64::from(y.saturating_add(g.y_offset.round()));
-                let px = |raw: i64, up: bool| {
-                    let v = if up {
-                        raw.saturating_add(255).div_euclid(256)
-                    } else {
-                        raw.div_euclid(256)
-                    };
-                    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
-                };
-                let r = match g.kind {
-                    GlyphKind::Glyph(id) => {
-                        // Englobant mis à l'échelle : mémorisé pour le
-                        // paragraphe, un glyphe répété ne refait ni la
-                        // recherche dans le cache ni les divisions.
-                        let key = (u32::from(g.font) << 16) | u32::from(id.0);
-                        let slot = usize::from(id.0) & INK_MEMO_MASK;
-                        let hit = memo.get(slot).filter(|m| m.0 == key).map(|m| m.1);
-                        let scaled = if let Some(s) = hit {
-                            s
-                        } else {
-                            let s = self.glyph_ink(strong, g.font, id, work).map(|b| {
-                                let upem = self
-                                    .fonts_of_style(strong)
-                                    .get(usize::from(g.font))
-                                    .map_or(1, |f| i64::from(f.units_per_em().max(1)));
-                                let scale =
-                                    |u: i32| i64::from(u).saturating_mul(size).div_euclid(upem);
-                                [
-                                    scale(b.x_min),
-                                    scale(b.y_min),
-                                    scale(b.x_max),
-                                    scale(b.y_max),
-                                ]
-                            });
-                            if let Some(m) = memo.get_mut(slot) {
-                                *m = (key, s);
-                            }
-                            s
-                        };
-                        let Some([x_min, y_min, x_max, y_max]) = scaled else {
-                            pen = pen.saturating_add(i64::from(g.advance.raw()));
-                            continue;
-                        };
-                        Rect::from_ltrb(
-                            px(gx.saturating_add(x_min), false).saturating_sub(INK_MARGIN),
-                            px(gy.saturating_mul(256).saturating_sub(y_max), false)
-                                .saturating_sub(INK_MARGIN),
-                            px(gx.saturating_add(x_max), true).saturating_add(INK_MARGIN),
-                            px(gy.saturating_mul(256).saturating_sub(y_min), true)
-                                .saturating_add(INK_MARGIN),
-                        )
-                    }
-                    GlyphKind::Missing(_) => Rect::from_ltrb(
-                        px(gx, false).saturating_sub(INK_MARGIN),
-                        px(
-                            gy.saturating_mul(256)
-                                .saturating_sub(size.saturating_mul(7) / 10),
-                            false,
-                        )
-                        .saturating_sub(INK_MARGIN),
-                        px(gx.saturating_add(i64::from(g.advance.raw())), true)
-                            .saturating_add(INK_MARGIN),
-                        px(gy.saturating_mul(256), true).saturating_add(INK_MARGIN),
-                    ),
-                    GlyphKind::Blank => Rect::EMPTY,
-                };
-                ink = ink.union(&r);
-                pen = pen.saturating_add(i64::from(g.advance.raw()));
-            }
-        }
-        Ok(ink)
-    }
-
-    const fn fonts_of_style(&self, strong: bool) -> &'f [Font<'a>] {
-        if strong {
-            self.fonts.strong
-        } else {
-            self.fonts.regular
-        }
     }
 }
 

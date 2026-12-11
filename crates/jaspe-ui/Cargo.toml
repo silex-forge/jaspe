@@ -12,12 +12,22 @@ publish.workspace = true
 jaspe-display = { path = "../jaspe-display" }
 jaspe-geom = { path = "../jaspe-geom" }
 jaspe-icons = { path = "../jaspe-icons" }
-jaspe-layout = { path = "../jaspe-layout" }
+jaspe-layout = { path = "../jaspe-layout", default-features = false }
 jaspe-raster = { path = "../jaspe-raster" }
-jaspe-text = { path = "../jaspe-text" }
+jaspe-text = { path = "../jaspe-text", optional = true }
+jaspe-atlas = { path = "../jaspe-atlas", optional = true }
 jaspe-theme = { path = "../jaspe-theme" }
 
+[features]
+default = ["engine"]
+# Source du texte (docs/design/galet.md) : le moteur de polices de
+# jaspe-text, ou l'atlas pré-rendu de jaspe-atlas (profil de démarrage, sans
+# lecteur de polices). Les deux actives : le moteur l'emporte.
+engine = ["dep:jaspe-text"]
+atlas = ["dep:jaspe-atlas"]
+
 [dev-dependencies]
+jaspe-atlas = { path = "../jaspe-atlas" }
 jaspe-testkit = { path = "../jaspe-testkit" }
 
 [lints]

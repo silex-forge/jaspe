@@ -160,7 +160,7 @@ fn panel(canvas: &mut Canvas<'_>, sel: usize) -> (Color, Color) {
     (c(p.texte), c(p.texte_doux))
 }
 
-#[cfg(not(feature = "c"))]
+#[cfg(not(any(feature = "c", feature = "boot")))]
 fn draw(px: &mut [u32], sel: usize) -> u32 {
     let Ok(mut canvas) = Canvas::new(px, W, H, W as usize) else {
         return 0;
@@ -287,6 +287,33 @@ fn draw(px: &mut [u32], sel: usize) -> u32 {
     };
     let _ = black_box(sel);
     ui.render(&mut canvas, Point::ORIGIN, &region, &mut res);
+    px.iter().fold(0u32, |a, &v| a.rotate_left(5) ^ v)
+}
+
+#[cfg(feature = "boot")]
+fn draw(px: &mut [u32], sel: usize) -> u32 {
+    use jaspe_boot::{BootMenu, GopFormat, Key};
+    use jaspe_geom::Size;
+    let _ = panel;
+    let Ok(mut menu) = BootMenu::new(
+        jaspe_ui::Fonts {
+            atlas: &jaspe_atlas::BOOT,
+        },
+        black_box(&LABELS),
+        sel,
+        5,
+        Size::new(W, H),
+        app_palette(Scheme::Etincelle, Theme::Dark),
+    ) else {
+        return 1;
+    };
+    let _ = menu.render(px, W as usize, GopFormat::Rgbx);
+    let k = Key::from_uefi(black_box(sel as u16), black_box(0x0D));
+    if let Ok(Some(_)) = menu.key(k) {
+        return 4;
+    }
+    let _ = menu.tick();
+    let _ = menu.render(px, W as usize, GopFormat::Bgrx);
     px.iter().fold(0u32, |a, &v| a.rotate_left(5) ^ v)
 }
 

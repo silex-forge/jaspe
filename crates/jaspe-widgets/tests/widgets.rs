@@ -1,5 +1,7 @@
 //! Widgets : comportement (souris, clavier, états), tailles et cibles de
 //! la charte, dessin par état, planches de référence dans les deux thèmes.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

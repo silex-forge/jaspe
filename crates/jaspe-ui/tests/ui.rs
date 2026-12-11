@@ -1,6 +1,8 @@
 //! Cœur des widgets : identités, routage, focus, états, dégâts minimaux,
 //! rendu partiel égal au rendu entier, bandes sur plusieurs fils,
 //! régime établi sans allocation, budget.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

@@ -1,6 +1,8 @@
 //! Barre d'outils (`.outils` de `design/mockups/fichiers.html`) : mesures,
 //! un seul arrêt de tabulation parcouru aux flèches, états des boutons
 //! d'outil, droite-à-gauche, contrastes, régime établi, planches.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 mod common;

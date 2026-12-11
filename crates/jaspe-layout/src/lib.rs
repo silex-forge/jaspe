@@ -35,7 +35,7 @@
 //! son cadre est relatif à son parent. [`Stats`] compte le travail fait.
 //!
 //! **Bornes** : le travail d'un calcul est compté dans un
-//! [`jaspe_text::Work`] (le même budget paie la mesure du texte) ; au-delà,
+//! [`Work`] (le même budget paie la mesure du texte) ; au-delà,
 //! [`LayoutError::Exhausted`], sans rien garder de partiel. Tout
 //! est en virgule fixe 24.8 ([`Fixed`]), arithmétique saturée ou vérifiée
 //! (`clippy::arithmetic_side_effects` refusé dans la crate) ; aucune entrée
@@ -48,6 +48,7 @@
 extern crate alloc;
 
 mod solve;
+#[cfg(feature = "text")]
 pub mod text;
 
 use alloc::vec::Vec;

@@ -23,6 +23,10 @@ a = []
 b = ["a", "dep:jaspe-text"]
 # (c) (b) + mise en page + cœur d'interface + widgets liste, bouton, étiquette.
 c = ["b", "dep:jaspe-layout", "dep:jaspe-ui", "dep:jaspe-widgets", "dep:jaspe-icons", "dep:jaspe-iconpark"]
+# Profil de démarrage retenu : la vraie boîte à outils (mise en page, cœur
+# d'interface, liste, étiquettes) par jaspe-boot, texte par l'atlas
+# pré-rendu de jaspe-atlas, sans moteur de polices.
+boot = ["dep:jaspe-boot", "dep:jaspe-atlas", "dep:jaspe-ui"]
 # Sans les octets de la police (pour séparer code et données).
 sans-police = []
 
@@ -32,8 +36,10 @@ jaspe-raster = { path = "../../crates/jaspe-raster" }
 jaspe-theme = { path = "../../crates/jaspe-theme" }
 jaspe-text = { path = "../../crates/jaspe-text", optional = true }
 jaspe-layout = { path = "../../crates/jaspe-layout", optional = true }
-jaspe-ui = { path = "../../crates/jaspe-ui", optional = true }
+jaspe-ui = { path = "../../crates/jaspe-ui", optional = true, default-features = false }
 jaspe-widgets = { path = "../../crates/jaspe-widgets", optional = true }
+jaspe-boot = { path = "../../crates/jaspe-boot", optional = true, default-features = false, features = ["atlas"] }
+jaspe-atlas = { path = "../../crates/jaspe-atlas", optional = true }
 jaspe-icons = { path = "../../crates/jaspe-icons", optional = true }
 jaspe-iconpark = { path = "../../crates/jaspe-iconpark", optional = true }
 

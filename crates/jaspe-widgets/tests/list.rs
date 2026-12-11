@@ -1,5 +1,7 @@
 //! Liste virtualisée et barre de défilement : lectures bornées du modèle,
 //! clavier, pointeur, molette, poignée, dessin par état, régime établi.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 mod common;

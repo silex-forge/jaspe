@@ -1,5 +1,7 @@
 //! Champ de saisie : édition, curseur visuel, sélection, bidirectionnel,
 //! presse-papiers, bornes, défilement, dessin par état.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(clippy::cast_possible_truncation)]
 
 mod common;

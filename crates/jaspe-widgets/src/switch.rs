@@ -9,8 +9,7 @@
 
 use alloc::vec::Vec;
 
-use jaspe_geom::{Fixed, Rect};
-use jaspe_text::Work;
+use jaspe_geom::{Fixed, Rect, Work};
 use jaspe_theme::{Token, font, height, space};
 use jaspe_ui::{
     ActionKind, Content, Dim, Dir, DisplayList, Event, EventCx, Item, Key, Kind, PaintCx, Reply,

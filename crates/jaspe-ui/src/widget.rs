@@ -3,15 +3,15 @@
 use alloc::vec::Vec;
 use core::any::Any;
 
-use jaspe_geom::{Fixed, Point, Rect};
+use jaspe_geom::{Fixed, Point, Rect, Work};
 use jaspe_icons::{Atlas, IconId};
 use jaspe_layout::{Axis, Dir};
-use jaspe_text::{Paragraph, Work};
 use jaspe_theme::Token;
 
 use crate::WidgetId;
 use crate::display::{DisplayList, Item};
 use crate::event::{Action, ActionKind, Clipboard, Event, Reply};
+use crate::source::{Paragraph, is_rtl};
 use crate::text::{TextId, TextStore};
 
 /// Actions en attente au plus : au-delà, les plus récentes sont perdues et
@@ -364,7 +364,7 @@ impl<'f, 'a> PaintCx<'_, 'f, 'a> {
             .paint_paragraph(text, key, lines, self.work)?
             .ok()?;
         let size = (p.width().ceil(), p.height().ceil());
-        let rtl = p.lines().first().is_some_and(|l| l.level % 2 == 1);
+        let rtl = is_rtl(p);
         let at = match width {
             Some(w) if fits && rtl => origin.offset(w.saturating_sub(p.width()).floor(), 0),
             _ => origin,

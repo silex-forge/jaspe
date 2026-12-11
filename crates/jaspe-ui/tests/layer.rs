@@ -2,6 +2,8 @@
 //! couches flottantes ([`Ui::open_layer`]) : placement contre une ancre,
 //! dessin et pointeur au-dessus de l'arbre, fermeture par Échap, par un
 //! clic dehors ou par un widget, focus confiné puis rendu à l'ouvreur.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 use std::sync::{Arc, Mutex};

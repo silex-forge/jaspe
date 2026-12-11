@@ -6,6 +6,8 @@
 //! Le garde-fou de non-régression, lui, compte le travail (pas de mise en
 //! forme et de mise en page, widgets placés et dessinés) : il ne dépend pas
 //! de l'horloge ni de la charge de la machine.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(clippy::cast_precision_loss, clippy::arithmetic_side_effects)]
 
 mod common;

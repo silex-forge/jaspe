@@ -5,6 +5,8 @@
 //! comparé à la même interface ne verrait pas une erreur d'état partagé
 //! (mise en forme perdue, cache périmé). Les menus (couches flottantes,
 //! sous-menus, élément courant au clavier) font partie de l'état.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

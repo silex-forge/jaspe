@@ -32,6 +32,14 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "cargo clippy --all-targets -- -D warnings"
     cargo clippy --workspace --all-targets -- -D warnings
 
+    # Source « atlas » du texte (profil de démarrage, sans moteur de
+    # polices) : jamais active dans l'espace de travail (le moteur l'y
+    # emporte), vérifiée à part.
+    ATLAS=(-p jaspe-ui -p jaspe-widgets -p jaspe-boot --no-default-features
+        --features jaspe-ui/atlas,jaspe-widgets/atlas,jaspe-boot/atlas)
+    step "cargo clippy (source atlas)"
+    cargo clippy "${ATLAS[@]}" --all-targets -- -D warnings
+
     # Fichiers de conformité du bidirectionnel (15 Mo, non versés) :
     # récupérés s'ils manquent, sommes SHA-256 vérifiées.
     step "third_party/unicode/recuperer-tests-bidi.sh"
@@ -45,6 +53,11 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "cargo test -p jaspe-theme --features system"
     cargo test -p jaspe-theme --features system
 
+    # Le menu de démarrage et le magasin de textes avec l'atlas : mêmes
+    # images hors du texte que le moteur, encre à 0,5 % (docs/design/galet.md).
+    step "cargo test (source atlas)"
+    cargo test "${ATLAS[@]}"
+
     # Galet (chargeur UEFI) et les cibles nues : le sous-ensemble qu'un
     # chargeur embarquerait se construit sans `std`, avec `alloc` seul
     # (docs/design/galet.md, exigence J-G1).
@@ -53,10 +66,13 @@ if [[ "$MODE" != "--miri-only" ]]; then
         cargo build --release --target "$target" \
             -p jaspe-geom -p jaspe-raster -p jaspe-theme -p jaspe-display -p jaspe-atlas -p jaspe-text \
             -p jaspe-icons -p jaspe-iconpark -p jaspe-layout -p jaspe-ui -p jaspe-widgets
+        step "cargo build --target $target (profil de démarrage, atlas)"
+        cargo build --release --target "$target" -p jaspe-boot --no-default-features --features atlas
     done
 
     # Taille de chaque variante dans un binaire UEFI optimisé pour la
-    # taille, et plafond du code de la variante (a) (exigence J-G7).
+    # taille, plafond du code de la variante (a) (exigence J-G7) et
+    # plafonds du profil de démarrage retenu (UEFI et nu).
     step "mesures/galet/mesurer.sh"
     mesures/galet/mesurer.sh
 fi

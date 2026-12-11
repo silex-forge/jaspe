@@ -6,15 +6,15 @@ use alloc::vec::Vec;
 use core::any::Any;
 use core::fmt;
 
-use jaspe_geom::{Fixed, PanRect, Point, Rect, Region, Size};
+use jaspe_geom::{Fixed, PanRect, Point, Rect, Region, Size, Work};
 use jaspe_icons::{Atlas, IconCache, IconId, IconSize, Paint};
 use jaspe_layout::{Axis, Dir, Frame, Kind, LayoutError, NodeId, Style, Tree};
 use jaspe_raster::{Canvas, Color};
-use jaspe_text::{GlyphCache, Work};
 use jaspe_theme::{AppPalette, Token};
 
 use crate::display::{DisplayList, Item, Material, Painter, TextRef};
 use crate::event::{Action, Button, Clipboard, Event, Input, Key, Mods, Reply};
+use crate::source::GlyphCache;
 use crate::text::{Fonts, TextId, TextStore, TextStyle};
 use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, State, Widget};
 
@@ -337,6 +337,11 @@ pub struct Ui<'f, 'a> {
     pending_focus_out: Option<u32>,
     actions: Actions,
     atlas: Option<Atlas<'a>>,
+    /// Dessin des icônes, posé par [`Ui::set_atlas`] seulement : une
+    /// interface sans atlas (le menu de démarrage) n'embarque ni le
+    /// rastériseur des icônes ni leur cache (l'éditeur de liens les
+    /// retire, ≈ 13 Kio).
+    icon_fn: Option<IconFn>,
     /// Couches flottantes, de la plus basse à la plus haute.
     layers: Vec<Layer>,
     /// Fermeture demandée par un widget pendant l'entrée : son widget et
@@ -423,6 +428,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             pending_focus_out: None,
             actions: Actions::default(),
             atlas: None,
+            icon_fn: None,
             layers: Vec::new(),
             close_request: None,
             growth: 0,
@@ -1066,6 +1072,7 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// dont le dessin a changé).
     pub fn set_atlas(&mut self, atlas: Atlas<'a>) {
         self.atlas = Some(atlas);
+        self.icon_fn = Some(paint_icon);
         self.damage
             .add(Rect::from_origin_size(Point::ORIGIN, self.size));
         for i in 0..self.slots.len() {
@@ -1701,6 +1708,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 &ListPainter {
                     texts: &self.texts,
                     atlas: None,
+                    icon_fn: None,
                     caches: None,
                 },
             );
@@ -1760,6 +1768,7 @@ impl<'f, 'a> Ui<'f, 'a> {
         let mut painter = ListPainter {
             texts: &self.texts,
             atlas: self.atlas.as_ref(),
+            icon_fn: self.icon_fn,
             caches: Some((&mut *res.glyphs, &mut *res.icons)),
         };
         let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
@@ -2537,6 +2546,7 @@ pub fn press(
 struct ListPainter<'u, 'f, 'a, 'r> {
     texts: &'u TextStore<'f, 'a>,
     atlas: Option<&'u Atlas<'a>>,
+    icon_fn: Option<IconFn>,
     caches: Option<(&'r mut GlyphCache, &'r mut IconCache)>,
 }
 
@@ -2561,8 +2571,8 @@ impl Painter for ListPainter<'_, '_, '_, '_> {
         let Some((p, _)) = self.texts.drawn(t.text, t.rev, t.width, t.lines, t.dir) else {
             return;
         };
-        let (fonts, id) = self.texts.fonts_of(t.text);
-        let _ = p.draw(fonts, glyphs, id, canvas, origin, color, soft);
+        self.texts
+            .draw(t.text, p, glyphs, canvas, origin, color, soft);
     }
 
     fn draw_icon(
@@ -2574,12 +2584,42 @@ impl Painter for ListPainter<'_, '_, '_, '_> {
         line: Option<Color>,
         palette: &AppPalette,
     ) {
-        let paint = line.map_or_else(|| Paint::from_palette(palette), Paint::Line);
         if let Some(atlas) = self.atlas
+            && let Some(f) = self.icon_fn
             && let Some((_, icons)) = self.caches.as_mut()
-            && let Ok(img) = icons.image(atlas, icon, size, 1, &paint)
         {
-            img.draw(canvas, origin);
+            f(atlas, icons, canvas, icon, size, origin, line, palette);
         }
+    }
+}
+
+/// Dessin d'une icône (pointeur posé par [`Ui::set_atlas`]).
+type IconFn = for<'x, 'y, 'z> fn(
+    &Atlas<'x>,
+    &mut IconCache,
+    &mut Canvas<'y>,
+    IconId,
+    IconSize,
+    Point,
+    Option<Color>,
+    &'z AppPalette,
+);
+
+/// Rastérise (par le cache du fil) et pose une icône de l'atlas : au
+/// trait `line`, sinon aux couleurs de la palette.
+#[allow(clippy::too_many_arguments)]
+fn paint_icon(
+    atlas: &Atlas<'_>,
+    icons: &mut IconCache,
+    canvas: &mut Canvas<'_>,
+    icon: IconId,
+    size: IconSize,
+    origin: Point,
+    line: Option<Color>,
+    palette: &AppPalette,
+) {
+    let paint = line.map_or_else(|| Paint::from_palette(palette), Paint::Line);
+    if let Ok(img) = icons.image(atlas, icon, size, 1, &paint) {
+        img.draw(canvas, origin);
     }
 }

@@ -29,7 +29,7 @@
 //! - **Rendu** ([`Ui::render`]) : par [`jaspe_raster`], couleurs tirées
 //!   des jetons de [`jaspe_theme`] au dessin ; `&self`, si bien que des
 //!   bandes disjointes se dessinent sur plusieurs fils.
-//! - **Bornes** : travail compté dans un [`jaspe_text::Work`] (mise en
+//! - **Bornes** : travail compté dans un [`jaspe_geom::Work`] (mise en
 //!   page, un pas par widget visité et par élément dessiné, mises en
 //!   forme) ; au plus [`MAX_WIDGETS`] widgets, [`display::MAX_ITEMS`]
 //!   éléments par widget, [`text::MAX_TEXT_BYTES`] octets par texte,
@@ -47,6 +47,7 @@ extern crate alloc;
 /// Liste d'affichage (crate `jaspe-display`).
 pub use jaspe_display as display;
 pub mod event;
+pub mod source;
 pub mod text;
 mod ui;
 pub mod widget;
@@ -57,6 +58,7 @@ pub use event::{
     Mods, NoClipboard, Reply,
 };
 pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Shed, Space, Style};
+pub use source::{GlyphCache, Paragraph};
 pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
 pub use ui::{
     Anchor, FrameStats, Group, LayerEffects, MAX_FOCUS_ROUNDS, MAX_LAYERS, MAX_WIDGETS, Placement,

@@ -2,6 +2,8 @@
 //! tabulation ; ses membres se parcourent aux flèches de son axe (en
 //! miroir en droite-à-gauche), Début et Fin vont aux bouts, le dernier
 //! membre focalisé est retenu.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(clippy::cast_possible_truncation)]
 
 use jaspe_geom::{Fixed, Size};

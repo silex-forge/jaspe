@@ -124,7 +124,10 @@ fn distribute_with<const FAST: bool>(items: &[Item], total: i64) -> Vec<i64> {
             });
         }
     }
-    knees.sort_by(|a, b| {
+    // Tri instable : des coudes égaux sont interchangeables (seule leur
+    // valeur compte), et le tri stable pèse ≈ 3 Kio de plus dans le
+    // profil de démarrage.
+    knees.sort_unstable_by(|a, b| {
         if a.lt(*b) {
             core::cmp::Ordering::Less
         } else if b.lt(*a) {

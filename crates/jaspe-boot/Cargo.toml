@@ -1,0 +1,33 @@
+[package]
+name = "jaspe-boot"
+description = "Menu de démarrage de Galet sur la boîte à outils de Jaspe (mise en page, cœur d'interface, liste, étiquettes) : clavier UEFI, compte à rebours, tampon arrière et recopie des dégâts au format du GOP ; texte par l'atlas pré-rendu (profil de démarrage, sans moteur de polices) ou par le moteur"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-icons = { path = "../jaspe-icons" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-theme = { path = "../jaspe-theme" }
+jaspe-ui = { path = "../jaspe-ui", default-features = false }
+jaspe-widgets = { path = "../jaspe-widgets", default-features = false }
+
+[features]
+default = ["engine"]
+# Source du texte (docs/design/galet.md) : Galet prend `atlas`
+# (`default-features = false, features = ["atlas"]`) ; `engine` sert aux
+# applications et aux images de référence. Les deux : le moteur l'emporte.
+engine = ["jaspe-widgets/engine"]
+atlas = ["jaspe-widgets/atlas"]
+
+[dev-dependencies]
+jaspe-atlas = { path = "../jaspe-atlas" }
+jaspe-testkit = { path = "../jaspe-testkit" }
+jaspe-text = { path = "../jaspe-text" }
+
+[lints]
+workspace = true

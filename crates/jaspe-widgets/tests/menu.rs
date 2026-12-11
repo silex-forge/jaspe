@@ -2,6 +2,8 @@
 //! `fichiers.html`) : mesures, groupe clavier vertical qui boucle,
 //! sous-menus, fermeture (choix, Échap, clic dehors, Tab), focus rendu,
 //! droite-à-gauche, contrastes, régime établi, planches.
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 mod common;

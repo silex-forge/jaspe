@@ -20,9 +20,8 @@
 
 use alloc::vec::Vec;
 
-use jaspe_geom::{Fixed, Point, Rect};
+use jaspe_geom::{Fixed, Point, Rect, Work};
 use jaspe_icons::IconSize;
-use jaspe_text::Work;
 use jaspe_theme::{Token, font, height, pan, strate, text};
 use jaspe_ui::{
     ActionKind, Anchor, Axis, Content, Dim, Dir, DisplayList, Edges, Event, EventCx, Item, Key,

@@ -19,8 +19,7 @@
 
 use alloc::vec::Vec;
 
-use jaspe_geom::{Fixed, Rect};
-use jaspe_text::Work;
+use jaspe_geom::{Fixed, Rect, Work};
 use jaspe_theme::{Token, height};
 use jaspe_ui::{
     Align, Axis, Content, Dim, DisplayList, Edges, Item, Kind, PaintCx, Placement, Role, Roving,

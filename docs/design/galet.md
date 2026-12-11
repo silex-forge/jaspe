@@ -1,88 +1,135 @@
-# Jaspe dans le chargeur Galet : sous-ensemble mesuré, découpage, pixels, clavier
+# Jaspe dans le chargeur Galet : profil de démarrage, interface, pixels, clavier
 
-> **Statut : mesures et proposition (0.32.0).** Exigence de l'utilisateur : « il faut que Galet utilise l'UI de Jaspe ». Le point de vue du système (budget, sécurité, protocole de démarrage) est dans `drafts/exigences-2026-12-11/03-galet-sur-jaspe.md` de l'arbre de Silex, qui fixe les exigences J-G1 à J-G8 ; ce document y répond avec des **mesures** et propose le découpage. Rien n'est écrit dans le dépôt de Galet.
+> **Statut : tenu (0.35.0).** Exigence de l'utilisateur : « il faut que Galet utilise l'UI de Jaspe ». Décision du contrôleur (2026-12-11) : **Galet reçoit la vraie boîte à outils** — mise en page, cœur d'interface, liste et étiquettes — **alimentée par des glyphes pré-rendus, sans moteur de polices** (le lecteur de polices est la plus grosse surface d'attaque et le plus gros poids ; un chargeur n'analyse rien d'hostile) ; le plafond du chargeur passe de 256 à **320 Kio**, avec l'objectif de rester le plus bas possible. Le point de vue du système est dans `drafts/exigences-2026-12-11/03-galet-sur-jaspe.md` de l'arbre de Silex (exigences J-G1 à J-G8, § 8). **Rien n'est écrit dans le dépôt de Galet** : le § 7 liste ce que son écrivain doit faire.
 
 ## 1. Ce que Galet impose
 
-Application UEFI `no_std` : pas de système de fichiers fiable (tout est embarqué), pas de fils, anneau 0 avant le noyau, dessin dans le tampon d'image du GOP ou par `Blt`, clavier par `EFI_SIMPLE_TEXT_INPUT_PROTOCOL`. **Budget : 256 Kio pour le binaire entier** (262 144 o), Galet en pèse 86 016 aujourd'hui : **176 128 o** restent pour Jaspe.
+Application UEFI `no_std` : pas de système de fichiers fiable (tout est embarqué), pas de fils, anneau 0 avant le noyau, dessin dans le tampon d'image du GOP ou par `Blt`, clavier par `EFI_SIMPLE_TEXT_INPUT_PROTOCOL`. **Budget : 320 Kio pour le binaire entier** (327 680 o) ; Galet seul en pèse 86 016 : **241 664 o** restent pour Jaspe.
 
-## 2. Mesures
+## 2. Poids
 
-Harnais : `mesures/galet/` (son propre espace de travail, jamais embarqué), un binaire UEFI qui dessine un menu de démarrage avec le sous-ensemble de chaque variante, compilé pour `x86_64-unknown-uefi` avec `opt-level = "z"`, LTO, une unité de code, `panic = "abort"`, symboles retirés. `mesures/galet/mesurer.sh` refait tout (et `check.sh` l'appelle, donc l'intégration continue aussi : J-G7). Le harnais contient les deux seuls blocs `unsafe` de cette mesure — un allocateur global à pointeur dans une arène (comme l'arène que Galet prendra par `AllocatePages`) et le point d'entrée — ; le code de Jaspe qu'il appelle reste sans `unsafe`.
+Harnais : `mesures/galet/` (son propre espace de travail, jamais embarqué), un binaire UEFI qui dessine un menu de démarrage avec le sous-ensemble de chaque variante, compilé pour `x86_64-unknown-uefi` avec `opt-level = "z"`, LTO, une unité de code, `panic = "abort"`, symboles retirés. `mesures/galet/mesurer.sh` refait tout ; `check.sh` l'appelle, donc l'intégration continue aussi (J-G7). Le harnais contient les deux seuls blocs `unsafe` de cette mesure — un allocateur global à pointeur dans une arène (comme l'arène que Galet prendra par `AllocatePages`) et le point d'entrée — ; le code de Jaspe qu'il appelle reste sans `unsafe`. Mesuré le 2026-12-11, Rust 1.96.0, profil d'énergie « performance ».
 
-| Variante | Contenu | Binaire UEFI | dont police | Avec Galet (86 016 o) | Sous 256 Kio ? |
+| Variante | Contenu | Binaire UEFI | dont données de texte | Avec Galet (86 016 o) | Sous 320 Kio ? |
 |---|---|---:|---:|---:|---|
+| **boot (retenue)** | `jaspe-boot` : `jaspe-layout`, `jaspe-ui`, `jaspe-widgets` (liste, étiquette), `jaspe-display`, `jaspe-raster`, `jaspe-theme`, et **l'atlas pré-rendu `jaspe-atlas`** (3 faces, 211 glyphes) ; aucun moteur de polices, aucune icône | **165 376 o** | atlas 73 717 o | **251 392 o** | **oui** : marge **76 288 o** (et même sous l'ancien plafond de 256 Kio : marge 10 752 o) |
 | tracé seul | `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, sans texte | 4 608 o | — | 90 624 o | oui |
-| **(a)** | tracé + thème + **glyphes pré-rastérisés** (atlas A8 compressé par plages : Atkinson Hyperlegible Next à 16 px, graisses 400 et 600, ASCII, Latin-1, `œ Œ € ’ « » …` : 392 glyphes, masques bruts 53 547 o, **atlas 42 737 o**) | **49 664 o** | atlas 42 737 o ; **code 6 927 o** | **135 680 o** | **oui** (marge 126 464 o) |
+| **(a)** | tracé + thème + **glyphes pré-rastérisés** (atlas A8 compressé par plages : Atkinson Hyperlegible Next à 16 px, graisses 400 et 600, ASCII, Latin-1, `œ Œ € ’ « » …` : 392 glyphes, masques bruts 53 547 o, **atlas 42 737 o**) | **49 664 o** | atlas 42 737 o ; **code 6 927 o** | **135 680 o** | oui |
 | (b) | (a) + texte vectoriel : `jaspe-text` et la police variable entière | 262 656 o | 114 552 o | 348 672 o | non |
 | (b) sans police | le code de `jaspe-text` seul | 147 968 o | 0 | 233 984 o | oui, mais sans police |
 | (c) | (b) + `jaspe-layout`, `jaspe-ui`, `jaspe-widgets` (liste, bouton, étiquette) et l'atlas d'icônes | 392 704 o | 114 552 o | 478 720 o | non |
 | (c) sans police | idem, sans la police | 278 016 o | 0 | 364 032 o | **non, même sans police** |
 
-Mesuré le 2026-12-11, Rust 1.96.0. Répartition du code (symboles d'un binaire ELF équivalent pour `x86_64-unknown-none`, `llvm-nm --size-sort`, sans police) :
+Les variantes (a), (b) et (c) sont gardées pour comparaison : (a) ne donnait que l'apparence (tracé et glyphes, sans arbre de widgets) ; (c) embarquait le moteur de polices et la police variable entière.
 
-| Part | (b) | (c) |
-|---|---:|---:|
-| `jaspe-ui` (arbre retenu, focus, routage, couches, rendu) | — | 56 483 o |
-| `jaspe_text::shape` + tables Unicode (classes, écritures, UAX 14) | 38 730 o | 39 171 o |
-| `core` + `alloc` (tri, formatage, collections) | 28 795 o | 40 745 o |
-| `jaspe_text::paragraph` | 18 375 o | 8 192 o (en partie fondu dans `jaspe-ui`) |
-| `jaspe-layout` | — | 17 214 o |
-| OpenType : GSUB, GPOS, `kern`, marques | 10 599 o | 10 550 o |
-| polices variables (`gvar`, `HVAR`, `avar`) | 6 441 o | 6 441 o |
-| `glyf` et rastérisation des glyphes | 5 717 o | 6 031 o |
-| `jaspe-raster`, `jaspe-geom`, `jaspe-icons`, `jaspe-widgets` | 1 466 o | 11 935 o |
-| atlas d'icônes IconPark (données) | — | 37 219 o |
+**Plafonds qui font échouer** (`mesurer.sh`, donc `check.sh` et l'intégration continue) : profil boot en UEFI **169 984 o** (mesure 165 376 o + 4 608 o, ≈ 3 %) ; le même profil pour `x86_64-unknown-none` (ELF dépouillé, point d'entrée `efi_main`) **166 912 o** (mesure 161 928 o + 4 984 o). Le code de la variante (a) garde son plafond de 48 Kio (J-G7).
 
-## 3. Variante retenue : (a), et pourquoi pas (c)
+**Répartition** (symboles du binaire ELF équivalent pour `x86_64-unknown-none`, `llvm-nm --size-sort`) :
 
-**La vraie interface de Jaspe (c) ne tient pas sous 256 Kio** : son code seul, sans police, dépasse déjà de 101 888 o ce qui reste à Jaspe. Même en retirant tout ce qu'on peut retirer sans réécrire (§ 4 : polices variables, OpenType, tables Unicode réduites au latin, atlas d'icônes réduit aux trois icônes du menu), on estime (c) à ≈ 195 Kio de code plus ≈ 35 Kio de police, soit ≈ 316 Kio avec Galet : **au-delà du budget d'environ 60 Kio**. La variante (b) n'y entre qu'avec ces retraits (≈ 100 Kio de code + ≈ 35 Kio de police + 86 Kio ≈ 221 Kio) et n'apporte, pour un menu de dix lignes en latin, rien que l'atlas ne donne.
+| Part | Octets |
+|---|---:|
+| atlas : masques compressés (54 303 o), boîtes des glyphes, avances, classes et paires de crénage, points de code | 73 717 |
+| `jaspe-ui` (arbre retenu, focus, routage, couches, rendu, magasin de textes) | 23 013 |
+| `jaspe-layout` | 17 333 |
+| `jaspe-boot` (dont `Ui::render` et `Ui::frame` fondus dans `BootMenu::render`, 11 428 o) | 12 203 |
+| harnais (`efi_main`, où `BootMenu::new` est fondu) | 7 016 |
+| `jaspe-widgets` (liste, étiquette) | 5 991 |
+| `core` et `alloc` hors tri | 5 132 |
+| tri (`slice::sort`) | 4 293 |
+| `jaspe-atlas` (code : mise en page, dessin) | 2 481 |
+| `jaspe-geom`, `jaspe-display`, `jaspe-raster` | 2 884 |
 
-**Retenue : (a)**, avec les exigences J-G2 et J-G3 (§ 6) : Galet dessine **la même charte avec le même rastériseur** que les applications (pans à 45°, strate, palette des douze schémas, mêmes masques de glyphes), dans 135 680 o, et garde 126 Kio de marge (images, langues de plus, glyphes d'une seconde taille).
+**Chasse au poids** (chaque retrait mesuré sur le binaire UEFI) :
+- **icônes hors du profil : −26 624 o** (193 024 → 166 400 o). Le rendu appelait le rastériseur d'icônes (chemins, courbes, cache en `BTreeMap`) par l'entrée `draw_icon` de la table virtuelle du `Painter`, même sans atlas d'icônes. Le dessin des icônes passe maintenant par un pointeur de fonction que seul `Ui::set_atlas` pose : une interface sans atlas d'icônes (le menu de démarrage) ne le référence pas, l'éditeur de liens le retire. Aucun coût pour les applications (un appel indirect par icône).
+- **tri instable des coudes de la mise en page : −1 024 o** (tri stable et sa fusion retirés ; des coudes égaux sont interchangeables).
+- **formatage : rien à gagner** — `core::fmt` pèse 2 o dans le profil (aucun `Display` ni `Debug` atteint ; `BootMenu` compose « Démarrage dans N s » sans formatage).
+- **paniques : rien à gagner** — 18 o (`panic = "abort"`, aucun message : l'arithmétique est vérifiée et les accès sont bornés sans `unwrap`).
+- **génériques monomorphisés** : aucune instance dupliquée au-delà de 1 Kio hors du tri ; les plus gros symboles sont des fonctions uniques où le compilateur a fondu leurs appelés (`BootMenu::render` 11 428 o, `TextStore::shape` 5 145 o, `Tree::arrange` 4 294 o).
+- **pistes non prises** (à décider avec Galet si chaque Kio compte encore) : retirer la face du titre (16 px en 600) gagne ≈ 23 Kio (masques 20 691 o + boîtes 2 532 o), le titre passant en corps 14 px gras ; réduire le jeu de caractères à l'ASCII et aux lettres du français gagne ≈ 40 % des masques ; les couches flottantes (`Ui::close_from`, 2 164 o) ne servent pas au menu.
 
-**Si l'utilisateur veut l'arbre de widgets dans le chargeur**, deux voies, à décider par lui :
-1. relever le budget de Galet à **≈ 480 Kio** (c telle quelle) ou **≈ 320 Kio** (c avec les retraits du § 4) : la partition système EFI ne l'interdit pas, le temps de chargement ajouté est de l'ordre de la milliseconde ;
-2. garder 256 Kio et attendre que `jaspe-ui` accepte un texte pré-mis en ligne par l'atlas (fonctionnalité `atlas`, qui retirerait `jaspe-text` entier) : estimé ≈ 56 + 17 + 41 + 12 ≈ 126 Kio de code + 43 Kio d'atlas ≈ 255 Kio avec Galet — à la limite, sans marge.
+## 3. Pourquoi ce profil
 
-Objection écrite, donc : **la demande « Galet avec l'interface de Jaspe » est tenue pour l'apparence et le code de dessin (a), pas pour l'arbre de widgets (c), qui coûte deux fois le budget.**
+- **(a) seule** (tracé + glyphes, 49 664 o) donnait l'apparence mais pas la boîte à outils : chaque menu aurait été redessiné à la main par Galet, sans mise en page, sans focus, sans les widgets de la charte.
+- **(c)** (la boîte à outils avec le moteur de polices, 392 704 o) dépasse le plafond, et embarque le lecteur OpenType : la plus grosse surface d'attaque de Jaspe dans le code le plus privilégié de la machine.
+- **Le profil boot** garde la boîte à outils entière (mise en page, cœur d'interface, liste, étiquettes, même liste d'affichage, même rastériseur, même charte) et remplace le moteur de polices par l'atlas pré-rendu : aucune police n'est lue à l'exécution, les tables sont vérifiées **à la compilation** (`Atlas::check`, `const`).
 
-## 4. Découpage par fonctionnalités Cargo (proposé)
+## 4. Atlas et fidélité au moteur
 
-Ce qui suit réduit (b) et (c) ; aucune de ces fonctionnalités n'existe encore (YAGNI tant que (a) suffit), le coût de chaque retrait est mesuré ci-dessus ou estimé.
+**Source du texte** : `jaspe-ui` (et `jaspe-widgets`, `jaspe-boot`) choisit sa source par fonctionnalité Cargo — `engine` (par défaut : `jaspe-text`) ou `atlas` (`jaspe-atlas`) — derrière les mêmes noms (`Fonts`, `Paragraph`, `GlyphCache` : `crates/jaspe-ui/src/source/`). Les applications qui gardent le moteur n'embarquent rien de l'atlas ; si les deux sont actives (unification de Cargo), le moteur l'emporte. `jaspe-layout` a sa fonctionnalité `text` (par défaut) pour `TextMeasure` ; le champ de saisie (`TextField`) n'existe qu'avec le moteur.
 
-| Fonctionnalité de `jaspe-text` (par défaut : toutes) | Gain | Coût du retrait |
-|---|---:|---|
-| `variable` (polices variables) | 6,4 Kio de code ; la police variable (112 Kio) remplacée par **une instance statique d'une graisse** : ≈ 45 Kio pour le latin complet, ≈ 30 Kio pour le jeu de l'atlas (estimé : 300 à 400 o par glyphe de `glyf` + `hmtx`, sans `gvar`) | une graisse seule (le titre ne peut plus être en 600 : le distinguer par la taille ou la couleur) |
-| `opentype` (GSUB, GPOS, `kern`, marques) | 10,6 Kio | pas de ligatures ni de crénage fin ; les accents viennent précomposés (Latin-1 et `œ` le sont tous) |
-| `unicode-complet` (tables des écritures et de l'UAX 14 au-delà du latin) | ≈ 30 Kio (estimé : la part des tables dans les 38,7 Kio de `shape`) | pas d'arabe, d'hébreu ni d'écritures d'Asie : le menu de démarrage est en latin |
-| `bidi` | 0,3 Kio de code, plus ses tables (comptées ci-dessus) | pas de droite-à-gauche ; un menu de démarrage ne s'affiche pas en arabe tant que Silex n'est pas traduit |
-| sous-ensemble de glyphes | proportionnel : 392 glyphes = 42,7 Kio d'atlas ; ASCII seul (95 × 2 graisses) ≈ 19 Kio | caractères absents remplacés par le glyphe de remplacement (noms d'entrées NVRAM exotiques) |
+**Couverture** (`crates/jaspe-atlas/build.rs`) : ASCII, Latin-1, `Œ œ Ÿ`, ponctuation typographique (`‘ ’ “ ” « » … – — • ‰ € ™`), espaces fines (U+2009, U+202F), contrôles et caractères de format invisibles ; faces corps 14 px en 400 et 600, titre 16 px en 600 (une autre taille prend la première face de sa graisse). **Ce qui manque** : `µ ‐ ‛ ′ ″ �` (absents de la police, dessinés en cadre de glyphe manquant comme le moteur) ; latin étendu A au-delà de `Œ œ Ÿ` (polonais, tchèque, turc…), grec, cyrillique, écritures de droite à gauche et d'Asie. Un nom d'entrée NVRAM hors du jeu s'affiche en cadres, sans erreur.
 
-Pour (a), le seul réglage est l'**ensemble de caractères et de graisses de l'atlas**, choisi à la construction par `jaspe-atlas-build`.
+**Identité avec le moteur** (`crates/jaspe-boot/tests/boot.rs`, lancé dans les deux sources par `check.sh`) : la mise en page est identique (largeurs, lignes, hauts, lignes de base, `crates/jaspe-atlas/tests/atlas.rs`) et chaque glyphe est identique au pixel ; seul le **placement** diffère : le moteur pose chaque glyphe au quart de pixel, l'atlas au pixel le plus proche (écart d'au plus ½ px par glyphe). Sur le menu de 640 × 400, **tous les pixels hors des boîtes des textes sont identiques au bit** dans les deux thèmes, en attente et après une touche (empreintes `boot_hors_texte_*` communes aux deux sources) ; dans les boîtes, 2 429 à 3 142 pixels sur 256 000 diffèrent (≈ 1 %, écart moyen 28 à 36 sur 255 par canal), et la somme des canaux de chaque boîte reste à **0,5 %** de celle du moteur (`boot_encre_*`). Empreintes propres à chaque source : `boot_moteur_*`, `boot_atlas_*`.
 
-## 5. Pixels, tampons et clavier
+## 5. Interface que Galet appelle (`jaspe-boot`)
+
+Dépendance : `jaspe-boot = { …, default-features = false, features = ["atlas"] }` et `jaspe-atlas`, `jaspe-ui`, `jaspe-geom`, `jaspe-theme` pour les types ci-dessous.
+
+```rust
+pub const MAX_ENTRIES: usize = 32;          // entrées au plus
+pub const MAX_LABEL_BYTES: usize = 128;     // libellé tronqué au caractère
+pub const MAX_SIDE: u32 = 2048;             // côté d'écran au plus
+
+pub enum Key { Up, Down, Home, End, Enter, Escape, Other }
+impl Key { pub const fn from_uefi(scan_code: u16, unicode_char: u16) -> Self; }
+pub enum Action { Boot(usize), Console }
+pub enum GopFormat { Bgrx, Rgbx }
+impl GopFormat { pub const fn convert(self, argb: u32) -> u32; }
+pub enum BootError { Size, Buffer, Ui(jaspe_ui::UiError) }
+
+impl<'f, 'a> BootMenu<'f, 'a> {
+    pub fn new(fonts: jaspe_ui::Fonts<'f, 'a>,   // Fonts { atlas: &jaspe_atlas::BOOT }
+               entries: &[&str], default: usize, seconds: u32,
+               size: jaspe_geom::Size, palette: jaspe_theme::AppPalette)
+        -> Result<Self, BootError>;
+    pub fn key(&mut self, key: Key) -> Result<Option<Action>, BootError>;
+    pub fn tick(&mut self) -> Result<Option<Action>, BootError>;     // chaque seconde
+    pub fn render(&mut self, out: &mut [u32], stride: usize, format: GopFormat)
+        -> Result<jaspe_geom::Rect, BootError>;                     // rectangle recopié
+    pub fn selected(&self) -> Option<usize>;
+    pub const fn countdown(&self) -> Option<u32>;
+    pub fn back_buffer(&self) -> &[u32];
+}
+```
+
+Palette : `jaspe_theme::app_palette(Scheme::Etincelle, Theme::Dark)` (ou le schéma et le thème choisis par l'utilisateur, lus en NVRAM). Rien ne panique ; toute erreur est rendue.
+
+## 6. Pixels, tampons, clavier, repli en texte
 
 **Formats du GOP** (`EFI_GRAPHICS_PIXEL_FORMAT`) :
-- `PixelBlueGreenRedReserved8BitPerColor` : c'est l'ordre de Jaspe (u32 `0xXXRRGGBB` en petit-boutiste = octets B, G, R, X) : recopie directe ;
-- `PixelRedGreenBlueReserved8BitPerColor` : rouge et bleu échangés à la pose (`to_gop` de l'exemple, testé) ;
-- `PixelBitMask` : rare ; décalages tirés des masques à l'initialisation, conversion par pixel à la pose ; si un masque n'a pas 8 bits par couleur, repli en mode texte ;
-- `PixelBltOnly` : pas de tampon accessible ; on dessine en mémoire et on pose par `Blt(EfiBltBufferToVideo)`, dont le tampon est **toujours** au format BGRX de Jaspe.
+- `PixelBlueGreenRedReserved8BitPerColor` → `GopFormat::Bgrx` : l'ordre de Jaspe (u32 `0x00RRGGBB` en petit-boutiste = octets B, G, R, X), octet réservé mis à zéro ;
+- `PixelRedGreenBlueReserved8BitPerColor` → `GopFormat::Rgbx` : rouge et bleu échangés à la recopie ;
+- `PixelBltOnly` : pas de tampon accessible ; `render` dans un tampon de Galet en `Bgrx` (le format de `Blt`), puis `Blt(EfiBltBufferToVideo)` du rectangle rendu ;
+- `PixelBitMask` : **repli en texte** (rare, et un masque de moins de 8 bits par couleur ne se convertit pas sans perte).
 
-**Tampon** : toujours dessiner **en mémoire vive** puis poser, jamais dans le tampon du GOP directement : le mélange des glyphes **lit** la destination, et la lecture de la mémoire vidéo (non cachée ou en combinaison d'écriture) est de un à deux ordres de grandeur plus lente. Il n'y a **pas de double tampon** : un seul tampon, **de la taille du panneau** (J-G5 : `Canvas::new` sur un `&mut [u32]` de l'appelant), soit 520 × 330 × 4 ≈ 670 Kio, au lieu de 8 Mio pour un écran de 1 920 × 1 080 ; le fond uni est posé par `Blt(EfiBltVideoFill)`, sans tampon. Une touche ne redessine que les deux lignes qui changent, une seconde du compte à rebours que sa ligne (zones abîmées, comme dans `jaspe-ui`). Si même ce tampon ne peut être pris, Galet revient au mode texte (`SIMPLE_TEXT_OUTPUT`), qui reste le repli de toute erreur graphique.
+**Tampons** : `BootMenu` dessine dans son **tampon arrière** (taille de l'écran, `size.width × size.height × 4` octets : 3,0 Mio en 1 024 × 768, 7,9 Mio en 1 920 × 1 080 ; au plus 16 Mio à `MAX_SIDE`), jamais dans la mémoire vidéo : le mélange des glyphes lit la destination, et la lecture de la mémoire vidéo (non cachée ou en combinaison d'écriture) est d'un à deux ordres de grandeur plus lente. `render` ne redessine que les dégâts (une touche : la liste et la ligne d'aide ; une seconde : la ligne du compte à rebours) et ne recopie que leur rectangle englobant dans `out` (`stride` = `PixelsPerScanLine`). Le rendu incrémental est identique au pixel à un rendu entier (test `incremental_renders_equal_a_whole_render`) ; en régime établi (touches sans effet, rendus sans dégât) rien n'est alloué, un changement de choix coûte une allocation (le paragraphe de la rangée choisie, en 600).
 
-**Clavier** : `ReadKeyStroke` après `WaitForEvent` sur la touche et sur une minuterie d'une seconde (compte à rebours). Codes de balayage : 0x01 haut, 0x02 bas, 0x05 début, 0x06 fin, 0x17 Échap ; caractère 0x0D pour Entrée. Flèches bouclantes, toute touche arrête le compte à rebours, Échap rend la console de secours : `BootMenu::key` et `BootMenu::tick` de l'exemple, testés.
+**Clavier** : `ReadKeyStroke` après `WaitForEvent` sur la touche et sur une minuterie d'une seconde. `Key::from_uefi` : codes de balayage 0x01 haut, 0x02 bas, 0x05 début, 0x06 fin, 0x17 Échap ; caractère 0x0D Entrée ; tout le reste `Other`. Les flèches ne bouclent pas (comportement de la liste de Jaspe) ; toute touche arrête le compte à rebours et remplace la ligne « Démarrage dans N s » par l'aide du clavier ; Entrée rend `Action::Boot(choix)`, Échap `Action::Console` ; à zéro, `tick` rend `Action::Boot(choix)`.
 
-**Exemple** : `cargo run --release -p jaspe-widgets --example menu-demarrage -- menu.ppm [--sombre] [--touche]` dessine sur l'hôte, dans un tampon au format du GOP, le menu tel que la variante (a) le dessinerait (glyphes posés un à un à leur avance arrondie, sans crénage : ce que permet l'atlas). Images de référence dans les deux thèmes, en attente et après une touche (`tests/menu_demarrage.rs`) ; captures dans `design/captures/galet/`.
+**Repli en texte** : sans GOP, en `PixelBitMask`, si l'allocation du tampon arrière échoue, ou sur toute `BootError`, Galet affiche le même menu par `SIMPLE_TEXT_OUTPUT` (une ligne par entrée, la choisie marquée, le compte à rebours) à partir du même état : `BootMenu::selected` et `BootMenu::countdown` s'il existe, sinon son propre état ; les touches sont les mêmes.
 
-## 6. J-G1 à J-G8
+**Exemple** : `cargo run --release -p jaspe-boot --no-default-features --features atlas --example menu-demarrage -- menu.ppm [--sombre] [--touche]` (sans `--no-default-features --features atlas` : le moteur) ; captures dans `design/captures/galet/`.
+
+## 7. Ce que l'écrivain de Galet devra faire
+
+1. Ajouter les dépendances (chemin ou étiquette Git de Jaspe ≥ 0.35.0) : `jaspe-boot` avec `default-features = false, features = ["atlas"]`, `jaspe-atlas`, `jaspe-ui` (`default-features = false`), `jaspe-geom`, `jaspe-theme` ; profil `release` : `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`.
+2. Fournir l'allocateur global sur une région prise par `AllocatePages` **avant** de construire le menu : taille = tampon arrière (`HorizontalResolution × VerticalResolution × 4`) + 1 Mio pour l'interface ; si `AllocatePages` échoue, repli en texte (une allocation refusée plus tard passerait par le gestionnaire d'échec d'allocation de Rust, donc par l'arrêt : il faut la rendre impossible en dimensionnant d'avance). L'allocateur doit **libérer** (liste libre simple suffit) : l'interface rend et reprend un paragraphe à chaque changement de choix ; une arène sans libération (celle du harnais de mesure) grandirait de quelques centaines d'octets par touche.
+3. Ouvrir le GOP, choisir le mode courant, lire `PixelFormat`, `PixelsPerScanLine` et la résolution ; mapper le format vers `GopFormat` (ou repli en texte pour `PixelBitMask`, `Blt` pour `PixelBltOnly`).
+4. Construire `BootMenu::new(Fonts { atlas: &jaspe_atlas::BOOT }, &libellés, défaut, délai, Size::new(l, h), palette)` à partir des entrées de démarrage (libellés UTF-8 convertis depuis l'UCS-2 de NVRAM) ; puis `render` une première fois (tout l'écran).
+5. Boucle : `WaitForEvent([clavier, minuterie 1 s])` ; touche → `ReadKeyStroke` → `Key::from_uefi(ScanCode, UnicodeChar)` → `key` ; minuterie → `tick` ; après chaque appel, `render` dans le tampon du GOP (ou `Blt` du rectangle rendu) ; agir sur l'`Action` rendue (démarrer l'entrée, ou console de secours).
+6. Écrire le repli en texte (§ 6) et l'utiliser pour toute `BootError`.
+7. Garder le binaire sous 320 Kio : `mesurer.sh` de Jaspe donne le poids de Jaspe ; Galet mesure le sien et échoue au-delà.
+8. Ne jamais appeler `Ui::set_atlas` (icônes) : il ramènerait le rastériseur d'icônes (≈ 26 Kio).
+
+## 8. J-G1 à J-G8
 
 | Exigence | État |
 |---|---|
-| J-G1 construction UEFI | **tenue** : `check.sh` (et donc l'intégration continue) construit `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, `jaspe-text`, `jaspe-icons`, `jaspe-iconpark`, `jaspe-layout`, `jaspe-ui` et `jaspe-widgets` pour `x86_64-unknown-uefi` et `x86_64-unknown-none`, `alloc` seul ; cibles déclarées dans `rust-toolchain.toml` |
+| J-G1 construction UEFI | **tenue** : `check.sh` (et donc l'intégration continue) construit `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, `jaspe-display`, `jaspe-atlas`, `jaspe-text`, `jaspe-icons`, `jaspe-iconpark`, `jaspe-layout`, `jaspe-ui` et `jaspe-widgets`, et **le profil de démarrage `jaspe-boot` en source atlas**, pour `x86_64-unknown-uefi` et `x86_64-unknown-none`, `alloc` seul ; cibles déclarées dans `rust-toolchain.toml` |
 | J-G2 `jaspe-display` | **tenue** (0.33.0) : `Item`, `DisplayList`, `ClipStack`, `TextId`, `draw` (formes ; textes et icônes par le `Painter` de l'appelant) et `bounds` sortis de `jaspe-ui`, qui les réexporte (`jaspe_ui::display`) ; `Item::Effect` y est parti avec eux |
-| J-G3 `jaspe-atlas` et `jaspe-atlas-build` | **tenue** (0.34.0) : format en tables Rust typées (aucune analyse à l'exécution), vérifié à la compilation par `Atlas::check` (`const`), jeu de caractères et faces déclarés dans `crates/jaspe-atlas/build.rs`, glyphe de remplacement = le cadre du glyphe manquant du moteur, test à données hostiles (`hostile_atlases_are_refused_and_never_panic`), reproductibilité par somme figée (`the_boot_atlas_is_reproducible`) |
+| J-G3 `jaspe-atlas` et `jaspe-atlas-build` | **tenue** (0.34.0) : format en tables Rust typées (aucune analyse à l'exécution), vérifié à la compilation par `Atlas::check` (`const`), jeu de caractères et faces déclarés dans `crates/jaspe-atlas/build.rs`, glyphe de remplacement = le cadre du glyphe manquant du moteur, test à données hostiles (`hostile_atlases_are_refused_and_never_panic`), reproductibilité par somme figée (`the_boot_atlas_is_reproducible`) ; branché sur `jaspe-ui` par la source `atlas` (0.35.0) |
 | J-G4 palette en constantes | **tenue** : `app_palette` est une `const fn` sur une table générée par `build.rs` ; pans, strate et espacements sont des constantes générées (`jaspe_theme::pan`, `strate`, `space`) |
-| J-G5 `Canvas` sur un tampon de l'appelant | **tenue** : `Canvas::new(&mut [u32], largeur, hauteur, pas)`, rognage au tampon |
-| J-G6 « touche Galet » | **adoptée** : tout changement d'API de `jaspe-geom`, `jaspe-raster`, `jaspe-theme` (et demain `jaspe-display`, `jaspe-atlas`) est noté « touche Galet » dans le CHANGELOG |
-| J-G7 taille rapportée | **tenue** : `mesures/galet/mesurer.sh` dans `check.sh` affiche les six tailles et échoue si le code de (a) (sans les octets de l'atlas) dépasse 48 Kio ; il en fait 6,8 Kio |
+| J-G5 `Canvas` sur un tampon de l'appelant | **tenue** : `Canvas::new(&mut [u32], largeur, hauteur, pas)`, rognage au tampon ; `BootMenu::render` recopie dans le tampon de Galet avec son pas |
+| J-G6 « touche Galet » | **adoptée** : tout changement d'API de `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, `jaspe-display`, `jaspe-atlas` et `jaspe-boot` est noté « touche Galet » dans le CHANGELOG |
+| J-G7 taille rapportée | **tenue** : `mesures/galet/mesurer.sh` dans `check.sh` affiche toutes les tailles et échoue au-delà des plafonds (§ 2) : profil boot 169 984 o en UEFI et 166 912 o nu ; code de (a) 48 Kio |
 | J-G8 ni `unsafe` ni flottant | **tenue** : `unsafe_code = "forbid"` dans tout l'espace ; aucun `f32` ni `f64` dans les crates du sous-ensemble (seul `jaspe-svg-subset`, outil de construction des icônes, en a) |

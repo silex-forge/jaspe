@@ -1,5 +1,7 @@
 //! Focus et capture : demandes de focus différées (relecture 2, I3),
 //! annulation de la capture (I6), inactivité héritée (M6).
+// Polices du moteur : ces tests demandent la source `engine` (défaut).
+#![cfg(feature = "engine")]
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

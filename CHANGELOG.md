@@ -2,6 +2,14 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.22.1 — 2026-12-11 · « Largeur intrinsèque à jour »
+
+Correction de la deuxième relecture : I1.
+
+- **I1, largeur intrinsèque périmée** (`jaspe-layout`) : `invalidate` s'arrêtait au premier ancêtre sale ; un calcul épuisé laisse des caches sur des nœuds restés sales, et le grand-parent gardait une largeur calculée sur l'ancien contenu (27 budgets fautifs sur 59 dans la preuve). La remontée s'arrête maintenant au premier ancêtre sale **et** sans cache (invariant documenté).
+- **Tests** : la chaîne de la preuve (feuille dans une rangée dans une colonne), changée après un calcul épuisé, à tous les budgets de 1 à 59 (plus de 20 épuisés exigés : `exhausted_then_changed_leaf_refreshes_every_ancestor`) ; la propriété `incremental_equals_full_under_random_mutations` lance parfois, avant chaque mutation, un calcul à court de budget.
+- **Mutation** tuée : l'ancienne règle (arrêt au premier ancêtre sale) fait échouer le test de la chaîne.
+
 ## 0.22.0 — 2026-12-11 · « Incrémental ≡ neuf »
 
 Corrections de la deuxième relecture (au commit `7e104b6`) : C1, I2, M4, M9. Toutes touchent la même promesse, que l'écran tenu à jour par les seuls dégâts soit celui qu'un rendu entier donnerait ; elles sont corrigées à la cause et vérifiées par une même propriété.

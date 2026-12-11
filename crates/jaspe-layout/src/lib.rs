@@ -899,18 +899,24 @@ impl Tree {
     }
 
     /// Salit le nœud et ses ancêtres : leurs caches sont effacés.
-    /// Invariant : un nœud sale a ses ancêtres sales, d'où l'arrêt au
-    /// premier ancêtre déjà sale.
+    ///
+    /// Invariant : un nœud sans cache a tous ses ancêtres sales et sans
+    /// cache (un cache n'est rempli qu'après ceux des enfants dont il
+    /// dépend). La remontée s'arrête donc au premier ancêtre déjà sale
+    /// **et** sans cache. S'arrêter au premier ancêtre sale ne suffirait
+    /// pas : un calcul épuisé laisse des caches remplis sur des nœuds
+    /// restés sales, et l'ancêtre au-dessus garderait une largeur calculée
+    /// sur l'ancien contenu.
     fn invalidate(&mut self, id: NodeId) {
         let mut cur = Some(id);
         let mut first = true;
         while let Some(n) = cur {
             let Some(node) = self.at_mut(n) else { break };
-            let was = node.dirty;
+            let settled = node.dirty && node.intrinsic.is_none() && node.height.is_none();
             node.dirty = true;
             node.intrinsic = None;
             node.height = None;
-            if was && !first {
+            if settled && !first {
                 break;
             }
             first = false;

@@ -825,6 +825,15 @@ fn incremental_equals_full_under_random_mutations() {
         t.set_direction(if rng.coin() { Dir::Ltr } else { Dir::Rtl });
         t.compute(root, w, h, &mut m).unwrap();
         for _ in 0..8 {
+            // Parfois un calcul à court de budget avant la mutation : il
+            // laisse des caches sur des nœuds restés sales.
+            if rng.below(3) == 0 {
+                let mut small = Work::new(rng.below(t.default_work() / 16) + 1);
+                match t.compute_with(root, w, h, &mut m, &mut small) {
+                    Ok(_) | Err(LayoutError::Exhausted) => {}
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
             let all = nodes(&t, root);
             let n = all[rng.below(all.len() as u64) as usize];
             match rng.below(6) {
@@ -1141,6 +1150,50 @@ fn exhausted_computations_keep_nothing_partial() {
         assert_eq!(got, want);
     }
     assert!(exhausted >= cases(200) / 4, "{exhausted} échecs seulement");
+}
+
+#[test]
+fn exhausted_then_changed_leaf_refreshes_every_ancestor() {
+    // Relecture 2, I1 : racine (colonne alignée au début) > G > P > L. Un
+    // calcul épuisé laisse en cache la largeur de G calculée sur l'ancien
+    // contenu de L ; L grandit et est salie : G doit être recalculé, à
+    // tous les budgets.
+    let chain = || {
+        let mut t = Tree::new();
+        let mut rs = stack(Axis::Vertical);
+        rs.align = Align::Start;
+        let root = t.add(rs).unwrap();
+        let g = t.add(stack(Axis::Horizontal)).unwrap();
+        let p = t.add(stack(Axis::Horizontal)).unwrap();
+        let l = t.add(Style::new(Kind::Leaf(Content::Measured(1)))).unwrap();
+        t.push_child(root, g).unwrap();
+        t.push_child(g, p).unwrap();
+        t.push_child(p, l).unwrap();
+        (t, root, g, l)
+    };
+    let mut exhausted = 0;
+    for budget in 1..60u64 {
+        let (mut t, root, g, l) = chain();
+        let mut m = Sizes::default();
+        m.fixed.insert(1, (50, 10));
+        let mut small = Work::new(budget);
+        if t.compute_with(root, px(400), px(400), &mut m, &mut small) != Err(LayoutError::Exhausted)
+        {
+            continue;
+        }
+        exhausted += 1;
+        m.fixed.insert(1, (200, 10));
+        t.mark_dirty(l).unwrap();
+        t.compute(root, px(400), px(400), &mut m).unwrap();
+        let (mut f, froot, fg, _) = chain();
+        f.compute(froot, px(400), px(400), &mut m).unwrap();
+        assert_eq!(
+            t.absolute(g).unwrap(),
+            f.absolute(fg).unwrap(),
+            "budget {budget}"
+        );
+    }
+    assert!(exhausted > 20, "{exhausted} budgets épuisés seulement");
 }
 
 #[test]

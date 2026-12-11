@@ -147,7 +147,7 @@ fn atlas_text(canvas: &mut Canvas<'_>, s: &str, mut x: i32, y: i32, weight: u8, 
 
 /// Panneau du menu : fond, strate, surface à pans, contour, ligne choisie.
 fn panel(canvas: &mut Canvas<'_>, sel: usize) -> (Color, Color) {
-    let p = app_palette(Scheme::Etincelle, Theme::Dark);
+    let p = app_palette(Scheme::Galet, Theme::Dark);
     let c = |t: jaspe_theme::Rgb| Color::from_argb(t.argb());
     canvas.fill_rect(Rect::from_ltrb(0, 0, W as i32, H as i32), c(p.bureau));
     let r = Rect::from_ltrb(40, 30, 440, 290);
@@ -281,7 +281,7 @@ fn draw(px: &mut [u32], sel: usize) -> u32 {
     let mut region = Region::new();
     region.add(Rect::from_ltrb(0, 0, W as i32, H as i32));
     let mut res = Resources {
-        palette: app_palette(Scheme::Etincelle, Theme::Dark),
+        palette: app_palette(Scheme::Galet, Theme::Dark),
         glyphs: &mut glyphs,
         icons: &mut icons,
     };
@@ -306,7 +306,7 @@ fn draw(px: &mut [u32], sel: usize) -> u32 {
         sel,
         5,
         Size::new(W, H),
-        app_palette(Scheme::Etincelle, Theme::Dark),
+        app_palette(Scheme::Galet, Theme::Dark),
     ) else {
         return 1;
     };

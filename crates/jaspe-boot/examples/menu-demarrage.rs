@@ -75,7 +75,7 @@ fn main() {
         0,
         5,
         Size::new(W, H),
-        app_palette(Scheme::Etincelle, theme),
+        app_palette(Scheme::Galet, theme),
     )
     .expect("menu");
     if args.iter().any(|a| a == "--touche") {

@@ -1,6 +1,6 @@
 # Planches des widgets
 
-Rendues par Jaspe lui-même (`jaspe-ui` et `jaspe-widgets`, rastérisation sur le processeur), schéma Étincelle, dans les deux thèmes. Chaque widget est dessiné seul dans une fenêtre, dans l'état indiqué, puis découpé avec 4 px de marge et posé sur `surface`. Les empreintes de ces images sont vérifiées par les tests (`tests/ref/widgets_*.fnv`) ; pour les refaire : `JASPE_BLESS=1 cargo test -p jaspe-widgets`, puis `design/outils/ppm_vers_png.py` sur les PPM de `target/raster-diff/`.
+Rendues par Jaspe lui-même (`jaspe-ui` et `jaspe-widgets`, rastérisation sur le processeur), schéma par défaut Galet, dans les deux thèmes. Chaque widget est dessiné seul dans une fenêtre, dans l'état indiqué, puis découpé avec 4 px de marge et posé sur `surface`. Les empreintes de ces images sont vérifiées par les tests (`tests/ref/widgets_*.fnv`) ; pour les refaire : `JASPE_BLESS=1 cargo test -p jaspe-widgets`, puis `design/outils/ppm_vers_png.py` sur les PPM de `target/raster-diff/`.
 
 | Planche | Contenu, rangée par rangée |
 |---|---|

@@ -110,7 +110,7 @@ mod tests {
     fn paint(icon: IconId, size: IconSize, line: Option<Color>) -> alloc::vec::Vec<u32> {
         let mut px = vec![0xff10_2030u32; 32 * 32];
         if let Ok(mut c) = Canvas::new(&mut px, 32, 32, 32) {
-            let p = app_palette(Scheme::Etincelle, Theme::Dark);
+            let p = app_palette(Scheme::Galet, Theme::Dark);
             draw(&mut c, icon, size, Point::new(4, 4), line, &p);
         }
         px

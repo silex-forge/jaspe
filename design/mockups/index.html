@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="fr" data-theme="sombre" data-schema="etincelle" data-taille="libre">
+<html lang="fr" data-theme="sombre" data-schema="galet" data-taille="libre">
 <head>
 <meta charset="utf-8">
 <title>Silex — maquettes de l'étape 6</title>
@@ -265,12 +265,12 @@
   </div>
   <div class="groupe" role="group" aria-label="Schéma de couleur">
     <span>Schéma</span>
-    <button type="button" data-regle="schema" data-valeur="etincelle"><i class="pastille" style="background:#FFA838"></i>Étincelle</button>
-    <button type="button" data-regle="schema" data-valeur="malachite"><i class="pastille" style="background:#6CD79D"></i>Malachite</button>
-    <button type="button" data-regle="schema" data-valeur="chrysocolle"><i class="pastille" style="background:#56D2DF"></i>Chrysocolle</button>
-    <button type="button" data-regle="schema" data-valeur="lapis"><i class="pastille" style="background:#9DBDFF"></i>Lapis</button>
-    <button type="button" data-regle="schema" data-valeur="amethyste"><i class="pastille" style="background:#D1A8FF"></i>Améthyste</button>
-    <button type="button" data-regle="schema" data-valeur="graphite"><i class="pastille" style="background:#BEBEBE"></i>Graphite</button>
+    <button type="button" data-regle="schema" data-valeur="galet"><i class="pastille" data-schema="galet" style="background:var(--accent)"></i>Galet</button>
+    <button type="button" data-regle="schema" data-valeur="ardoise"><i class="pastille" data-schema="ardoise" style="background:var(--accent)"></i>Ardoise</button>
+    <button type="button" data-regle="schema" data-valeur="geode"><i class="pastille" data-schema="geode" style="background:var(--accent)"></i>Géode</button>
+    <button type="button" data-regle="schema" data-valeur="quartz"><i class="pastille" data-schema="quartz" style="background:var(--accent)"></i>Quartz</button>
+    <button type="button" data-regle="schema" data-valeur="pyrite"><i class="pastille" data-schema="pyrite" style="background:var(--accent)"></i>Pyrite</button>
+    <button type="button" data-regle="schema" data-valeur="onyx"><i class="pastille" data-schema="onyx" style="background:var(--accent)"></i>Onyx</button>
   </div>
   <div class="groupe" role="group" aria-label="Taille de l'écran">
     <span>Écran</span>
@@ -304,35 +304,35 @@
   <h2 class="section">Contrastes mesurés (WCAG 2.1)</h2>
   <p class="doux" style="margin-bottom:12px">Calculés par <code>construire.py</code> à partir de <code>tokens.toml</code> ; la construction échoue sous le seuil. 4,5:1 pour le texte, 3:1 pour les contours, focus et éléments graphiques.</p>
   <table class="tableau"><thead><tr><th>Texte ou trait</th><th>Fond</th><th>Usage</th><th class="nb">Seuil</th><th class="nb">Sombre</th><th class="nb">Clair</th></tr></thead><tbody>
-<tr><td><code>texte</code></td><td><code>surface</code></td><td>texte courant dans une fenêtre</td><td class="nb">4,5:1</td><td class="nb">13,49</td><td class="nb">15,72</td></tr>
-<tr><td><code>texte</code></td><td><code>champ</code></td><td>saisie, listes, terminal</td><td class="nb">4,5:1</td><td class="nb">14,47</td><td class="nb">16,91</td></tr>
-<tr><td><code>texte</code></td><td><code>eleve</code></td><td>menus, bulles, demandes</td><td class="nb">4,5:1</td><td class="nb">11,87</td><td class="nb">16,91</td></tr>
-<tr><td><code>texte</code></td><td><code>systeme</code></td><td>barre de titre active, panneau</td><td class="nb">4,5:1</td><td class="nb">11,04</td><td class="nb">13,37</td></tr>
-<tr><td><code>texte</code></td><td><code>survol</code></td><td>ligne survolée</td><td class="nb">4,5:1</td><td class="nb">10,26</td><td class="nb">13,75</td></tr>
-<tr><td><code>texte</code></td><td><code>selection</code></td><td>ligne choisie</td><td class="nb">4,5:1</td><td class="nb">9,86 – 10,22</td><td class="nb">12,75 – 13,15</td></tr>
-<tr><td><code>texte_doux</code></td><td><code>surface</code></td><td>texte secondaire</td><td class="nb">4,5:1</td><td class="nb">7,78</td><td class="nb">7,21</td></tr>
-<tr><td><code>texte_doux</code></td><td><code>eleve</code></td><td>description dans le lanceur, raccourcis</td><td class="nb">4,5:1</td><td class="nb">6,85</td><td class="nb">7,75</td></tr>
-<tr><td><code>texte_doux</code></td><td><code>systeme</code></td><td>titre de fenêtre inactive, date</td><td class="nb">4,5:1</td><td class="nb">6,37</td><td class="nb">6,13</td></tr>
-<tr><td><code>texte_doux</code></td><td><code>champ</code></td><td>indice dans un champ, colonnes</td><td class="nb">4,5:1</td><td class="nb">8,35</td><td class="nb">7,75</td></tr>
-<tr><td><code>encre</code></td><td><code>surface</code></td><td>lien, valeur choisie</td><td class="nb">4,5:1</td><td class="nb">8,08 – 8,90</td><td class="nb">5,36 – 5,90</td></tr>
-<tr><td><code>encre</code></td><td><code>systeme</code></td><td>onglet actif, arête</td><td class="nb">4,5:1</td><td class="nb">6,62 – 7,29</td><td class="nb">4,56 – 5,01</td></tr>
-<tr><td><code>encre</code></td><td><code>selection</code></td><td>barre de sélection sur fond choisi</td><td class="nb">3,0:1</td><td class="nb">6,12 – 6,51</td><td class="nb">4,46 – 4,78</td></tr>
-<tr><td><code>sur_accent</code></td><td><code>accent</code></td><td>bouton principal</td><td class="nb">4,5:1</td><td class="nb">9,36 – 10,13</td><td class="nb">9,36 – 10,13</td></tr>
+<tr><td><code>texte</code></td><td><code>surface</code></td><td>texte courant dans une fenêtre</td><td class="nb">4,5:1</td><td class="nb">13,49</td><td class="nb">15,78</td></tr>
+<tr><td><code>texte</code></td><td><code>champ</code></td><td>saisie, listes, terminal</td><td class="nb">4,5:1</td><td class="nb">14,47</td><td class="nb">16,99</td></tr>
+<tr><td><code>texte</code></td><td><code>eleve</code></td><td>menus, bulles, demandes</td><td class="nb">4,5:1</td><td class="nb">11,87</td><td class="nb">16,99</td></tr>
+<tr><td><code>texte</code></td><td><code>systeme</code></td><td>barre de titre active, panneau</td><td class="nb">4,5:1</td><td class="nb">11,04</td><td class="nb">13,41</td></tr>
+<tr><td><code>texte</code></td><td><code>survol</code></td><td>ligne survolée</td><td class="nb">4,5:1</td><td class="nb">10,26</td><td class="nb">13,79</td></tr>
+<tr><td><code>texte</code></td><td><code>selection</code></td><td>ligne choisie</td><td class="nb">4,5:1</td><td class="nb">9,92 – 10,22</td><td class="nb">12,81 – 13,18</td></tr>
+<tr><td><code>texte_doux</code></td><td><code>surface</code></td><td>texte secondaire</td><td class="nb">4,5:1</td><td class="nb">7,78</td><td class="nb">7,22</td></tr>
+<tr><td><code>texte_doux</code></td><td><code>eleve</code></td><td>description dans le lanceur, raccourcis</td><td class="nb">4,5:1</td><td class="nb">6,85</td><td class="nb">7,78</td></tr>
+<tr><td><code>texte_doux</code></td><td><code>systeme</code></td><td>titre de fenêtre inactive, date</td><td class="nb">4,5:1</td><td class="nb">6,37</td><td class="nb">6,14</td></tr>
+<tr><td><code>texte_doux</code></td><td><code>champ</code></td><td>indice dans un champ, colonnes</td><td class="nb">4,5:1</td><td class="nb">8,35</td><td class="nb">7,78</td></tr>
+<tr><td><code>encre</code></td><td><code>surface</code></td><td>lien, valeur choisie</td><td class="nb">4,5:1</td><td class="nb">8,08 – 8,76</td><td class="nb">5,31 – 5,89</td></tr>
+<tr><td><code>encre</code></td><td><code>systeme</code></td><td>onglet actif, arête</td><td class="nb">4,5:1</td><td class="nb">6,62 – 7,17</td><td class="nb">4,51 – 5,01</td></tr>
+<tr><td><code>encre</code></td><td><code>selection</code></td><td>barre de sélection sur fond choisi</td><td class="nb">3,0:1</td><td class="nb">6,12 – 6,44</td><td class="nb">4,42 – 4,78</td></tr>
+<tr><td><code>sur_accent</code></td><td><code>accent</code></td><td>bouton principal</td><td class="nb">4,5:1</td><td class="nb">9,36 – 9,96</td><td class="nb">9,36 – 9,96</td></tr>
 <tr><td><code>sur_danger</code></td><td><code>danger</code></td><td>bouton de confirmation destructive</td><td class="nb">4,5:1</td><td class="nb">6,82</td><td class="nb">6,53</td></tr>
 <tr><td><code>danger</code></td><td><code>champ</code></td><td>message d'erreur sous un champ</td><td class="nb">4,5:1</td><td class="nb">6,74</td><td class="nb">6,53</td></tr>
 <tr><td><code>danger</code></td><td><code>eleve</code></td><td>élément de menu destructif</td><td class="nb">4,5:1</td><td class="nb">5,53</td><td class="nb">6,53</td></tr>
-<tr><td><code>danger</code></td><td><code>selection</code></td><td>élément de menu destructif courant</td><td class="nb">4,5:1</td><td class="nb">4,59 – 4,76</td><td class="nb">4,93 – 5,08</td></tr>
-<tr><td><code>texte_doux</code></td><td><code>selection</code></td><td>raccourci de l'élément de menu courant</td><td class="nb">4,5:1</td><td class="nb">5,69 – 5,90</td><td class="nb">5,85 – 6,03</td></tr>
-<tr><td><code>encre</code></td><td><code>eleve</code></td><td>liseré de l'élément de menu courant</td><td class="nb">3,0:1</td><td class="nb">7,12 – 7,84</td><td class="nb">5,76 – 6,34</td></tr>
-<tr><td><code>focus</code></td><td><code>champ</code></td><td>anneau de focus sur un contrôle</td><td class="nb">3,0:1</td><td class="nb">8,67 – 9,55</td><td class="nb">5,76 – 6,34</td></tr>
-<tr><td><code>focus</code></td><td><code>systeme</code></td><td>anneau de focus dans le panneau</td><td class="nb">3,0:1</td><td class="nb">6,62 – 7,29</td><td class="nb">4,56 – 5,01</td></tr>
-<tr><td><code>bordure_forte</code></td><td><code>champ</code></td><td>contour de contrôle</td><td class="nb">3,0:1</td><td class="nb">4,30</td><td class="nb">4,13</td></tr>
-<tr><td><code>bordure_forte</code></td><td><code>eleve</code></td><td>contour d'infobulle</td><td class="nb">3,0:1</td><td class="nb">3,53</td><td class="nb">4,13</td></tr>
-<tr><td><code>cadre_systeme</code></td><td><code>eleve</code></td><td>cadre d'une surface système</td><td class="nb">3,0:1</td><td class="nb">11,87</td><td class="nb">16,91</td></tr>
-<tr><td><code>cadre_systeme</code></td><td><code>bureau</code></td><td>cadre système sur le bureau</td><td class="nb">3,0:1</td><td class="nb">14,63</td><td class="nb">10,91</td></tr>
+<tr><td><code>danger</code></td><td><code>selection</code></td><td>élément de menu destructif courant</td><td class="nb">4,5:1</td><td class="nb">4,62 – 4,76</td><td class="nb">4,93 – 5,07</td></tr>
+<tr><td><code>texte_doux</code></td><td><code>selection</code></td><td>raccourci de l'élément de menu courant</td><td class="nb">4,5:1</td><td class="nb">5,72 – 5,90</td><td class="nb">5,87 – 6,04</td></tr>
+<tr><td><code>encre</code></td><td><code>eleve</code></td><td>liseré de l'élément de menu courant</td><td class="nb">3,0:1</td><td class="nb">7,12 – 7,71</td><td class="nb">5,71 – 6,34</td></tr>
+<tr><td><code>focus</code></td><td><code>champ</code></td><td>anneau de focus sur un contrôle</td><td class="nb">3,0:1</td><td class="nb">8,67 – 9,40</td><td class="nb">5,71 – 6,34</td></tr>
+<tr><td><code>focus</code></td><td><code>systeme</code></td><td>anneau de focus dans le panneau</td><td class="nb">3,0:1</td><td class="nb">6,62 – 7,17</td><td class="nb">4,51 – 5,01</td></tr>
+<tr><td><code>bordure_forte</code></td><td><code>champ</code></td><td>contour de contrôle</td><td class="nb">3,0:1</td><td class="nb">4,30</td><td class="nb">4,14</td></tr>
+<tr><td><code>bordure_forte</code></td><td><code>eleve</code></td><td>contour d'infobulle</td><td class="nb">3,0:1</td><td class="nb">3,53</td><td class="nb">4,14</td></tr>
+<tr><td><code>cadre_systeme</code></td><td><code>eleve</code></td><td>cadre d'une surface système</td><td class="nb">3,0:1</td><td class="nb">11,87</td><td class="nb">16,99</td></tr>
+<tr><td><code>cadre_systeme</code></td><td><code>bureau</code></td><td>cadre système sur le bureau</td><td class="nb">3,0:1</td><td class="nb">14,63</td><td class="nb">10,95</td></tr>
 </tbody></table>
 <p class="legende doux">Intervalle = pire et meilleur des six schémas. Terminal, sur son fond : 
-texte sombre 14,47, rouge sombre 7,52, vert sombre 8,23, jaune sombre 7,84, bleu sombre 7,89, magenta sombre 7,50, cyan sombre 8,30, noir_vif sombre 4,66, texte clair 16,91, rouge clair 6,44, vert clair 5,64, jaune clair 6,04, bleu clair 6,05, magenta clair 6,48, cyan clair 5,80, noir_vif clair 5,99
+texte sombre 14,47, rouge sombre 7,52, vert sombre 8,23, jaune sombre 7,84, bleu sombre 7,89, magenta sombre 7,50, cyan sombre 8,30, noir_vif sombre 4,66, texte clair 16,99, rouge clair 6,44, vert clair 5,64, jaune clair 6,04, bleu clair 6,05, magenta clair 6,48, cyan clair 5,80, noir_vif clair 6,02
 .</p>
 
   <h2 class="section">Coût des effets en rendu logiciel (1920 × 1080, 60 images/s)</h2>

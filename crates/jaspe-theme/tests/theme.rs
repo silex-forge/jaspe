@@ -26,27 +26,65 @@ fn contrast(a: Rgb, b: Rgb) -> f64 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// Couleur `key` de la table `[table]` de `design/tokens.toml`, lue telle
+/// qu'écrite (`key = "#RRGGBB"`) : les attentes suivent les jetons, aucune
+/// valeur n'est recopiée ici.
+fn token(table: &str, key: &str) -> Rgb {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens.toml");
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            inside = line == format!("[{table}]");
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=')
+            && inside
+            && k.trim() == key
+        {
+            let hex = v.trim().trim_matches('"').trim_start_matches('#');
+            return Rgb::from_hex(u32::from_str_radix(hex, 16).unwrap());
+        }
+    }
+    panic!("[{table}] {key} absent de tokens.toml");
+}
+
 #[test]
 fn values_come_from_tokens_toml() {
-    let p = app_palette(Scheme::Etincelle, Theme::Dark);
-    assert_eq!(p.bureau, Rgb::from_hex(0x18_1c21));
-    assert_eq!(p.strate, Rgb::from_hex(0x08_0d11));
-    assert_eq!(p.accent, Rgb::from_hex(0xff_a838));
-    assert_eq!(p.danger, Rgb::from_hex(0xf5_827b));
+    let p = app_palette(Scheme::Galet, Theme::Dark);
+    assert_eq!(p.bureau, token("theme.sombre.neutre", "bureau"));
+    assert_eq!(p.strate, token("theme.sombre.neutre", "strate"));
+    assert_eq!(p.accent, token("schema.galet.sombre", "accent"));
+    assert_eq!(p.danger, token("theme.sombre.etat", "danger"));
     assert_eq!(
-        app_palette(Scheme::Etincelle, Theme::Light).bureau,
-        Rgb::from_hex(0xcd_d0d2)
+        app_palette(Scheme::Galet, Theme::Light).bureau,
+        token("theme.clair.neutre", "bureau")
     );
-    assert_eq!(
-        app_palette(Scheme::Lapis, Theme::Dark).accent,
-        Rgb::from_hex(0x9d_bdff)
-    );
+    for scheme in Scheme::ALL {
+        for (theme, t) in [(Theme::Dark, "sombre"), (Theme::Light, "clair")] {
+            let p = app_palette(scheme, theme);
+            let table = format!("schema.{}.{t}", scheme.id());
+            for (k, v) in [
+                ("accent", p.accent),
+                ("encre", p.encre),
+                ("focus", p.focus),
+                ("selection", p.selection),
+                ("icone_encre", p.icone_encre),
+                ("icone_1", p.icone_1),
+                ("icone_2", p.icone_2),
+                ("icone_3", p.icone_3),
+            ] {
+                assert_eq!(v, token(&table, k), "{table} {k}");
+            }
+        }
+    }
     assert_eq!(Rgb::from_hex(0x12_3456).argb(), 0xff12_3456);
-    assert_eq!(Scheme::DEFAULT, Scheme::Etincelle);
+    assert_eq!(Scheme::DEFAULT, Scheme::Galet);
     assert_eq!(Theme::DEFAULT, Theme::Dark);
     assert_eq!(Scheme::ALL.len(), 6);
-    assert_eq!(Scheme::Amethyste.name(), "Améthyste");
-    assert_eq!(Scheme::Amethyste.id(), "amethyste");
+    assert_eq!(Scheme::Geode.name(), "Géode");
+    assert_eq!(Scheme::Geode.id(), "geode");
     assert_eq!(Theme::Light.id(), "clair");
 }
 
@@ -67,11 +105,11 @@ fn metrics_come_from_tokens_toml() {
 
 #[test]
 fn contrast_formula_matches_the_charter_measurements() {
-    // Charte 2.6 : `texte` / `bureau` = 14,63 (sombre) et 10,91 (clair).
+    // Charte 2.6 : `texte` / `bureau` = 14,63 (sombre) et 10,95 (clair).
     let d = app_palette(Scheme::DEFAULT, Theme::Dark);
     let l = app_palette(Scheme::DEFAULT, Theme::Light);
     assert!((contrast(d.texte, d.bureau) - 14.63).abs() < 0.006);
-    assert!((contrast(l.texte, l.bureau) - 10.91).abs() < 0.006);
+    assert!((contrast(l.texte, l.bureau) - 10.95).abs() < 0.006);
 }
 
 type Pair = (&'static str, fn(&AppPalette) -> (Rgb, Rgb), f64);
@@ -148,8 +186,8 @@ fn every_charter_pair_meets_wcag_aa_in_every_scheme_and_theme() {
 #[test]
 fn system_palette_adds_the_system_frame() {
     use jaspe_theme::system_palette;
-    let s = system_palette(Scheme::Lapis, Theme::Dark);
-    assert_eq!(s.app, app_palette(Scheme::Lapis, Theme::Dark));
+    let s = system_palette(Scheme::Ardoise, Theme::Dark);
+    assert_eq!(s.app, app_palette(Scheme::Ardoise, Theme::Dark));
     assert_ne!(s.cadre_systeme, s.app.surface);
 }
 
@@ -158,7 +196,7 @@ fn tokens_name_every_palette_field() {
     // Un jeton par champ de la palette d'application, dans l'ordre, et
     // `get` lit le bon champ : les listes d'affichage ne portent que des
     // jetons, la couleur se choisit au dessin.
-    let p = app_palette(Scheme::Etincelle, Theme::Dark);
+    let p = app_palette(Scheme::Galet, Theme::Dark);
     assert_eq!(p.get(Token::Surface), p.surface);
     assert_eq!(p.get(Token::TexteDoux), p.texte_doux);
     assert_eq!(p.get(Token::Focus), p.focus);

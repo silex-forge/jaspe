@@ -26,6 +26,11 @@ case "$MODE" in
 esac
 
 if [[ "$MODE" != "--miri-only" ]]; then
+    # Jetons dérivés de leurs sources (charte 2.3) : divergence ou contraste
+    # manquant (26 couples × 2 thèmes × chaque schéma) font échouer.
+    step "design/outils/construire.py --verifier"
+    python3 -I design/outils/construire.py --verifier
+
     step "cargo fmt --check"
     cargo fmt --all -- --check
 

@@ -357,7 +357,7 @@ fn weights_never_exceed_full_coverage() {
 
 #[test]
 fn theme_palette_gives_the_four_icon_tokens() {
-    let p = app_palette(Scheme::Etincelle, Theme::Dark);
+    let p = app_palette(Scheme::Galet, Theme::Dark);
     let Paint::Color(c) = Paint::from_palette(&p) else {
         panic!("forme multicolore attendue")
     };
@@ -462,19 +462,19 @@ fn sheet(size: IconSize, paint: &Paint, background: Color) -> Pnm {
 
 #[test]
 fn icon_sheets_match_reference() {
-    let dark = app_palette(Scheme::Etincelle, Theme::Dark);
-    let light = app_palette(Scheme::Malachite, Theme::Light);
+    let dark = app_palette(Scheme::Galet, Theme::Dark);
+    let light = app_palette(Scheme::Quartz, Theme::Light);
     let bg = |p: &jaspe_theme::AppPalette| Color::from_argb(p.surface.argb());
     // Sous Miri (cinq minutes pour les trois planches), seule la planche de
     // 16 px passe ; les formes multicolores y sont couvertes par les tests
     // de couches et de poids.
     if !cfg!(miri) {
         assert_reference(
-            "icons_48_etincelle_sombre",
+            "icons_48_galet_sombre",
             &sheet(IconSize::S48, &Paint::from_palette(&dark), bg(&dark)),
         );
         assert_reference(
-            "icons_24_malachite_clair",
+            "icons_24_quartz_clair",
             &sheet(IconSize::S24, &Paint::from_palette(&light), bg(&light)),
         );
     }

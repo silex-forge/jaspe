@@ -49,7 +49,7 @@ fn derived_icons_carry_the_three_scheme_colors() {
 #[test]
 fn every_icon_renders_in_both_forms() {
     let atlas = Atlas::parse(ATLAS).unwrap();
-    let color = Paint::from_palette(&app_palette(Scheme::Etincelle, Theme::Dark));
+    let color = Paint::from_palette(&app_palette(Scheme::Galet, Theme::Dark));
     let line = Paint::Line(Color::rgb(230, 230, 230));
     // Sous Miri, un échantillon suffit : le rendu est couvert par jaspe-icons.
     let step = if cfg!(miri) { 36 } else { 1 };
@@ -74,7 +74,7 @@ const COLUMNS: usize = 19;
 /// Planche des 73 icônes aux tailles de la charte (§ 5.3) : 16 et 24 px en
 /// trait, puis 24, 32, 48 et 64 px en multicolore, sur `surface`.
 fn planche(theme: Theme) -> Pnm {
-    let p = app_palette(Scheme::Etincelle, theme);
+    let p = app_palette(Scheme::Galet, theme);
     let bg = Color::from_argb(p.surface.argb());
     let line = Paint::Line(Color::from_argb(p.texte.argb()));
     let color = Paint::from_palette(&p);
@@ -118,6 +118,6 @@ fn planche(theme: Theme) -> Pnm {
     ignore = "planche entière : trop lente sous Miri, rendu couvert par jaspe-icons"
 )]
 fn planches_match_their_digest() {
-    assert_digest("iconpark_planche_etincelle_sombre", &planche(Theme::Dark));
-    assert_digest("iconpark_planche_etincelle_clair", &planche(Theme::Light));
+    assert_digest("iconpark_planche_galet_sombre", &planche(Theme::Dark));
+    assert_digest("iconpark_planche_galet_clair", &planche(Theme::Light));
 }

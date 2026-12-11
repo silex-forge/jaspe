@@ -476,14 +476,8 @@ fn planche(env: &Env, theme: Theme) -> jaspe_testkit::Pnm {
 )]
 fn list_sheets_match_their_digest() {
     let env = Env::new();
-    jaspe_testkit::assert_digest(
-        "widgets_listes_etincelle_sombre",
-        &planche(&env, Theme::Dark),
-    );
-    jaspe_testkit::assert_digest(
-        "widgets_listes_etincelle_clair",
-        &planche(&env, Theme::Light),
-    );
+    jaspe_testkit::assert_digest("widgets_listes_galet_sombre", &planche(&env, Theme::Dark));
+    jaspe_testkit::assert_digest("widgets_listes_galet_clair", &planche(&env, Theme::Light));
 }
 
 /// I6 : la poignée saisie est lâchée quand la capture est annulée (la

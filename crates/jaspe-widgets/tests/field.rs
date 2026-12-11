@@ -467,11 +467,11 @@ fn planche(env: &Env, theme: jaspe_theme::Theme) -> jaspe_testkit::Pnm {
 fn field_sheets_match_their_digest() {
     let env = Env::new();
     jaspe_testkit::assert_digest(
-        "widgets_champs_etincelle_sombre",
+        "widgets_champs_galet_sombre",
         &planche(&env, jaspe_theme::Theme::Dark),
     );
     jaspe_testkit::assert_digest(
-        "widgets_champs_etincelle_clair",
+        "widgets_champs_galet_clair",
         &planche(&env, jaspe_theme::Theme::Light),
     );
 }

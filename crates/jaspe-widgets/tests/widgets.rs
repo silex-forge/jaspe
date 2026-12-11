@@ -773,14 +773,8 @@ fn planche(env: &Env, theme: Theme) -> jaspe_testkit::Pnm {
 )]
 fn planches_match_their_digest() {
     let env = Env::new();
-    assert_digest(
-        "widgets_planche_etincelle_sombre",
-        &planche(&env, Theme::Dark),
-    );
-    assert_digest(
-        "widgets_planche_etincelle_clair",
-        &planche(&env, Theme::Light),
-    );
+    assert_digest("widgets_planche_galet_sombre", &planche(&env, Theme::Dark));
+    assert_digest("widgets_planche_galet_clair", &planche(&env, Theme::Light));
 }
 
 /// M8 : Espace et Entrée n'activent un bouton, une case ou l'interrupteur

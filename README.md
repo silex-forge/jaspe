@@ -78,7 +78,7 @@ La mise en forme du texte est maison et avance par paliers : latin, grec et cyri
 | Chemin | Contenu |
 |---|---|
 | `crates/` | Les crates `jaspe-*`. |
-| `design/` | La charte (`charte.md`), les jetons (`tokens.toml`) et les maquettes HTML (`mockups/`, reconstruites par `python3 -I design/mockups/construire.py`). Voir `design/README.md`. `design/outils/` : retouches déclarées des icônes (`retouches.toml`) et `ppm_vers_png.py`. `design/captures/` : planches produites par les tests (icônes aux tailles de la charte, widgets dans leurs états). |
+| `design/` | La charte (`charte.md`), les jetons (`tokens.toml`) et les maquettes HTML (`mockups/`, reconstruites par `python3 -I design/mockups/construire.py`). Voir `design/README.md`. `design/outils/` : sources des jetons et leur dérivation (`sources.toml`, `dimensions.toml`, `construire.py`), régénération de toutes les références d'une commande (`regenerer-references.sh`, ou `regenerer-logos.sh` pour les seuls logos), retouches déclarées des icônes (`retouches.toml`) et `ppm_vers_png.py`. `design/captures/` : planches produites par les tests (icônes aux tailles de la charte, widgets dans leurs états). |
 | `assets/fonts/` | Atkinson Hyperlegible Next et JetBrains Mono (polices variables). |
 | `assets/icons/iconpark/` | Les 73 SVG IconPark choisis par la charte, intacts. |
 | `icons/` | Neuf icônes de test dessinées à la main (dossier, fichier, terminal, réglages, réseau, fermer, réduire, agrandir, recherche), sur la grille d'IconPark. Elles servent aux tests de `jaspe-icons`. |

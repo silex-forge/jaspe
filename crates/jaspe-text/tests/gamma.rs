@@ -196,7 +196,7 @@ fn srgb_mixing_keeps_stem_weight_equal_across_themes() {
     let (w, h, cov) = coverage();
     let mut themes = [([0u8; 3], [0u8; 3]); 2];
     for (k, theme) in [Theme::Dark, Theme::Light].into_iter().enumerate() {
-        let p = app_palette(Scheme::Etincelle, theme);
+        let p = app_palette(Scheme::Galet, theme);
         themes[k] = (
             rgb(Color::from_argb(p.texte.argb())),
             rgb(Color::from_argb(p.surface.argb())),

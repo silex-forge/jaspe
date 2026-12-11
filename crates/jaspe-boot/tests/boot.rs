@@ -90,7 +90,7 @@ fn menu<'f>(
         0,
         seconds,
         Size::new(W, H),
-        app_palette(Scheme::Etincelle, theme),
+        app_palette(Scheme::Galet, theme),
     )
     .unwrap()
 }
@@ -159,7 +159,7 @@ fn arrows_wrap_once_asked_to() {
 #[test]
 fn the_default_entry_is_chosen_and_bounded() {
     let fonts = Fonts::new();
-    let p = app_palette(Scheme::Etincelle, Theme::Light);
+    let p = app_palette(Scheme::Galet, Theme::Light);
     let m = BootMenu::new(fonts.get(), &ENTRIES, 2, 5, Size::new(W, H), p).unwrap();
     assert_eq!(m.selected(), Some(2));
     let m = BootMenu::new(fonts.get(), &ENTRIES, 4, 5, Size::new(W, H), p).unwrap();
@@ -249,7 +249,7 @@ fn entries_and_labels_are_bounded() {
         }
     }
     assert!(seen > 0);
-    let p = app_palette(Scheme::Etincelle, Theme::Dark);
+    let p = app_palette(Scheme::Galet, Theme::Dark);
     for size in [
         Size::new(0, H),
         Size::new(W, 0),
@@ -498,7 +498,7 @@ fn boot_menu_images_in_both_themes_and_both_sources() {
             let boxes = text_boxes(&m);
             let mut masked = out.clone();
             let mut ink = Vec::new();
-            let bg = app_palette(Scheme::Etincelle, theme).bureau.argb();
+            let bg = app_palette(Scheme::Galet, theme).bureau.argb();
             for b in &boxes {
                 let mut sum = 0u64;
                 for y in b.y0()..b.y1() {

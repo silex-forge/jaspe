@@ -1,0 +1,169 @@
+# Piste B, audacieuse : la charte tirée des pierres.
+# Neutres : thème sombre du basalte et de l'obsidienne (teinte 250, les neutres
+# actuels), thème clair du silex et de la craie (teinte 66, chroma 0,005).
+# Schémas : une pierre de la famille chacun, à sa teinte dominante ;
+# icônes trichromes dessinées comme les pierres (traits sombres, corps, cœur
+# clair, une seule teinte). Ni Jaspe ni Cornaline ne sont des schémas : trop
+# proches du danger (ΔE OKLab < 10, voir contrastes.md).
+
+[meta]
+version = "0.2.0"
+schema_par_defaut = "galet"
+theme_par_defaut = "sombre"
+schemas = ["galet", "ardoise", "geode", "quartz", "pyrite", "onyx"]
+
+[neutre.sombre]
+teinte = 250
+chroma = 0.012
+
+[neutre.sombre.clarte]
+bureau = 0.225
+surface = 0.255
+champ = 0.229
+eleve = 0.294
+survol = 0.3345
+systeme = 0.315
+bordure = 0.384
+bordure_forte = 0.6
+strate = 0.155
+motif = "surface"
+texte = 0.946
+texte_doux = 0.7755
+texte_inactif = 0.559
+cadre_systeme = "texte"
+
+[etat.sombre]
+danger = "#F5827B"
+sur_danger = "#181C21"
+
+[terminal.sombre]
+noir = "#2E3339"
+blanc = "#B8BEC5"
+noir_vif = "#81878D"
+blanc_vif = "#EFF6FD"
+rouge = "#F4928A"
+rouge_vif = "#FFB5AE"
+vert = "#7FC581"
+vert_vif = "#92E194"
+jaune = "#D1AC4E"
+jaune_vif = "#EEC55B"
+bleu = "#7CB4FC"
+bleu_vif = "#A7CEFF"
+magenta = "#DC95D5"
+magenta_vif = "#FBAAF3"
+cyan = "#30C8CF"
+cyan_vif = "#3AE4EC"
+
+[neutre.clair]
+teinte = 66
+chroma = 0.005
+
+[neutre.clair.clarte]
+bureau = 0.855
+surface = 0.975
+champ = 1.0
+eleve = "champ"
+survol = 0.93
+systeme = 0.92
+bordure = 0.865
+bordure_forte = 0.589
+strate = 0.7
+motif = 0.825
+texte = 0.229
+texte_doux = 0.44
+texte_inactif = 0.639
+cadre_systeme = "texte"
+
+[etat.clair]
+danger = "#B02A2D"
+sur_danger = "#FFFFFF"
+
+[terminal.clair]
+noir = "#25201B"
+blanc = "#C3BCB6"
+noir_vif = "#68625C"
+blanc_vif = "#EAE3DD"
+rouge = "#A43B38"
+rouge_vif = "#951F22"
+vert = "#1E7729"
+vert_vif = "#006517"
+jaune = "#7B5F00"
+jaune_vif = "#674F00"
+bleu = "#2063B0"
+bleu_vif = "#0051A0"
+magenta = "#8E4088"
+magenta_vif = "#7E287A"
+cyan = "#007176"
+cyan_vif = "#005F63"
+
+[schema.galet]
+nom = "Galet"
+note = "Par défaut : le bleu-vert du galet roulé, le percuteur qui tire l'étincelle du silex."
+teinte_accent = 205
+chroma_accent = 0.10
+teinte_1 = 205
+chroma_1 = 0.08
+teinte_2 = 205
+chroma_2 = 0.05
+teinte_3 = 205
+chroma_3 = 0.03
+
+[schema.ardoise]
+nom = "Ardoise"
+note = "Le bleu d'ardoise, la pierre sur laquelle on écrit."
+teinte_accent = 264
+chroma_accent = 0.11
+teinte_1 = 264
+chroma_1 = 0.07
+teinte_2 = 264
+chroma_2 = 0.07
+teinte_3 = 264
+chroma_3 = 0.03
+
+[schema.geode]
+nom = "Géode"
+note = "Le violet des cristaux au creux de la géode."
+teinte_accent = 305
+chroma_accent = 0.13
+teinte_1 = 305
+chroma_1 = 0.13
+teinte_2 = 305
+chroma_2 = 0.08
+teinte_3 = 305
+chroma_3 = 0.04
+
+[schema.quartz]
+nom = "Quartz"
+note = "Le vert pâle du prisme de quartz."
+teinte_accent = 150
+chroma_accent = 0.10
+teinte_1 = 150
+chroma_1 = 0.07
+teinte_2 = 150
+chroma_2 = 0.07
+teinte_3 = 150
+chroma_3 = 0.04
+
+[schema.pyrite]
+nom = "Pyrite"
+note = "L'or des cubes de pyrite."
+teinte_accent = 92
+chroma_accent = 0.13
+teinte_1 = 92
+chroma_1 = 0.13
+teinte_2 = 92
+chroma_2 = 0.06
+teinte_3 = 92
+chroma_3 = 0.05
+
+[schema.onyx]
+nom = "Onyx"
+note = "Sans teinte : le noir et le blanc de l'onyx. Pour qui veut une interface sans couleur."
+teinte_accent = 66
+chroma_accent = 0.0
+teinte_1 = 66
+chroma_1 = 0.0
+teinte_2 = 66
+chroma_2 = 0.0
+teinte_3 = 66
+chroma_3 = 0.0

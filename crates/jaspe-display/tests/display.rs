@@ -69,7 +69,7 @@ fn icon() -> IconId {
 }
 
 fn palette() -> AppPalette {
-    app_palette(Scheme::Etincelle, Theme::Light)
+    app_palette(Scheme::Galet, Theme::Light)
 }
 
 fn argb(t: Token) -> u32 {

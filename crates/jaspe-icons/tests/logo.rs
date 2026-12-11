@@ -143,3 +143,88 @@ fn every_stone_logo_renders_up_to_256() {
         }
     }
 }
+
+/// Luminance relative WCAG d'une couleur sRGB.
+fn luminance(c: jaspe_theme::Rgb) -> f64 {
+    let lin = |v: u8| {
+        let s = f64::from(v) / 255.0;
+        if s <= 0.040_45 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+fn contrast(a: jaspe_theme::Rgb, b: jaspe_theme::Rgb) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Une pierre posée sur l'interface (bouton-logo du panneau, lanceur)
+/// repose sur un puits `champ` (charte 5.7) : son contour (couche peinte en
+/// dernier) ou l'une de ses grandes masses (≥ 15 % de l'encre à 64 px) s'en détache
+/// à 3:1 au moins, dans chaque schéma et chaque thème. Sur `systeme`
+/// directement, Basalte et Obsidienne tombent sous 3:1 en sombre.
+#[test]
+#[cfg_attr(miri, ignore = "onze logos rastérisés : trop long sous Miri")]
+fn every_stone_reads_on_its_well() {
+    use jaspe_theme::{Rgb, Scheme, Theme, app_palette};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/logo");
+    let mut worst = (f64::MAX, String::new());
+    let mut on_system = f64::MAX;
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.extension().is_none_or(|x| x != "svg") {
+            continue;
+        }
+        let icon = parse_literal(&std::fs::read(&path).unwrap()).unwrap();
+        let rgb = |k: u8| Rgb::from_hex(icon.colors[usize::from(k)]);
+        let contour = rgb(icon.layers.last().unwrap().color.unwrap());
+        // Les grandes masses : chaque couleur qui couvre au moins 15 % de
+        // l'encre du dessin à 64 px (la masse, l'ombre, le dessus éclairé).
+        let p = logo_planes(&icon, 64, false).unwrap();
+        let n = 64 * 64;
+        let ink: Vec<u32> = (0..p.count)
+            .map(|k| {
+                p.data[k * n..(k + 1) * n]
+                    .iter()
+                    .map(|&w| u32::from(w))
+                    .sum()
+            })
+            .collect();
+        let total: u32 = ink.iter().sum();
+        let masses: Vec<Rgb> = (0..p.count)
+            .filter(|&k| ink[k] * 100 >= total * 15)
+            .map(|k| Rgb::from_hex(icon.colors[k]))
+            .collect();
+        let reads = |bg: Rgb| {
+            masses
+                .iter()
+                .map(|&m| contrast(m, bg))
+                .fold(contrast(contour, bg), f64::max)
+        };
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let pal = app_palette(scheme, theme);
+                let c = reads(pal.champ);
+                let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+                assert!(c >= 3.0, "{name} {scheme:?} {theme:?} : {c:.2}:1 sur champ");
+                if c < worst.0 {
+                    worst = (c, format!("{name} {theme:?}"));
+                }
+                let s = reads(pal.systeme);
+                on_system = on_system.min(s);
+            }
+        }
+    }
+    println!(
+        "pierres sur champ : pire {:.2}:1 ({}) ; sur systeme : {on_system:.2}:1",
+        worst.0, worst.1
+    );
+    assert!(
+        on_system < 3.0,
+        "le puits n'est plus nécessaire : revoir la charte 5.7"
+    );
+}

@@ -28,65 +28,77 @@ Cinq principes ; chacun dit ce qu'il interdit. En cas de doute, ils tranchent.
 
 ### 2.1 La base neutre
 
-Une seule base minérale, grise et froide (teinte OKLCH 250), commune à tous les schémas. Les clartés sont fixées dans `outils/sources.toml` ; la chroma est 0,012 en sombre et 0,005 en clair (en clair, plus de chroma bleuit le papier). Le sombre n'est pas noir : son bureau est à L 0,225, pour éviter le contraste brutal et l'effet « console ».
+Deux bases minérales, une par thème, communes à tous les schémas. Le thème sombre est celui du basalte et de l'obsidienne : gris froid, teinte OKLCH 250, chroma 0,012 (les teintes de leurs logos). Le thème clair est celui du silex et de la craie : gris chaud, teinte 66 (celle du logo de Silex), chroma 0,005. Les clartés sont fixées dans `outils/sources.toml` et sont les mêmes dans les deux bases qu'avant le passage aux pierres (2026-12-11), ce qui garde tous les contrastes à ±0,1 près. Le sombre n'est pas noir : son bureau est à L 0,225, pour éviter le contraste brutal et l'effet « console ».
 
+<!-- jetons:neutres:début -->
 | Jeton | Rôle | Sombre | Clair |
 |---|---|---|---|
-| `bureau` | fond du bureau, derrière les fenêtres | `#181C21` | `#CDD0D2` |
-| `motif` | anneaux conchoïdaux du fond (statiques) | `#1F2329` | `#C3C6C9` |
-| `surface` | fond des fenêtres, barres latérales, cartes | `#1F2329` | `#F4F7FA` |
+| `bureau` | fond du bureau, derrière les fenêtres | `#181C21` | `#D2CFCC` |
+| `motif` | anneaux conchoïdaux du fond (statiques) | `#1F2329` | `#C8C5C2` |
+| `surface` | fond des fenêtres, barres latérales, cartes | `#1F2329` | `#F9F6F3` |
 | `champ` | intérieur des champs, listes, terminal | `#191D22` | `#FFFFFF` |
 | `eleve` | menus, infobulles, notifications, dialogues | `#282D32` | `#FFFFFF` |
-| `survol` | ligne ou bouton survolé | `#32373D` | `#E5E8EB` |
-| `systeme` | barres de titre, panneau, bandes système | `#2D3238` | `#E2E5E8` |
-| `bordure` | séparateurs, contour des surfaces | `#3F444A` | `#D0D3D6` |
-| `bordure_forte` | contour des contrôles (≥ 3:1) | `#7B8187` | `#7B7D80` |
-| `strate` | l'ombre unique | `#080D11` | `#9C9FA1` |
-| `texte` | texte courant | `#E7EEF5` | `#1B1D1F` |
-| `texte_doux` | texte secondaire, légendes | `#B0B7BD` | `#505355` |
-| `texte_inactif` | contrôle inactif (exempté WCAG, voir 2.6) | `#6F757B` | `#8A8C8F` |
-| `cadre_systeme` | **réservé** : cadre des surfaces système | `#E7EEF5` | `#1B1D1F` |
+| `survol` | ligne ou bouton survolé | `#32373D` | `#EAE7E4` |
+| `systeme` | barres de titre, panneau, bandes système | `#2D3238` | `#E7E4E1` |
+| `bordure` | séparateurs, contour des surfaces | `#3F444A` | `#D5D2CF` |
+| `bordure_forte` | contour des contrôles (≥ 3:1) | `#7B8187` | `#7F7C7A` |
+| `strate` | l'ombre unique | `#080D11` | `#A19E9B` |
+| `texte` | texte courant | `#E7EEF5` | `#1E1C1A` |
+| `texte_doux` | texte secondaire, légendes | `#B0B7BD` | `#545250` |
+| `texte_inactif` | contrôle inactif (exempté WCAG, voir 2.6) | `#6F757B` | `#8E8B89` |
+| `cadre_systeme` | **réservé** : cadre des surfaces système | `#E7EEF5` | `#1E1C1A` |
+<!-- jetons:neutres:fin -->
 
 États, communs à tous les schémas :
 
+<!-- jetons:etats:début -->
 | Jeton | Rôle | Sombre | Clair |
 |---|---|---|---|
 | `danger` | erreur, action destructive, limite atteinte | `#F5827B` | `#B02A2D` |
 | `sur_danger` | texte sur `danger` | `#181C21` | `#FFFFFF` |
+<!-- jetons:etats:fin -->
 
-Il n'y a pas de vert « succès » ni de jaune « avertissement » : un succès est un texte neutre avec l'icône `Character/check` ; un avertissement est un texte neutre avec `Character/attention`. Cela garde l'étincelle unique et évite les paires rouge/vert.
+Il n'y a pas de vert « succès » ni de jaune « avertissement » : un succès est un texte neutre avec l'icône `Character/check` ; un avertissement est un texte neutre avec `Character/attention`. Cela garde l'accent unique et évite les paires rouge/vert.
+
+Les tableaux de valeurs de cette partie (2.1, 2.2) et ceux de 2.6 sont écrits par `outils/construire.py` (chemins de la charte relatifs à `design/`) depuis `outils/sources.toml` ; `check.sh` échoue si la charte ou `tokens.toml` divergent de leurs sources.
 
 ### 2.2 Les schémas de couleur
 
-Un schéma, c'est quatre teintes OKLCH (et leur chroma) : l'accent, puis les trois couleurs des icônes. Tout le reste est dérivé par une règle (2.3). Ajouter un schéma = six lignes dans `outils/sources.toml`, puis reconstruire : les contrastes sont garantis par la construction, qui échoue si un seuil n'est pas atteint.
+Un schéma, c'est une pierre de la famille. Sa teinte est la teinte dominante du logo de la pierre (`design/logo/<pierre>.svg`, 5.7). Les icônes sont dessinées comme les pierres : traits intérieurs sombres, corps moyen, cœur clair, tous dans cette même teinte ; le contour reste `icone_encre`, celle du thème. Une pierre n'est pas un schéma si son encre est à moins de ΔE OKLab 10 du `danger` en vision normale : c'est le cas de Jaspe et de Cornaline. Basalte, Obsidienne et Silex font déjà les neutres ; Onyx sert de schéma sans teinte. Tout le reste est dérivé par une règle (2.3). Ajouter un schéma = quelques lignes dans `outils/sources.toml`, puis reconstruire : les contrastes sont garantis par la construction, qui échoue si un seuil n'est pas atteint.
 
-| Schéma (id) | Idée | Accent h / C | Corps h / C | Traits h / C | Cœur h / C |
+<!-- jetons:schemas:début -->
+| Schéma (id) | Pierre | Accent h / C | Corps h / C | Traits h / C | Cœur h / C |
 |---|---|---|---|---|---|
-| **Étincelle** (`etincelle`, par défaut) | l'étincelle orange sur le silex bleu-gris | 68 / 0,165 | 70 / 0,15 | 255 / 0,12 | 250 / 0,06 |
-| Malachite (`malachite`) | vert de malachite, veines de cuivre | 158 / 0,13 | 158 / 0,12 | 30 / 0,10 | 60 / 0,08 |
-| Chrysocolle (`chrysocolle`) | bleu-vert et quartz jaune | 205 / 0,11 | 205 / 0,10 | 285 / 0,12 | 95 / 0,10 |
-| Lapis (`lapis`) | bleu du lapis-lazuli, paillettes de pyrite | 264 / 0,14 | 264 / 0,14 | 275 / 0,12 | 92 / 0,12 |
-| Améthyste (`amethyste`) | violet, quartz rose | 305 / 0,13 | 305 / 0,13 | 300 / 0,12 | 350 / 0,08 |
-| Graphite (`graphite`) | aucune couleur : pour qui n'en veut pas | 250 / 0 | 0 | 0 | 0 |
+| **Galet** (`galet`, par défaut) | Par défaut : le bleu-vert du galet roulé, le percuteur qui tire l'étincelle du silex. | 205 / 0,1 | 205 / 0,08 | 205 / 0,05 | 205 / 0,03 |
+| Ardoise (`ardoise`) | Le bleu d'ardoise, la pierre sur laquelle on écrit. | 264 / 0,11 | 264 / 0,07 | 264 / 0,07 | 264 / 0,03 |
+| Géode (`geode`) | Le violet des cristaux au creux de la géode. | 305 / 0,13 | 305 / 0,13 | 305 / 0,08 | 305 / 0,04 |
+| Quartz (`quartz`) | Le vert pâle du prisme de quartz. | 150 / 0,1 | 150 / 0,07 | 150 / 0,07 | 150 / 0,04 |
+| Pyrite (`pyrite`) | L'or des cubes de pyrite. | 92 / 0,13 | 92 / 0,13 | 92 / 0,06 | 92 / 0,05 |
+| Onyx (`onyx`) | Sans teinte : le noir et le blanc de l'onyx. Pour qui veut une interface sans couleur. | 66 / 0 | 66 / 0 | 66 / 0 | 66 / 0 |
+<!-- jetons:schemas:fin -->
 
 Les valeurs dérivées (hexadécimal) :
 
+<!-- jetons:derives:début -->
 | Schéma | Thème | `accent` | `encre` = `focus` | `selection` | `sur_accent` | `icone_encre` | `icone_1` | `icone_2` | `icone_3` |
 |---|---|---|---|---|---|---|---|---|---|
-| Étincelle | sombre | `#FFA838` | `#FFA838` | `#4C3213` | `#221202` | `#F4E9DD` | `#E69825` | `#064180` | `#D1E7FF` |
-| Étincelle | clair | `#FFA838` | `#8B5500` | `#FCDBB9` | `#221202` | `#322618` | `#E69825` | `#064180` | `#D1E7FF` |
-| Malachite | sombre | `#6CD79D` | `#6CD79D` | `#223F2F` | `#041B0F` | `#E1EFE6` | `#61C28E` | `#6E2920` | `#FFDDC3` |
-| Malachite | clair | `#6CD79D` | `#007346` | `#C9EBD6` | `#041B0F` | `#1C2D23` | `#61C28E` | `#6E2920` | `#FFDDC3` |
-| Chrysocolle | sombre | `#56D2DF` | `#56D2DF` | `#1D3E41` | `#001A1D` | `#DDEFF1` | `#50BDC9` | `#3E357E` | `#F9E596` |
-| Chrysocolle | clair | `#56D2DF` | `#00717A` | `#C5E9ED` | `#001A1D` | `#162D30` | `#50BDC9` | `#3E357E` | `#F9E596` |
-| Lapis | sombre | `#9DBDFF` | `#9DBDFF` | `#2B3852` | `#0D1528` | `#E4EBF9` | `#7FA9FF` | `#323981` | `#FFE38C` |
-| Lapis | clair | `#9DBDFF` | `#395EB2` | `#D3E2FF` | `#0D1528` | `#212938` | `#7FA9FF` | `#323981` | `#FFE38C` |
-| Améthyste | sombre | `#D1A8FF` | `#D1A8FF` | `#3D324B` | `#1A1124` | `#EEE8F6` | `#BE95EC` | `#4D2F77` | `#FFD8E9` |
-| Améthyste | clair | `#D1A8FF` | `#754D9E` | `#E8DAFA` | `#1A1124` | `#2C2535` | `#BE95EC` | `#4D2F77` | `#FFD8E9` |
-| Graphite | sombre | `#BEBEBE` | `#BEBEBE` | `#383838` | `#161616` | `#EBEBEB` | `#ABABAB` | `#424242` | `#E4E4E4` |
-| Graphite | clair | `#BEBEBE` | `#636363` | `#E1E1E1` | `#161616` | `#292929` | `#ABABAB` | `#424242` | `#E4E4E4` |
+| Galet | sombre | `#65D0DC` | `#65D0DC` | `#213D41` | `#001A1D` | `#DDEFF1` | `#69BAC3` | `#1C4A4F` | `#CFEBEE` |
+| Galet | clair | `#65D0DC` | `#00717A` | `#C7E9EC` | `#001A1D` | `#162D30` | `#69BAC3` | `#1C4A4F` | `#CFEBEE` |
+| Ardoise | sombre | `#9DBDFF` | `#9DBDFF` | `#2E384C` | `#0D1528` | `#E4EBF9` | `#94ABD8` | `#2F4168` | `#DBE5F9` |
+| Ardoise | clair | `#9DBDFF` | `#4361A2` | `#D4E2FC` | `#0D1528` | `#212938` | `#94ABD8` | `#2F4168` | `#DBE5F9` |
+| Géode | sombre | `#D1A8FF` | `#D1A8FF` | `#3D324B` | `#1A1124` | `#EEE8F6` | `#BE95EC` | `#4C3664` | `#EBDEFB` |
+| Géode | clair | `#D1A8FF` | `#754D9E` | `#E8DAFA` | `#1A1124` | `#2C2535` | `#BE95EC` | `#4C3664` | `#EBDEFB` |
+| Quartz | sombre | `#8ED09C` | `#8ED09C` | `#2B3D2E` | `#071B0C` | `#E2EFE4` | `#8CB894` | `#244D2E` | `#D3EDD7` |
+| Quartz | clair | `#8ED09C` | `#337344` | `#D2E8D5` | `#071B0C` | `#1E2D21` | `#8CB894` | `#244D2E` | `#D3EDD7` |
+| Pyrite | sombre | `#DCBB50` | `#DCBB50` | `#40371B` | `#1D1500` | `#F0EBDD` | `#C8A83A` | `#4E4119` | `#F0E4BF` |
+| Pyrite | clair | `#DCBB50` | `#786100` | `#ECE1C0` | `#1D1500` | `#2E2917` | `#C8A83A` | `#4E4119` | `#F0E4BF` |
+| Onyx | sombre | `#BEBEBE` | `#BEBEBE` | `#383838` | `#161616` | `#EBEBEB` | `#ABABAB` | `#424242` | `#E4E4E4` |
+| Onyx | clair | `#BEBEBE` | `#636363` | `#E1E1E1` | `#161616` | `#292929` | `#ABABAB` | `#424242` | `#E4E4E4` |
+<!-- jetons:derives:fin -->
 
-Preuve visuelle : `mockups/schemas.html` (capture `schemas.png`) montre la même petite scène dans les six schémas, en sombre et en clair ; `composants.html` montre une bande par schéma avec ses pastilles.
+Correspondance avec les schémas d'avant le 2026-12-11, pour la migration des réglages enregistrés : `etincelle` → `galet`, `chrysocolle` → `galet`, `lapis` → `ardoise`, `amethyste` → `geode`, `malachite` → `quartz`, `graphite` → `onyx`.
+
+Preuve visuelle : `mockups/schemas.html` montre la même petite scène dans les six schémas, en sombre et en clair ; `composants.html` montre une bande par schéma avec ses pastilles ; le vrai rendu est dans `design/captures/vitrine/`.
 
 ### 2.3 La règle de dérivation
 
@@ -113,7 +125,7 @@ Rôles :
 | `icone_2` (traits intérieurs) | `oklch(0,38, C₂, h₂)` | idem |
 | `icone_3` (cœur) | `oklch(0,92, C₃, h₃)` | idem |
 
-Les trois couleurs d'icône sont les mêmes dans les deux thèmes : seule l'encre (le contour) s'inverse. Un dossier a donc la même couleur partout, ce qui aide à le reconnaître.
+Les trois couleurs d'icône sont les mêmes dans les deux thèmes : seule l'encre (le contour) s'inverse. En clair, `icone_encre` (L 0,28, chroma 0,03 au plus) a la clarté du contour des logos (L 0,30, teinté) : icônes et pierres sont cernées du même trait.
 
 ### 2.4 États sémantiques
 
@@ -129,6 +141,8 @@ Les trois couleurs d'icône sont les mêmes dans les deux thèmes : seule l'encr
 | Danger (bouton) | fond `danger`, texte `sur_danger` en gras | le libellé, qui nomme l'action (« Réinitialiser ») |
 | En cours d'usage (puce) | puce pleine `accent`, icône `sur_accent` | puce pleine plutôt qu'au trait, et libellé dans la bulle |
 
+Le focus (2 px) a l'épaisseur du contour d'une pierre de 32 px (2 unités sur 32). L'anneau de focus n'est jamais de la couleur d'une pierre voisine, car il suit le schéma et pas l'application.
+
 ### 2.5 Le terminal
 
 Seize couleurs dérivées (teintes fixes : rouge 25, vert 145, jaune 88, bleu 255, magenta 330, cyan 200 ; L 0,76 / vif 0,84 / C 0,12 en sombre ; L 0,50 / vif 0,44 / C 0,14 en clair). `noir`, `blanc`, `blanc_vif` échouent volontairement contre le fond du terminal dans un des deux thèmes : ce sont des couleurs de fond dans les programmes qui les emploient, pas des couleurs de texte. Le terminal n'applique pas l'accent du schéma, sauf au curseur (`accent`).
@@ -142,34 +156,34 @@ Seuils : 4,5:1 pour le texte (WCAG 2.1, 1.4.3), 3:1 pour les contours de contrô
 
 | Paire | Usage | Seuil | Sombre | Clair |
 |---|---|---|---|---|
-| `texte` / `bureau` | texte sur le bureau | 4.5:1 | 14.63 | 10.91 |
-| `texte` / `surface` | texte courant | 4.5:1 | 13.49 | 15.72 |
-| `texte` / `champ` | saisie, terminal | 4.5:1 | 14.47 | 16.91 |
-| `texte` / `eleve` | menus, infobulles | 4.5:1 | 11.87 | 16.91 |
-| `texte` / `survol` | ligne survolée | 4.5:1 | 10.26 | 13.75 |
-| `texte` / `systeme` | barre de titre, panneau | 4.5:1 | 11.04 | 13.37 |
-| `texte_doux` / `surface` | texte secondaire | 4.5:1 | 7.78 | 7.21 |
-| `texte_doux` / `champ` | texte d'aide dans un champ | 4.5:1 | 8.35 | 7.75 |
-| `texte_doux` / `systeme` | titre de fenêtre inactive | 4.5:1 | 6.37 | 6.13 |
-| `texte_doux` / `survol` | texte secondaire survolé | 4.5:1 | 5.92 | 6.30 |
-| `bordure_forte` / `surface` | contour de contrôle | 3:1 | 4.01 | 3.84 |
-| `bordure_forte` / `champ` | contour de champ | 3:1 | 4.30 | 4.13 |
-| `bordure_forte` / `systeme` | contour de puce | 3:1 | 3.28 | 3.26 |
+| `texte` / `bureau` | texte sur le bureau | 4.5:1 | 14.63 | 10.95 |
+| `texte` / `surface` | texte courant | 4.5:1 | 13.49 | 15.78 |
+| `texte` / `champ` | saisie, terminal | 4.5:1 | 14.47 | 16.99 |
+| `texte` / `eleve` | menus, infobulles | 4.5:1 | 11.87 | 16.99 |
+| `texte` / `survol` | ligne survolée | 4.5:1 | 10.26 | 13.79 |
+| `texte` / `systeme` | barre de titre, panneau | 4.5:1 | 11.04 | 13.41 |
+| `texte_doux` / `surface` | texte secondaire | 4.5:1 | 7.78 | 7.22 |
+| `texte_doux` / `champ` | texte d'aide dans un champ | 4.5:1 | 8.35 | 7.78 |
+| `texte_doux` / `systeme` | titre de fenêtre inactive | 4.5:1 | 6.37 | 6.14 |
+| `texte_doux` / `survol` | texte secondaire survolé | 4.5:1 | 5.92 | 6.32 |
+| `bordure_forte` / `surface` | contour de contrôle | 3:1 | 4.01 | 3.85 |
+| `bordure_forte` / `champ` | contour de champ | 3:1 | 4.30 | 4.14 |
+| `bordure_forte` / `systeme` | contour de puce | 3:1 | 3.28 | 3.27 |
 | `texte_inactif` / `surface` | texte inactif (exempté WCAG) | — | 3.39 | 3.14 |
-| `danger` / `surface` | texte d'erreur | 4.5:1 | 5.96 | 6.07 |
-| `danger` / `champ` | erreur sous un champ | 4.5:1 | 6.40 | 6.53 |
-| `sur_danger` / `danger` | bouton destructif | 4.5:1 | 6.47 | 6.53 |
+| `danger` / `surface` | texte d'erreur | 4.5:1 | 6.28 | 6.07 |
+| `danger` / `champ` | erreur sous un champ | 4.5:1 | 6.74 | 6.53 |
+| `sur_danger` / `danger` | bouton destructif | 4.5:1 | 6.82 | 6.53 |
 
 #### Schémas (sombre / clair)
 
 | Schéma | `sur_accent`/`accent` (4,5) | `encre`/`surface` (4,5) | `encre`/`systeme` (4,5) | `encre`/`bureau` (3) | `texte`/`selection` (4,5) | `encre`/`selection` (3) |
 |---|---|---|---|---|---|---|
-| Étincelle | 9.44 / 9.44 | 8.20 / 5.75 | 6.71 / 4.89 | 8.89 / 3.99 | 10.12 / 12.86 | 6.15 / 4.70 |
-| Malachite | 10.13 / 10.13 | 8.90 / 5.52 | 7.29 / 4.69 | 9.65 / 3.83 | 9.86 / 13.15 | 6.51 / 4.61 |
-| Chrysocolle | 10.02 / 10.02 | 8.78 / 5.36 | 7.19 / 4.56 | 9.52 / 3.72 | 9.87 / 13.08 | 6.43 / 4.46 |
-| Lapis | 9.66 / 9.66 | 8.38 / 5.71 | 6.87 / 4.86 | 9.09 / 3.96 | 10.02 / 12.96 | 6.23 / 4.71 |
-| Améthyste | 9.36 / 9.36 | 8.08 / 5.90 | 6.62 / 5.01 | 8.77 / 4.09 | 10.22 / 12.75 | 6.12 / 4.78 |
-| Graphite | 9.74 / 9.74 | 8.49 / 5.59 | 6.95 / 4.75 | 9.21 / 3.88 | 10.02 / 12.93 | 6.31 / 4.59 |
+| Galet | 9.96 / 9.96 | 8.72 / 5.35 | 7.14 / 4.55 | 9.46 / 3.72 | 9.92 / 13.18 | 6.42 / 4.47 |
+| Ardoise | 9.66 / 9.66 | 8.38 / 5.62 | 6.87 / 4.78 | 9.09 / 3.90 | 10.05 / 13.01 | 6.25 / 4.63 |
+| Géode | 9.36 / 9.36 | 8.08 / 5.89 | 6.62 / 5.01 | 8.77 / 4.09 | 10.22 / 12.81 | 6.12 / 4.78 |
+| Quartz | 9.95 / 9.95 | 8.76 / 5.31 | 7.17 / 4.51 | 9.50 / 3.68 | 9.92 / 13.14 | 6.44 / 4.42 |
+| Pyrite | 9.72 / 9.72 | 8.47 / 5.56 | 6.93 / 4.73 | 9.18 / 3.86 | 10.08 / 13.02 | 6.33 / 4.59 |
+| Onyx | 9.74 / 9.74 | 8.49 / 5.58 | 6.95 / 4.74 | 9.21 / 3.87 | 10.02 / 12.99 | 6.31 / 4.59 |
 
 #### Icônes trichromes : contrastes (sombre / clair)
 
@@ -177,12 +191,12 @@ Seuil 3:1 (WCAG 1.4.11, éléments graphiques). « min. fonds » = pire cas de `
 
 | Schéma | `icone_encre` / min. fonds | `icone_2` / `icone_1` | `icone_3` / `icone_2` | `icone_1` / `surface` (3 en sombre) |
 |---|---|---|---|---|
-| Étincelle | 9.90 / 11.20 | 4.28 / 4.28 | 7.99 / 7.99 | 6.68 / 2.20 |
-| Malachite | 9.72 / 11.28 | 4.81 / 4.81 | 8.19 / 8.19 | 7.23 / 2.03 |
-| Chrysocolle | 9.73 / 11.19 | 4.70 / 4.70 | 8.27 / 8.27 | 7.11 / 2.06 |
-| Lapis | 9.80 / 11.18 | 4.43 / 4.43 | 8.15 / 8.15 | 6.78 / 2.16 |
-| Améthyste | 9.97 / 11.13 | 4.37 / 4.37 | 8.17 / 8.17 | 6.54 / 2.25 |
-| Graphite | 9.84 / 11.13 | 4.38 / 4.38 | 7.90 / 7.90 | 6.87 / 2.14 |
+| Galet | 9.78 / 11.22 | 4.39 / 4.39 | 7.83 / 7.83 | 7.07 / 2.07 |
+| Ardoise | 9.83 / 11.18 | 4.37 / 4.37 | 7.99 / 7.99 | 6.82 / 2.15 |
+| Géode | 9.97 / 11.13 | 4.31 / 4.31 | 8.11 / 8.11 | 6.54 / 2.24 |
+| Quartz | 9.78 / 11.18 | 4.32 / 4.32 | 7.75 / 7.75 | 7.06 / 2.08 |
+| Pyrite | 9.90 / 11.13 | 4.35 / 4.35 | 7.91 / 7.91 | 6.85 / 2.14 |
+| Onyx | 9.84 / 11.13 | 4.38 / 4.38 | 7.90 / 7.90 | 6.87 / 2.13 |
 
 #### Icônes trichromes : écart visible entre `icone_1` (corps) et `icone_3` (cœur)
 
@@ -190,27 +204,27 @@ Seuil 3:1 (WCAG 1.4.11, éléments graphiques). « min. fonds » = pire cas de `
 
 | Schéma | Thème | ΔL | normale | protanopie | deutéranopie | tritanopie |
 |---|---|---|---|---|---|---|
-| Étincelle | sombre | 18 | 26 | 29 | 25 | 25 |
-| Étincelle | clair | 18 | 26 | 29 | 25 | 25 |
-| Malachite | sombre | 18 | 23 | 13 | 18 | 23 |
-| Malachite | clair | 18 | 23 | 13 | 18 | 23 |
-| Chrysocolle | sombre | 18 | 24 | 19 | 24 | 24 |
-| Chrysocolle | clair | 18 | 24 | 19 | 24 | 24 |
-| Lapis | sombre | 18 | 30 | 27 | 32 | 23 |
-| Lapis | clair | 18 | 30 | 27 | 32 | 23 |
-| Améthyste | sombre | 18 | 21 | 20 | 21 | 18 |
-| Améthyste | clair | 18 | 21 | 20 | 21 | 18 |
-| Graphite | sombre | 18 | 18 | 18 | 18 | 18 |
-| Graphite | clair | 18 | 18 | 18 | 18 | 18 |
+| Galet | sombre | 18 | 19 | 16 | 18 | 19 |
+| Galet | clair | 18 | 19 | 16 | 18 | 19 |
+| Ardoise | sombre | 18 | 19 | 18 | 19 | 19 |
+| Ardoise | clair | 18 | 19 | 18 | 19 | 19 |
+| Géode | sombre | 18 | 20 | 21 | 20 | 19 |
+| Géode | clair | 18 | 20 | 21 | 20 | 19 |
+| Quartz | sombre | 18 | 18 | 17 | 18 | 18 |
+| Quartz | clair | 18 | 18 | 17 | 18 | 18 |
+| Pyrite | sombre | 18 | 20 | 21 | 19 | 18 |
+| Pyrite | clair | 18 | 20 | 21 | 19 | 18 |
+| Onyx | sombre | 18 | 18 | 18 | 18 | 18 |
+| Onyx | clair | 18 | 18 | 18 | 18 | 18 |
 
 #### Terminal (sur `champ`)
 
 | Couleur | Sombre | Clair |
 |---|---|---|
-| `texte` | 14.47 | 16.91 |
-| `noir` | 1.33 | 16.03 |
-| `blanc` | 9.04 | 1.87 |
-| `noir_vif` | 4.66 | 5.99 |
+| `texte` | 14.47 | 16.99 |
+| `noir` | 1.33 | 16.14 |
+| `blanc` | 9.04 | 1.88 |
+| `noir_vif` | 4.66 | 6.02 |
 | `blanc_vif` | 15.54 | 1.27 |
 | `rouge` | 7.52 | 6.44 |
 | `rouge_vif` | 10.06 | 8.41 |
@@ -463,7 +477,9 @@ Se retournent : `Arrows/left`, `Arrows/right`, `Arrows/right-small` (chevron d'a
 
 **Rendus dérivés mécaniquement.** À la construction, par le lecteur SVG de Jaspe : `jaspe_svg_subset::parse_literal` (le lecteur durci des icônes, aux couleurs littérales du fichier, au plus 16) puis `jaspe_icons::render_logo` (de 1 à 256 px, taille libre), ou `jaspe_icons::logo_planes` pour un pré-rendu en poids teint sans rastériseur (`draw_planes`). Le rendu de logo est fidèle au fichier, à la différence de celui des icônes : pas de facteur de trait (le contour de 2 unités fait 4 px à 64 px), épaisseurs fractionnaires anticrénelées (un trait sous le demi-pixel est sauté), aucun calage des segments droits sur la grille. Aucun PNG édité à la main. Tests : les onze fichiers, ni plus ni moins, passent le lecteur (`every_stone_logo_is_accepted`) et se rendent de 16 à 256 px (`every_stone_logo_renders_up_to_256`, `every_logo_renders_at_every_size`) ; le menu de démarrage compare l'empreinte de ses fichiers sources à celle des images relues (`the_pre_rendered_set_comes_from_the_reviewed_sources`) : un logo retouché fait échouer les tests jusqu'à la régénération. Planches : `design/logo/rendus-clair.png`, `design/logo/rendus-sombre.png` (une pierre par rangée, ordre alphabétique, 16, 24, 32, 48, 64 et 128 px, sur `surface`).
 
-**Où ils servent.** Le menu de démarrage de Galet (`jaspe-boot`) pré-rend `silex.svg` à 24 px (`BootIcon::Silex`, 5 plans, 2 880 octets de poids) ; les autres pierres n'y entrent pas (2,8 à 3,9 Kio chacune à 24 px, sans usage au démarrage). Le lanceur d'applications pourra les prendre comme icônes d'exemple.
+**Où ils servent.** Le menu de démarrage de Galet (`jaspe-boot`) pré-rend `silex.svg` à 24 px (`BootIcon::Silex`, 5 plans, 2 880 octets de poids) ; les autres pierres n'y entrent pas (2,8 à 3,9 Kio chacune à 24 px, sans usage au démarrage). Le lanceur d'applications pourra les prendre comme icônes d'exemple. Le schéma par défaut, Galet, a la teinte du logo de Galet ; les autres schémas prennent chacun la teinte de leur pierre (2.2).
+
+**Sur l'interface, une pierre repose sur un puits `champ`.** Posée directement sur `systeme` (le panneau), Basalte et Obsidienne tombent sous 3:1 en sombre (2,77 et 2,73 : contour et masse foncés sur fond foncé). Le bouton-logo du panneau et toute pierre posée sur une surface système ont donc un fond `champ`, dans les deux thèmes, et jamais `survol` (plus clair, donc pire en sombre) ; le survol et le focus se marquent autour du puits (anneau `focus` de 2 px, 2.4). Ainsi le contour ou la masse de chaque pierre fait au moins 3,58:1 dans chaque schéma et chaque thème (test `every_stone_reads_on_its_well`, qui échoue aussi si le puits devient inutile). Les logos ne sont pas retouchés pour cela.
 
 **Lisibilité** (mesurée par le dessinateur, non corrigée ici) : le contour très foncé porte chaque pierre sur les fonds clairs (≥ 8,6:1), la masse la porte sur les fonds sombres ; quelques masses claires restent sous 3:1 sur `surface` et `bureau` sombres ou clairs selon la pierre (tableau du `LISEZMOI.md` du brouillon). Obsidienne, noire par demande, est portée par son contour gris acier `#6B7480` (3,05:1 au pire). Dans le menu de démarrage, la meilleure teinte du logo de Silex fait au moins 10,26:1 sur `champ`, `survol` et `selection` dans les douze palettes (pire cas : Malachite sombre, sélection ; test `icon_contrasts_in_every_palette`).
 
@@ -1000,7 +1016,7 @@ Les widgets ne connaissent que des noms de rôle (`surface`, `encre`, `selection
 | 3 | **Panneau en rail vertical côté début (56 px)** | Moyen : la coquille, la position des bulles et des notifications, et les règles RTL changent ; les applications ne sont pas touchées. |
 | 4 | **Atkinson Hyperlegible Next + JetBrains Mono** | Moyen : l'échelle et les gardes de hauteur sont calculées pour ces métriques ; changer de police impose de revoir l'échelle et de recapturer. Atkinson ne couvre ni le grec, ni le cyrillique, ni le vietnamien (repli Noto Sans nécessaire). |
 | 5 | **Le repère personnel (mot secret) dans la bande système** | Faible à ajouter ou retirer techniquement ; il faut le demander à l'installation et l'expliquer, ce qui coûte un écran d'accueil. |
-| 6 | **Six schémas, Étincelle par défaut, thème sombre par défaut** | Faible : ajouter un schéma = six lignes ; changer la valeur par défaut = une ligne. |
+| 6 | **Six schémas, un par pierre, Galet par défaut, thème sombre par défaut** | Faible : ajouter un schéma = quelques lignes de `outils/sources.toml` ; changer la valeur par défaut = une ligne. |
 | 7 | **Pare-feu : entrées non prévues toujours refusées, sans réglage ni demande** (il n'y a pas d'application à qui demander) | Faible techniquement ; ajouter un réglage ouvrirait une question à laquelle la personne ne peut pas répondre en connaissance de cause. |
 | 8 | **Règle des icônes : multicolore ≥ 24 px, trait en dessous ; tailles 16/24/32/48/64 ; 20 interdit** | Moyen : toute la pré-rastérisation et les gabarits de lignes en dépendent. |
 | 9 | **Fichiers ne voit pas les espaces des applications ; leur gestion (tailles, cache, export, réinitialisation) est dans Réglages › Applications** | Moyen : revenir dessus donnerait à Fichiers une capacité de lecture sur tous les espaces, ce qui touche le modèle de capacités, pas seulement l'interface. |

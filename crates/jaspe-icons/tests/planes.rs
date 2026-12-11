@@ -176,7 +176,7 @@ fn every_logo_renders_at_every_size() {
     let sizes = [16u32, 24, 32, 48, 64, 128];
     let (cw, ch) = (136u32, 136u32);
     for (theme, t) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
-        let p = app_palette(Scheme::Etincelle, theme);
+        let p = app_palette(Scheme::Galet, theme);
         let (w, h) = (cw * sizes.len() as u32, ch * names.len() as u32);
         let mut s = Surface::new(w, h, Color::from_argb(p.get(Token::Surface).argb())).unwrap();
         for (row, path) in names.iter().enumerate() {

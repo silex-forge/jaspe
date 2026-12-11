@@ -149,7 +149,7 @@ Le trait `Renderer` (É6 7.10) a deux méthodes : `compose(&Scene, &Region, &mut
 
 ### Gamma du texte : mélange en sRGB encodé (tranché le 9 décembre 2026)
 
-Le seul alpha de Jaspe est la couverture au bord des glyphes et des icônes. Deux façons de la poser ont été mesurées sur l'échelle de la charte (3.2 : `legende` 12, `code` 13, `corps` 14 en 400 et 600, `titre` 16, `entete` 20, `affichage` 28), schéma Étincelle, `texte` sur `surface`, dans les deux thèmes (`crates/jaspe-text/tests/gamma.rs`, planche dans `design/captures/texte/gamma-srgb-lineaire.png` : sombre sRGB, sombre linéaire, clair sRGB, clair linéaire).
+Le seul alpha de Jaspe est la couverture au bord des glyphes et des icônes. Deux façons de la poser ont été mesurées sur l'échelle de la charte (3.2 : `legende` 12, `code` 13, `corps` 14 en 400 et 600, `titre` 16, `entete` 20, `affichage` 28), schéma Étincelle (le défaut d'alors, avant 0.40.0), `texte` sur `surface`, dans les deux thèmes (`crates/jaspe-text/tests/gamma.rs`, planche dans `design/captures/texte/gamma-srgb-lineaire.png` : sombre sRGB, sombre linéaire, clair sRGB, clair linéaire).
 
 | Mesure | sRGB encodé, sombre | linéaire, sombre | sRGB encodé, clair | linéaire, clair |
 |---|---|---|---|---|

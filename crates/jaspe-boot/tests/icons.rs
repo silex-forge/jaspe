@@ -108,7 +108,7 @@ fn menu<'f>(
         0,
         seconds,
         Size::new(W, H),
-        app_palette(Scheme::Etincelle, theme),
+        app_palette(Scheme::Galet, theme),
     )
     .unwrap()
 }
@@ -120,7 +120,7 @@ fn plain<'f>(fonts: &'f Fonts, theme: Theme) -> BootMenu<'f, 'static> {
         0,
         5,
         Size::new(W, H),
-        app_palette(Scheme::Etincelle, theme),
+        app_palette(Scheme::Galet, theme),
     )
     .unwrap()
 }
@@ -411,7 +411,7 @@ fn icon_menu_images_in_both_themes() {
             // Hors des boîtes des textes (icônes comprises), les deux
             // sources donnent les mêmes pixels au bit près.
             let mut masked = out.clone();
-            let bg = app_palette(Scheme::Etincelle, theme).bureau.argb();
+            let bg = app_palette(Scheme::Galet, theme).bureau.argb();
             let line = jaspe_theme::font::CORPS.line_height as i32;
             for id in m.widgets() {
                 let r = m.ui().rect(id).unwrap();

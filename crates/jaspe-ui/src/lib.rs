@@ -53,4 +53,4 @@ pub use ui::{
     FrameStats, Group, MAX_FOCUS_ROUNDS, MAX_WIDGETS, Resources, Ui, UiError, WORK_PER_WIDGET,
     WidgetId, click, press,
 };
-pub use widget::{EventCx, PaintCx, Role, State, Widget};
+pub use widget::{EventCx, PaintCx, Role, Roving, State, Widget};

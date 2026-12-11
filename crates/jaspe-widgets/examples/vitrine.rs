@@ -1,0 +1,183 @@
+//! Vitrine : une fenêtre de gestionnaire de fichiers rendue par Jaspe seul
+//! (sur le processeur, sans fenêtre ni dépendance), écrite en PPM.
+//!
+//! ```sh
+//! cargo run --release -p jaspe-widgets --example vitrine -- vitrine.ppm
+//! cargo run --release -p jaspe-widgets --example vitrine -- vitrine-rtl.ppm --sombre --rtl
+//! ```
+//!
+//! La liste compte un milliard de rangées : seules les rangées visibles
+//! sont lues et mises en forme.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap
+)]
+
+use std::time::Instant;
+
+use jaspe_geom::{Point, Rect, Region, Size};
+use jaspe_icons::{Atlas, IconCache};
+use jaspe_raster::{Color, Surface};
+use jaspe_testkit::{Pnm, PnmKind};
+use jaspe_text::{Font, GlyphCache};
+use jaspe_theme::{Scheme, Theme, Token, app_palette, font};
+use jaspe_ui::{Align, Axis, Dim, Dir, Edges, Fonts, Group, Kind, Resources, Space, Style, Ui};
+use jaspe_widgets::{
+    Button, ButtonKind, CheckBox, Label, List, ListModel, Separator, Switch, TextField, Toolbar,
+};
+
+const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
+const W: u32 = 820;
+const H: u32 = 420;
+
+/// Un milliard de fichiers, nommés à la demande.
+struct Files;
+
+impl ListModel for Files {
+    fn len(&self) -> usize {
+        1_000_000_000
+    }
+
+    fn text(&self, index: usize, out: &mut Vec<u8>) {
+        let kinds = ["rapport", "photo", "notes", "archive", "facture"];
+        let ext = ["pdf", "png", "md", "zip", "pdf"];
+        let k = index % kinds.len();
+        out.extend_from_slice(format!("{}-{index:09}.{}", kinds[k], ext[k]).as_bytes());
+    }
+}
+
+/// Erreur d'une crate `no_std` (sans `std::error::Error`), en texte.
+fn err<E: std::fmt::Debug>(e: E) -> String {
+    format!("{e:?}")
+}
+
+fn main() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let out = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map_or("vitrine.ppm", String::as_str);
+    let theme = if args.iter().any(|a| a == "--sombre") {
+        Theme::Dark
+    } else {
+        Theme::Light
+    };
+    let rtl = args.iter().any(|a| a == "--rtl");
+
+    let face = Font::parse(ATKINSON).map_err(err)?;
+    let regular = [face.with_weight(400)];
+    let strong = [face.with_weight(600)];
+    let mut root = Style::new(Kind::Stack(Axis::Vertical));
+    root.align = Align::Start;
+    let mut ui = Ui::new(
+        Fonts {
+            regular: &regular,
+            strong: &strong,
+        },
+        root,
+    )
+    .map_err(err)?;
+    ui.set_atlas(Atlas::parse(jaspe_iconpark::ATLAS).map_err(err)?);
+    let r = ui.root();
+
+    // Barre d'outils : un seul arrêt de tabulation, parcouru aux flèches.
+    let bar = Toolbar::add(&mut ui, r).map_err(err)?;
+    Toolbar::add_directional_tool(&mut ui, bar, "left", "right", "Précédent").map_err(err)?;
+    let next =
+        Toolbar::add_directional_tool(&mut ui, bar, "right", "left", "Suivant").map_err(err)?;
+    ui.set_disabled(next, true).map_err(err)?;
+    Toolbar::add_tool(&mut ui, bar, "up", "Dossier parent").map_err(err)?;
+    Separator::add(&mut ui, bar).map_err(err)?;
+    Toolbar::add_tool(&mut ui, bar, "refresh", "Actualiser").map_err(err)?;
+    Toolbar::add_space(&mut ui, bar).map_err(err)?;
+    Button::add(&mut ui, bar, "Nouveau dossier", ButtonKind::Normal, false).map_err(err)?;
+    Toolbar::add_tool(&mut ui, bar, "more", "Plus d'actions").map_err(err)?;
+
+    // Contenu : la liste à gauche, un panneau de réglages à droite.
+    let body = ui
+        .add(
+            r,
+            Style {
+                width: Dim::Fill(1),
+                height: Dim::Fill(1),
+                padding: Edges::all(Space::L),
+                gap: Space::L,
+                ..Style::new(Kind::Stack(Axis::Horizontal))
+            },
+            Group::default(),
+        )
+        .map_err(err)?;
+    let list = List::add(&mut ui, body, Box::new(Files), false).map_err(err)?;
+    ui.update::<List, _>(list, |l, _| {
+        l.select(Some(2));
+        (jaspe_ui::Reply::REPAINT, ())
+    })
+    .map_err(err)?;
+    let side = ui
+        .add(
+            body,
+            Style {
+                width: Dim::Px(jaspe_geom::Fixed::from_int(300)),
+                gap: Space::M,
+                align: Align::Start,
+                ..Style::new(Kind::Stack(Axis::Vertical))
+            },
+            Group::default(),
+        )
+        .map_err(err)?;
+    Label::add(&mut ui, side, "Partage", font::TITRE, Token::Texte).map_err(err)?;
+    TextField::add(&mut ui, side, "Nom", "Nom du dossier", "Vacances 2026").map_err(err)?;
+    CheckBox::add(&mut ui, side, "Afficher les fichiers masqués", true).map_err(err)?;
+    let mut work = ui.default_work();
+    Switch::add(&mut ui, side, "Privé", "Partagé", false, &mut work).map_err(err)?;
+    let actions = ui
+        .add(
+            side,
+            Style {
+                gap: Space::S,
+                ..Style::new(Kind::Stack(Axis::Horizontal))
+            },
+            Group::default(),
+        )
+        .map_err(err)?;
+    Button::add(&mut ui, actions, "Annuler", ButtonKind::Normal, false).map_err(err)?;
+    Button::add(&mut ui, actions, "Enregistrer", ButtonKind::Primary, false).map_err(err)?;
+    if rtl {
+        ui.set_direction(Dir::Rtl);
+    }
+
+    let started = Instant::now();
+    let mut work = ui.default_work();
+    let stats = ui.frame(Size::new(W, H), &mut work).map_err(err)?;
+    let mut screen = Surface::new(W, H, Color::from_argb(0xFF00_0000)).map_err(err)?;
+    let mut glyphs = GlyphCache::new(1 << 20);
+    let mut icons = IconCache::new(1 << 20);
+    let mut region = Region::new();
+    region.add(Rect::from_ltrb(0, 0, W as i32, H as i32));
+    let mut res = Resources {
+        palette: app_palette(Scheme::DEFAULT, theme),
+        glyphs: &mut glyphs,
+        icons: &mut icons,
+    };
+    ui.render(&mut screen.canvas(), Point::ORIGIN, &region, &mut res);
+    let spent = started.elapsed();
+
+    let mut img = Pnm::new(PnmKind::Rgb, W as usize, H as usize);
+    for y in 0..H as i32 {
+        for x in 0..W as i32 {
+            let p = screen.pixel(x, y).unwrap_or(0);
+            let i = (y as usize * W as usize + x as usize) * 3;
+            img.data[i..i + 3].copy_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        }
+    }
+    std::fs::write(out, img.to_binary()).map_err(err)?;
+    println!(
+        "{out} : {W} × {H}, {} widgets placés, {} dessinés, {:.2} ms (premier passage et rendu entier)",
+        stats.placed,
+        stats.painted,
+        spent.as_secs_f64() * 1000.0
+    );
+    Ok(())
+}

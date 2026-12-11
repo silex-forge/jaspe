@@ -5,7 +5,7 @@ use core::any::Any;
 
 use jaspe_geom::{Fixed, Point, Rect};
 use jaspe_icons::{Atlas, IconId};
-use jaspe_layout::Dir;
+use jaspe_layout::{Axis, Dir};
 use jaspe_text::{Paragraph, Work};
 use jaspe_theme::Token;
 
@@ -57,6 +57,10 @@ pub enum Role {
     List,
     /// Barre de défilement.
     ScrollBar,
+    /// Barre d'outils (groupe à focus itinérant).
+    ToolBar,
+    /// Séparateur.
+    Separator,
 }
 
 impl Role {
@@ -72,8 +76,24 @@ impl Role {
             Self::TextField => "textfield",
             Self::List => "list",
             Self::ScrollBar => "scrollbar",
+            Self::ToolBar => "toolbar",
+            Self::Separator => "separator",
         }
     }
+}
+
+/// Groupe à focus itinérant ([`Widget::roving`]) : ses membres (les
+/// widgets focalisables dont il est le plus proche ancêtre itinérant) sont
+/// un seul arrêt de tabulation, le dernier membre focalisé, ou le premier
+/// s'il n'est plus focalisable ; les flèches de `axis` (en miroir en
+/// droite-à-gauche), Début et Fin passent d'un membre à l'autre quand le
+/// membre focalisé ne les consomme pas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Roving {
+    /// Axe des flèches.
+    pub axis: Axis,
+    /// Après le dernier membre, revenir au premier (et inversement).
+    pub wrap: bool,
 }
 
 /// Un widget : il réagit aux événements que [`crate::Ui`] lui route et
@@ -92,6 +112,11 @@ pub trait Widget: Any + Send + Sync {
     /// focalisable.
     fn interactive(&self) -> bool {
         self.focusable()
+    }
+
+    /// Groupe à focus itinérant ? Par défaut : non.
+    fn roving(&self) -> Option<Roving> {
+        None
     }
 
     /// Réagit à un événement.

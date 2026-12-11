@@ -11,6 +11,8 @@
 //! - [`TextField`] : champ de saisie d'une ligne (curseur visuel,
 //!   sélection, bidirectionnel, presse-papiers abstrait).
 //! - [`List`] : liste défilante virtualisée, avec sa [`ScrollBar`].
+//! - [`Toolbar`] : barre d'outils, un seul arrêt de tabulation parcouru
+//!   aux flèches ; boutons d'outil, [`Separator`], place extensible.
 //!
 //! Navigation complète au clavier : Tab et Maj+Tab (par [`jaspe_ui`]),
 //! Espace et Entrée activent, flèches dans l'interrupteur. Cibles de
@@ -31,6 +33,7 @@ mod list;
 pub mod look;
 pub mod scroll;
 mod switch;
+mod toolbar;
 
 pub use button::{Button, ButtonKind, ButtonShape};
 pub use checkbox::CheckBox;
@@ -39,3 +42,4 @@ pub use label::Label;
 pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES, MAX_ROWS};
 pub use scroll::ScrollBar;
 pub use switch::Switch;
+pub use toolbar::{Separator, Toolbar};

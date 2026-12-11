@@ -20,7 +20,7 @@ use jaspe_theme::{Theme, Token, font};
 use jaspe_ui::{
     Axis, Content, Dim, Dir, Group, Kind, Reply, Space, Style, TextId, Ui, UiError, WidgetId,
 };
-use jaspe_widgets::{Button, ButtonKind, CheckBox, Label, TextField};
+use jaspe_widgets::{Button, ButtonKind, CheckBox, Label, Separator, TextField, Toolbar};
 
 /// Textes : longs (repliés), courts, marques empilées au-dessus et
 /// au-dessous, approches négatives, droite-à-gauche, vide.
@@ -43,10 +43,27 @@ const VALUES: [&str; 4] = ["Factures", "", "\u{5e9}\u{5dc}", "a\u{302}\u{302}\u{
 
 #[derive(Clone, Copy, Debug)]
 enum Spec {
-    Label { text: usize, title: bool, style: u8 },
-    Button { text: usize, primary: bool },
-    Check { text: usize, on: bool },
-    Field { value: usize },
+    Label {
+        text: usize,
+        title: bool,
+        style: u8,
+    },
+    Button {
+        text: usize,
+        primary: bool,
+    },
+    Check {
+        text: usize,
+        on: bool,
+    },
+    Field {
+        value: usize,
+    },
+    /// Barre d'outils : trois outils, séparateur, place, bouton ; `off`
+    /// dit quels outils sont inactifs (un bit chacun).
+    Tools {
+        off: u8,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +71,9 @@ struct Model {
     rows: Vec<Vec<Spec>>,
     width: u32,
     rtl: bool,
+    /// Le générateur tire aussi des barres d'outils (sans elles, la suite
+    /// tirée est celle des graines d'avant leur arrivée).
+    tools: bool,
 }
 
 const HEIGHT: u32 = 360;
@@ -76,8 +96,8 @@ fn row_style() -> Style {
     st
 }
 
-/// Widget vivant : identifiant, texte modifiable.
-type Live = (WidgetId, Option<TextId>);
+/// Widget vivant : identifiant, texte modifiable, outils d'une barre.
+type Live = (WidgetId, Option<TextId>, Option<[WidgetId; 3]>);
 
 fn add_spec(ui: &mut Ui<'_, 'static>, row: WidgetId, spec: Spec) -> Live {
     match spec {
@@ -88,7 +108,7 @@ fn add_spec(ui: &mut Ui<'_, 'static>, row: WidgetId, spec: Spec) -> Live {
             if style != 0 {
                 ui.set_style(id, label_style(t, style)).unwrap();
             }
-            (id, Some(t))
+            (id, Some(t), None)
         }
         Spec::Button { text, primary } => {
             let kind = if primary {
@@ -98,13 +118,30 @@ fn add_spec(ui: &mut Ui<'_, 'static>, row: WidgetId, spec: Spec) -> Live {
             };
             let id = Button::add(ui, row, TEXTS[text], kind, false).unwrap();
             let t = ui.get::<Button>(id).unwrap().label();
-            (id, Some(t))
+            (id, Some(t), None)
         }
-        Spec::Check { text, on } => (CheckBox::add(ui, row, TEXTS[text], on).unwrap(), None),
+        Spec::Check { text, on } => (CheckBox::add(ui, row, TEXTS[text], on).unwrap(), None, None),
         Spec::Field { value } => {
             let id = TextField::add(ui, row, "Nom", "Indice", VALUES[value]).unwrap();
             let t = ui.get::<TextField>(id).unwrap().text();
-            (id, Some(t))
+            (id, Some(t), None)
+        }
+        Spec::Tools { off } => {
+            let bar = Toolbar::add(ui, row).unwrap();
+            let tools = [
+                Toolbar::add_directional_tool(ui, bar, "left", "right", "Précédent").unwrap(),
+                Toolbar::add_tool(ui, bar, "up", "Dossier parent").unwrap(),
+            ];
+            Separator::add(ui, bar).unwrap();
+            Toolbar::add_space(ui, bar).unwrap();
+            let last = Toolbar::add_tool(ui, bar, "more", "Plus d'actions").unwrap();
+            let tools = [tools[0], tools[1], last];
+            for (k, &id) in tools.iter().enumerate() {
+                if off & (1 << k) != 0 {
+                    ui.set_disabled(id, true).unwrap();
+                }
+            }
+            (bar, None, Some(tools))
         }
     }
 }
@@ -124,9 +161,12 @@ fn build<'e>(env: &'e Env, m: &Model) -> (Ui<'e, 'static>, Vec<(WidgetId, Vec<Li
     (ui, rows)
 }
 
-fn random_spec(rng: &mut Rng) -> Spec {
+fn random_spec(rng: &mut Rng, tools: bool) -> Spec {
     let text = rng.below(TEXTS.len() as u64) as usize;
-    match rng.below(4) {
+    match rng.below(if tools { 5 } else { 4 }) {
+        4 => Spec::Tools {
+            off: rng.below(8) as u8,
+        },
         0 => Spec::Label {
             text,
             title: rng.coin(),
@@ -182,13 +222,20 @@ fn frame_with(ui: &mut Ui<'_, '_>, rd: &mut Renderer, size: Size, rng: &mut Rng)
 }
 
 fn run(seed: u64, steps: usize, env: &Env) {
+    run_checked(seed, steps, 1, env, false);
+}
+
+/// [`run`], comparé à une interface neuve à partir du pas `check_from`
+/// seulement (les pas d'avant amènent l'état).
+fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: bool) {
     let mut rng = Rng::new(seed);
     let mut model = Model {
         rows: (0..3)
-            .map(|_| (0..3).map(|_| random_spec(&mut rng)).collect())
+            .map(|_| (0..3).map(|_| random_spec(&mut rng, tools)).collect())
             .collect(),
         width: 320,
         rtl: false,
+        tools,
     };
     let (mut ui, mut rows) = build(env, &model);
     let size = |m: &Model| Size::new(m.width, HEIGHT);
@@ -206,7 +253,7 @@ fn run(seed: u64, steps: usize, env: &Env) {
         match rng.below(8) {
             0 | 1 if n > 0 => {
                 // Texte d'une étiquette, d'un bouton ou d'un champ.
-                let (id, t) = rows[r].1[k];
+                let (id, t, _) = rows[r].1[k];
                 let Some(t) = t else { continue };
                 match &mut model.rows[r][k] {
                     Spec::Label { text, .. } | Spec::Button { text, .. } => {
@@ -217,12 +264,12 @@ fn run(seed: u64, steps: usize, env: &Env) {
                         *value = rng.below(VALUES.len() as u64) as usize;
                         ui.set_text(id, t, VALUES[*value].as_bytes()).unwrap();
                     }
-                    Spec::Check { .. } => {}
+                    Spec::Check { .. } | Spec::Tools { .. } => {}
                 }
             }
             2 if n > 0 => {
                 // Style d'une étiquette (parfois sans effet visible).
-                let (id, t) = rows[r].1[k];
+                let (id, t, _) = rows[r].1[k];
                 if let (Spec::Label { style, .. }, Some(t)) = (&mut model.rows[r][k], t) {
                     *style = rng.below(3) as u8;
                     ui.set_style(id, label_style(t, *style)).unwrap();
@@ -230,14 +277,14 @@ fn run(seed: u64, steps: usize, env: &Env) {
             }
             3 => model.width = rng.range_i32(200, 420) as u32,
             4 if n < 5 => {
-                let spec = random_spec(&mut rng);
+                let spec = random_spec(&mut rng, model.tools);
                 model.rows[r].push(spec);
                 let live = add_spec(&mut ui, rows[r].0, spec);
                 rows[r].1.push(live);
             }
             5 if n > 0 => {
                 model.rows[r].remove(k);
-                let (id, _) = rows[r].1.remove(k);
+                let (id, _, _) = rows[r].1.remove(k);
                 ui.remove(id).unwrap();
             }
             6 => {
@@ -245,7 +292,7 @@ fn run(seed: u64, steps: usize, env: &Env) {
                 ui.set_direction(if model.rtl { Dir::Rtl } else { Dir::Ltr });
             }
             7 if n > 0 => {
-                let (id, _) = rows[r].1[k];
+                let (id, _, _) = rows[r].1[k];
                 if let Spec::Check { on, .. } = &mut model.rows[r][k] {
                     *on = !*on;
                     let v = *on;
@@ -254,11 +301,21 @@ fn run(seed: u64, steps: usize, env: &Env) {
                         (Reply::REPAINT, ())
                     })
                     .unwrap();
+                } else if let (Spec::Tools { off }, Some(tools)) =
+                    (&mut model.rows[r][k], rows[r].1[k].2)
+                {
+                    // Un outil devient actif ou inactif.
+                    let t = rng.below(3) as usize;
+                    *off ^= 1 << t;
+                    ui.set_disabled(tools[t], *off & (1 << t) != 0).unwrap();
                 }
             }
             _ => continue,
         }
         frame_with(&mut ui, &mut rd, size(&model), &mut rng);
+        if steps_done < check_from {
+            continue;
+        }
         let (mut fresh, _) = build(env, &model);
         let mut work = fresh.default_work();
         fresh.frame(size(&model), &mut work).unwrap();
@@ -294,6 +351,11 @@ fn incremental_render_equals_a_fresh_ui() {
     for seed in 0..seeds {
         run(0x1ac5_0000 + seed, steps, &env);
     }
+    // Les mêmes nombres de graines avec des barres d'outils tirées aussi
+    // (graines à part : les contre-exemples gardés restent reproduits).
+    for seed in 0..seeds {
+        run_checked(0x7001_0000 + seed, steps, 1, &env, true);
+    }
 }
 
 /// Contre-exemples trouvés par la propriété (sur 1 500 graines), gardés :
@@ -304,11 +366,132 @@ fn incremental_render_equals_a_fresh_ui() {
 ///   géométrie sans refaire les listes et l'écran est dessiné entre-temps
 ///   (une liste gardée se dessine désormais dans le rognage avec lequel
 ///   elle a été gardée).
+///
+/// Sans leur correction, elles échouent aux pas 3 et 19 ; même réduites à
+/// ces pas, elles dépassent 15 minutes sous Miri. Leurs versions réduites,
+/// tuées chacune par le retrait de sa correction, y passent à leur place.
 #[test]
-#[cfg_attr(miri, ignore = "graines entières : couvertes sur l'hôte")]
+#[cfg_attr(
+    miri,
+    ignore = "plus de 15 min sous Miri ; sous Miri, a_direction_change_redraws_every_text et an_exhausted_widening_draws_kept_lists_in_their_clip"
+)]
 fn incremental_counterexamples_stay_fixed() {
     let env = Env::new();
     for seed in [0x1ac5_0008, 0x1ac5_0095] {
         run(seed, 40, &env);
     }
+}
+
+/// Hauteur des fenêtres des contre-exemples réduits : leur contenu y tient,
+/// et chaque rendu sous Miri coûte deux fois moins qu'à 360 px.
+const SHORT: u32 = 160;
+
+/// Écart au pixel entre l'écran tenu par les dégâts et une interface
+/// neuve, après : `model` posé à `from` px, puis élargi à `model.width`
+/// par un passage épuisé au budget `budget`, l'écran dessiné entre-temps,
+/// et un passage complet.
+fn widened(env: &Env, model: &Model, from: u32, budget: u64) -> usize {
+    let (mut ui, _) = build(env, model);
+    let mut rd = env.renderer(420, SHORT, Theme::Light);
+    let mut work = ui.default_work();
+    ui.frame(Size::new(from, SHORT), &mut work).unwrap();
+    rd.draw(&mut ui);
+    let size = Size::new(model.width, SHORT);
+    let mut work = Work::new(budget);
+    if ui.frame(size, &mut work).is_err() {
+        rd.draw(&mut ui);
+    }
+    let mut work = ui.default_work();
+    ui.frame(size, &mut work).unwrap();
+    rd.draw(&mut ui);
+    let (mut fresh, _) = build(env, model);
+    let mut work = fresh.default_work();
+    fresh.frame(size, &mut work).unwrap();
+    let mut whole = env.renderer(420, SHORT, Theme::Light);
+    whole.draw_all(&fresh);
+    rd.diff_in(&whole, size)
+}
+
+/// Contre-exemple 0x1ac5_0095 réduit : la fenêtre de 213 px s'élargit à
+/// 343 px par un passage épuisé, l'écran est dessiné entre-temps ; la
+/// liste gardée se dessine dans le rognage avec lequel elle l'a été.
+#[test]
+fn an_exhausted_widening_draws_kept_lists_in_their_clip() {
+    let env = Env::new();
+    let model = Model {
+        rows: vec![
+            vec![Spec::Button {
+                text: 3,
+                primary: false,
+            }],
+            vec![
+                Spec::Label {
+                    text: 3,
+                    title: false,
+                    style: 1,
+                },
+                Spec::Check { text: 7, on: false },
+                Spec::Field { value: 3 },
+            ],
+            vec![
+                Spec::Button {
+                    text: 5,
+                    primary: true,
+                },
+                Spec::Button {
+                    text: 1,
+                    primary: true,
+                },
+                Spec::Field { value: 0 },
+            ],
+        ],
+        width: 343,
+        rtl: false,
+        tools: false,
+    };
+    // Sans la correction, tout budget de 61 à 791 pas échoue (256 pixels) :
+    // les deux bouts et le milieu, un seul sous Miri.
+    let budgets: &[u64] = if cfg!(miri) { &[400] } else { &[61, 400, 791] };
+    for &b in budgets {
+        assert_eq!(widened(&env, &model, 213, b), 0, "budget {b}");
+    }
+}
+
+/// Contre-exemple 0x1ac5_0008 réduit : un champ vide (son indice) et une
+/// étiquette mixte ; le sens de l'interface change, l'écran tenu par les
+/// dégâts égale une interface neuve construite en droite-à-gauche (le
+/// sens fait partie de l'élément de texte).
+#[test]
+fn a_direction_change_redraws_every_text() {
+    let env = Env::new();
+    let mut model = Model {
+        rows: vec![vec![
+            Spec::Field { value: 1 },
+            Spec::Label {
+                text: 5,
+                title: false,
+                style: 0,
+            },
+        ]],
+        width: 240,
+        rtl: false,
+        tools: false,
+    };
+    let (mut ui, _) = build(&env, &model);
+    let size = Size::new(model.width, SHORT);
+    let mut rd = env.renderer(420, SHORT, Theme::Light);
+    let mut work = ui.default_work();
+    ui.frame(size, &mut work).unwrap();
+    rd.draw(&mut ui);
+    model.rtl = true;
+    ui.set_direction(Dir::Rtl);
+    let mut work = ui.default_work();
+    ui.frame(size, &mut work).unwrap();
+    rd.draw(&mut ui);
+    let (mut fresh, _) = build(&env, &model);
+    let mut work = fresh.default_work();
+    fresh.frame(size, &mut work).unwrap();
+    let mut whole = env.renderer(420, SHORT, Theme::Light);
+    whole.draw_all(&fresh);
+    assert_eq!(rd.diff_in(&whole, size), 0);
 }

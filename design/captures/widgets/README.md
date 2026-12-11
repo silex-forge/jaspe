@@ -6,6 +6,7 @@ Rendues par Jaspe lui-même (`jaspe-ui` et `jaspe-widgets`, rastérisation sur l
 |---|---|
 | `boutons-cases-segments-*.png` | bouton au repos, survolé, pressé, focus au clavier, inactif, compact ; principal (repos, survol, focus), danger, destructif ; avec icône, destructif avec icône, icône seule, icône seule compacte au focus, élidé à 320 px ; barre d'outils (repos, survol, focus, inactif), bouton large ; case au repos, cochée, au focus, inactive ; interrupteur (segment) arrêté, en marche au focus, survol de l'autre option |
 | `champs-*.png` | champ vide avec indice, rempli, au focus avec curseur, sélection complète, en erreur, inactif |
+| `barre-outils-*.png` | barre d'outils de `fichiers.html` (Précédent, Suivant inactif, Dossier parent, séparateur, place, « Nouveau dossier », Plus d'actions) : au repos, outil survolé, outil appuyé, focus au clavier sur le dernier membre, barre inactive, focus en droite-à-gauche (flèches de sens inversées) |
 | `listes-*.png` | liste au repos, rangée survolée, rangée choisie au focus du clavier avec poignée survolée, liste dense avec rangée choisie et poignée saisie |
 
 ## Comparaison à `design/mockups/composants.html`
@@ -19,3 +20,5 @@ Comparées côte à côte à la planche des composants (capture `design/mockups/
 5. **Icônes** : IconPark au trait, 16 px, couleur du texte, comme la maquette ; la loupe (`search`) à 16 px perd un peu de son manche, défaut de l'icône source à cette taille (même rendu dans `design/captures/icones`).
 6. **Textes de démonstration** : « Ouvrir » au lieu de « Exporter… » pour les états du bouton (largeur au minimum de 64 px, ce qui montre la borne).
 7. **Anneau de focus du bouton danger** : `sur_danger`, comme le bouton principal prend `sur_accent`. La maquette laissait `focus` sur le fond `danger` : 1,03:1 à 1,49:1 selon le schéma et le thème, un anneau invisible (WCAG 1.4.11 demande 3:1). La maquette est corrigée (`design/mockups/src/base.css`) ; le test `focus_ring_is_visible_on_every_button_kind_and_palette` exige 3:1 pour chaque sorte de bouton dans les douze palettes (relecture 2, M5).
+8. **Bouton d'outil** : survol et focus suivent les pans de 2 px des contrôles, là où `.btn-ic` de la maquette est carré ; l'appui, que la maquette ne montre pas, ajoute le contour `texte_doux` du bouton ordinaire appuyé (3:1 au moins sur `survol` dans les douze palettes, vérifié par le calcul).
+9. **Séparateur de barre** : boîte de 9 px (le filet de 1 px et ses deux marges de 4 px de `.sep-v`), la mise en page n'ayant pas de marges propres.

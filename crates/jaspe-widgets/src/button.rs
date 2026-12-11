@@ -65,6 +65,8 @@ pub struct Button {
     kind: ButtonKind,
     shape: ButtonShape,
     icon: Option<&'static str>,
+    /// Icône en droite-à-gauche (flèche de sens, par exemple).
+    icon_rtl: Option<&'static str>,
 }
 
 fn px(v: u32) -> Fixed {
@@ -175,6 +177,7 @@ impl Button {
             kind,
             shape,
             icon,
+            icon_rtl: None,
         };
         ui.add(parent, style, b)
             .inspect_err(|_| ui.texts_mut().remove(t))
@@ -190,6 +193,21 @@ impl Button {
     #[must_use]
     pub const fn kind(&self) -> ButtonKind {
         self.kind
+    }
+
+    /// Icône dessinée en droite-à-gauche à la place de la première (une
+    /// flèche « Précédent » pointe alors vers la droite) ; l'appelant
+    /// redessine.
+    pub const fn set_icon_rtl(&mut self, name: Option<&'static str>) {
+        self.icon_rtl = name;
+    }
+
+    /// Icône dans le sens `dir`.
+    fn icon_for(&self, dir: Dir) -> Option<&'static str> {
+        match (dir, self.icon_rtl) {
+            (Dir::Rtl, Some(name)) => Some(name),
+            _ => self.icon,
+        }
     }
 
     /// Couleurs (fond, contour, texte, anneau de focus) selon l'état.
@@ -294,6 +312,16 @@ impl Widget for Button {
                 pan: look::CONTROL_PAN,
                 color: fill,
             });
+            // Appui d'un bouton d'outil : contour `texte_doux`, comme le
+            // bouton ordinaire appuyé (la maquette n'en dit rien).
+            if s.pressed {
+                out.push(Item::PanRing {
+                    rect: r,
+                    pan: look::CONTROL_PAN,
+                    width: look::BORDER,
+                    color: Token::TexteDoux,
+                });
+            }
         }
         if cx.state().focus_visible {
             look::focus_ring(out, r, ring);
@@ -303,7 +331,7 @@ impl Widget for Button {
         let icon_y = r.y0().saturating_add(h.saturating_sub(ICON) / 2);
         match self.shape {
             ButtonShape::Icon | ButtonShape::CompactIcon => {
-                if let Some(name) = self.icon {
+                if let Some(name) = self.icon_for(cx.dir()) {
                     let x = r.x0().saturating_add(w.saturating_sub(ICON) / 2);
                     Self::icon_item(cx, out, name, Point::new(x, icon_y), ink);
                 }
@@ -332,7 +360,7 @@ impl Widget for Button {
                     r.x1().saturating_sub(side),
                     r.y1(),
                 );
-                let Some(name) = self.icon else {
+                let Some(name) = self.icon_for(cx.dir()) else {
                     look::line_text(cx, out, self.label, inner, true, ink);
                     return;
                 };

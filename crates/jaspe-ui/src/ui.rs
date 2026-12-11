@@ -115,6 +115,8 @@ struct Slot {
     /// laisserait sinon peindre hors de `bounds`).
     list_clip: Rect,
     queued: bool,
+    /// Groupe à focus itinérant : dernier membre focalisé.
+    roving_last: Option<u32>,
 }
 
 impl Slot {
@@ -146,6 +148,7 @@ impl Slot {
             bounds: Rect::EMPTY,
             list_clip: Rect::EMPTY,
             queued: false,
+            roving_last: None,
         }
     }
 }
@@ -1523,6 +1526,11 @@ impl<'f, 'a> Ui<'f, 'a> {
             self.call(i, &Event::FocusOut, clipboard, work);
         }
         if let Some(i) = to {
+            if let Some(g) = self.roving_group(i)
+                && let Some(s) = self.slots.get_mut(usize::try_from(g).unwrap_or(usize::MAX))
+            {
+                s.roving_last = Some(i);
+            }
             self.set_state(i, |s| {
                 s.focused = true;
                 s.focus_visible = visible;
@@ -1619,11 +1627,110 @@ impl<'f, 'a> Ui<'f, 'a> {
             };
             if let Some(&i) = self.order.get(k)
                 && self.focusable(i)
+                && self.tab_stop(i, work)?
             {
                 return Ok(Some(i));
             }
         }
         Ok(None)
+    }
+
+    /// Groupe à focus itinérant de `i` : son plus proche ancêtre qui en
+    /// est un (au plus `MAX_DEPTH` ancêtres).
+    fn roving_group(&self, i: u32) -> Option<u32> {
+        let mut cur = self.slot(i).and_then(|s| s.parent);
+        for _ in 0..jaspe_layout::MAX_DEPTH {
+            let p = cur?;
+            let s = self.slot(p)?;
+            if s.widget.as_ref().is_some_and(|w| w.roving().is_some()) {
+                return Some(p);
+            }
+            cur = s.parent;
+        }
+        None
+    }
+
+    /// Le focalisable `i` est-il un arrêt de tabulation ? Hors d'un groupe
+    /// itinérant, oui ; dans un groupe, s'il en est le membre retenu, ou
+    /// le premier membre focalisable quand le retenu ne l'est plus.
+    fn tab_stop(&self, i: u32, work: &mut Work) -> Result<bool, UiError> {
+        let Some(g) = self.roving_group(i) else {
+            return Ok(true);
+        };
+        let kept = self
+            .slot(g)
+            .and_then(|s| s.roving_last)
+            .filter(|&m| self.focusable(m) && self.roving_group(m) == Some(g));
+        if let Some(m) = kept {
+            return Ok(m == i);
+        }
+        Ok(self.roving_member(g, None, false, work)? == Some(i))
+    }
+
+    /// Membre focalisable de `g` : après `from` (avant si `back`) dans
+    /// l'ordre de l'arbre, ou le premier (le dernier si `back`) sans
+    /// `from`.
+    fn roving_member(
+        &self,
+        g: u32,
+        from: Option<u32>,
+        back: bool,
+        work: &mut Work,
+    ) -> Result<Option<u32>, UiError> {
+        let mut seen = from.is_none();
+        let mut found = None;
+        for &i in &self.order {
+            if !work.spend(1) {
+                return Err(UiError::Exhausted);
+            }
+            if Some(i) == from {
+                if back {
+                    return Ok(found);
+                }
+                seen = true;
+                continue;
+            }
+            if self.focusable(i) && self.roving_group(i) == Some(g) {
+                if back {
+                    found = Some(i);
+                } else if seen {
+                    return Ok(Some(i));
+                }
+            }
+        }
+        Ok(if back && from.is_none() { found } else { None })
+    }
+
+    /// Flèche, Début ou Fin non consommée dans un groupe itinérant : le
+    /// membre où va le focus.
+    fn roving_target(&self, key: Key, work: &mut Work) -> Result<Option<u32>, UiError> {
+        let Some(f) = self.focus else { return Ok(None) };
+        let Some(g) = self.roving_group(f) else {
+            return Ok(None);
+        };
+        let Some(roving) = self
+            .slot(g)
+            .and_then(|s| s.widget.as_ref())
+            .and_then(|w| w.roving())
+        else {
+            return Ok(None);
+        };
+        let rtl = self.dir == Dir::Rtl;
+        let next = match (roving.axis, key) {
+            (_, Key::Home) => return self.roving_member(g, None, false, work),
+            (_, Key::End) => return self.roving_member(g, None, true, work),
+            (Axis::Horizontal, Key::Right) | (Axis::Vertical, Key::Down) => {
+                !(rtl && roving.axis == Axis::Horizontal)
+            }
+            (Axis::Horizontal, Key::Left) => rtl,
+            (Axis::Vertical, Key::Up) => false,
+            _ => return Ok(None),
+        };
+        let to = self.roving_member(g, Some(f), !next, work)?;
+        if to.is_some() || !roving.wrap {
+            return Ok(to);
+        }
+        self.roving_member(g, None, !next, work)
     }
 
     fn update_hover(&mut self, at: Option<Point>, work: &mut Work) -> Result<(), UiError> {
@@ -1752,7 +1859,18 @@ impl<'f, 'a> Ui<'f, 'a> {
             Input::KeyDown(key, mods) => {
                 let target = self.focus.unwrap_or(self.root);
                 let handled = self.bubble(target, &Event::Key(key, mods), clipboard, work)?;
-                if !handled && key == Key::Tab && !mods.ctrl && !mods.alt {
+                let plain = !mods.ctrl && !mods.alt && !mods.shift && !mods.logo;
+                if !handled
+                    && plain
+                    && matches!(
+                        key,
+                        Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End
+                    )
+                {
+                    if let Some(to) = self.roving_target(key, work)? {
+                        self.move_focus(Some(to), true, clipboard, work)?;
+                    }
+                } else if !handled && key == Key::Tab && !mods.ctrl && !mods.alt {
                     let next = self.next_focus(mods.shift, work)?;
                     if next.is_some() {
                         self.move_focus(next, true, clipboard, work)?;

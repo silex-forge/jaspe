@@ -1,6 +1,6 @@
 [package]
 name = "jaspe-widgets"
-description = "Widgets de Jaspe sur jaspe-ui : étiquette, bouton, case à cocher, interrupteur, champ de saisie d'une ligne, liste virtualisée, barre de défilement ; états et dessin de la charte"
+description = "Widgets de Jaspe sur jaspe-ui : étiquette, bouton, case à cocher, interrupteur, champ de saisie d'une ligne, liste virtualisée, barre de défilement, barre d'outils ; états et dessin de la charte"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

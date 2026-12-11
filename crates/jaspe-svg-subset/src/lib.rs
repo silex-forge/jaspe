@@ -13,7 +13,10 @@
 //! `stroke-linejoin`, `stroke-linecap`, `stroke-miterlimit`, `transform`
 //! (`matrix`, `translate`, `scale`, `rotate`), hérités par les groupes.
 //! Les couleurs sont les quatre couleurs gabarits d'IconPark, chacune
-//! désignant un emplacement ([`Slot`], charte 5.1). Tout le reste (élément,
+//! désignant un emplacement ([`Slot`], charte 5.1) ; [`parse_literal`] lit
+//! à la place des couleurs littérales (`#rgb`, `#rrggbb`, `black`,
+//! `white`), au plus [`MAX_COLORS`], pour un dessin dont les couleurs sont
+//! les siennes (les logos, `design/logo/`). Tout le reste (élément,
 //! attribut, couleur, entité, texte, `DOCTYPE`, CSS) est **refusé** avec
 //! une erreur et son décalage dans l'entrée.
 //!
@@ -57,6 +60,8 @@ pub const MAX_ELEMENTS: usize = 512;
 pub const MAX_LAYERS: usize = 256;
 /// Nombre maximal de sommets, toutes couches confondues.
 pub const MAX_POINTS: usize = 16_384;
+/// Couleurs littérales distinctes au plus ([`parse_literal`]).
+pub const MAX_COLORS: usize = 16;
 /// Coordonnée maximale (en valeur absolue), en unités, après transformation.
 pub const OUT_OF_RANGE_UNITS: i32 = 4_096;
 
@@ -117,8 +122,11 @@ pub struct Contour {
 /// Couche : une peinture d'un élément, dans l'ordre du document.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Layer {
-    /// Emplacement de couleur.
+    /// Emplacement de couleur (sans objet si [`Layer::color`] est posé).
     pub slot: Slot,
+    /// Couleur littérale : rang dans [`Icon::colors`] ([`parse_literal`]
+    /// seulement ; `None` pour une icône à gabarits).
+    pub color: Option<u8>,
     /// Remplissage ou trait.
     pub kind: LayerKind,
     /// Contours.
@@ -134,6 +142,9 @@ pub struct Icon {
     pub height: Fixed,
     /// Couches, dans l'ordre de peinture.
     pub layers: Vec<Layer>,
+    /// Couleurs littérales `0xRRGGBB`, dans l'ordre de première peinture
+    /// (vide pour une icône à gabarits).
+    pub colors: Vec<u32>,
 }
 
 /// Nature d'une erreur.
@@ -158,8 +169,11 @@ pub enum ErrorKind {
     UnknownAttribute,
     /// Nombre mal formé ou hors bornes.
     BadNumber,
-    /// Couleur hors des quatre gabarits.
+    /// Couleur hors des quatre gabarits (ou, pour [`parse_literal`],
+    /// couleur littérale mal formée).
     BadPaint,
+    /// Plus de [`MAX_COLORS`] couleurs littérales distinctes.
+    TooManyColors,
     /// Valeur d'attribut refusée.
     BadValue,
     /// Données de chemin mal formées.
@@ -196,5 +210,19 @@ pub fn parse(svg: &[u8]) -> Result<Icon, SvgError> {
     if svg.len() > MAX_INPUT {
         return Err(SvgError::new(ErrorKind::TooLarge, 0));
     }
-    build::Builder::run(svg)
+    build::Builder::run(svg, false)
+}
+
+/// Lit un dessin SVG du sous-ensemble dont les couleurs sont littérales
+/// (`#rgb`, `#rrggbb`, `black`, `white` ; au plus [`MAX_COLORS`]
+/// distinctes) : chaque couche porte sa couleur ([`Layer::color`]), aucune
+/// ne suit la palette. Mêmes éléments, attributs et bornes que [`parse`].
+///
+/// # Errors
+/// [`SvgError`] dès la première construction refusée ou limite dépassée.
+pub fn parse_literal(svg: &[u8]) -> Result<Icon, SvgError> {
+    if svg.len() > MAX_INPUT {
+        return Err(SvgError::new(ErrorKind::TooLarge, 0));
+    }
+    build::Builder::run(svg, true)
 }

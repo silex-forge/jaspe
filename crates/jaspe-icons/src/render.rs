@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use jaspe_geom::{Fixed, Point, PointF, Rect};
 use jaspe_raster::{Canvas, Color, FillRule, Mask, Pixels, Rasterizer, StrokeStyle};
-use jaspe_svg_subset::{Icon, LayerKind, Slot};
+use jaspe_svg_subset::{Icon, LayerKind, MAX_COLORS, Slot};
 use jaspe_theme::AppPalette;
 
 use crate::IconError;
@@ -129,7 +129,43 @@ fn round_px(v: i64) -> i64 {
     (v + 128).div_euclid(256) * 256
 }
 
+/// Poids par plan d'une icône rendue, avant teinte : un plan par
+/// emplacement (4) pour une icône à gabarits, un par couleur littérale
+/// pour un dessin aux couleurs littérales (le logo), un seul pour la forme
+/// « trait ». Ce que le profil de démarrage pré-calcule à la construction
+/// pour teindre ensuite sans rastériseur ([`draw_planes`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planes {
+    /// Côté en pixels.
+    pub size: u32,
+    /// Nombre de plans.
+    pub count: usize,
+    /// Poids, plan après plan, chacun rangée par rangée (`size²` octets).
+    pub data: Vec<u8>,
+}
+
+impl Planes {
+    /// Le plan `k` a-t-il au moins un poids non nul ?
+    #[must_use]
+    pub fn used(&self, k: usize) -> bool {
+        let n = (self.size as usize) * (self.size as usize);
+        self.data
+            .get(k * n..(k + 1) * n)
+            .is_some_and(|p| p.iter().any(|&w| w != 0))
+    }
+}
+
+/// Le dessin porte-t-il ses propres couleurs ?
+fn is_literal(icon: &Icon) -> bool {
+    !icon.colors.is_empty() || icon.layers.iter().any(|l| l.color.is_some())
+}
+
 /// Rend `icon` à la taille `size` × `scale` (1 ou 2) avec `paint`.
+///
+/// Un dessin aux couleurs littérales ([`jaspe_svg_subset::parse_literal`])
+/// garde ses couleurs en forme multicolore (celles de `paint` sont
+/// ignorées), permise dès 16 px ; en forme « trait », toutes ses couches
+/// prennent la couleur du trait.
 ///
 /// Mise à l'échelle sur le plus grand côté du `viewBox`, dessin centré.
 /// Épaisseur des traits : `trait × taille / 48 × facteur`, arrondie au
@@ -150,10 +186,41 @@ pub fn render(
     scale: u32,
     paint: &Paint,
 ) -> Result<IconImage, IconError> {
+    let p = planes(icon, size, scale, paint.is_line())?;
+    let mut colors = [Color::from_argb(0); MAX_COLORS];
+    let used = match *paint {
+        Paint::Line(c) => {
+            colors[0] = c;
+            1
+        }
+        Paint::Color(c4) if !is_literal(icon) => {
+            colors[..4].copy_from_slice(&c4);
+            4
+        }
+        Paint::Color(_) => {
+            for (d, &rgb) in colors.iter_mut().zip(&icon.colors) {
+                *d = Color::from_argb(0xff00_0000 | rgb);
+            }
+            icon.colors.len().min(MAX_COLORS)
+        }
+    };
+    Ok(tint(&p, &colors[..used]))
+}
+
+/// Poids par plan de `icon` à la taille `size` × `scale` (1 ou 2), en
+/// forme « trait » si `line` (voir [`render`] et [`Planes`]).
+///
+/// # Errors
+/// [`IconError::BadScale`] si `scale` n'est pas 1 ou 2,
+/// [`IconError::ColorTooSmall`] pour la forme multicolore d'une icône à
+/// gabarits sous 24 px.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Planes, IconError> {
     if !(1..=2).contains(&scale) {
         return Err(IconError::BadScale);
     }
-    if !paint.is_line() && !size.allows_color() {
+    let literal = is_literal(icon);
+    if !line && !literal && !size.allows_color() {
         return Err(IconError::ColorTooSmall);
     }
     let px = size.px() * scale;
@@ -165,7 +232,11 @@ pub fn render(
     let off_y = (p * 256 - i64::from(icon.height.raw()) * p * 256 / max_raw) / 2;
     let map = |v: Fixed, off: i64| off + (i64::from(v.raw()) * p * 256 + max_raw / 2) / max_raw;
     let (fnum, fden) = size.stroke_factor();
-    let planes = if paint.is_line() { 1 } else { 4 };
+    let planes = match (line, literal) {
+        (true, _) => 1,
+        (false, true) => icon.colors.len().clamp(1, MAX_COLORS),
+        (false, false) => 4,
+    };
     let mut weights = vec![0u8; n * planes];
     let mut mask = Mask::new(px, px).map_err(|_| IconError::BadScale)?;
     let mut ras = Rasterizer::new();
@@ -176,10 +247,11 @@ pub fn render(
         {
             continue;
         }
-        let plane = match (paint, layer.slot) {
-            (Paint::Line(_), Slot::A | Slot::C) => 0,
-            (Paint::Line(_), Slot::B | Slot::D) => continue,
-            (Paint::Color(_), s) => s.index(),
+        let plane = match (line, literal, layer.slot) {
+            (true, true, _) | (true, false, Slot::A | Slot::C) => 0,
+            (true, false, Slot::B | Slot::D) => continue,
+            (false, true, _) => usize::from(layer.color.unwrap_or(0)).min(planes - 1),
+            (false, false, s) => s.index(),
         };
         // Épaisseur en pixels entiers ; demi-pixel de grille si impaire.
         let (rule, stroke, half) = match layer.kind {
@@ -226,7 +298,11 @@ pub fn render(
         mask.fill_path(&mut ras, rule);
         composite(&mut weights, planes, plane, mask.data());
     }
-    Ok(tint(&weights, planes, px, paint))
+    Ok(Planes {
+        size: px,
+        count: planes,
+        data: weights,
+    })
 }
 
 /// Peint une couche de couverture `cov` dans le plan `plane` : les poids
@@ -254,26 +330,69 @@ fn composite(weights: &mut [u8], planes: usize, plane: usize, cov: &[u8]) {
     }
 }
 
-/// Image prémultipliée : `α = Σw`, canal = `round(Σ w·c / 255)`.
-#[allow(clippy::cast_possible_truncation)]
-fn tint(weights: &[u8], planes: usize, px: u32, paint: &Paint) -> IconImage {
-    let n = (px * px) as usize;
-    let colors: [Color; 4] = match *paint {
-        Paint::Color(c) => c,
-        Paint::Line(c) => [c; 4],
-    };
-    let mut data = vec![0u32; n];
-    for (i, out) in data.iter_mut().enumerate() {
-        let (mut a, mut r, mut g, mut b) = (0u32, 0u32, 0u32, 0u32);
-        for (k, c) in colors.iter().enumerate().take(planes) {
-            let w = u32::from(weights.get(k * n + i).copied().unwrap_or(0));
-            a += w;
-            r += w * u32::from(c.r());
-            g += w * u32::from(c.g());
-            b += w * u32::from(c.b());
-        }
-        let d = |v: u32| (v + 127) / 255;
-        *out = (a.min(255) << 24) | (d(r) << 16) | (d(g) << 8) | d(b);
+/// Côté au plus d'une image de poids posée par [`draw_planes`] (64 px à
+/// l'échelle 2).
+const MAX_DRAW_SIDE: usize = 128;
+
+/// Pixel prémultiplié `i` : `α = Σw`, canal = `round(Σ w·c / 255)`, un
+/// plan de `n` poids par couleur.
+fn tint_pixel(weights: &[u8], n: usize, i: usize, colors: &[Color]) -> u32 {
+    let (mut a, mut r, mut g, mut b) = (0u32, 0u32, 0u32, 0u32);
+    for (k, c) in colors.iter().enumerate() {
+        let w = u32::from(weights.get(k * n + i).copied().unwrap_or(0));
+        a += w;
+        r += w * u32::from(c.r());
+        g += w * u32::from(c.g());
+        b += w * u32::from(c.b());
     }
-    IconImage { size: px, data }
+    let d = |v: u32| (v + 127) / 255;
+    (a.min(255) << 24) | (d(r) << 16) | (d(g) << 8) | d(b)
+}
+
+/// Image prémultipliée des poids teints par `colors` (une par plan).
+fn tint(p: &Planes, colors: &[Color]) -> IconImage {
+    let n = (p.size as usize) * (p.size as usize);
+    let colors = colors.get(..p.count.min(colors.len())).unwrap_or(&[]);
+    let data = (0..n).map(|i| tint_pixel(&p.data, n, i, colors)).collect();
+    IconImage { size: p.size, data }
+}
+
+/// Teint et pose des poids pré-calculés ([`Planes::data`] : plans de
+/// `size²` octets), une couleur par plan (les plans au-delà de `colors`
+/// sont ignorés), coin haut gauche en `at`, dans le rognage du canevas.
+/// Sans allocation ni rastériseur ; identique au pixel à
+/// [`IconImage::draw`] de [`render`]. Ne pose rien si `size` est nul ou
+/// dépasse 128, si `weights` n'est pas fait de plans entiers ou si
+/// `colors` est vide.
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+pub fn draw_planes(
+    canvas: &mut Canvas<'_>,
+    at: Point,
+    size: u32,
+    weights: &[u8],
+    colors: &[Color],
+) {
+    let side = size as usize;
+    if side > MAX_DRAW_SIDE {
+        return;
+    }
+    // Côté nul : `n` = 0, aucune longueur non vide n'en est un multiple.
+    let n = side * side;
+    if weights.is_empty() || !weights.len().is_multiple_of(n) {
+        return;
+    }
+    let colors = colors
+        .get(..(weights.len() / n).min(colors.len()))
+        .unwrap_or(&[]);
+    // Sans couleur, chaque pixel est transparent : rien ne change.
+    let mut row = [0u32; MAX_DRAW_SIDE];
+    for y in 0..side {
+        for (x, px) in row.iter_mut().take(side).enumerate() {
+            *px = tint_pixel(weights, n, y * side + x, colors);
+        }
+        if let Ok(px) = Pixels::new(&row[..side], size, 1, side) {
+            let r = Rect::from_ltrb(0, 0, size as i32, 1);
+            canvas.blend_premultiplied(&px, r, at.offset(0, y as i32));
+        }
+    }
 }

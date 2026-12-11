@@ -28,10 +28,13 @@ code=$((SIZE_a_atlas - $(stat -c %s "$out/atlas.bin")))
 printf '%-28s %8d o (plafond 49152)\n' "code de (a)" "$code"
 [[ $code -le 49152 ]] || { echo "variante (a) au-delà de 48 Kio" >&2; exit 1; }
 # Profil de démarrage retenu (jaspe-boot, atlas pré-rendu, sans moteur de
-# polices) : plafonds = mesure du 2026-12-11 (165 376 o en UEFI) + ≈ 3 %.
+# polices) : plafonds = mesure du 2026-12-11 (165 376 o en UEFI) + ≈ 3 %,
+# relevés en 0.38.0 pour les icônes de tête pré-rendues (« autre système »,
+# emplacement du logo de Silex encore vide) : mesure 171 520 o en UEFI
+# + 5 120 o, de quoi recevoir le logo redessiné (≈ 3 Kio à 24 px).
 # Au-delà, la construction échoue : tout Kio gagné compte (Galet avec Jaspe
 # doit tenir sous 320 Kio, Galet seul pèse 86 016 o).
-PLAFOND_BOOT=169984
+PLAFOND_BOOT=176640
 printf '%-28s %8d o (plafond %d)\n' "boot (UEFI)" "$SIZE_boot" "$PLAFOND_BOOT"
 [[ $SIZE_boot -le $PLAFOND_BOOT ]] || { echo "profil boot au-delà de son plafond" >&2; exit 1; }
 # Le même profil pour x86_64-unknown-none (binaire ELF dépouillé, point
@@ -39,6 +42,6 @@ printf '%-28s %8d o (plafond %d)\n' "boot (UEFI)" "$SIZE_boot" "$PLAFOND_BOOT"
 RUSTFLAGS="-C link-arg=--entry=efi_main -C relocation-model=static" \
     cargo build --quiet --release --target x86_64-unknown-none --target-dir target/boot-none --features boot
 n=$(stat -c %s target/boot-none/x86_64-unknown-none/release/galet-mesure)
-PLAFOND_BOOT_NONE=166912  # mesure 161 928 o + ≈ 3 %
+PLAFOND_BOOT_NONE=173080  # mesure 167 960 o (0.38.0) + 5 120 o
 printf '%-28s %8d o (plafond %d)\n' "boot (nu, ELF)" "$n" "$PLAFOND_BOOT_NONE"
 [[ $n -le $PLAFOND_BOOT_NONE ]] || { echo "profil boot (nu) au-delà de son plafond" >&2; exit 1; }

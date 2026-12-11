@@ -292,14 +292,17 @@ fn draw(px: &mut [u32], sel: usize) -> u32 {
 
 #[cfg(feature = "boot")]
 fn draw(px: &mut [u32], sel: usize) -> u32 {
-    use jaspe_boot::{BootMenu, GopFormat, Key};
+    use jaspe_boot::{BootIcon, BootMenu, GopFormat, Key};
     use jaspe_geom::Size;
     let _ = panel;
-    let Ok(mut menu) = BootMenu::new(
+    // Icônes de tête (0.38.0) : le jeu pré-rendu entier est embarqué.
+    let icons = [Some(BootIcon::Silex), Some(BootIcon::OtherSystem)];
+    let Ok(mut menu) = BootMenu::with_icons(
         jaspe_ui::Fonts {
             atlas: &jaspe_atlas::BOOT,
         },
         black_box(&LABELS),
+        black_box(&icons),
         sel,
         5,
         Size::new(W, H),

@@ -4,16 +4,18 @@
 //! ```sh
 //! # texte par l'atlas pré-rendu (le profil de Galet)
 //! cargo run --release -p jaspe-boot --no-default-features --features atlas \
-//!     --example menu-demarrage -- menu.ppm [--sombre] [--touche]
+//!     --example menu-demarrage -- menu.ppm [--sombre] [--touche] [--icones]
 //! # texte par le moteur de polices (référence)
 //! cargo run --release -p jaspe-boot --example menu-demarrage -- menu.ppm
 //! ```
 //!
 //! `--touche` montre l'état après une flèche vers le bas (compte à rebours
-//! arrêté, aide du clavier affichée).
+//! arrêté, aide du clavier affichée) ; `--icones`, les icônes de tête
+//! (logo de Silex pour les deux premières entrées, « autre système » pour
+//! la troisième, aucune pour la console).
 #![allow(clippy::cast_possible_truncation)]
 
-use jaspe_boot::{BootMenu, GopFormat, Key};
+use jaspe_boot::{BootIcon, BootMenu, GopFormat, Key};
 use jaspe_geom::Size;
 use jaspe_testkit::{Pnm, PnmKind};
 use jaspe_theme::{Scheme, Theme, app_palette};
@@ -56,9 +58,20 @@ fn main() {
     let fonts = jaspe_ui::Fonts {
         atlas: &jaspe_atlas::BOOT,
     };
-    let mut menu = BootMenu::new(
+    let icons = if args.iter().any(|a| a == "--icones") {
+        vec![
+            Some(BootIcon::Silex),
+            Some(BootIcon::Silex),
+            Some(BootIcon::OtherSystem),
+            None,
+        ]
+    } else {
+        Vec::new()
+    };
+    let mut menu = BootMenu::with_icons(
         fonts,
         &ENTRIES,
+        &icons,
         0,
         5,
         Size::new(W, H),

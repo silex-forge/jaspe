@@ -61,7 +61,7 @@ pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, She
 pub use source::{GlyphCache, Paragraph};
 pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
 pub use ui::{
-    Anchor, FrameStats, Group, LayerEffects, MAX_FOCUS_ROUNDS, MAX_LAYERS, MAX_WIDGETS, Placement,
-    Resources, Ui, UiError, WORK_PER_WIDGET, WidgetId, click, press,
+    Anchor, FrameStats, Group, IconDraw, LayerEffects, MAX_FOCUS_ROUNDS, MAX_LAYERS, MAX_WIDGETS,
+    Placement, Resources, Ui, UiError, WORK_PER_WIDGET, WidgetId, click, press,
 };
 pub use widget::{EventCx, PaintCx, Role, Roving, Scroll, State, Widget};

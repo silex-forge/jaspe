@@ -16,6 +16,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use jaspe_geom::{Fixed, Point, Rect};
+use jaspe_icons::{IconId, IconSize};
 use jaspe_theme::{Token, font, height};
 use jaspe_ui::{
     ActionKind, Content, Dim, Dir, DisplayList, Event, EventCx, Item, Key, Kind, Mods, PaintCx,
@@ -33,6 +34,8 @@ pub const MAX_ROWS: usize = 1 << 48;
 pub const MAX_ROW_BYTES: usize = 1024;
 /// Marge de début et de fin d'une rangée (px), `espace.m`.
 const PAD: i32 = 12;
+/// Écart entre l'icône de tête et le texte.
+const ICON_GAP: i32 = 8;
 /// Barre de la rangée choisie (px).
 const CHOSEN_BAR: i32 = 3;
 
@@ -46,6 +49,17 @@ pub trait ListModel: Send + Sync {
     }
     /// Écrit le texte de la rangée `index` dans `out` (vidé avant).
     fn text(&self, index: usize, out: &mut Vec<u8>);
+    /// Icône de tête de la rangée `index` (aucune par défaut), dessinée
+    /// seulement si [`ListModel::has_icons`].
+    fn icon(&self, _index: usize) -> Option<IconId> {
+        None
+    }
+    /// Les rangées réservent-elles la place d'une icône de tête ? Alors
+    /// tous les textes, rangées sans icône comprises, s'alignent après
+    /// elle. Non par défaut.
+    fn has_icons(&self) -> bool {
+        false
+    }
 }
 
 impl ListModel for Vec<String> {
@@ -451,7 +465,23 @@ impl Widget for List {
         let n = self.pool.len();
         out.push(Item::PushClip(rows));
         let w = i32::try_from(rows.width()).unwrap_or(0);
-        let text_w = Fixed::from_int(w.saturating_sub(PAD.saturating_mul(2)).max(0));
+        // Colonne d'icônes : 24 px (16 en forme dense) et son écart.
+        let icon_size = if self.dense {
+            IconSize::S16
+        } else {
+            IconSize::S24
+        };
+        let side = i32::try_from(icon_size.px()).unwrap_or(0);
+        let column = if self.model.has_icons() {
+            side.saturating_add(ICON_GAP)
+        } else {
+            0
+        };
+        let text_w = Fixed::from_int(
+            w.saturating_sub(PAD.saturating_mul(2))
+                .saturating_sub(column)
+                .max(0),
+        );
         let line = i32::try_from(font::CORPS.line_height).unwrap_or(20);
         for k in 0..n {
             let Some(row) = first.checked_add(k).filter(|&i| i < self.len()) else {
@@ -505,10 +535,27 @@ impl Widget for List {
                 } else {
                     Token::Texte
                 };
-                let origin = Point::new(
-                    rect.x0().saturating_add(PAD),
-                    y.saturating_add(rh.saturating_sub(line) / 2),
-                );
+                let (text_x, icon_x) = match dir {
+                    Dir::Ltr => (
+                        rect.x0().saturating_add(PAD).saturating_add(column),
+                        rect.x0().saturating_add(PAD),
+                    ),
+                    Dir::Rtl => (
+                        rect.x0().saturating_add(PAD),
+                        rect.x1().saturating_sub(PAD).saturating_sub(side),
+                    ),
+                };
+                if column > 0
+                    && let Some(icon) = self.model.icon(row)
+                {
+                    out.push(Item::Icon {
+                        origin: Point::new(icon_x, y.saturating_add(rh.saturating_sub(side) / 2)),
+                        icon,
+                        size: icon_size,
+                        line: s.disabled.then_some(Token::TexteInactif),
+                    });
+                }
+                let origin = Point::new(text_x, y.saturating_add(rh.saturating_sub(line) / 2));
                 let _ = cx.text(out, text, origin, Some(text_w), 1, ink);
             }
             if s.focus_visible && self.cursor == Some(row) {

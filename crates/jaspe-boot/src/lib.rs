@@ -30,6 +30,10 @@
 
 extern crate alloc;
 
+mod icons;
+
+pub use icons::{BootIcon, ICON_SOURCES_FNV};
+
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -147,18 +151,29 @@ impl From<UiError> for BootError {
     }
 }
 
-/// Entrées du menu (libellés copiés, bornés).
-struct Entries(Vec<Vec<u8>>);
+/// Entrées du menu (libellés copiés, bornés) et leurs icônes de tête.
+struct Entries {
+    labels: Vec<Vec<u8>>,
+    icons: Vec<Option<BootIcon>>,
+}
 
 impl ListModel for Entries {
     fn len(&self) -> usize {
-        self.0.len()
+        self.labels.len()
     }
 
     fn text(&self, index: usize, out: &mut Vec<u8>) {
-        if let Some(e) = self.0.get(index) {
+        if let Some(e) = self.labels.get(index) {
             out.extend_from_slice(e);
         }
+    }
+
+    fn icon(&self, index: usize) -> Option<jaspe_icons::IconId> {
+        self.icons.get(index).copied().flatten().map(BootIcon::id)
+    }
+
+    fn has_icons(&self) -> bool {
+        self.icons.iter().any(Option::is_some)
     }
 }
 
@@ -269,6 +284,28 @@ impl<'f, 'a> BootMenu<'f, 'a> {
         size: Size,
         palette: AppPalette,
     ) -> Result<Self, BootError> {
+        Self::with_icons(fonts, entries, &[], default, seconds, size, palette)
+    }
+
+    /// Comme [`BootMenu::new`], chaque entrée portant l'icône de tête de
+    /// même rang dans `icons` (`None`, ou au-delà de `icons` : aucune). Dès
+    /// qu'une entrée en porte une, tous les libellés s'alignent après la
+    /// colonne d'icônes (24 px et 8 px d'écart, au bord de début de
+    /// lecture) ; sans aucune icône, le menu est celui de
+    /// [`BootMenu::new`], au pixel près.
+    ///
+    /// # Errors
+    /// Celles de [`BootMenu::new`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_icons(
+        fonts: Fonts<'f, 'a>,
+        entries: &[&str],
+        icons: &[Option<BootIcon>],
+        default: usize,
+        seconds: u32,
+        size: Size,
+        palette: AppPalette,
+    ) -> Result<Self, BootError> {
         if size.width == 0 || size.height == 0 || size.width > MAX_SIDE || size.height > MAX_SIDE {
             return Err(BootError::Size);
         }
@@ -294,7 +331,15 @@ impl<'f, 'a> BootMenu<'f, 'a> {
             .map(|e| clip(e, MAX_LABEL_BYTES).to_vec())
             .collect();
         let count = rows.len();
-        let list = List::add(&mut ui, panel, Box::new(Entries(rows)), false)?;
+        let icons: Vec<Option<BootIcon>> = icons.iter().take(count).copied().collect();
+        if icons.iter().any(Option::is_some) {
+            ui.set_icon_draw(icons::draw);
+        }
+        let model = Entries {
+            labels: rows,
+            icons,
+        };
+        let list = List::add(&mut ui, panel, Box::new(model), false)?;
         let mut ls = Style::new(Kind::Leaf(jaspe_ui::Content::Fixed {
             width: Fixed::ZERO,
             height: Fixed::ZERO,

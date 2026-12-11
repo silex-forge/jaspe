@@ -441,6 +441,18 @@ Une application sans icône reçoit un **monogramme** : une tuile à pans de 4 p
 
 Se retournent : `Arrows/left`, `Arrows/right`, `Arrows/right-small` (chevron d'arbre replié), `Arrows/undo`, `Arrows/transfer-data`, `Office/log` (lignes alignées au début). Ne se retournent jamais : `Time/history` (une horloge), `Others/terminal` (du code), `Base/search`, `Character/*`, `Arrows/up`, `Arrows/down`, `Arrows/down-small`, et tout logo.
 
+### 5.7 Logos : le logo de Silex et ceux des pierres
+
+> **Statut : prévu, en cours de redessin** (2026-12-11). Les premiers dessins (le silex taillé de l'icône du site et dix pierres) ont été écartés par l'utilisateur : « Vire les éclats orange. Design plus moderne please. Obsidienne en noir ». Rien n'est versé tant que la seconde version n'est pas livrée ; la règle ci-dessous, elle, est fixée.
+
+**Un fichier, une source.** Un SVG par minéral — Silex (le système), Basalte, Galet, Jaspe, Pyrite, Géode, Ardoise, Obsidienne, Onyx, Quartz, Cornaline — dans `design/logo/<pierre>.svg`, copié à l'octet près de sa source et noté ici avec sa taille et sa somme SHA-256. On s'en sert partout, tel quel : on ne le redessine pas par taille, on n'en tire pas de variante par thème, on ne le recolore pas. Toute évolution se fait dans ce fichier, puis on régénère.
+
+**Comment on en dérive les rendus.** Mécaniquement, à la construction, par le lecteur SVG de Jaspe : `jaspe_svg_subset::parse_literal` (le lecteur durci des icônes, aux couleurs littérales du fichier, au plus 16) puis `jaspe_icons::render`, ou `jaspe_icons::planes` pour un pré-rendu en poids teint sans rastériseur (`draw_planes`). Aucun PNG édité à la main ; aucun rendu figé ailleurs que dans des fichiers régénérables. Tests : tout fichier de `design/logo/` passe le lecteur (`every_logo_file_is_accepted`) et se rend à 16, 24, 32 et 48 px (`every_logo_renders_at_every_size`, qui écrit une planche avec `JASPE_BLESS=1`) ; le menu de démarrage fige l'empreinte de ses fichiers sources (`the_pre_rendered_set_comes_from_the_reviewed_sources`) : un logo versé ou retouché le fait échouer jusqu'à relecture.
+
+**Profil de démarrage.** Le menu de Galet (`jaspe-boot`) pré-rend à 24 px `design/logo/silex.svg` dès qu'il existe : `BootIcon::Silex`, dont l'emplacement est prévu et vide d'ici là (la colonne d'icônes reste réservée). Les autres pierres n'y entrent pas (un logo pré-rendu à 24 px coûte un plan de 576 octets par couleur).
+
+**À fixer au versement** : tailles minimales, zone de protection, fonds autorisés (contraste mesuré dans les douze palettes sur `champ`, `survol`, `selection`), et ce qu'on ne fait pas. D'office : un logo ne se retourne jamais en droite-à-gauche (§ 5.6), ne reçoit ni ombre, ni contour, ni halo.
+
 ---
 
 ## 6. Composants et leurs états
@@ -890,7 +902,7 @@ Redessin : seulement quand quelque chose a changé, et seulement la zone changé
 
 ### 13.2 Ce dont elle n'a pas besoin
 
-Ces fonctions sont exclues du premier thème ; ne pas les écrire garde la boîte à outils petite. Transparence, flou, ombres douces et élévation sont prévus pour une version future (14, `docs/design/effets.md`) : la liste d'affichage leur réserve déjà sa place, sans rien coûter tant qu'ils ne servent pas.
+Ces fonctions sont exclues du premier thème ; ne pas les écrire garde la boîte à outils petite. Transparence, flou, ombres douces, élévation et animations sont prévus **seulement avec le rendu sur carte graphique, version future** (14, `docs/design/effets.md`) : le rendu sur processeur n'en exécute aucun, il est opaque et immédiat ; la liste d'affichage leur réserve déjà leur place (description, jamais exécution sur processeur).
 - dégradés ;
 - flou, sous toutes ses formes ;
 - transparence partielle de surfaces, opacité de groupe, voile de dialogue ;
@@ -951,7 +963,7 @@ Les widgets ne connaissent que des noms de rôle (`surface`, `encre`, `selection
 ## 14. Ce que le premier thème laisse de côté
 
 - Fond d'écran image (le motif est le seul fond), et icônes sur le bureau.
-- Transparence, flou, ombres douces et micro-effets 3D (élévation, légère inclinaison, fondus) : **prévus pour une version future** de Jaspe, dans des lieux choisis et toujours avec un repli opaque (« Réduire la transparence », « Réduire les animations », budget dépassé) ; la couche système reste opaque. Leur conception et ce qui est déjà réservé : `docs/design/effets.md`. Dégradés et coins arrondis restent exclus : les pans à 45° sont la signature.
+- Transparence, flou, ombres douces et micro-effets 3D (élévation, légère inclinaison, fondus) : **effets : seulement avec le rendu sur carte graphique, version future** (décision du 2026-12-11 ; le rendu sur processeur n'en exécute aucun), dans des lieux choisis et toujours avec un repli opaque (« Réduire la transparence », « Réduire les animations », budget dépassé) ; la couche système reste opaque. Leur conception et ce qui est déjà réservé : `docs/design/effets.md`. Dégradés et coins arrondis restent exclus : les pans à 45° sont la signature.
 - Animations de fenêtre (ouverture, réduction).
 - Interrupteur (switch) : remplacé par le segment à deux options, qui nomme les deux états.
 - Bouton radio : remplacé par le segment. (La case à cocher, elle, est dans le thème : 6.11.)

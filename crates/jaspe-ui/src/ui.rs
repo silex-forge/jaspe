@@ -373,6 +373,9 @@ pub struct Ui<'f, 'a> {
     /// rastériseur des icônes ni leur cache (l'éditeur de liens les
     /// retire, ≈ 13 Kio).
     icon_fn: Option<IconFn>,
+    /// Dessin d'icônes pré-rendues, posé par [`Ui::set_icon_draw`] : sans
+    /// atlas ni rastériseur (profil de démarrage).
+    icon_draw: Option<IconDraw>,
     /// Couches flottantes, de la plus basse à la plus haute.
     layers: Vec<Layer>,
     /// Fermeture demandée par un widget pendant l'entrée : son widget et
@@ -460,6 +463,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             actions: Actions::default(),
             atlas: None,
             icon_fn: None,
+            icon_draw: None,
             layers: Vec::new(),
             close_request: None,
             growth: 0,
@@ -1104,6 +1108,21 @@ impl<'f, 'a> Ui<'f, 'a> {
     pub fn set_atlas(&mut self, atlas: Atlas<'a>) {
         self.atlas = Some(atlas);
         self.icon_fn = Some(paint_icon);
+        self.redo_all();
+    }
+
+    /// Dessin des icônes par `draw`, quand aucun atlas n'est posé
+    /// ([`Ui::set_atlas`] l'emporte) : un jeu fermé d'icônes pré-rendues à
+    /// la construction (profil de démarrage) se dessine ainsi sans
+    /// rastériseur ni cache. Toutes les listes sont refaites et toute la
+    /// fenêtre est abîmée.
+    pub fn set_icon_draw(&mut self, draw: IconDraw) {
+        self.icon_draw = Some(draw);
+        self.redo_all();
+    }
+
+    /// Toute la fenêtre abîmée, toutes les listes à refaire.
+    fn redo_all(&mut self) {
         self.damage
             .add(Rect::from_origin_size(Point::ORIGIN, self.size));
         for i in 0..self.slots.len() {
@@ -1789,6 +1808,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                     texts: &self.texts,
                     atlas: None,
                     icon_fn: None,
+                    icon_draw: None,
                     caches: None,
                 },
             );
@@ -1849,6 +1869,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             texts: &self.texts,
             atlas: self.atlas.as_ref(),
             icon_fn: self.icon_fn,
+            icon_draw: self.icon_draw,
             caches: Some((&mut *res.glyphs, &mut *res.icons)),
         };
         let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
@@ -2633,6 +2654,7 @@ struct ListPainter<'u, 'f, 'a, 'r> {
     texts: &'u TextStore<'f, 'a>,
     atlas: Option<&'u Atlas<'a>>,
     icon_fn: Option<IconFn>,
+    icon_draw: Option<IconDraw>,
     caches: Option<(&'r mut GlyphCache, &'r mut IconCache)>,
 }
 
@@ -2672,12 +2694,23 @@ impl Painter for ListPainter<'_, '_, '_, '_> {
     ) {
         if let Some(atlas) = self.atlas
             && let Some(f) = self.icon_fn
-            && let Some((_, icons)) = self.caches.as_mut()
         {
-            f(atlas, icons, canvas, icon, size, origin, line, palette);
+            if let Some((_, icons)) = self.caches.as_mut() {
+                f(atlas, icons, canvas, icon, size, origin, line, palette);
+            }
+        } else if let Some(f) = self.icon_draw
+            && self.caches.is_some()
+        {
+            f(canvas, icon, size, origin, line, palette);
         }
     }
 }
+
+/// Dessin d'une icône pré-rendue ([`Ui::set_icon_draw`]) : canevas, icône,
+/// taille, coin haut gauche, forme « trait » dans cette couleur (sinon
+/// multicolore), palette.
+pub type IconDraw =
+    for<'x, 'z> fn(&mut Canvas<'x>, IconId, IconSize, Point, Option<Color>, &'z AppPalette);
 
 /// Dessin d'une icône (pointeur posé par [`Ui::set_atlas`]).
 type IconFn = for<'x, 'y, 'z> fn(

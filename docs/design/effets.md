@@ -1,19 +1,21 @@
-# Effets visuels futurs : transparence, flou, élévation, micro-effets 3D
+# Effets visuels futurs (carte graphique seulement) : transparence, flou, élévation, micro-effets 3D
 
-> **Statut : conception et réservations (0.31.0).** Exigence de l'utilisateur : « prévoir transparence, flou et micro-effets 3D pour une version future de Jaspe ». Rien n'est livré : ce document dit comment ces effets entreront **sans rupture d'interface**, ce qui est déjà réservé, ce qu'ils coûteront, et comment ils se replient. Le point de vue du système (compositeur, protocole, sécurité) est dans `drafts/exigences-2026-12-11/04-effets-visuels-jaspe.md` de l'arbre de Silex ; ce document le suit sur tout ce qui touche le système et ne traite que l'interne de Jaspe.
+> **Décision de l'utilisateur (2026-12-11, appliquée en 0.38.0) : « Attention tous les efx/transparence/flou ne sont là que lorsque l'on gère la cg, ce n'est pas la version cpu qui les gère ».** Les effets — transparence, opacité de groupe, flou, ombre douce, inclinaison, perspective, animations d'apparition, transitions — sont **seulement pour le rendu sur carte graphique, version future**. Le rendu sur processeur n'en exécute **aucun** : tout y est opaque et immédiat, et ce n'est pas un repli ni un réglage, c'est son comportement. Les effets restent **décrits** dans l'interface (`Item::Effect`, `LayerEffects` par couche, jetons `effets.*`, et la description déclarative des transitions à venir : durée, courbe, propriétés animées), pour qu'un futur moteur de rendu sur carte graphique les exécute sans rupture ; le rastériseur processeur les ignore de façon prouvée (compteur à zéro, image identique au pixel avec ou sans description d'effet, § 4). Les coûts « sur processeur » du § 2 sont des mesures de référence (outil `effets-banc.rs`, hors du produit), pas un plan d'exécution. Les widgets à venir qui en déclarent (lanceur et son apparition en profondeur, glissement du sélecteur Alt-Tab) sont livrés opaques et sans animation sur processeur.
+>
+> **Statut d'origine : conception et réservations (0.31.0).** Exigence de l'utilisateur : « prévoir transparence, flou et micro-effets 3D pour une version future de Jaspe ». Rien n'est livré : ce document dit comment ces effets entreront **sans rupture d'interface**, ce qui est déjà réservé, ce qu'ils coûteront, et comment ils se replient. Le point de vue du système (compositeur, protocole, sécurité) est dans `drafts/exigences-2026-12-11/04-effets-visuels-jaspe.md` de l'arbre de Silex ; ce document le suit sur tout ce qui touche le système et ne traite que l'interne de Jaspe.
 
 ## 1. Principes
 
 1. **Le flou d'arrière-plan est calculé par le compositeur seul.** Une application ne reçoit jamais les pixels d'une autre (anti-objectif d'É6) ; elle **déclare** une région et un matériau du système (`Material::Frost`), le compositeur calcule le flou dans son propre tampon. Jaspe, côté application, ne contient donc **aucun** code de flou d'arrière-plan : seulement la déclaration.
 2. **La couche système reste opaque** (invites, sélecteur, cadre de demande, connexion) : un chemin de confiance ne laisse rien voir de ce qui est derrière. `jaspe-ui` refusera d'appliquer opacité et matériau aux surfaces que le compositeur marque système (la palette `system` n'aura pas de jeton de verre).
 3. **Rare et fonctionnel** : menus et bulles de la coquille, panneau, lanceur, notifications ; jamais le corps d'une fenêtre ni le texte dense. Les pans à 45° restent la signature : ni dégradés, ni coins arrondis.
-4. **Toujours un repli opaque**, le même que le premier thème : quand l'utilisateur demande « Réduire la transparence » ou « Réduire les animations », quand le budget est dépassé, quand le pilote graphique tombe. Le repli est l'état par défaut d'aujourd'hui : ce n'est pas un mode dégradé à maintenir à part.
+4. **Le rendu processeur est opaque et immédiat**, toujours (décision du 2026-12-11) : il n'exécute aucun effet. Sur carte graphique, l'état opaque reste celui de « Réduire la transparence », de « Réduire les animations », d'un budget dépassé ou d'un pilote tombé : ce n'est pas un mode dégradé à maintenir à part, c'est le rendu processeur.
 5. **Zéro coût inutilisé**, prouvé par compteur (§ 4).
 6. **Temps constant quant au contenu** : le coût d'un effet ne dépend que de la surface et du rayon, jamais des valeurs des pixels (pas de raccourci sur une zone uniforme), pour ne rien laisser deviner du contenu d'une autre application par la mesure du temps.
 
 ## 2. Les effets, un par un
 
-Coûts **mesurés** par `docs/design/effets-banc.rs` (code scalaire naïf, sans SIMD, une division par composante : une borne haute), sur un cœur de la machine de travail (Intel Core Ultra 9 285H, cœur 11, profil d'énergie « performance », meilleur de 31) ; les autres sont **estimés** et la méthode est dite.
+Ces coûts disent ce qu'un rendu processeur **aurait** payé ; ils ne seront pas payés : le rendu processeur n'exécute aucun effet, le futur rendu sur carte graphique les exécutera (§ 5). Coûts **mesurés** par `docs/design/effets-banc.rs` (outil de mesure, hors du produit) (code scalaire naïf, sans SIMD, une division par composante : une borne haute), sur un cœur de la machine de travail (Intel Core Ultra 9 285H, cœur 11, profil d'énergie « performance », meilleur de 31) ; les autres sont **estimés** et la méthode est dite.
 
 | Effet | Modèle dans la liste d'affichage | Coût sur processeur | Budget de travail et de mémoire | Repli |
 |---|---|---|---|---|
@@ -43,11 +45,11 @@ Coûts **mesurés** par `docs/design/effets-banc.rs` (code scalaire naïf, sans 
 | Jetons `effets.*` (rayons de flou, réduction, opacités du givre et des ombres, seuil des entrées, élévation, inclinaison, enfoncement, durées, échelle d'ouverture, courbe) | `design/tokens.toml` → `jaspe_theme::effects` | constantes de compilation, aucune lecture à l'exécution |
 | `Effects::derive(thème, EffectPrefs)` : valeurs d'un thème ; tout à zéro ou opaque sous les préférences réduites | `jaspe_theme` | `reduced_preferences_turn_the_effects_off` |
 
-Ce qui viendra sans changer ces interfaces : le dessin hors écran d'une couche à opacité < 255 (dans `Ui::render`, à la rencontre de l'`Item::Effect`, borné par `MAX_LAYERS` tampons), les ombres douces en neuf morceaux, l'enfoncement des boutons, et la traduction de `Material` en `set_material` par `jaspe-ui-window`.
+Ce qui viendra sans changer ces interfaces, **seulement dans le rendu sur carte graphique** : l'opacité de groupe d'une couche, les ombres douces, l'enfoncement des boutons, l'inclinaison et les transitions (décrites de façon déclarative : durée, courbe des jetons, propriétés animées), et la traduction de `Material` en `set_material`. Le rendu processeur (`Ui::render`) n'en recevra aucun : il continuera d'ignorer `Item::Effect` et toute description de transition, ce que les preuves ci-dessus garderont.
 
-## 5. Plus tard, sur carte graphique
+## 5. Seulement sur carte graphique, version future
 
-La liste d'affichage est déjà l'interface du futur rendu GPU (É6 7.10) : `Item::Effect` y devient un groupe rendu dans une cible intermédiaire, et le flou, l'opacité et les transformations sont les opérations qui y gagnent le plus. Seul le compositeur soumet du travail à la carte et ses shaders sont les siens, compilés à sa construction ; une application ne fournit jamais de shader. Si le pilote accéléré tombe, le compositeur revient au rendu processeur avec « Réduire la transparence » forcé.
+La liste d'affichage est déjà l'interface du futur rendu GPU (É6 7.10) : `Item::Effect` y devient un groupe rendu dans une cible intermédiaire, et le flou, l'opacité et les transformations sont les opérations qui y gagnent le plus. Seul le compositeur soumet du travail à la carte et ses shaders sont les siens, compilés à sa construction ; une application ne fournit jamais de shader. Si le pilote accéléré tombe, le compositeur revient au rendu processeur, donc opaque et sans animation.
 
 ## 6. Questions laissées au système
 

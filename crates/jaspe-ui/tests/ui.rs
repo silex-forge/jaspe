@@ -1456,3 +1456,96 @@ fn remove_then_add_reuses_the_display_list() {
     frame(&mut ui, 200, 200);
     assert!(ui.allocations() >= before, "compteur perdu");
 }
+
+/// Widget qui pose une icône de 24 px en son coin.
+struct IconProbe;
+
+impl Widget for IconProbe {
+    fn role(&self) -> Role {
+        Role::Group
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let r = cx.rect();
+        out.push(Item::Icon {
+            origin: r.origin(),
+            icon: jaspe_icons::IconId::of("carre"),
+            size: jaspe_icons::IconSize::S24,
+            line: None,
+        });
+        out.push(Item::Icon {
+            origin: r.origin().offset(30, 0),
+            icon: jaspe_icons::IconId::of("autre"),
+            size: jaspe_icons::IconSize::S24,
+            line: Some(Token::Texte),
+        });
+    }
+}
+
+/// Dessin d'essai : un carré plein, rouge en multicolore, dans la couleur
+/// du trait sinon ; rien pour une icône inconnue.
+fn square_draw(
+    canvas: &mut jaspe_raster::Canvas<'_>,
+    icon: jaspe_icons::IconId,
+    size: jaspe_icons::IconSize,
+    origin: Point,
+    line: Option<jaspe_raster::Color>,
+    _palette: &jaspe_theme::AppPalette,
+) {
+    let c = match (icon == jaspe_icons::IconId::of("carre"), line) {
+        (true, None) => jaspe_raster::Color::rgb(255, 0, 0),
+        (false, Some(c)) => c,
+        _ => return,
+    };
+    let s = size.px() as i32;
+    canvas.fill_rect(
+        Rect::from_ltrb(origin.x, origin.y, origin.x + s, origin.y + s),
+        c,
+    );
+}
+
+#[test]
+fn pre_rendered_icons_are_drawn_by_the_hook_only() {
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Vertical))).unwrap();
+    let mut st = cell();
+    st.width = Dim::Px(px(60));
+    let w = ui.add(ui.root(), st, IconProbe).unwrap();
+    frame(&mut ui, 80, 40);
+    let size = Size::new(80, 40);
+    let without = full_render(&ui, size, Theme::Light);
+    let at = |img: &[u32], x: usize, y: usize| img[y * 80 + x];
+    let r = ui.rect(w).unwrap();
+    let (x, y) = (r.x0() as usize, r.y0() as usize);
+    assert_ne!(
+        at(&without, x + 5, y + 5),
+        0xffff_0000,
+        "sans dessin posé : rien"
+    );
+    let _ = ui.take_damage();
+    frame(&mut ui, 80, 40);
+    assert!(ui.take_damage().is_empty());
+    ui.set_icon_draw(square_draw);
+    frame(&mut ui, 80, 40);
+    assert!(
+        !ui.take_damage().is_empty(),
+        "listes refaites, fenêtre abîmée"
+    );
+    frame(&mut ui, 80, 40);
+    let with = full_render(&ui, size, Theme::Light);
+    assert_eq!(at(&with, x + 5, y + 5), 0xffff_0000);
+    assert_eq!(at(&with, x + 23, y + 23), 0xffff_0000);
+    let ink = app_palette(Scheme::DEFAULT, Theme::Light)
+        .get(Token::Texte)
+        .argb();
+    assert_eq!(
+        at(&with, x + 35, y + 5),
+        ink,
+        "forme trait : couleur du jeton"
+    );
+    assert_eq!(at(&with, x + 26, y + 5), at(&without, x + 26, y + 5));
+}

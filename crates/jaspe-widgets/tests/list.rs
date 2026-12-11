@@ -717,3 +717,134 @@ fn wrapping_arrows_go_round_and_the_default_stays_bounded() {
     assert_eq!(key(&mut ui, Key::Home), Some(0));
     assert_eq!(key(&mut ui, Key::PageUp), Some(0));
 }
+
+/// Modèle à icônes : une rangée sur deux en porte une, la troisième
+/// aucune.
+struct Iconic(usize);
+
+impl ListModel for Iconic {
+    fn len(&self) -> usize {
+        self.0
+    }
+
+    fn text(&self, index: usize, out: &mut Vec<u8>) {
+        out.extend_from_slice(format!("Système {index}").as_bytes());
+    }
+
+    fn icon(&self, index: usize) -> Option<jaspe_icons::IconId> {
+        index
+            .is_multiple_of(2)
+            .then(|| jaspe_icons::IconId::of(if index == 0 { "a" } else { "b" }))
+    }
+
+    fn has_icons(&self) -> bool {
+        true
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn row_items(
+    ui: &Ui<'_, '_>,
+    l: WidgetId,
+) -> (
+    Vec<(
+        Point,
+        jaspe_icons::IconId,
+        jaspe_icons::IconSize,
+        Option<Token>,
+    )>,
+    Vec<(Point, Option<jaspe_geom::Fixed>)>,
+) {
+    let items = items(ui, l);
+    let icons = items
+        .iter()
+        .filter_map(|i| match *i {
+            Item::Icon {
+                origin,
+                icon,
+                size,
+                line,
+            } => Some((origin, icon, size, line)),
+            _ => None,
+        })
+        .collect();
+    let texts = items
+        .iter()
+        .filter_map(|i| match *i {
+            Item::Text { origin, width, .. } => Some((origin, width)),
+            _ => None,
+        })
+        .collect();
+    (icons, texts)
+}
+
+#[test]
+fn leading_icons_keep_texts_aligned_in_both_directions() {
+    use jaspe_icons::{IconId, IconSize};
+    let env = Env::new();
+    // Sans icônes (défaut du modèle) : aucun élément d'icône, texte à 12 px.
+    let (ui, l, _) = setup(&env, 3, false);
+    let r = ui.rect(l).unwrap();
+    let (icons, plain) = row_items(&ui, l);
+    assert!(icons.is_empty());
+    assert_eq!(plain[0].0.x, r.x0() + 12);
+    for dense in [false, true] {
+        let mut ui = env.ui(Axis::Vertical);
+        let root = ui.root();
+        let l = List::add(&mut ui, root, Box::new(Iconic(3)), dense).unwrap();
+        frame(&mut ui, W, H);
+        let r = ui.rect(l).unwrap();
+        let (icons, texts) = row_items(&ui, l);
+        let (side, size) = if dense {
+            (16, IconSize::S16)
+        } else {
+            (24, IconSize::S24)
+        };
+        assert_eq!(icons.len(), 2, "rangées 0 et 2 seulement");
+        let rh = (icons[1].0.y - icons[0].0.y) / 2;
+        assert_eq!(rh, if dense { 28 } else { 32 }, "hauteur de rangée");
+        assert_eq!(icons[0].1, IconId::of("a"));
+        assert_eq!(icons[1].1, IconId::of("b"));
+        assert!(icons.iter().all(|i| i.2 == size && i.3.is_none()));
+        assert_eq!(
+            icons[0].0,
+            Point::new(r.x0() + 12, r.y0() + (rh - side) / 2)
+        );
+        // Toutes les rangées, avec ou sans icône, gardent le même alignement.
+        assert_eq!(texts.len(), 3);
+        assert!(
+            texts.iter().all(|t| t.0.x == r.x0() + 12 + side + 8),
+            "{texts:?}"
+        );
+        let full = plain[0].1.unwrap();
+        assert!(
+            texts
+                .iter()
+                .all(|t| t.1 == Some(jaspe_geom::Fixed::from_raw(full.raw() - (side + 8) * 256)))
+        );
+        // Droite-à-gauche : icône au bord droit, texte rogné de la même place.
+        ui.set_direction(Dir::Rtl);
+        frame(&mut ui, W, H);
+        let r = ui.rect(l).unwrap();
+        let (icons, texts) = row_items(&ui, l);
+        assert_eq!(icons[0].0.x, r.x1() - 12 - side);
+        assert!(texts.iter().all(|t| t.0.x == r.x0() + 12));
+        assert!(
+            texts
+                .iter()
+                .all(|t| t.1 == Some(jaspe_geom::Fixed::from_raw(full.raw() - (side + 8) * 256)))
+        );
+    }
+}
+
+#[test]
+fn icons_of_a_disabled_list_take_the_inactive_line_form() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let l = List::add(&mut ui, root, Box::new(Iconic(3)), false).unwrap();
+    ui.set_disabled(l, true).unwrap();
+    frame(&mut ui, W, H);
+    let (icons, _) = row_items(&ui, l);
+    assert!(icons.iter().all(|i| i.3 == Some(Token::TexteInactif)));
+}

@@ -50,6 +50,24 @@ pub fn name_hash(name: &str) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IconId(pub(crate) u64);
 
+impl IconId {
+    /// Identifiant du nom `name` (son empreinte [`name_hash`]), calculable
+    /// à la compilation : un jeu fermé d'icônes pré-rendues (profil de
+    /// démarrage) se désigne ainsi sans atlas.
+    #[must_use]
+    pub const fn of(name: &str) -> Self {
+        let b = name.as_bytes();
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut i = 0;
+        while i < b.len() {
+            h ^= b[i] as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+            i += 1;
+        }
+        Self(h)
+    }
+}
+
 // ------------------------------------------------------------- écriture
 
 fn put_u16(out: &mut Vec<u8>, v: usize) -> Result<(), IconError> {
@@ -78,6 +96,11 @@ const fn zigzag(v: i64) -> u64 {
 
 #[allow(clippy::cast_possible_truncation)]
 fn encode_icon(out: &mut Vec<u8>, icon: &Icon) -> Result<(), IconError> {
+    // Le format de l'atlas ne porte que des emplacements : un dessin aux
+    // couleurs littérales (le logo) n'y entre pas.
+    if !icon.colors.is_empty() || icon.layers.iter().any(|l| l.color.is_some()) {
+        return Err(IconError::BadIcon);
+    }
     put_i32(out, icon.width.raw());
     put_i32(out, icon.height.raw());
     put_u16(out, icon.layers.len())?;
@@ -280,6 +303,7 @@ fn decode_icon(s: &[u8]) -> Result<Icon, IconError> {
         }
         layers.push(Layer {
             slot,
+            color: None,
             kind,
             contours,
         });
@@ -291,6 +315,7 @@ fn decode_icon(s: &[u8]) -> Result<Icon, IconError> {
         width: Fixed::from_raw(w),
         height: Fixed::from_raw(h),
         layers,
+        colors: Vec::new(),
     })
 }
 

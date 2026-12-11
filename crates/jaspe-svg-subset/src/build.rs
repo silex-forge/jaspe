@@ -12,9 +12,16 @@ use crate::path::{Pen, run};
 use crate::transform::{self, Affine};
 use crate::xml::{Attr, Event, Reader};
 use crate::{
-    Contour, ErrorKind, Icon, Layer, LayerKind, MAX_DEPTH, MAX_ELEMENTS, MAX_LAYERS, MAX_POINTS,
-    OUT_OF_RANGE_UNITS, Slot, SvgError,
+    Contour, ErrorKind, Icon, Layer, LayerKind, MAX_COLORS, MAX_DEPTH, MAX_ELEMENTS, MAX_LAYERS,
+    MAX_POINTS, OUT_OF_RANGE_UNITS, Slot, SvgError,
 };
+
+/// Couleur lue : emplacement (gabarit) ou littérale `0xRRGGBB`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ink {
+    Slot(Slot),
+    Rgb(u32),
+}
 
 /// Épaisseur de trait maximale, en unités.
 const MAX_STROKE: f64 = 1_024.0;
@@ -23,10 +30,10 @@ const MAX_STROKE: f64 = 1_024.0;
 #[derive(Clone, Copy)]
 struct Style {
     m: Affine,
-    fill: Option<Slot>,
+    fill: Option<Ink>,
     fill_hidden: bool,
     fill_rule: FillRule,
-    stroke: Option<Slot>,
+    stroke: Option<Ink>,
     stroke_width: f64,
     join: LineJoin,
     cap: LineCap,
@@ -37,7 +44,7 @@ impl Style {
     /// Valeurs initiales de SVG (remplissage noir, pas de trait).
     const INITIAL: Self = Self {
         m: Affine::IDENTITY,
-        fill: Some(Slot::A),
+        fill: Some(Ink::Slot(Slot::A)),
         fill_hidden: false,
         fill_rule: FillRule::NonZero,
         stroke: None,
@@ -96,7 +103,39 @@ impl Kind {
     }
 }
 
-fn paint(v: &[u8]) -> Result<Option<Slot>, ErrorKind> {
+/// Valeur d'un chiffre hexadécimal.
+fn hex(c: u8) -> Option<u32> {
+    char::from(c).to_digit(16)
+}
+
+/// Couleur littérale : `#rgb`, `#rrggbb`, `black`, `white`, `none`.
+fn literal(v: &[u8]) -> Result<Option<Ink>, ErrorKind> {
+    let rgb = match v {
+        b"none" => return Ok(None),
+        b"black" => 0,
+        b"white" => 0x00ff_ffff,
+        [b'#', d @ ..] if d.len() == 3 || d.len() == 6 => {
+            let mut n = 0u32;
+            for &c in d {
+                n = (n << 4) | hex(c).ok_or(ErrorKind::BadPaint)?;
+            }
+            if d.len() == 3 {
+                // #abc → #aabbcc
+                let (r, g, b) = ((n >> 8) & 0xf, (n >> 4) & 0xf, n & 0xf);
+                ((r * 0x11) << 16) | ((g * 0x11) << 8) | (b * 0x11)
+            } else {
+                n
+            }
+        }
+        _ => return Err(ErrorKind::BadPaint),
+    };
+    Ok(Some(Ink::Rgb(rgb)))
+}
+
+fn paint(v: &[u8], literal_colors: bool) -> Result<Option<Ink>, ErrorKind> {
+    if literal_colors {
+        return literal(v);
+    }
     let mut low = [0u8; 8];
     if v.len() > low.len() {
         return Err(ErrorKind::BadPaint);
@@ -104,14 +143,14 @@ fn paint(v: &[u8]) -> Result<Option<Slot>, ErrorKind> {
     for (d, s) in low.iter_mut().zip(v) {
         *d = s.to_ascii_lowercase();
     }
-    Ok(Some(match low.get(..v.len()).unwrap_or(&[]) {
+    Ok(Some(Ink::Slot(match low.get(..v.len()).unwrap_or(&[]) {
         b"none" => return Ok(None),
         b"black" | b"#000" | b"#000000" => Slot::A,
         b"#2f88ff" => Slot::B,
         b"white" | b"#fff" | b"#ffffff" => Slot::C,
         b"#43ccf8" => Slot::D,
         _ => return Err(ErrorKind::BadPaint),
-    }))
+    })))
 }
 
 fn keyword<T: Copy>(v: &[u8], table: &[(&[u8], T)]) -> Result<T, ErrorKind> {
@@ -123,11 +162,11 @@ fn keyword<T: Copy>(v: &[u8], table: &[(&[u8], T)]) -> Result<T, ErrorKind> {
 }
 
 /// Applique un attribut de présentation ; `Ok(false)` s'il n'en est pas un.
-fn presentation(st: &mut Style, a: &Attr<'_>) -> Result<bool, ErrorKind> {
+fn presentation(st: &mut Style, a: &Attr<'_>, literal_colors: bool) -> Result<bool, ErrorKind> {
     let v = a.value;
     match a.name {
-        b"fill" => st.fill = paint(v)?,
-        b"stroke" => st.stroke = paint(v)?,
+        b"fill" => st.fill = paint(v, literal_colors)?,
+        b"stroke" => st.stroke = paint(v, literal_colors)?,
         b"fill-rule" => {
             st.fill_rule = keyword(
                 v,
@@ -206,10 +245,13 @@ pub(crate) struct Builder {
     elements: usize,
     root_done: bool,
     size: Option<(Fixed, Fixed)>,
+    /// Couleurs littérales ([`crate::parse_literal`]) et celles déjà vues.
+    literal: bool,
+    colors: Vec<u32>,
 }
 
 impl Builder {
-    pub(crate) fn run(svg: &[u8]) -> Result<Icon, SvgError> {
+    pub(crate) fn run(svg: &[u8], literal: bool) -> Result<Icon, SvgError> {
         let mut b = Self {
             stack: Vec::new(),
             layers: Vec::new(),
@@ -217,6 +259,8 @@ impl Builder {
             elements: 0,
             root_done: false,
             size: None,
+            literal,
+            colors: Vec::new(),
         };
         let mut reader = Reader::new(svg);
         while let Some(ev) = reader.next()? {
@@ -246,6 +290,7 @@ impl Builder {
                 width,
                 height,
                 layers: b.layers,
+                colors: b.colors,
             }),
             _ => Err(SvgError::new(ErrorKind::Syntax, svg.len())),
         }
@@ -270,7 +315,16 @@ impl Builder {
         if self.stack.len() >= MAX_DEPTH {
             return Err(ErrorKind::TooDeep);
         }
-        let mut st = parent.map_or(Style::INITIAL, |(_, s)| s);
+        let initial = if self.literal {
+            // Remplissage initial de SVG : noir.
+            Style {
+                fill: Some(Ink::Rgb(0)),
+                ..Style::INITIAL
+            }
+        } else {
+            Style::INITIAL
+        };
+        let mut st = parent.map_or(initial, |(_, s)| s);
         let geometry = kind.geometry();
         let mut geo: [Option<&[u8]>; 6] = [None; 6];
         for a in attrs {
@@ -278,7 +332,7 @@ impl Builder {
                 geo[i] = Some(a.value);
             } else if kind == Kind::Svg && a.name.starts_with(b"xmlns") {
                 continue;
-            } else if !presentation(&mut st, a)? {
+            } else if !presentation(&mut st, a, self.literal)? {
                 return Err(ErrorKind::UnknownAttribute);
             }
         }
@@ -391,17 +445,37 @@ impl Builder {
         if both {
             self.count(&contours)?;
         }
-        for (slot, kind) in [fill_layer, stroke_layer].into_iter().flatten() {
+        for (ink, kind) in [fill_layer, stroke_layer].into_iter().flatten() {
             if self.layers.len() >= MAX_LAYERS {
                 return Err(ErrorKind::TooManyLayers);
             }
+            let (slot, color) = match ink {
+                Ink::Slot(s) => (s, None),
+                Ink::Rgb(rgb) => (Slot::A, Some(self.color(rgb)?)),
+            };
             self.layers.push(Layer {
                 slot,
+                color,
                 kind,
                 contours: contours.clone(),
             });
         }
         Ok(())
+    }
+
+    /// Rang de la couleur littérale `rgb`, ajoutée si elle est nouvelle.
+    fn color(&mut self, rgb: u32) -> Result<u8, ErrorKind> {
+        let i = match self.colors.iter().position(|&c| c == rgb) {
+            Some(i) => i,
+            None => {
+                if self.colors.len() >= MAX_COLORS {
+                    return Err(ErrorKind::TooManyColors);
+                }
+                self.colors.push(rgb);
+                self.colors.len().saturating_sub(1)
+            }
+        };
+        u8::try_from(i).map_err(|_| ErrorKind::TooManyColors)
     }
 
     /// Compte une seconde fois les sommets d'une couche dupliquée.

@@ -3,10 +3,11 @@ name = "jaspe-boot"
 description = "Menu de démarrage de Galet sur la boîte à outils de Jaspe (mise en page, cœur d'interface, liste, étiquettes) : clavier UEFI, compte à rebours, tampon arrière et recopie des dégâts au format du GOP ; texte par l'atlas pré-rendu (profil de démarrage, sans moteur de polices) ou par le moteur"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "(MIT OR Apache-2.0) AND Apache-2.0"
 repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [dependencies]
 jaspe-geom = { path = "../jaspe-geom" }
@@ -15,6 +16,11 @@ jaspe-raster = { path = "../jaspe-raster" }
 jaspe-theme = { path = "../jaspe-theme" }
 jaspe-ui = { path = "../jaspe-ui", default-features = false }
 jaspe-widgets = { path = "../jaspe-widgets", default-features = false }
+
+[build-dependencies]
+jaspe-icons = { path = "../jaspe-icons" }
+jaspe-iconpark = { path = "../jaspe-iconpark" }
+jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 
 [features]
 default = ["engine"]

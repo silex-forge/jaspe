@@ -22,7 +22,7 @@ Harnais : `mesures/galet/` (son propre espace de travail, jamais embarqué), un 
 
 Les variantes (a), (b) et (c) sont gardées pour comparaison : (a) ne donnait que l'apparence (tracé et glyphes, sans arbre de widgets) ; (c) embarquait le moteur de polices et la police variable entière.
 
-**Plafonds qui font échouer** (`mesurer.sh`, donc `check.sh` et l'intégration continue) : profil boot en UEFI **169 984 o** (mesure 165 376 o + 4 608 o, ≈ 3 %, en 0.35.0) ; le même profil pour `x86_64-unknown-none` (ELF dépouillé, point d'entrée `efi_main`) **166 912 o** (mesure 161 928 o + 4 984 o). En 0.36.0, le défilement exposé aux widgets (`Scroll`, calculé au placement de chaque pile défilante) ajoute 1 536 o au profil, qui n'en défile aucune : **166 912 o** en UEFI, **163 272 o** nu, plafonds inchangés. Le code de la variante (a) garde son plafond de 48 Kio (J-G7).
+**Plafonds qui font échouer** (`mesurer.sh`, donc `check.sh` et l'intégration continue) : profil boot en UEFI **169 984 o** (mesure 165 376 o + 4 608 o, ≈ 3 %, en 0.35.0) ; le même profil pour `x86_64-unknown-none` (ELF dépouillé, point d'entrée `efi_main`) **166 912 o** (mesure 161 928 o + 4 984 o). En 0.36.0, le défilement exposé aux widgets (`Scroll`, calculé au placement de chaque pile défilante) ajoute 1 536 o au profil, qui n'en défile aucune : **166 912 o** en UEFI, **163 272 o** nu, plafonds inchangés. En 0.38.0, les icônes de tête pré-rendues (« autre système » à 24 px, 1 728 o de poids par plan, leur teinte, la colonne d'icônes de la liste ; l'emplacement du logo de Silex est encore vide) ajoutent 4 608 o : **171 520 o** en UEFI, **167 944 o** nu ; plafonds relevés à **176 640 o** (UEFI) et **173 080 o** (nu), soit la mesure + 5 Kio, de quoi recevoir le logo redessiné (≈ 3 Kio à 24 px). Galet 0.2.0 pesant 212 992 o avec le Jaspe de 0.35.0, il reste ≈ 110 Kio sous les 320 Kio. Le code de la variante (a) garde son plafond de 48 Kio (J-G7).
 
 **Répartition** (symboles du binaire ELF équivalent pour `x86_64-unknown-none`, `llvm-nm --size-sort`) :
 
@@ -76,12 +76,22 @@ pub enum Action { Boot(usize), Console }
 pub enum GopFormat { Bgrx, Rgbx }
 impl GopFormat { pub const fn convert(self, argb: u32) -> u32; }
 pub enum BootError { Size, Buffer, Ui(jaspe_ui::UiError) }
+pub enum BootIcon { Silex, OtherSystem }                     // 0.38.0
+impl BootIcon { pub const ALL: [Self; 2]; pub const fn id(self) -> jaspe_icons::IconId; }
+pub const ICON_SOURCES_FNV: u64;   // empreinte des fichiers sources du jeu pré-rendu
 
 impl<'f, 'a> BootMenu<'f, 'a> {
     pub fn new(fonts: jaspe_ui::Fonts<'f, 'a>,   // Fonts { atlas: &jaspe_atlas::BOOT }
                entries: &[&str], default: usize, seconds: u32,
                size: jaspe_geom::Size, palette: jaspe_theme::AppPalette)
         -> Result<Self, BootError>;
+    // 0.38.0 : icône de tête de chaque entrée (même rang dans `icons` ;
+    // None ou au-delà : aucune). Sans aucune icône : identique à `new`.
+    pub fn with_icons(fonts: jaspe_ui::Fonts<'f, 'a>, entries: &[&str],
+                      icons: &[Option<BootIcon>], default: usize, seconds: u32,
+                      size: jaspe_geom::Size, palette: jaspe_theme::AppPalette)
+        -> Result<Self, BootError>;
+    pub fn set_wrap(&mut self, wrap: bool);                         // 0.37.0
     pub fn key(&mut self, key: Key) -> Result<Option<Action>, BootError>;
     pub fn tick(&mut self) -> Result<Option<Action>, BootError>;     // chaque seconde
     pub fn render(&mut self, out: &mut [u32], stride: usize, format: GopFormat)
@@ -91,6 +101,8 @@ impl<'f, 'a> BootMenu<'f, 'a> {
     pub fn back_buffer(&self) -> &[u32];
 }
 ```
+
+**Icônes de tête** (0.38.0) : jeu fermé pré-rendu à la construction par `crates/jaspe-boot/build.rs` — `computer` d'IconPark pris dans l'atlas du bureau (couleurs d'icône de la palette) pour `BootIcon::OtherSystem`, et le logo de Silex lu dans son fichier canonique `design/logo/silex.svg` par `parse_literal` (ses propres couleurs, jamais recolorées ; charte § 5.7) pour `BootIcon::Silex`. **Le logo est en cours de redessin** : tant que le fichier n'est pas versé, `BootIcon::Silex` ne dessine rien et sa colonne reste réservée ; à son versement, il apparaît sans changement d'interface (nouvelle version de Jaspe, mêmes appels) — en poids par plan à 24 px, vérifiés à la compilation (`const` : tailles des tables, plans bornés), teints à l'exécution sans rastériseur ni allocation (`jaspe_icons::draw_planes`, accès bornés), posés par `Ui::set_icon_draw` (jamais `set_atlas`). Colonne d'icônes au bord de début : 12 px de marge, 24 px d'icône, 8 px d'écart ; une entrée sans icône garde l'alignement des libellés. Rien de neuf n'est lu ni analysé au démarrage. Licence : l'icône `computer` vient d'IconPark (Apache-2.0) ; `jaspe-boot` est donc sous `(MIT OR Apache-2.0) AND Apache-2.0`, et Galet recopie `assets/icons/iconpark/LICENSE` et `NOTICE` de Jaspe avec ses notices.
 
 Palette : `jaspe_theme::app_palette(Scheme::Etincelle, Theme::Dark)` (ou le schéma et le thème choisis par l'utilisateur, lus en NVRAM). Rien ne panique ; toute erreur est rendue.
 
@@ -108,7 +120,7 @@ Palette : `jaspe_theme::app_palette(Scheme::Etincelle, Theme::Dark)` (ou le sch�
 
 **Repli en texte** : sans GOP, en `PixelBitMask`, si l'allocation du tampon arrière échoue, ou sur toute `BootError`, Galet affiche le même menu par `SIMPLE_TEXT_OUTPUT` (une ligne par entrée, la choisie marquée, le compte à rebours) à partir du même état : `BootMenu::selected` et `BootMenu::countdown` s'il existe, sinon son propre état ; les touches sont les mêmes.
 
-**Exemple** : `cargo run --release -p jaspe-boot --no-default-features --features atlas --example menu-demarrage -- menu.ppm [--sombre] [--touche]` (sans `--no-default-features --features atlas` : le moteur) ; captures dans `design/captures/galet/`.
+**Exemple** : `cargo run --release -p jaspe-boot --no-default-features --features atlas --example menu-demarrage -- menu.ppm [--sombre] [--touche] [--icones]` (sans `--no-default-features --features atlas` : le moteur) ; captures dans `design/captures/galet/`.
 
 ## 7. Ce que l'écrivain de Galet devra faire
 
@@ -121,6 +133,7 @@ Palette : `jaspe_theme::app_palette(Scheme::Etincelle, Theme::Dark)` (ou le sch�
 7. Garder le binaire sous 320 Kio : `mesurer.sh` de Jaspe donne le poids de Jaspe ; Galet mesure le sien et échoue au-delà.
 8. Ne jamais appeler `Ui::set_atlas` (icônes) : il ramènerait le rastériseur d'icônes (≈ 26 Kio).
 9. Facultatif (Jaspe ≥ 0.37.0) : `BootMenu::set_wrap(true)` après `new`, pour que les flèches bouclent comme l'ancien menu.
+10. Logo en regard des entrées (Jaspe ≥ 0.38.0) : remplacer `BootMenu::new(f, &libellés, défaut, délai, taille, palette)` par `BootMenu::with_icons(f, &libellés, &icônes, défaut, délai, taille, palette)` avec `icônes[i] = Some(BootIcon::Silex)` pour une entrée qui lance Silex (noyau Basalte, sans échec compris ; emplacement vide jusqu'au logo redessiné), `Some(BootIcon::OtherSystem)` pour un autre système (Windows Boot Manager, autre chargeur), `None` pour la console UEFI ou une action ; ajouter `jaspe-icons` aux dépendances si `BootIcon::id` sert ; recopier la licence et le `NOTICE` d'IconPark ; vérifier le poids (+4,5 Kio, puis ≈ +3 Kio au versement du logo).
 
 ## 8. J-G1 à J-G8
 
@@ -132,5 +145,5 @@ Palette : `jaspe_theme::app_palette(Scheme::Etincelle, Theme::Dark)` (ou le sch�
 | J-G4 palette en constantes | **tenue** : `app_palette` est une `const fn` sur une table générée par `build.rs` ; pans, strate et espacements sont des constantes générées (`jaspe_theme::pan`, `strate`, `space`) |
 | J-G5 `Canvas` sur un tampon de l'appelant | **tenue** : `Canvas::new(&mut [u32], largeur, hauteur, pas)`, rognage au tampon ; `BootMenu::render` recopie dans le tampon de Galet avec son pas |
 | J-G6 « touche Galet » | **adoptée** : tout changement d'API de `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, `jaspe-display`, `jaspe-atlas` et `jaspe-boot` est noté « touche Galet » dans le CHANGELOG |
-| J-G7 taille rapportée | **tenue** : `mesures/galet/mesurer.sh` dans `check.sh` affiche toutes les tailles et échoue au-delà des plafonds (§ 2) : profil boot 169 984 o en UEFI et 166 912 o nu ; code de (a) 48 Kio |
+| J-G7 taille rapportée | **tenue** : `mesures/galet/mesurer.sh` dans `check.sh` affiche toutes les tailles et échoue au-delà des plafonds (§ 2) : profil boot 176 640 o en UEFI et 173 080 o nu (0.38.0) ; code de (a) 48 Kio |
 | J-G8 ni `unsafe` ni flottant | **tenue** : `unsafe_code = "forbid"` dans tout l'espace ; aucun `f32` ni `f64` dans les crates du sous-ensemble (seul `jaspe-svg-subset`, outil de construction des icônes, en a) |

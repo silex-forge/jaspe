@@ -44,7 +44,8 @@
 
 extern crate alloc;
 
-pub mod display;
+/// Liste d'affichage (crate `jaspe-display`).
+pub use jaspe_display as display;
 pub mod event;
 pub mod text;
 mod ui;

@@ -10,9 +10,9 @@
     reason = "décalages formés de valeurs lues sur 16 bits (quelques termes, < 2³⁶) : sans débordement sur une cible de 64 bits (vérifié dans lib.rs)"
 )]
 
+use crate::Work;
 use crate::otl::{CLASS_MARK, Gdef, coverage, lookup};
 use crate::read::{i16_at, off16, u16_at};
-use crate::work::Work;
 
 /// Type d'extension de GPOS.
 const EXTENSION: u16 = 9;

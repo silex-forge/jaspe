@@ -26,9 +26,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::Work;
 use crate::otl::{Gdef, Lookup, class, coverage, lookup};
 use crate::read::{off16, u16_at};
-use crate::work::Work;
 
 /// Taille du tampon toujours permise.
 pub const MIN_BUFFER: usize = 1 << 16;

@@ -10,6 +10,9 @@
 //! - [`Region`] : région de dégâts bornée à 16 rectangles, avec fusion.
 //! - [`Scale`] : facteur d'échelle entier de l'écran (la charte interdit les
 //!   échelles fractionnaires, principe 2).
+//! - [`Dir`] : sens de lecture de l'interface.
+//! - [`Work`], [`Exhausted`] : budget de travail compté de toute la boîte
+//!   à outils.
 //!
 //! Entrées hostiles : toute valeur donne un résultat défini ; l'arithmétique
 //! sature (ou passe par `i64`) et ne déborde jamais — le lint
@@ -24,6 +27,7 @@ mod point;
 mod rect;
 mod region;
 mod scale;
+mod work;
 
 pub use fixed::{Fixed, PointF};
 pub use pan::{PanRect, Span};
@@ -31,6 +35,17 @@ pub use point::{Point, Size};
 pub use rect::Rect;
 pub use region::Region;
 pub use scale::Scale;
+pub use work::{Exhausted, Work};
+
+/// Sens de lecture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Dir {
+    /// Gauche-à-droite : le début est à gauche.
+    #[default]
+    Ltr,
+    /// Droite-à-gauche : le début est à droite.
+    Rtl,
+}
 
 /// Ramène un `i64` dans les bornes d'un `i32`.
 #[allow(clippy::cast_possible_truncation)]

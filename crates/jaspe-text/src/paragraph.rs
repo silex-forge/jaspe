@@ -39,7 +39,7 @@ use crate::bidi::{self, BidiParagraph, Direction};
 use crate::glyph::{GlyphCache, MAX_PX_PER_EM, split_subpixel};
 use crate::shape::{FontCache, GlyphKind, ShapeCache, ShapedGlyph, Style, shape, shape_cached};
 use crate::unicode::{self, CharClass};
-use crate::work::{Exhausted, Work};
+use crate::{Exhausted, Work};
 
 /// Alignement des lignes (début et fin suivent le sens de lecture).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

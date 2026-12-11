@@ -52,9 +52,8 @@ pub mod text;
 
 use alloc::vec::Vec;
 
-pub use jaspe_geom::Fixed;
 use jaspe_geom::Rect;
-pub use jaspe_text::Work;
+pub use jaspe_geom::{Dir, Fixed, Work};
 use jaspe_theme::space;
 
 use solve::{Item, distribute};
@@ -72,16 +71,6 @@ pub const WORK_BASE: u64 = 1 << 16;
 /// Pas permis par nœud vivant ([`Tree::default_work`]) : trois passes, la
 /// répartition d'une pile et la marge de ses enfants.
 pub const WORK_PER_NODE: u64 = 256;
-
-/// Sens de lecture.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Dir {
-    /// Gauche-à-droite : le début est à gauche.
-    #[default]
-    Ltr,
-    /// Droite-à-gauche : le début est à droite.
-    Rtl,
-}
 
 /// Axe d'une pile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

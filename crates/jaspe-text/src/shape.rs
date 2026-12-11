@@ -26,8 +26,8 @@ use crate::gsub::{self, Info};
 use crate::mark::{self, Attach};
 use crate::otl::{self, CLASS_MARK};
 use crate::unicode::{self, CharClass};
-use crate::work::{Exhausted, Work};
 use crate::{Bounds, Font, GlyphId};
+use crate::{Exhausted, Work};
 
 /// Nombre maximal de polices dans une pile de repli.
 pub const MAX_FONTS: usize = 16;

@@ -47,7 +47,6 @@ mod read;
 mod shape;
 pub mod unicode;
 mod var;
-mod work;
 
 use cmap::Cmap;
 use kern::Kerning;
@@ -58,6 +57,7 @@ pub use glyph::{
     DEFAULT_GLYPH_CACHE_BYTES, GlyphCache, GlyphImage, MAX_PX_PER_EM, SUBPIXELS, rasterize,
     split_subpixel,
 };
+pub use jaspe_geom::{Exhausted, Work};
 pub use paragraph::{
     Align, Arrow, Caret, FontsMismatch, Highlight, Layout, Line, MAX_LINE_HEIGHT, Paragraph,
     measure,
@@ -65,7 +65,6 @@ pub use paragraph::{
 pub use shape::{
     GlyphKind, MAX_FONTS, MAX_KEPT, ShapeCache, ShapedGlyph, Style, shape, shape_bytes, shape_with,
 };
-pub use work::{Exhausted, Work};
 
 /// Nombre maximal de tables lues dans l'en-tête.
 const MAX_TABLES: usize = 64;

@@ -16,26 +16,13 @@ use jaspe_text::{
 };
 use jaspe_theme::font::Type;
 
+pub use jaspe_display::TextId;
+
 use crate::display::{DisplayList, Item};
 
 /// Octets au plus par texte : au-delà, le texte est tronqué à la dernière
 /// frontière de caractère.
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
-
-/// Identifiant d'un texte ; périmé quand le texte est rendu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TextId {
-    index: u32,
-    generation: u32,
-}
-
-impl TextId {
-    /// Clé de mesure de la mise en page.
-    #[must_use]
-    pub const fn key(self) -> u32 {
-        self.index
-    }
-}
 
 /// Style d'un texte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -266,13 +253,13 @@ impl<'f, 'a> TextStore<'f, 'a> {
     }
 
     fn at(&self, id: TextId) -> Option<&Entry> {
-        let e = self.entries.get(usize::try_from(id.index).ok()?)?;
-        (e.live && e.generation == id.generation).then_some(e)
+        let e = self.entries.get(usize::try_from(id.key()).ok()?)?;
+        (e.live && e.generation == id.generation()).then_some(e)
     }
 
     fn at_mut(&mut self, id: TextId) -> Option<&mut Entry> {
-        let e = self.entries.get_mut(usize::try_from(id.index).ok()?)?;
-        (e.live && e.generation == id.generation).then_some(e)
+        let e = self.entries.get_mut(usize::try_from(id.key()).ok()?)?;
+        (e.live && e.generation == id.generation()).then_some(e)
     }
 
     /// Ajoute un texte ; `lines` borne ses lignes dans la mise en page
@@ -296,14 +283,11 @@ impl<'f, 'a> TextStore<'f, 'a> {
             let e = self.entries.get_mut(usize::try_from(index).ok()?)?;
             let generation = e.generation.wrapping_add(1);
             *e = entry(generation);
-            TextId { index, generation }
+            TextId::new(index, generation)
         } else {
             let index = u32::try_from(self.entries.len()).ok()?;
             self.entries.push(entry(0));
-            TextId {
-                index,
-                generation: 0,
-            }
+            TextId::new(index, 0)
         };
         self.live = self.live.saturating_add(1);
         Some(id)
@@ -317,7 +301,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
             e.layout = None;
             e.pending = None;
             e.drawn = None;
-            self.free.push(id.index);
+            self.free.push(id.key());
             self.live = self.live.saturating_sub(1);
         }
     }
@@ -405,7 +389,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
     /// mise en forme gardée pour la mise en page).
     pub fn measure_natural(&mut self, id: TextId, work: &mut Work) -> Option<(Fixed, Fixed)> {
         self.at(id)?;
-        let size = self.measure_text(id.index, None, work);
+        let size = self.measure_text(id.key(), None, work);
         if work.is_exhausted() {
             return None;
         }
@@ -498,7 +482,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
         work: &mut Work,
     ) -> Option<Result<&Paragraph, Exhausted>> {
         let dir = self.dir;
-        let index = usize::try_from(id.index).ok()?;
+        let index = usize::try_from(id.key()).ok()?;
         if self.at(id)?.find(width, lines, dir).is_none() {
             let shaped = match self.shape(index, width, lines, work)? {
                 Ok(s) => s,
@@ -524,7 +508,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
         work: &mut Work,
     ) -> Option<Result<(&Paragraph, Rect), Exhausted>> {
         let dir = self.dir;
-        let index = usize::try_from(id.index).ok()?;
+        let index = usize::try_from(id.key()).ok()?;
         let e = self.at(id)?;
         let rev = e.rev;
         let in_drawn = e
@@ -797,10 +781,7 @@ impl TextStore<'_, '_> {
         if !e.live {
             return (Fixed::ZERO, Fixed::ZERO);
         }
-        let id = TextId {
-            index: key,
-            generation: e.generation,
-        };
+        let id = TextId::new(key, e.generation);
         let lines = e.lines;
         // Taille sans limite gardée par révision : une largeur offerte au
         // moins égale ne coupe rien.

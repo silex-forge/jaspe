@@ -79,7 +79,7 @@ Pour (a), le seul réglage est l'**ensemble de caractères et de graisses de l'a
 | Exigence | État |
 |---|---|
 | J-G1 construction UEFI | **tenue** : `check.sh` (et donc l'intégration continue) construit `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, `jaspe-text`, `jaspe-icons`, `jaspe-iconpark`, `jaspe-layout`, `jaspe-ui` et `jaspe-widgets` pour `x86_64-unknown-uefi` et `x86_64-unknown-none`, `alloc` seul ; cibles déclarées dans `rust-toolchain.toml` |
-| J-G2 `jaspe-display` | **à faire** (version suivante) : sortir `Item` et « liste → `Canvas` » de `jaspe-ui`, avec un élément de texte pré-mis en ligne ; `Item::Effect` (0.31.0) y part avec eux |
+| J-G2 `jaspe-display` | **tenue** (0.33.0) : `Item`, `DisplayList`, `ClipStack`, `TextId`, `draw` (formes ; textes et icônes par le `Painter` de l'appelant) et `bounds` sortis de `jaspe-ui`, qui les réexporte (`jaspe_ui::display`) ; `Item::Effect` y est parti avec eux |
 | J-G3 `jaspe-atlas` et `jaspe-atlas-build` | **prototypé** : format et compresseur dans `mesures/galet/build.rs`, lecteur dans le harnais ; reste la crate, le glyphe de remplacement, le test à données hostiles et la reproductibilité (somme figée) |
 | J-G4 palette en constantes | **tenue** : `app_palette` est une `const fn` sur une table générée par `build.rs` ; pans, strate et espacements sont des constantes générées (`jaspe_theme::pan`, `strate`, `space`) |
 | J-G5 `Canvas` sur un tampon de l'appelant | **tenue** : `Canvas::new(&mut [u32], largeur, hauteur, pas)`, rognage au tampon |

@@ -2,6 +2,16 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.33.0 — 2026-12-11 · « Liste d'affichage à part »
+
+Première étape du profil de démarrage : Galet recevra la vraie boîte à outils (mise en page, cœur d'interface, widgets) alimentée par des glyphes pré-rendus. La liste d'affichage sort de `jaspe-ui` (exigence J-G2) et les deux types communs que le profil sans moteur de polices doit garder descendent dans `jaspe-geom`.
+
+- **Nouvelle crate `jaspe-display`** (touche Galet) : `Item`, `Material`, `DisplayList` (256 éléments au plus, capacité gardée), `ClipStack` (8 rognages emboîtés), `TextId` (case et génération, `TextId::new` réservé au magasin de textes), `TextRef` (texte d'un élément), `shape_bounds`, `bounds` (pixels touchés et textes introuvables) et `draw` (formes par `jaspe-raster` ; textes et icônes confiés à un `Painter` de l'appelant, par appel dynamique : un seul exemplaire du code). `DisplayList::clear`, `assign` et `same_items` deviennent publiques. Neuf tests : borne et recopie, rognage à la base, décalage des formes, rognages au-delà de la profondeur, rien au peintre sous un rognage vide, texte rogné à son encre, texte introuvable compté, emprise (strate, texte, icône, effet), icônes déléguées et effets sans pixel. Mutations tuées : 14 sur 14 (borne, compteurs, recopie, décalage, rognage à l'encre, origine du texte, textes manquants, strate, rognage de l'emprise, profondeur, pile vide, rognage vide, icône).
+- **`jaspe-ui`** réexporte la crate (`jaspe_ui::display`, `Item`, `DisplayList`, `Material`, `TextId` : aucun changement pour les widgets) ; son rendu et son calcul d'emprise passent par `jaspe_display::draw` et `bounds` avec un peintre qui lit le magasin de textes et les caches du fil. Mêmes pixels (toutes les images de référence inchangées) ; l'interface complète mesurée pour Galet perd 512 o (392 192 o).
+- **`jaspe-geom`** (touche Galet) : `Dir` (venu de `jaspe-layout`, qui le réexporte) et `Work`, `Exhausted` (venus de `jaspe-text`, qui les réexporte ; `Work::exhaust` devient publique et `const`) ; le profil de démarrage comptera son travail sans `jaspe-text`.
+- `check.sh` construit aussi `jaspe-display` pour `x86_64-unknown-uefi` et `x86_64-unknown-none`.
+- README : les huit projets de Silex (Silex, Basalte, Galet, Jaspe, Pyrite, Géode, Ardoise, Obsidienne) et rustty, au lieu de quatre.
+
 ## 0.32.0 — 2026-12-11 · « Jaspe pour Galet »
 
 Exigence de l'utilisateur : le chargeur de démarrage Galet (UEFI, `no_std`) utilise Jaspe. Mesures d'abord, puis la variante qui tient dans le budget.

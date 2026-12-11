@@ -7,13 +7,13 @@ use core::any::Any;
 use core::fmt;
 
 use jaspe_geom::{Fixed, PanRect, Point, Rect, Region, Size};
-use jaspe_icons::{Atlas, IconCache, Paint};
+use jaspe_icons::{Atlas, IconCache, IconId, IconSize, Paint};
 use jaspe_layout::{Axis, Dir, Frame, Kind, LayoutError, NodeId, Style, Tree};
 use jaspe_raster::{Canvas, Color};
 use jaspe_text::{GlyphCache, Work};
 use jaspe_theme::{AppPalette, Token};
 
-use crate::display::{ClipStack, DisplayList, Item, Material, item_bounds};
+use crate::display::{DisplayList, Item, Material, Painter, TextRef};
 use crate::event::{Action, Button, Clipboard, Event, Input, Key, Mods, Reply};
 use crate::text::{Fonts, TextId, TextStore, TextStyle};
 use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, State, Widget};
@@ -1627,55 +1627,6 @@ impl<'f, 'a> Ui<'f, 'a> {
         Ok(placed)
     }
 
-    /// Emprise d'un texte d'une liste gardée : l'encre de sa mise en forme
-    /// dessinée, posée en `origin` (vide si elle manque). Le rendu rogne
-    /// le texte à cette emprise : les dégâts couvrent tout ce qu'il peint.
-    fn text_box(texts: &TextStore<'_, '_>, item: &Item) -> Option<Option<Rect>> {
-        let Item::Text {
-            origin,
-            text,
-            rev,
-            width,
-            lines,
-            dir,
-            ..
-        } = *item
-        else {
-            return None;
-        };
-        Some(
-            texts
-                .drawn(text, rev, width, lines, dir)
-                .map(|(_, ink)| ink.translate(origin.x, origin.y)),
-        )
-    }
-
-    /// Pixels touchés par une liste gardée (rognages compris) et nombre de
-    /// ses textes sans mise en forme dessinée (0 attendu).
-    fn list_bounds(texts: &TextStore<'_, '_>, list: &DisplayList, clip: Rect) -> (Rect, u32) {
-        let mut clips = ClipStack::new(clip);
-        let mut out = Rect::EMPTY;
-        let mut missing = 0u32;
-        for item in list.items() {
-            match *item {
-                Item::PushClip(r) => clips.push(r),
-                Item::PopClip => clips.pop(),
-                _ => {
-                    let b = match Self::text_box(texts, item) {
-                        Some(None) => {
-                            missing = missing.saturating_add(1);
-                            Rect::EMPTY
-                        }
-                        Some(Some(b)) => b,
-                        None => item_bounds(item, &|_| (0, 0)),
-                    };
-                    out = out.union(&b.intersect(&clips.current()));
-                }
-            }
-        }
-        (out, missing)
-    }
-
     /// Refait la liste des widgets salis ; une liste qui change abîme son
     /// ancienne et sa nouvelle emprise.
     fn paint_queued(&mut self, work: &mut Work) -> Result<(u32, u32, u32), UiError> {
@@ -1744,7 +1695,15 @@ impl<'f, 'a> Ui<'f, 'a> {
             // La liste refaite est gardée : ses textes deviennent ceux que
             // le rendu dessine.
             self.texts.commit(&self.scratch);
-            let (bounds, missing) = Self::list_bounds(&self.texts, &self.scratch, clip);
+            let (bounds, missing) = jaspe_display::bounds(
+                self.scratch.items(),
+                clip,
+                &ListPainter {
+                    texts: &self.texts,
+                    atlas: None,
+                    caches: None,
+                },
+            );
             self.missing_texts = self.missing_texts.saturating_add(missing);
             let s = self.slots.get_mut(idx).ok_or(UiError::UnknownWidget)?;
             if s.list.same_items(&self.scratch) && s.bounds == bounds && s.list_clip == clip {
@@ -1798,6 +1757,11 @@ impl<'f, 'a> Ui<'f, 'a> {
     ) -> u32 {
         let palette = res.palette;
         let color = |t: Token| Color::from_argb(palette.get(t).argb());
+        let mut painter = ListPainter {
+            texts: &self.texts,
+            atlas: self.atlas.as_ref(),
+            caches: Some((&mut *res.glyphs, &mut *res.icons)),
+        };
         let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
         let (dx, dy) = (origin.x.saturating_neg(), origin.y.saturating_neg());
         let mut missing = 0u32;
@@ -1814,125 +1778,18 @@ impl<'f, 'a> Ui<'f, 'a> {
                     continue;
                 }
                 let base = area.intersect(&s.list_clip);
-                let lost = self.draw_list(canvas, &s.list, base, (dx, dy), &color, res);
+                let lost = jaspe_display::draw(
+                    canvas,
+                    s.list.items(),
+                    base,
+                    (dx, dy),
+                    &palette,
+                    &mut painter,
+                );
                 missing = missing.saturating_add(lost);
             }
         }
         canvas.reset_clip();
-        missing
-    }
-
-    /// Dessine une liste ; rend le nombre de textes introuvables.
-    fn draw_list(
-        &self,
-        canvas: &mut Canvas<'_>,
-        list: &DisplayList,
-        base: Rect,
-        (dx, dy): (i32, i32),
-        color: &dyn Fn(Token) -> Color,
-        res: &mut Resources<'_>,
-    ) -> u32 {
-        let mut clips = ClipStack::new(base);
-        let mut missing = 0u32;
-        let set =
-            |canvas: &mut Canvas<'_>, c: Rect| canvas.set_clip(PanRect::plain(c.translate(dx, dy)));
-        set(canvas, clips.current());
-        for item in list.items() {
-            match *item {
-                Item::PushClip(r) => {
-                    clips.push(r);
-                    set(canvas, clips.current());
-                    continue;
-                }
-                Item::PopClip => {
-                    clips.pop();
-                    set(canvas, clips.current());
-                    continue;
-                }
-                _ => {}
-            }
-            if clips.current().is_empty() {
-                continue;
-            }
-            match *item {
-                Item::Rect { rect, color: c } => canvas.fill_rect(rect.translate(dx, dy), color(c)),
-                Item::Pan {
-                    rect,
-                    pan,
-                    color: c,
-                } => {
-                    canvas.fill_pan(
-                        &PanRect::new(rect.translate(dx, dy), u32::from(pan)),
-                        color(c),
-                    );
-                }
-                Item::PanRing {
-                    rect,
-                    pan,
-                    width,
-                    color: c,
-                } => canvas.stroke_pan(
-                    &PanRect::new(rect.translate(dx, dy), u32::from(pan)),
-                    u32::from(width),
-                    color(c),
-                ),
-                Item::Strate { rect, pan, offset } => canvas.fill_strate(
-                    &PanRect::new(rect.translate(dx, dy), u32::from(pan)),
-                    u32::from(offset),
-                    color(Token::Strate),
-                ),
-                Item::Text {
-                    origin,
-                    text,
-                    rev,
-                    width,
-                    lines,
-                    dir,
-                    color: c,
-                } => {
-                    let Some((p, ink)) = self.texts.drawn(text, rev, width, lines, dir) else {
-                        missing = missing.saturating_add(1);
-                        continue;
-                    };
-                    let area = clips
-                        .current()
-                        .intersect(&ink.translate(origin.x, origin.y));
-                    if area.is_empty() {
-                        continue;
-                    }
-                    set(canvas, area);
-                    let (fonts, id) = self.texts.fonts_of(text);
-                    let _ = p.draw(
-                        fonts,
-                        res.glyphs,
-                        id,
-                        canvas,
-                        origin.offset(dx, dy),
-                        color(c),
-                        color(Token::TexteDoux),
-                    );
-                    set(canvas, clips.current());
-                }
-                Item::Icon {
-                    origin,
-                    icon,
-                    size,
-                    line,
-                } => {
-                    let paint = match line {
-                        Some(t) => Paint::Line(color(t)),
-                        None => Paint::from_palette(&res.palette),
-                    };
-                    if let Some(atlas) = self.atlas.as_ref()
-                        && let Ok(img) = res.icons.image(atlas, icon, size, 1, &paint)
-                    {
-                        img.draw(canvas, origin.offset(dx, dy));
-                    }
-                }
-                // Repli opaque : les effets réservés ne dessinent rien.
-                Item::PushClip(_) | Item::PopClip | Item::Effect { .. } => {}
-            }
-        }
         missing
     }
 
@@ -2672,4 +2529,57 @@ pub fn press(
     work: &mut Work,
 ) -> Result<(), UiError> {
     ui.dispatch(Input::KeyDown(key, Mods::NONE), clipboard, work)
+}
+
+/// Textes et icônes d'une liste pour `jaspe-display` : le magasin de textes
+/// de la fenêtre, et les caches du fil au rendu (sans eux, seule l'encre
+/// est lue : calcul de l'emprise).
+struct ListPainter<'u, 'f, 'a, 'r> {
+    texts: &'u TextStore<'f, 'a>,
+    atlas: Option<&'u Atlas<'a>>,
+    caches: Option<(&'r mut GlyphCache, &'r mut IconCache)>,
+}
+
+impl Painter for ListPainter<'_, '_, '_, '_> {
+    fn text_ink(&self, t: &TextRef) -> Option<Rect> {
+        self.texts
+            .drawn(t.text, t.rev, t.width, t.lines, t.dir)
+            .map(|(_, ink)| ink)
+    }
+
+    fn draw_text(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        t: &TextRef,
+        origin: Point,
+        color: Color,
+        soft: Color,
+    ) {
+        let Some((glyphs, _)) = self.caches.as_mut() else {
+            return;
+        };
+        let Some((p, _)) = self.texts.drawn(t.text, t.rev, t.width, t.lines, t.dir) else {
+            return;
+        };
+        let (fonts, id) = self.texts.fonts_of(t.text);
+        let _ = p.draw(fonts, glyphs, id, canvas, origin, color, soft);
+    }
+
+    fn draw_icon(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        icon: IconId,
+        size: IconSize,
+        origin: Point,
+        line: Option<Color>,
+        palette: &AppPalette,
+    ) {
+        let paint = line.map_or_else(|| Paint::from_palette(palette), Paint::Line);
+        if let Some(atlas) = self.atlas
+            && let Some((_, icons)) = self.caches.as_mut()
+            && let Ok(img) = icons.image(atlas, icon, size, 1, &paint)
+        {
+            img.draw(canvas, origin);
+        }
+    }
 }

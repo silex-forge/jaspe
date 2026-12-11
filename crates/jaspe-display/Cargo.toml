@@ -1,0 +1,22 @@
+[package]
+name = "jaspe-display"
+description = "Liste d'affichage de Jaspe : éléments bornés (aplats, pans, strate, texte, icône, rognages, effets réservés), emprise et rendu des formes par jaspe-raster ; texte et icônes dessinés par l'appelant"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-icons = { path = "../jaspe-icons" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-theme = { path = "../jaspe-theme" }
+
+[dev-dependencies]
+jaspe-iconpark = { path = "../jaspe-iconpark" }
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

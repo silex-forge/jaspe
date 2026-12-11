@@ -1,13 +1,12 @@
-//! Budget de travail d'un appel.
+//! Budget de travail d'un appel, partagé par toutes les crates de Jaspe.
 //!
-//! La mise en forme et la mise en page comptent leurs pas dans un
-//! [`Work`] : chaque tour des boucles dont la longueur dépend de l'entrée
-//! (texte ou police) dépense au moins un pas. Les fonctions sans budget
-//! ([`crate::shape`], [`crate::Paragraph::new`]) prennent
-//! [`Work::for_text`] et rendent, s'il s'épuise, un résultat dégradé mais
-//! cohérent (substitutions et attaches arrêtées) ; leurs variantes à budget
-//! ([`crate::shape_with`], [`crate::Paragraph::with_work`]) le disent par
-//! [`Exhausted`].
+//! La mise en forme, la mise en page et le cœur d'interface comptent leurs
+//! pas dans un [`Work`] : chaque tour des boucles dont la longueur dépend
+//! de l'entrée (texte, police, arbre) dépense au moins un pas. Une fonction
+//! sans budget prend [`Work::for_text`] et rend, s'il s'épuise, un résultat
+//! dégradé mais cohérent ; sa variante à budget le dit par [`Exhausted`].
+//! Ici (et non dans `jaspe-text`) pour que le profil de démarrage, sans
+//! moteur de polices, compte son travail de la même façon.
 
 /// Compteur de pas, plafonné.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +110,7 @@ impl Work {
     }
 
     /// Marque le budget comme épuisé (une borne de mémoire est atteinte).
-    pub(crate) fn exhaust(&mut self) {
+    pub const fn exhaust(&mut self) {
         self.exhausted = true;
     }
 }

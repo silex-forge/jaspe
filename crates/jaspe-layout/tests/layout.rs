@@ -476,13 +476,35 @@ fn depth_is_capped() {
 }
 
 #[test]
-#[cfg_attr(miri, ignore = "65 536 nœuds : trop lent sous Miri")]
+#[cfg_attr(
+    miri,
+    ignore = "65 536 ajouts : 142 s sous Miri ; sous Miri, a_node_quota_caps_the_tree (même contrôle)"
+)]
 fn node_count_is_capped() {
     let mut t = Tree::new();
+    assert_eq!(t.max_nodes(), MAX_NODES);
     for _ in 0..MAX_NODES {
         t.add(leaf(1, 1)).unwrap();
     }
     assert_eq!(t.add(leaf(1, 1)), Err(LayoutError::TooManyNodes));
+}
+
+/// Quota d'un arbre (application confinée) : `max` nœuds vivants, un
+/// retrait rend une place ; jamais plus que [`MAX_NODES`].
+#[test]
+fn a_node_quota_caps_the_tree() {
+    let mut t = Tree::with_max_nodes(64);
+    assert_eq!(t.max_nodes(), 64);
+    let ids: Vec<_> = (0..64).map(|_| t.add(leaf(1, 1)).unwrap()).collect();
+    assert_eq!(t.add(leaf(1, 1)), Err(LayoutError::TooManyNodes));
+    t.remove(ids[10]).unwrap();
+    t.add(leaf(1, 1)).unwrap();
+    assert_eq!(t.add(leaf(1, 1)), Err(LayoutError::TooManyNodes));
+    assert_eq!(Tree::with_max_nodes(usize::MAX).max_nodes(), MAX_NODES);
+    assert_eq!(
+        Tree::with_max_nodes(0).add(leaf(1, 1)),
+        Err(LayoutError::TooManyNodes)
+    );
 }
 
 #[test]
@@ -898,15 +920,16 @@ fn incremental_equals_full_under_random_mutations() {
     }
 }
 
-/// 10 001 nœuds : une colonne de 100 rangées de 99 feuilles.
-fn big_tree() -> (Tree, NodeId, Vec<NodeId>) {
+/// Une colonne de `rows` rangées de `cols` feuilles (10 001 nœuds pour
+/// 100 × 99).
+fn big_tree(rows: usize, cols: i32) -> (Tree, NodeId, Vec<NodeId>) {
     let mut t = Tree::new();
     let root = t.add(stack(Axis::Vertical)).unwrap();
     let mut leaves = Vec::new();
-    for _ in 0..100 {
+    for _ in 0..rows {
         let row = t.add(stack(Axis::Horizontal)).unwrap();
         t.push_child(root, row).unwrap();
-        for k in 0..99 {
+        for k in 0..cols {
             let l = t.add(leaf(4 + k % 5, 12)).unwrap();
             t.push_child(row, l).unwrap();
             leaves.push(l);
@@ -915,11 +938,15 @@ fn big_tree() -> (Tree, NodeId, Vec<NodeId>) {
     (t, root, leaves)
 }
 
+/// Sous Miri, 12 rangées de 11 feuilles (145 nœuds) : mêmes chemins (une
+/// feuille changée ne refait que son chemin), même rapport de travail
+/// exigé à l'échelle de l'arbre.
 #[test]
-#[cfg_attr(miri, ignore = "10 000 nœuds : trop lent sous Miri")]
 fn changing_one_leaf_recomputes_only_its_path() {
-    let (mut t, root, leaves) = big_tree();
-    assert_eq!(t.len(), 10_001);
+    let (rows, cols) = if cfg!(miri) { (12, 11) } else { (100, 99) };
+    let (mut t, root, leaves) = big_tree(rows, cols);
+    let n = rows * cols as usize + rows;
+    assert_eq!(t.len(), n + 1);
     let mut m = Sizes::default();
     let mut work = Work::new(t.default_work());
     let full = t
@@ -930,14 +957,16 @@ fn changing_one_leaf_recomputes_only_its_path() {
         // Chaque nœud une fois ; la racine n'a ni largeur intrinsèque ni
         // hauteur à calculer (sa taille est donnée).
         Stats {
-            intrinsic: 10_000,
-            heights: 10_000,
-            arranged: 10_001,
+            intrinsic: n as u32,
+            heights: n as u32,
+            arranged: n as u32 + 1,
             measured: 0
         }
     );
     let full_work = work.spent();
-    t.set_style(leaves[4321], leaf(30, 12)).unwrap();
+    // Une feuille au milieu de l'arbre, pas la dernière de sa rangée.
+    let mid = leaves.len() * 43 / 100;
+    t.set_style(leaves[mid], leaf(30, 12)).unwrap();
     let mut work = Work::new(t.default_work());
     let st = t
         .compute_with(root, px(1200), px(1400), &mut m, &mut work)
@@ -954,16 +983,18 @@ fn changing_one_leaf_recomputes_only_its_path() {
             measured: 0
         }
     );
-    let next = t.absolute(leaves[4322]).unwrap();
-    let me = t.absolute(leaves[4321]).unwrap();
+    let next = t.absolute(leaves[mid + 1]).unwrap();
+    let me = t.absolute(leaves[mid]).unwrap();
     assert_eq!(next.x, me.x.saturating_add(me.width));
     // Travail : la rangée et la colonne (leurs enfants comptés), pas
-    // l'arbre entier.
+    // l'arbre entier : moins d'un vingtième pour 100 × 99, d'un huitième pour
+    // 12 × 11 (une rangée et la colonne y pèsent plus).
     eprintln!(
         "complet : {full_work} pas ; une feuille : {} pas",
         work.spent()
     );
-    assert!(work.spent() * 20 < full_work, "{} pas", work.spent());
+    let factor = if cfg!(miri) { 8 } else { 20 };
+    assert!(work.spent() * factor < full_work, "{} pas", work.spent());
 }
 
 #[test]

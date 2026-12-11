@@ -468,8 +468,13 @@ impl OutlineSink for Fnv {
 }
 
 fn fingerprint(f: &Font<'_>) -> u64 {
+    fingerprint_of(f, 0..f.glyph_count() as u16)
+}
+
+/// Empreinte des glyphes `ids` seulement (avances et contours).
+fn fingerprint_of(f: &Font<'_>, ids: impl IntoIterator<Item = u16>) -> u64 {
     let mut h = Fnv(0xCBF2_9CE4_8422_2325);
-    for g in 0..f.glyph_count() as u16 {
+    for g in ids {
         h.tok(b'A', &[i32::from(f.advance(GlyphId(g)))]);
         if f.outline(GlyphId(g), &mut h).is_err() {
             h.tok(b'E', &[]);
@@ -489,7 +494,10 @@ const MONO_400: u64 = 0x5a6b_ee97_f34f_d72f;
 const MONO_600: u64 = 0xc72c_c138_dcda_8edc;
 
 #[test]
-#[cfg_attr(miri, ignore = "deux polices entières : trop lent sous Miri")]
+#[cfg_attr(
+    miri,
+    ignore = "deux polices entières : trop lent sous Miri ; sous Miri, sampled_glyphs_at_600_match_the_checked_instance"
+)]
 fn charter_fonts_at_600_match_a_static_instance() {
     let a = Font::parse(ATKINSON).unwrap();
     let m = Font::parse(MONO).unwrap();
@@ -497,6 +505,54 @@ fn charter_fonts_at_600_match_a_static_instance() {
     assert_eq!(fingerprint(&m), MONO_400, "émulation de référence");
     assert_eq!(fingerprint(&a.with_weight(600)), ATKINSON_600);
     assert_eq!(fingerprint(&m.with_weight(600)), MONO_600);
+}
+
+/// Échantillon des glyphes de la charte : ceux de lettres à diacritiques
+/// (composites), de ligatures et de chiffres, plus un glyphe sur 97.
+fn sample(f: &Font<'_>) -> Vec<u16> {
+    let mut ids: Vec<u16> = "AaÉéĈçŒœ1ﬁ→Жў"
+        .chars()
+        .filter_map(|c| f.glyph_index(c))
+        .map(|g| g.0)
+        .chain((0..f.glyph_count() as u16).step_by(97))
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Empreintes de l'échantillon, prises sur l'hôte quand
+/// `charter_fonts_at_600_match_a_static_instance` passe (polices entières
+/// comparées à fontTools) : sous Miri, les mêmes chemins (`gvar` des
+/// glyphes simples et composites, `avar`, `HVAR`, interpolation des points
+/// non touchés) sur une quarantaine de glyphes par police.
+const SAMPLE_ATKINSON_400: u64 = 0x7519_11d7_d9c6_3f86;
+const SAMPLE_ATKINSON_600: u64 = 0x0d91_3a4a_b5da_2d12;
+const SAMPLE_MONO_400: u64 = 0x3541_c44d_eab9_6486;
+const SAMPLE_MONO_600: u64 = 0x7bd5_c688_2ae3_c1a0;
+
+#[test]
+fn sampled_glyphs_at_600_match_the_checked_instance() {
+    let a = Font::parse(ATKINSON).unwrap();
+    let m = Font::parse(MONO).unwrap();
+    let got = [
+        fingerprint_of(&a, sample(&a)),
+        fingerprint_of(&a.with_weight(600), sample(&a)),
+        fingerprint_of(&m, sample(&m)),
+        fingerprint_of(&m.with_weight(600), sample(&m)),
+    ];
+    assert_eq!(
+        got,
+        [
+            SAMPLE_ATKINSON_400,
+            SAMPLE_ATKINSON_600,
+            SAMPLE_MONO_400,
+            SAMPLE_MONO_600
+        ]
+    );
+    // Des composites sont dans l'échantillon (« é » au moins).
+    let e = a.glyph_index('é').unwrap();
+    assert!(sample(&a).contains(&e.0));
 }
 
 #[test]
@@ -572,8 +628,14 @@ fn charter_scale_matches_reference() {
 /// Empreinte du crénage de toutes les paires de glyphes des caractères
 /// ASCII imprimables (comme `kerning_fingerprint` du script fontTools).
 fn kerning_fingerprint(f: &Font<'_>) -> u64 {
-    let mut ids: Vec<u16> = (0x20u8..0x7F)
-        .filter_map(|c| f.glyph_index(char::from(c)))
+    kerning_fingerprint_of(f, (0x20u8..0x7F).map(char::from))
+}
+
+/// Empreinte du crénage des paires de glyphes des caractères `chars`.
+fn kerning_fingerprint_of(f: &Font<'_>, chars: impl IntoIterator<Item = char>) -> u64 {
+    let mut ids: Vec<u16> = chars
+        .into_iter()
+        .filter_map(|c| f.glyph_index(c))
         .map(|g| g.0)
         .collect();
     ids.sort_unstable();
@@ -596,7 +658,10 @@ const ATKINSON_KERN_600: u64 = 0xb400_2232_14c6_cf21;
 const MONO_KERN: u64 = 0x2426_3f59_1cdb_09e6;
 
 #[test]
-#[cfg_attr(miri, ignore = "9 000 paires : trop lent sous Miri")]
+#[cfg_attr(
+    miri,
+    ignore = "9 000 paires : trop lent sous Miri ; sous Miri, sampled_kerning_at_600_matches_the_checked_instance"
+)]
 fn charter_kerning_at_600_matches_a_static_instance() {
     let a = Font::parse(ATKINSON).unwrap();
     let m = Font::parse(MONO).unwrap();
@@ -608,4 +673,28 @@ fn charter_kerning_at_600_matches_a_static_instance() {
     assert_eq!(kerning_fingerprint(&m), MONO_KERN);
     assert_eq!(kerning_fingerprint(&m.with_weight(600)), MONO_KERN);
     assert_eq!(kerning_fingerprint(&a.with_weight(600)), ATKINSON_KERN_600);
+}
+
+/// Paires des lettres qui se crénent le plus (« AV », « To », « y. »…) :
+/// empreintes prises sur l'hôte quand
+/// `charter_kerning_at_600_matches_a_static_instance` passe (toutes les
+/// paires ASCII comparées à fontTools). Sous Miri, les mêmes chemins (GPOS
+/// par classes et par paires, variation du crénage par le magasin de GDEF)
+/// sur 169 paires.
+const KERN_PAIRS: &str = "AVTWYLPaovy.,";
+const SAMPLE_KERN_400: u64 = 0x957b_6f95_27c2_1f26;
+const SAMPLE_KERN_600: u64 = 0xa456_8cf8_5247_0e1e;
+const SAMPLE_KERN_MONO: u64 = 0x4409_13d3_7e89_13da;
+
+#[test]
+fn sampled_kerning_at_600_matches_the_checked_instance() {
+    let a = Font::parse(ATKINSON).unwrap();
+    let m = Font::parse(MONO).unwrap();
+    let got = [
+        kerning_fingerprint_of(&a, KERN_PAIRS.chars()),
+        kerning_fingerprint_of(&a.with_weight(600), KERN_PAIRS.chars()),
+        kerning_fingerprint_of(&m.with_weight(600), KERN_PAIRS.chars()),
+    ];
+    assert_eq!(got, [SAMPLE_KERN_400, SAMPLE_KERN_600, SAMPLE_KERN_MONO]);
+    assert_ne!(got[0], got[1], "le crénage suit la graisse");
 }

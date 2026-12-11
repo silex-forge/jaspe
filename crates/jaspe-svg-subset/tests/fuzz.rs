@@ -173,8 +173,11 @@ fn point_count_is_bounded() {
     );
 }
 
+/// Plus petit nombre de boucles dont le chemin tracé tient dans la borne
+/// et dont le double la dépasse (cherché sur l'hôte, vérifié sous Miri).
+const LOOPS_AT_HALF: usize = 49;
+
 #[test]
-#[cfg_attr(miri, ignore = "des centaines de lectures : trop lent sous Miri")]
 fn duplicated_layers_count_their_points_twice() {
     // Un chemin seul tient dans la borne, mais pas rempli et tracé.
     let curve = "C48 0 0 48 48 48 C0 48 48 0 0 0 ";
@@ -189,9 +192,17 @@ fn duplicated_layers_count_their_points_twice() {
                 .sum::<usize>()
         })
     };
-    let k = (1..400)
-        .find(|&k| points(k, r#"stroke="black""#).is_ok_and(|n| 2 * n > MAX_POINTS))
-        .unwrap();
+    // Sous Miri, le nombre cherché sur l'hôte et ses deux voisins : mêmes
+    // lectures, mêmes bornes, sans les centaines d'essais de la recherche.
+    let k = if cfg!(miri) {
+        LOOPS_AT_HALF
+    } else {
+        (1..400)
+            .find(|&k| points(k, r#"stroke="black""#).is_ok_and(|n| 2 * n > MAX_POINTS))
+            .unwrap()
+    };
+    assert_eq!(k, LOOPS_AT_HALF);
+    assert!(points(k - 1, r#"stroke="black""#).is_ok_and(|n| 2 * n <= MAX_POINTS));
     assert!(points(k, r#"stroke="black""#).unwrap() <= MAX_POINTS);
     assert_eq!(
         points(k, r##"stroke="black" fill="#2F88FF""##)

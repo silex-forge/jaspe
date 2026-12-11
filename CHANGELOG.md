@@ -2,6 +2,24 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.28.0 — 2026-12-11 · « Couverture Miri »
+
+Sept tests portaient `cfg_attr(miri, ignore)` sans que leurs chemins soient prouvés couverts sous Miri. Chacun a maintenant sous Miri une version plus légère qui parcourt les mêmes chemins, nommée dans la raison de l'exclusion quand la version complète reste sur l'hôte. Temps de processeur sous Miri (machine de travail, profil « performance ») :
+
+| Test complet (hôte) | Sous Miri | Temps |
+|---|---|---|
+| `charter_fonts_at_600_match_a_static_instance` | `sampled_glyphs_at_600_match_the_checked_instance` : empreintes figées d'un échantillon (composites, ligatures, chiffres, cyrillique, un glyphe sur 97) des deux polices à 400 et 600 | 23 s |
+| `charter_kerning_at_600_matches_a_static_instance` | `sampled_kerning_at_600_matches_the_checked_instance` : 169 paires des lettres qui se crénent le plus, à 400 et 600 | 20 s |
+| `duplicated_layers_count_their_points_twice` | le même test, plus ignoré : le nombre de boucles cherché sur l'hôte (49) est figé, son voisin vérifié | 73 s |
+| `node_count_is_capped` | `a_node_quota_caps_the_tree` : même contrôle sur un arbre à quota de 64 nœuds | 0 s |
+| `changing_one_leaf_recomputes_only_its_path` | le même, plus ignoré : 12 rangées de 11 feuilles sous Miri au lieu de 100 × 99, mêmes compteurs exacts | 8 s |
+| `bands_of_irregular_heights_equal_the_whole_render` | le même, plus ignoré : la fenêtre réduite à 60 px en deux bandes | 101 s |
+| `incremental_counterexamples_stay_fixed` | version suivante (0.29.0) | |
+
+- **Quota de nœuds** (`jaspe-layout`) : `Tree::with_max_nodes` borne un arbre à moins de `MAX_NODES` nœuds vivants (le quota d'une application confinée), `Tree::max_nodes` le lit. Mutations tuées : quota ignoré, quota non borné.
+- **Empreintes d'échantillon** : prises sur l'hôte quand les tests complets (comparés à une instance statique de fontTools) passent ; sous Miri, elles vérifient `gvar` (glyphes simples et composites, points non touchés), `avar`, `HVAR` et GPOS. Mutations tuées : bord de l'interpolation des points non touchés, `avar` ignoré. L'arrondi de cette interpolation n'est tué par aucun test, complet ou non (écart noté, à reprendre).
+- **Documentation** : `docs/architecture.md` (10) dit qu'un test ignoré sous Miri nomme son remplaçant et comment il est réduit.
+
 ## 0.27.0 — 2026-12-11 · « Premier passage regagné »
 
 Le premier passage de l'image typique (31 widgets, 800 × 1 400) avait pris 15 % avec les corrections de la deuxième relecture (encre réelle des textes, trois places de mise en forme). Il est regagné, et au-delà, sans rien retirer de ces corrections. Mesures sur un fil, profil d'énergie « performance », meilleur de 41 échantillons, deux passages :

@@ -405,6 +405,8 @@ pub struct Tree {
     free: Vec<u32>,
     live: usize,
     dir: Dir,
+    /// Plafond propre de nœuds vivants (aucun : [`MAX_NODES`]).
+    max_nodes: Option<usize>,
 }
 
 // ---------------------------------------------------------------- calculs
@@ -614,6 +616,22 @@ impl Tree {
         Self::default()
     }
 
+    /// Arbre vide d'au plus `max` nœuds vivants, borné par
+    /// [`MAX_NODES`] : le quota d'une application confinée.
+    #[must_use]
+    pub fn with_max_nodes(max: usize) -> Self {
+        Self {
+            max_nodes: Some(max.min(MAX_NODES)),
+            ..Self::default()
+        }
+    }
+
+    /// Plafond de nœuds vivants.
+    #[must_use]
+    pub fn max_nodes(&self) -> usize {
+        self.max_nodes.unwrap_or(MAX_NODES)
+    }
+
     /// Nombre de nœuds vivants.
     #[must_use]
     pub const fn len(&self) -> usize {
@@ -655,9 +673,9 @@ impl Tree {
     /// Ajoute un nœud détaché (racine tant qu'il n'a pas de parent).
     ///
     /// # Errors
-    /// [`LayoutError::TooManyNodes`] au-delà de [`MAX_NODES`].
+    /// [`LayoutError::TooManyNodes`] au-delà de [`Tree::max_nodes`].
     pub fn add(&mut self, style: Style) -> Result<NodeId, LayoutError> {
-        if self.live >= MAX_NODES {
+        if self.live >= self.max_nodes() {
             return Err(LayoutError::TooManyNodes);
         }
         let fresh = |generation| Node {

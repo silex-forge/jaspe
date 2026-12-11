@@ -75,3 +75,11 @@ pub fn line_text(
     };
     cx.text(out, text, Point::new(x, y), Some(box_width), 1, color);
 }
+
+/// Touche d'activation (Espace, Entrée) sans modificateur de raccourci :
+/// ni Ctrl, ni Alt, ni touche système (Ctrl+Entrée appartient à
+/// l'application) ; Maj ne compte pas (relecture 2, M8).
+#[must_use]
+pub(crate) const fn plain(m: jaspe_ui::Mods) -> bool {
+    !m.ctrl && !m.alt && !m.logo
+}

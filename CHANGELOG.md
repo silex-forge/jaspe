@@ -2,6 +2,16 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.25.1 — 2026-12-11 · « Saisie d'une ligne »
+
+Corrections de la deuxième relecture : M1, M2, M8.
+
+- **M1, séparateurs dans un champ d'une ligne** : seul `char::is_control` était refusé à la frappe, et le collage ne remplaçait que les contrôles ASCII ; U+2029 ouvrait une ligne dure que le champ, mis en forme sur une ligne, ne montrait pas (« abc\u{2029}visible? » : « visible? » ni dessiné ni atteignable). Au collage, tout contrôle C0 et C1 (dont la classe B d'UAX 9 : U+001C à U+001E, U+0085), U+2028 et U+2029 deviennent une espace, sur place, en un passage, sans allocation ; à la frappe, les contrôles restent ignorés (Entrée et Tab ont leur touche) et U+2028, U+2029 deviennent une espace.
+- **M2, octet invalide en tête d'une rangée** : la liste gardait le plus long préfixe valide, vide pour « \xFFrapport-annuel.pdf », en validant jusqu'à 1 024 fois 1 024 octets. Le texte est coupé à la borne sur une frontière de caractère (au plus trois octets reculés) ; la mise en forme montre chaque séquence invalide en U+FFFD, comme elle le documente.
+- **M8, raccourcis** : Espace et Entrée activaient le bouton, la case, l'interrupteur et la rangée choisie avec n'importe quel modificateur, Ctrl+Entrée compris. Ils ne le font plus avec Ctrl, Alt ni la touche système (Maj ne compte pas).
+- **Tests** : huit séparateurs, tapés et collés, dans un champ d'une ligne (une ligne mise en forme, la suite visible) ; trois rangées invalides (en tête, au milieu, à cheval sur la borne) ; bouton, case, interrupteur et liste sous Ctrl, Alt et touche système, puis Maj+Espace. Sous Miri, deux séparateurs et deux rangées.
+- **Mutations** tuées : contrôles ASCII seuls, remplacement au collage oublié, à la frappe oublié, frontière de caractère non cherchée, Alt et touche système acceptés, liste sans garde.
+
 ## 0.25.0 — 2026-12-11 · « Un milliard de rangées »
 
 Correction de la deuxième relecture : I4.

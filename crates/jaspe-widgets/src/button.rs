@@ -270,7 +270,11 @@ impl Widget for Button {
 
     fn event(&mut self, event: &Event, cx: &mut EventCx<'_, '_, '_>) -> Reply {
         match *event {
-            Event::PointerUp { inside: true, .. } | Event::Key(Key::Space | Key::Enter, _) => {
+            Event::PointerUp { inside: true, .. } => {
+                cx.emit(ActionKind::Activated);
+                Reply::HANDLED
+            }
+            Event::Key(Key::Space | Key::Enter, m) if crate::look::plain(m) => {
                 cx.emit(ActionKind::Activated);
                 Reply::HANDLED
             }

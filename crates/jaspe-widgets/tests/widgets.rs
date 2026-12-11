@@ -780,3 +780,40 @@ fn planches_match_their_digest() {
         &planche(&env, Theme::Light),
     );
 }
+
+/// M8 : Espace et Entrée n'activent un bouton, une case ou l'interrupteur
+/// que sans Ctrl, Alt ni touche système (Ctrl+Entrée est un raccourci de
+/// l'application) ; Maj ne compte pas.
+#[test]
+fn activation_keys_ignore_shortcut_modifiers() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let b = Button::add(&mut ui, root, "Ouvrir", ButtonKind::Normal, false).unwrap();
+    let c = CheckBox::add(&mut ui, root, "Masqués", false).unwrap();
+    let mut work = ui.default_work();
+    let s = Switch::add(&mut ui, root, "Arrêté", "En marche", false, &mut work).unwrap();
+    frame(&mut ui, 300, 200);
+    let shortcut = [
+        Mods::CTRL,
+        Mods {
+            alt: true,
+            ..Mods::NONE
+        },
+        Mods {
+            logo: true,
+            ..Mods::NONE
+        },
+    ];
+    for id in [b, c, s] {
+        let mut work = ui.default_work();
+        ui.set_focus(Some(id), true, &mut work).unwrap();
+        for m in shortcut {
+            send(&mut ui, Input::KeyDown(Key::Space, m));
+            send(&mut ui, Input::KeyDown(Key::Enter, m));
+        }
+        assert_eq!(ui.drain_actions().count(), 0, "{id:?}");
+        send(&mut ui, Input::KeyDown(Key::Space, Mods::SHIFT));
+        assert_eq!(ui.drain_actions().count(), 1, "{id:?} : Maj+Espace");
+    }
+}

@@ -284,15 +284,7 @@ impl TextField {
             Err(e) => e.valid_up_to(),
         };
         buf.truncate(valid);
-        // Une ligne : les contrôles (dont les fins de ligne) deviennent des
-        // espaces, et seulement s'il en reste à remplacer.
-        if buf.iter().any(u8::is_ascii_control) {
-            for b in &mut buf {
-                if b.is_ascii_control() {
-                    *b = b' ';
-                }
-            }
-        }
+        flatten(&mut buf);
         let reply = match core::str::from_utf8(&buf) {
             Ok(s) if !s.is_empty() => self.replace(cx, s),
             _ => Reply::HANDLED,
@@ -472,7 +464,11 @@ impl Widget for TextField {
                 Reply::HANDLED
             }
             Event::Key(key, mods) => self.key(cx, key, mods),
+            // Frappe : les contrôles sont ignorés (Entrée, Tab ont leur
+            // touche) ; les séparateurs de ligne et de paragraphe deviennent
+            // une espace.
             Event::Text(c) if !c.is_control() => {
+                let c = if breaks_line(c) { ' ' } else { c };
                 let mut buf = [0u8; 4];
                 let s: &str = c.encode_utf8(&mut buf);
                 self.replace(cx, s)
@@ -578,6 +574,51 @@ impl Widget for TextField {
         out.push(self.name);
         out.extend(self.hint);
     }
+}
+
+/// Caractère qu'un champ d'une ligne ne garde pas : contrôles C0 et C1
+/// (dont les fins de ligne et les séparateurs de paragraphe de la classe B
+/// d'UAX 9 : U+001C à U+001E, U+0085), U+2028 et U+2029. Gardé, il
+/// ouvrirait une ligne que le champ ne montre pas (relecture 2, M1).
+fn breaks_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Remplace sur place chaque caractère de [`breaks_line`] par une espace
+/// (UTF-8 valide en entrée) : linéaire, sans allocation.
+fn flatten(buf: &mut Vec<u8>) {
+    let (mut r, mut w) = (0, 0);
+    while let Some(&lead) = buf.get(r) {
+        let len = match lead {
+            0..0x80 => 1,
+            0xE0..0xF0 => 3,
+            0xF0.. => 4,
+            _ => 2,
+        };
+        let c = buf
+            .get(r..r.saturating_add(len))
+            .and_then(|b| core::str::from_utf8(b).ok())
+            .and_then(|s| s.chars().next());
+        match c {
+            Some(c) if breaks_line(c) => {
+                if let Some(b) = buf.get_mut(w) {
+                    *b = b' ';
+                }
+                w = w.saturating_add(1);
+            }
+            _ => {
+                for k in 0..len {
+                    let byte = buf.get(r.saturating_add(k)).copied();
+                    if let (Some(byte), Some(b)) = (byte, buf.get_mut(w.saturating_add(k))) {
+                        *b = byte;
+                    }
+                }
+                w = w.saturating_add(len);
+            }
+        }
+        r = r.saturating_add(len);
+    }
+    buf.truncate(w);
 }
 
 #[cfg(test)]

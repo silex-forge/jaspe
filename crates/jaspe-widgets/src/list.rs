@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 use jaspe_geom::{Fixed, Point, Rect};
 use jaspe_theme::{Token, font, height};
 use jaspe_ui::{
-    ActionKind, Content, Dim, Dir, DisplayList, Event, EventCx, Item, Key, Kind, PaintCx, Reply,
-    Role, Style, TextId, TextStyle, Ui, UiError, Widget, WidgetId,
+    ActionKind, Content, Dim, Dir, DisplayList, Event, EventCx, Item, Key, Kind, Mods, PaintCx,
+    Reply, Role, Style, TextId, TextStyle, Ui, UiError, Widget, WidgetId,
 };
 
 use crate::scroll::{Extent, ScrollBar, bar_rect};
@@ -260,7 +260,7 @@ impl List {
         Reply::REPAINT
     }
 
-    fn key(&mut self, key: Key, cx: &mut EventCx<'_, '_, '_>) -> Reply {
+    fn key(&mut self, key: Key, mods: Mods, cx: &mut EventCx<'_, '_, '_>) -> Reply {
         let len = self.len();
         if len == 0 {
             return Reply::IGNORED;
@@ -283,7 +283,7 @@ impl List {
             Key::End => last,
             Key::PageUp => at.map_or(0, |i| i.saturating_sub(page)),
             Key::PageDown => at.map_or(0, |i| i.saturating_add(page).min(last)),
-            Key::Enter | Key::Space if self.selected.is_some() => {
+            Key::Enter | Key::Space if self.selected.is_some() && crate::look::plain(mods) => {
                 cx.emit(ActionKind::Activated);
                 return Reply::HANDLED;
             }
@@ -306,9 +306,16 @@ impl List {
         }
         buf.clear();
         model.text(row, buf);
+        // Coupé à la borne sur une frontière de caractère (au plus trois
+        // octets de suite reculés) ; les séquences invalides restent, la
+        // mise en forme les montre en U+FFFD (relecture 2, M2 : un octet
+        // invalide en tête vidait la rangée, en un temps quadratique).
         let mut end = buf.len().min(MAX_ROW_BYTES);
-        while end > 0 && core::str::from_utf8(buf.get(..end).unwrap_or(&[])).is_err() {
-            end = end.saturating_sub(1);
+        for _ in 0..3 {
+            match buf.get(end) {
+                Some(&b) if end > 0 && b & 0xC0 == 0x80 => end = end.saturating_sub(1),
+                _ => break,
+            }
         }
         cx.texts().set(slot.text, buf.get(..end).unwrap_or(&[]));
         slot.row = Some(row);
@@ -391,7 +398,7 @@ impl Widget for List {
             Event::Wheel { dy, .. } if dy != 0 => {
                 self.scroll_to(self.offset.saturating_add(i64::from(dy)), r)
             }
-            Event::Key(key, _) => self.key(key, cx),
+            Event::Key(key, mods) => self.key(key, mods, cx),
             _ => Reply::IGNORED,
         }
     }

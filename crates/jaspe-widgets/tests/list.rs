@@ -605,3 +605,75 @@ fn rows_beyond_the_cap_are_not_taken() {
         "dernière rangée prise dessinée"
     );
 }
+
+/// Modèle aux textes invalides en UTF-8 (premier octet, milieu, bout coupé
+/// au-delà de la borne).
+struct Bad;
+
+impl ListModel for Bad {
+    fn len(&self) -> usize {
+        // Sous Miri, sans la rangée de 1 Kio (sa mise en forme coûte cher
+        // sous l'interprète).
+        if cfg!(miri) { 2 } else { 3 }
+    }
+
+    fn text(&self, index: usize, out: &mut Vec<u8>) {
+        match index {
+            0 => out.extend_from_slice(b"\xFFrapport-annuel.pdf"),
+            1 => out.extend_from_slice(b"note\xC3(2).txt"),
+            _ => {
+                // 1 023 octets puis « é » à cheval sur la borne de 1 024.
+                out.resize(1023, b'a');
+                out.extend_from_slice("é".as_bytes());
+            }
+        }
+    }
+}
+
+/// M2 (preuve P7 de la relecture 2) : un octet invalide ne vide plus la
+/// rangée : le texte est coupé à la borne sur une frontière de caractère,
+/// et la mise en forme remplace chaque séquence invalide par U+FFFD.
+#[test]
+fn invalid_bytes_do_not_blank_a_row() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let l = List::add(&mut ui, root, Box::new(Bad), false).unwrap();
+    frame(&mut ui, W, H);
+    let lens: Vec<usize> = ui
+        .display_list(l)
+        .unwrap()
+        .items()
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { text, .. } => Some(ui.texts().get(*text).unwrap().len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lens, [19, 12, 1023][..Bad.len()]);
+}
+
+/// M8 : Ctrl+Entrée et Alt+Espace n'activent pas la rangée choisie.
+#[test]
+fn list_activation_ignores_shortcut_modifiers() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 10, false);
+    let mut work = ui.default_work();
+    ui.set_focus(Some(l), true, &mut work).unwrap();
+    send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
+    ui.drain_actions().for_each(drop);
+    send(&mut ui, Input::KeyDown(Key::Enter, Mods::CTRL));
+    send(
+        &mut ui,
+        Input::KeyDown(
+            Key::Space,
+            Mods {
+                alt: true,
+                ..Mods::NONE
+            },
+        ),
+    );
+    assert_eq!(ui.drain_actions().count(), 0);
+    send(&mut ui, Input::KeyDown(Key::Enter, Mods::NONE));
+    assert_eq!(ui.drain_actions().count(), 1);
+}

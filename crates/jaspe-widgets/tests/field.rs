@@ -574,3 +574,42 @@ fn huge_paste_reads_only_the_field_bound() {
     .unwrap();
     assert_eq!(value(&ui, f), "abc");
 }
+
+/// M1 (preuve P4 de la relecture 2) : un champ d'une ligne ne garde aucun
+/// séparateur qui ouvrirait une ligne (classe B d'UAX 9, U+2028) ni
+/// contrôle C1 : au collage, ils deviennent une espace ; à la frappe, les
+/// contrôles sont ignorés et U+2028, U+2029 deviennent une espace. La
+/// suite du texte reste sur la ligne, visible.
+#[test]
+fn line_separators_become_spaces_in_a_single_line_field() {
+    let env = Env::new();
+    let seps = [
+        "\u{2029}", "\u{85}", "\u{2028}", "\u{1c}", "\u{1e}", "\n", "\r", "\u{9b}",
+    ];
+    // Sous Miri, un séparateur de paragraphe et un contrôle C1.
+    let n = if cfg!(miri) { 2 } else { seps.len() };
+    for sep in seps.into_iter().take(n) {
+        for paste in [false, true] {
+            let (mut ui, f) = setup(&env, "");
+            let mut clip = MemoryClipboard::default();
+            let s = format!("abc{sep}visible?");
+            if paste {
+                clip.write(s.as_bytes());
+                key(&mut ui, &mut clip, Key::Char('v'), Mods::CTRL);
+            } else {
+                typed(&mut ui, &mut clip, &s);
+            }
+            let control = sep.chars().all(char::is_control);
+            let want = if control && !paste {
+                "abcvisible?"
+            } else {
+                "abc visible?"
+            };
+            assert_eq!(value(&ui, f), want, "{sep:?}, collé : {paste}");
+            frame(&mut ui, 300, 60);
+            let t = ui.get::<TextField>(f).unwrap().text();
+            let p = ui.texts().cached(t, None, 1).unwrap();
+            assert_eq!(p.lines().len(), 1);
+        }
+    }
+}

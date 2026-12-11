@@ -81,7 +81,8 @@ impl Widget for CheckBox {
 
     fn event(&mut self, event: &Event, cx: &mut EventCx<'_, '_, '_>) -> Reply {
         match *event {
-            Event::PointerUp { inside: true, .. } | Event::Key(Key::Space, _) => self.toggle(cx),
+            Event::PointerUp { inside: true, .. } => self.toggle(cx),
+            Event::Key(Key::Space, m) if crate::look::plain(m) => self.toggle(cx),
             _ => Reply::IGNORED,
         }
     }

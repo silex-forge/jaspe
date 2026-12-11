@@ -159,7 +159,9 @@ impl Widget for Switch {
                 Some(k) => self.choose(k, cx),
                 None => Reply::HANDLED,
             },
-            Event::Key(Key::Space | Key::Enter, _) => self.choose(usize::from(!self.on), cx),
+            Event::Key(Key::Space | Key::Enter, m) if crate::look::plain(m) => {
+                self.choose(usize::from(!self.on), cx)
+            }
             // Flèches : l'option à l'écran de ce côté.
             Event::Key(k @ (Key::Left | Key::Right), _) => {
                 let rtl = cx.dir() == Dir::Rtl;

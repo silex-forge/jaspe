@@ -192,7 +192,7 @@ pub struct SemNode { id: WidgetId, role: Role, name: MsgRef, value: Option<Value
                      rect: Rect, actions: Actions, relations: Relations, dir: Dir }
 ```
 
-Navigation complète au clavier (Tab/Maj+Tab, flèches dans les listes, Espace, Entrée, Échap), anneau de focus toujours dessiné au clavier, cibles de 32 px visées au pointeur, 24 au minimum absolu, boutons de fenêtre 32 × 32 (décision Q 6). En build de test, l'arbre est écrit sur la série (`ui-tree: button "Refuser" enabled focused`) : c'est l'oracle des scénarios QEMU et des tests de l'hôte.
+Navigation complète au clavier (Tab/Maj+Tab, flèches dans les listes, Espace, Entrée, Échap ; Espace et Entrée n'activent rien sous Ctrl, Alt ni la touche système, laissés aux raccourcis de l'application), anneau de focus toujours dessiné au clavier, cibles de 32 px visées au pointeur, 24 au minimum absolu, boutons de fenêtre 32 × 32 (décision Q 6). En build de test, l'arbre est écrit sur la série (`ui-tree: button "Refuser" enabled focused`) : c'est l'oracle des scénarios QEMU et des tests de l'hôte.
 
 **Localisation.** Toute chaîne est une entrée de catalogue avec paramètres nommés (`silex-l10n`) ; aucune largeur n'est calculée pour un texte ; changement de langue → `Ui::set_text` sur chaque texte (seuls leurs propriétaires sont remis en page). La mise en page miroir est dans `jaspe-layout` (ordre des enfants, côté des barres de sélection et de défilement, icônes directionnelles) dès 6.1. Crochets IME réservés (`text_preedit`, `text_commit`, `set_text_input_area`).
 

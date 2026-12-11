@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.37.0 — 2026-12-11 · « Liste qui boucle »
+
+Option additive pour Galet : l'ancien menu de démarrage dessiné à la main bouclait, la `List` de Jaspe ne boucle pas. Comportement par défaut inchangé ; interface de `jaspe-boot` seulement étendue.
+
+- **`List::set_wrap`** et **`List::wraps`** (`jaspe-widgets`) : les flèches haut et bas passent de la dernière rangée à la première et inversement (la rangée atteinte est rendue visible) ; Début, Fin, Page préc. et Page suiv. restent bornés. Non par défaut.
+- **`BootMenu::set_wrap`** (`jaspe-boot`) : la même option pour le menu de démarrage, à appeler après `new` ; ne redessine rien. `docs/design/galet.md` : tâche facultative 9 de l'écrivain de Galet.
+- Tests : `wrapping_arrows_go_round_and_the_default_stays_bounded` (liste de 50 rangées, défaut borné, boucle dans les deux sens, défilement, pages et bouts bornés), `arrows_wrap_once_asked_to` (menu de démarrage, et retour au défaut).
+- **Mutations** tuées : 8 sur 8 (boucle et bornes vers le haut et vers le bas, rangée du bout, défaut, réglage de la liste et du menu de démarrage).
+
 ## 0.36.0 — 2026-12-11 · « Zone de défilement »
 
 Premier des widgets du bureau. Le cœur d'interface expose le défilement aux widgets, et `jaspe-widgets` gagne la zone de défilement, sur des enfants ou sur un contenu virtuel de hauteur 64 bits. Interface de `jaspe-boot` inchangée.

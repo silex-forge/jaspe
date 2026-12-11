@@ -140,6 +140,23 @@ fn arrows_move_the_choice_and_enter_boots_it() {
 }
 
 #[test]
+fn arrows_wrap_once_asked_to() {
+    let fonts = Fonts::new();
+    let mut m = menu(&fonts, Theme::Dark, &ENTRIES, 5);
+    m.set_wrap(true);
+    assert_eq!(m.key(Key::Up), Ok(None));
+    assert_eq!(m.selected(), Some(3), "du haut au bas");
+    assert_eq!(m.key(Key::Down), Ok(None));
+    assert_eq!(m.selected(), Some(0), "du bas au haut");
+    assert_eq!(m.key(Key::Down), Ok(None));
+    assert_eq!(m.selected(), Some(1));
+    m.set_wrap(false);
+    m.key(Key::Home).unwrap();
+    m.key(Key::Up).unwrap();
+    assert_eq!(m.selected(), Some(0));
+}
+
+#[test]
 fn the_default_entry_is_chosen_and_bounded() {
     let fonts = Fonts::new();
     let p = app_palette(Scheme::Etincelle, Theme::Light);

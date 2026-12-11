@@ -679,3 +679,41 @@ fn list_activation_ignores_shortcut_modifiers() {
     send(&mut ui, Input::KeyDown(Key::Enter, Mods::NONE));
     assert_eq!(ui.drain_actions().count(), 1);
 }
+
+#[test]
+fn wrapping_arrows_go_round_and_the_default_stays_bounded() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 50, false);
+    let mut work = ui.default_work();
+    ui.set_focus(Some(l), true, &mut work).unwrap();
+    let key = |ui: &mut Ui<'_, '_>, k: Key| {
+        send(ui, Input::KeyDown(k, Mods::NONE));
+        frame(ui, W, H);
+        list(ui, l).selected()
+    };
+    assert!(!list(&ui, l).wraps(), "pas de boucle par défaut");
+    assert_eq!(key(&mut ui, Key::Down), Some(0));
+    assert_eq!(key(&mut ui, Key::Up), Some(0));
+    assert_eq!(key(&mut ui, Key::End), Some(49));
+    assert_eq!(key(&mut ui, Key::Down), Some(49));
+    ui.update::<List, _>(l, |li, _| {
+        li.set_wrap(true);
+        (jaspe_ui::Reply::IGNORED, ())
+    })
+    .unwrap();
+    assert!(list(&ui, l).wraps());
+    // Du bas au haut, et la première rangée est rendue visible.
+    assert_eq!(key(&mut ui, Key::Down), Some(0));
+    assert_eq!(list(&ui, l).offset(), 0);
+    assert_eq!(key(&mut ui, Key::Up), Some(49));
+    assert_eq!(
+        list(&ui, l).offset(),
+        50 * 32 - i64::from(ui.rect(l).unwrap().height())
+    );
+    assert_eq!(key(&mut ui, Key::Up), Some(48));
+    assert_eq!(key(&mut ui, Key::Down), Some(49));
+    // Début, Fin et les pages restent bornés.
+    assert_eq!(key(&mut ui, Key::PageDown), Some(49));
+    assert_eq!(key(&mut ui, Key::Home), Some(0));
+    assert_eq!(key(&mut ui, Key::PageUp), Some(0));
+}

@@ -344,6 +344,16 @@ impl<'f, 'a> BootMenu<'f, 'a> {
         })
     }
 
+    /// Fait boucler les flèches haut et bas (de la dernière entrée à la
+    /// première et inversement), comme l'ancien menu dessiné à la main de
+    /// Galet ; elles ne bouclent pas par défaut. Rien n'est redessiné.
+    pub fn set_wrap(&mut self, wrap: bool) {
+        let _ = self.ui.update::<List, _>(self.list, |l, _| {
+            l.set_wrap(wrap);
+            (jaspe_ui::Reply::IGNORED, ())
+        });
+    }
+
     /// Entrée choisie (`None` : aucune entrée).
     #[must_use]
     pub fn selected(&self) -> Option<usize> {
@@ -381,7 +391,8 @@ impl<'f, 'a> BootMenu<'f, 'a> {
         Ok(())
     }
 
-    /// Une touche : flèches, Début et Fin dans la liste (sans boucler),
+    /// Une touche : flèches, Début et Fin dans la liste (les flèches
+    /// bouclent après [`BootMenu::set_wrap`]),
     /// Entrée démarre l'entrée choisie, Échap rend la console. Toute
     /// touche arrête le compte à rebours.
     ///

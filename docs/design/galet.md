@@ -104,7 +104,7 @@ Palette : `jaspe_theme::app_palette(Scheme::Etincelle, Theme::Dark)` (ou le sch�
 
 **Tampons** : `BootMenu` dessine dans son **tampon arrière** (taille de l'écran, `size.width × size.height × 4` octets : 3,0 Mio en 1 024 × 768, 7,9 Mio en 1 920 × 1 080 ; au plus 16 Mio à `MAX_SIDE`), jamais dans la mémoire vidéo : le mélange des glyphes lit la destination, et la lecture de la mémoire vidéo (non cachée ou en combinaison d'écriture) est d'un à deux ordres de grandeur plus lente. `render` ne redessine que les dégâts (une touche : la liste et la ligne d'aide ; une seconde : la ligne du compte à rebours) et ne recopie que leur rectangle englobant dans `out` (`stride` = `PixelsPerScanLine`). Le rendu incrémental est identique au pixel à un rendu entier (test `incremental_renders_equal_a_whole_render`) ; en régime établi (touches sans effet, rendus sans dégât) rien n'est alloué, un changement de choix coûte une allocation (le paragraphe de la rangée choisie, en 600).
 
-**Clavier** : `ReadKeyStroke` après `WaitForEvent` sur la touche et sur une minuterie d'une seconde. `Key::from_uefi` : codes de balayage 0x01 haut, 0x02 bas, 0x05 début, 0x06 fin, 0x17 Échap ; caractère 0x0D Entrée ; tout le reste `Other`. Les flèches ne bouclent pas (comportement de la liste de Jaspe) ; toute touche arrête le compte à rebours et remplace la ligne « Démarrage dans N s » par l'aide du clavier ; Entrée rend `Action::Boot(choix)`, Échap `Action::Console` ; à zéro, `tick` rend `Action::Boot(choix)`.
+**Clavier** : `ReadKeyStroke` après `WaitForEvent` sur la touche et sur une minuterie d'une seconde. `Key::from_uefi` : codes de balayage 0x01 haut, 0x02 bas, 0x05 début, 0x06 fin, 0x17 Échap ; caractère 0x0D Entrée ; tout le reste `Other`. Les flèches ne bouclent pas par défaut (comportement de la liste de Jaspe) ; `BootMenu::set_wrap(true)` (0.37.0, additif) les fait boucler comme l'ancien menu dessiné à la main ; toute touche arrête le compte à rebours et remplace la ligne « Démarrage dans N s » par l'aide du clavier ; Entrée rend `Action::Boot(choix)`, Échap `Action::Console` ; à zéro, `tick` rend `Action::Boot(choix)`.
 
 **Repli en texte** : sans GOP, en `PixelBitMask`, si l'allocation du tampon arrière échoue, ou sur toute `BootError`, Galet affiche le même menu par `SIMPLE_TEXT_OUTPUT` (une ligne par entrée, la choisie marquée, le compte à rebours) à partir du même état : `BootMenu::selected` et `BootMenu::countdown` s'il existe, sinon son propre état ; les touches sont les mêmes.
 
@@ -120,6 +120,7 @@ Palette : `jaspe_theme::app_palette(Scheme::Etincelle, Theme::Dark)` (ou le sch�
 6. Écrire le repli en texte (§ 6) et l'utiliser pour toute `BootError`.
 7. Garder le binaire sous 320 Kio : `mesurer.sh` de Jaspe donne le poids de Jaspe ; Galet mesure le sien et échoue au-delà.
 8. Ne jamais appeler `Ui::set_atlas` (icônes) : il ramènerait le rastériseur d'icônes (≈ 26 Kio).
+9. Facultatif (Jaspe ≥ 0.37.0) : `BootMenu::set_wrap(true)` après `new`, pour que les flèches bouclent comme l'ancien menu.
 
 ## 8. J-G1 à J-G8
 

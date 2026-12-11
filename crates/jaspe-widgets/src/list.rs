@@ -71,6 +71,8 @@ struct Slot {
 pub struct List {
     model: Box<dyn ListModel>,
     dense: bool,
+    /// Les flèches bouclent d'un bout à l'autre.
+    wrap: bool,
     offset: i64,
     cursor: Option<usize>,
     selected: Option<usize>,
@@ -120,6 +122,7 @@ impl List {
             Self {
                 model,
                 dense,
+                wrap: false,
                 offset: 0,
                 cursor: None,
                 selected: None,
@@ -143,6 +146,19 @@ impl List {
 
     fn row_height(&self) -> i32 {
         Self::row_height_of(self.dense)
+    }
+
+    /// Les flèches haut et bas bouclent-elles (de la dernière rangée à la
+    /// première et inversement) ? Non par défaut.
+    #[must_use]
+    pub const fn wraps(&self) -> bool {
+        self.wrap
+    }
+
+    /// Fait boucler les flèches haut et bas (menu de démarrage) ; Début,
+    /// Fin et les pages restent bornés.
+    pub const fn set_wrap(&mut self, wrap: bool) {
+        self.wrap = wrap;
     }
 
     /// Rangée choisie.
@@ -277,8 +293,18 @@ impl List {
         .max(1);
         let at = self.cursor;
         let to = match key {
-            Key::Up => at.map_or(last, |i| i.saturating_sub(1)),
-            Key::Down => at.map_or(0, |i| i.saturating_add(1).min(last)),
+            Key::Up => at.map_or(last, |i| match i.checked_sub(1) {
+                Some(j) => j,
+                None if self.wrap => last,
+                None => 0,
+            }),
+            Key::Down => at.map_or(0, |i| {
+                if i >= last {
+                    if self.wrap { 0 } else { last }
+                } else {
+                    i.saturating_add(1)
+                }
+            }),
             Key::Home => 0,
             Key::End => last,
             Key::PageUp => at.map_or(0, |i| i.saturating_sub(page)),

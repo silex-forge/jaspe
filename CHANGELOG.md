@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.26.0 — 2026-12-11 · « Englobants réels »
+
+Corrections de la deuxième relecture : M3, M5, M7 ; reprise de M5 de la première relecture, notée incomplète.
+
+- **M3, révélation en droite-à-gauche dans des zones emboîtées** : démontré par un test d'abord (deux zones horizontales défilantes emboîtées, une marge de 150 px avant la zone intérieure et de 1 000 px après : en droite-à-gauche, la cible 9 restait hors de la zone extérieure). Après avoir défilé une zone, la position suivie pour l'ancêtre suivant reprenait le décalage inversé au lieu du déplacement à l'écran. Elle suit maintenant le déplacement à l'écran, dans les deux sens.
+- **M7, liste d'affichage d'une case réutilisée** : démontré par un test d'abord (capacité 4 et une croissance, puis 0 et 0 après retrait et ajout). `remove` gardait la liste vidée dans la case, mais `add_boxed` la remplaçait par une neuve : la capacité était perdue et le compteur de `Ui::allocations` reculait. La liste est reprise. `DisplayList::capacity` est nouveau.
+- **M5, anneau de focus du bouton danger** : `sur_danger` est gardé, car `focus` sur `danger` ne donne que 1,03:1 à 1,49:1 selon la palette. L'écart est listé dans `design/captures/widgets/README.md` et la maquette est corrigée (`.btn.danger.focus::before`). Le test exige 3:1 entre l'anneau et le fond pour chaque sorte de bouton dans les douze palettes.
+- **M5 de la relecture 1, englobant déclaré, fini** : le masque suivait déjà les points réels, mais `Font::outline` rendait encore l'englobant déclaré pour une police non variable. C'est changé : il rend l'englobant des points envoyés, composites et variations compris. Testé sur un composite à l'englobant déclaré nul dont les parties débordent des quatre côtés, coordonnées négatives comprises : masque entier et englobant réel. L'englobant déclaré ne sert plus qu'au centrage d'une marque sans ancre, une position et non un rognage.
+- **Preuve P14 versée** : bandes de 1, 7, 13, 33 et 61 px, chacune sur sa surface et ses caches neufs, égales au rendu entier au pixel. Le cas comprend un texte replié, un bouton, un champ mixte et une liste. Ignoré sous Miri, où il prenait 406 s même réduit ; les bandes y restent couvertes par `bands_on_threads_equal_one_render`.
+- **Mutations tuées** : translation de la révélation selon le décalage ou absente, liste de la case non reprise, englobant déclaré au rastériseur, anneau `focus` sur le bouton danger.
+
 ## 0.25.1 — 2026-12-11 · « Saisie d'une ligne »
 
 Corrections de la deuxième relecture : M1, M2, M8.

@@ -555,8 +555,10 @@ impl<'a> Font<'a> {
         }))
     }
 
-    /// Envoie le contour du glyphe `g` à `sink` ; rend son englobant
-    /// déclaré, ou `None` pour un glyphe sans contour (espace).
+    /// Envoie le contour du glyphe `g` à `sink` ; rend l'englobant des
+    /// points envoyés (contrôles compris, composites et variations
+    /// appliqués), jamais l'englobant déclaré par la police, qui peut
+    /// mentir ; `None` pour un glyphe sans contour (espace).
     ///
     /// # Errors
     /// [`FontError`] si le glyphe est absent, mal formé, trop profond ou
@@ -572,16 +574,18 @@ impl<'a> Font<'a> {
         }
         let mut work = MAX_OUTLINE_WORK;
         let get = |id: u16| self.glyph_data(id);
-        let var = self.varied();
-        if var.is_some() {
-            let mut b = BoundsSink(None);
-            let mut tee = Tee(sink, &mut b);
-            glyf::emit(&get, g.0, &glyf::Tf::IDENTITY, 0, &mut work, var, &mut tee)?;
-            return Ok(b.0);
-        }
-        let bounds = self.bounds(g)?;
-        glyf::emit(&get, g.0, &glyf::Tf::IDENTITY, 0, &mut work, None, sink)?;
-        Ok(bounds)
+        let mut b = BoundsSink(None);
+        let mut tee = Tee(sink, &mut b);
+        glyf::emit(
+            &get,
+            g.0,
+            &glyf::Tf::IDENTITY,
+            0,
+            &mut work,
+            self.varied(),
+            &mut tee,
+        )?;
+        Ok(b.0)
     }
 }
 

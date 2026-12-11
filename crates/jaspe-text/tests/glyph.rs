@@ -474,3 +474,55 @@ fn big_entries_do_not_evict_the_cache() {
     cache.glyph(0, &f, dot, px(14), 0).unwrap();
     assert_eq!(cache.rasterized(), n);
 }
+
+/// M5 de la relecture 1, repris : un composite à l'englobant déclaré nul
+/// dont les parties débordent des quatre côtés (coordonnées négatives
+/// comprises). Le masque couvre les deux carrés entiers, et `outline` rend
+/// l'englobant réel des points, pas celui que la police déclare.
+#[test]
+fn a_composite_outside_its_declared_box_is_not_clipped() {
+    let mut fb = FontBuilder::new(1000);
+    fb.glyph(Glyph::Empty { advance: 300 });
+    fb.glyph(Glyph::Simple {
+        contours: vec![vec![
+            (0, 0, true),
+            (100, 0, true),
+            (100, 100, true),
+            (0, 100, true),
+        ]],
+        advance: 500,
+    });
+    fb.glyph(Glyph::Composite {
+        parts: vec![(1, -300, -250, None), (1, 250, 700, None)],
+        advance: 500,
+    });
+    let data = fb.build();
+    let f = Font::parse(&data).unwrap();
+    struct Nop;
+    impl jaspe_text::OutlineSink for Nop {
+        fn move_to(&mut self, _: i32, _: i32) {}
+        fn line_to(&mut self, _: i32, _: i32) {}
+        fn quad_to(&mut self, _: i32, _: i32, _: i32, _: i32) {}
+        fn close(&mut self) {}
+    }
+    let b = f.outline(GlyphId(2), &mut Nop).unwrap().unwrap();
+    assert_eq!(
+        (b.x_min, b.y_min, b.x_max, b.y_max),
+        (-300, -250, 350, 800),
+        "englobant réel"
+    );
+    // 0,2 px par unité : deux carrés de 20 px de côté.
+    let img = rasterize(&f, GlyphId(2), px(200), 0).unwrap().unwrap();
+    assert!(total(&img).abs_diff(2 * 400 * 255) <= 20, "{}", total(&img));
+    let (w, h) = (img.mask().width() as i32, img.mask().height() as i32);
+    assert!(
+        img.left() <= -60 && img.left() + w >= 70,
+        "{} {w}",
+        img.left()
+    );
+    assert!(
+        img.top() <= -160 && img.top() + h >= 50,
+        "{} {h}",
+        img.top()
+    );
+}

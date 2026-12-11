@@ -1267,3 +1267,100 @@ fn clipboard_reads_at_most_the_bound() {
     assert!(out.is_empty());
     assert_eq!(NoClipboard.read(&mut out, 8), Err(ClipboardError::Refused));
 }
+
+/// M3 (relecture 2) : révéler un widget dans deux zones horizontales
+/// défilantes emboîtées, dans les deux sens. Pour chaque cible, le widget
+/// focalisé au clavier finit entièrement dans les deux zones, quel que
+/// soit le sens.
+#[test]
+fn reveal_in_nested_horizontal_areas_in_both_directions() {
+    let f = fonts();
+    for dir in [Dir::Ltr, Dir::Rtl] {
+        for target in [0usize, 3, 9, 15, 19, 7] {
+            let fonts = Fonts {
+                regular: &f.0,
+                strong: &f.1,
+            };
+            let mut root = Style::new(Kind::Stack(Axis::Vertical));
+            root.align = jaspe_ui::Align::Start;
+            let mut ui = Ui::new(fonts, root).unwrap();
+            ui.set_direction(dir);
+            let mut outer = Style::new(Kind::Stack(Axis::Horizontal));
+            outer.scroll = true;
+            outer.width = Dim::Px(px(200));
+            let outer = ui
+                .add(ui.root(), outer, jaspe_ui::Group::default())
+                .unwrap();
+            // Une marge à gauche de la zone intérieure, plus large que la
+            // zone extérieure : il faut défiler les deux.
+            ui.add(
+                outer,
+                Style {
+                    width: Dim::Px(px(150)),
+                    ..cell()
+                },
+                Probe::default(),
+            )
+            .unwrap();
+            let mut inner = Style::new(Kind::Stack(Axis::Horizontal));
+            inner.scroll = true;
+            inner.width = Dim::Px(px(300));
+            let inner = ui.add(outer, inner, jaspe_ui::Group::default()).unwrap();
+            let items: Vec<_> = (0..20)
+                .map(|_| ui.add(inner, cell(), Probe::focusable()).unwrap())
+                .collect();
+            // Et une large marge après : la borne du défilement extérieur
+            // ne rattrape pas une erreur de sens.
+            ui.add(
+                outer,
+                Style {
+                    width: Dim::Px(px(1000)),
+                    ..cell()
+                },
+                Probe::default(),
+            )
+            .unwrap();
+            frame(&mut ui, 400, 100);
+            let mut work = ui.default_work();
+            ui.set_focus(Some(items[target]), true, &mut work).unwrap();
+            frame(&mut ui, 400, 100);
+            // Une seconde image ne change plus rien (la révélation est
+            // faite en une fois).
+            frame(&mut ui, 400, 100);
+            let r = ui.rect(items[target]).unwrap();
+            let (o, i) = (ui.rect(outer).unwrap(), ui.rect(inner).unwrap());
+            let seen = |a: jaspe_geom::Rect| a.x0() <= r.x0() && r.x1() <= a.x1();
+            assert!(
+                seen(o) && seen(i),
+                "{dir:?}, cible {target} : {r:?} hors de {o:?} ou de {i:?}"
+            );
+        }
+    }
+}
+
+/// M7 (relecture 2) : un widget ajouté dans la case d'un widget retiré
+/// reprend la liste d'affichage de la case, capacité et compteur de
+/// croissance compris : retirer puis ajouter n'alloue pas de liste, et
+/// `Ui::allocations` ne perd rien.
+#[test]
+fn remove_then_add_reuses_the_display_list() {
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 2);
+    frame(&mut ui, 200, 200);
+    let g = ui.parent(ids[0]).unwrap();
+    let list = ui.display_list(ids[3]).unwrap();
+    let (cap, grew) = (list.capacity(), list.grew());
+    assert!(cap > 0 && grew > 0);
+    let before = ui.allocations();
+    ui.remove(ids[3]).unwrap();
+    let b = ui.add(g, cell(), Probe::focusable()).unwrap();
+    let list = ui.display_list(b).unwrap();
+    assert!(list.items().is_empty());
+    assert_eq!(
+        (list.capacity(), list.grew()),
+        (cap, grew),
+        "liste de la case reprise"
+    );
+    frame(&mut ui, 200, 200);
+    assert!(ui.allocations() >= before, "compteur perdu");
+}

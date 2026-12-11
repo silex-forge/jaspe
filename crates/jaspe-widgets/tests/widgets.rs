@@ -817,3 +817,80 @@ fn activation_keys_ignore_shortcut_modifiers() {
         assert_eq!(ui.drain_actions().count(), 1, "{id:?} : Maj+Espace");
     }
 }
+
+/// Luminance relative de WCAG 2.
+fn luminance(c: jaspe_theme::Rgb) -> f64 {
+    let lin = |v: u8| {
+        let x = f64::from(v) / 255.0;
+        if x <= 0.040_45 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+fn contrast(a: jaspe_theme::Rgb, b: jaspe_theme::Rgb) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// M5 : l'anneau de focus de chaque sorte de bouton se voit sur son fond
+/// (3:1 au moins, WCAG 1.4.11), dans les douze palettes. La maquette
+/// donne `focus` au bouton danger : 1,03:1 à 1,49:1 sur `danger`, invisible ;
+/// le bouton danger prend `sur_danger` comme le principal prend
+/// `sur_accent` (écart listé dans `design/captures/widgets/README.md`).
+#[test]
+fn focus_ring_is_visible_on_every_button_kind_and_palette() {
+    use jaspe_theme::{Scheme, Theme as T, app_palette};
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Horizontal);
+    let root = ui.root();
+    let kinds = [
+        ButtonKind::Normal,
+        ButtonKind::Primary,
+        ButtonKind::Danger,
+        ButtonKind::Destructive,
+        ButtonKind::Flat,
+    ];
+    let ids: Vec<_> = kinds
+        .iter()
+        .map(|&k| Button::add(&mut ui, root, "Supprimer", k, false).unwrap())
+        .collect();
+    frame(&mut ui, 900, 48);
+    for (&id, kind) in ids.iter().zip(kinds) {
+        let mut work = ui.default_work();
+        ui.set_focus(Some(id), true, &mut work).unwrap();
+        frame(&mut ui, 900, 48);
+        let list = items(&ui, id);
+        let ring = list
+            .iter()
+            .find_map(|i| match i {
+                Item::PanRing {
+                    width: 2, color, ..
+                } => Some(*color),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{kind:?} : pas d'anneau"));
+        // Fond sous l'anneau : le premier aplat du bouton, ou la surface
+        // pour un bouton sans fond au repos.
+        let fill = list
+            .iter()
+            .find_map(|i| match i {
+                Item::Pan { color, .. } => Some(*color),
+                _ => None,
+            })
+            .unwrap_or(Token::Surface);
+        for scheme in Scheme::ALL {
+            for theme in T::ALL {
+                let p = app_palette(scheme, theme);
+                let c = contrast(p.get(ring), p.get(fill));
+                assert!(
+                    c >= 3.0,
+                    "{kind:?} {scheme:?} {theme:?} : anneau {ring:?} sur {fill:?} = {c:.2}:1"
+                );
+            }
+        }
+    }
+}

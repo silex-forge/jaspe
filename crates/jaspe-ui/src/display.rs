@@ -138,6 +138,12 @@ impl DisplayList {
         self.dropped
     }
 
+    /// Éléments que le tampon tient sans s'agrandir.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.items.capacity()
+    }
+
     /// Agrandissements du tampon depuis la création (compteur
     /// d'allocations).
     #[must_use]

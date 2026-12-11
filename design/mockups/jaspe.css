@@ -274,6 +274,8 @@ code { font-size: 12px; }
 .btn.principal { background: var(--accent); --bc: var(--accent-bord); color: var(--sur-accent); font-weight: 600; }
 .btn.principal:hover, .btn.principal.survol { background: var(--accent-survol); }
 .btn.principal.focus::before { background: var(--sur-accent); }
+/* Danger : `focus` sur `danger` ne se voit pas (1,03 à 1,49:1) ; anneau `sur-danger`. */
+.btn.danger.focus::before { background: var(--sur-danger); }
 .btn.danger { background: var(--danger); --bc: var(--danger); color: var(--sur-danger); font-weight: 600; }
 .btn.destructif { background: var(--champ); --bc: var(--danger); color: var(--danger); }
 .btn.compact { height: 24px; min-width: 24px; padding: 0 8px; font-size: 12px; }

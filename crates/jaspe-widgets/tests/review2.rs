@@ -127,3 +127,71 @@ fn i2_ink_outside_the_line_box_is_damaged() {
         );
     }
 }
+
+/// Preuve P14 de la relecture 2, versée : rendu en bandes de hauteurs
+/// irrégulières (1, 7, 13, 33, 61 px, chaque bande sur sa surface et ses
+/// caches neufs) ≡ rendu entier, au pixel, avec du texte replié, un bouton,
+/// un champ mixte et une liste. Ignoré sous Miri (plus de 400 s même
+/// réduit, la rastérisation des glyphes sous l'interprète) : les bandes y
+/// sont couvertes par `bands_on_threads_equal_one_render` de `jaspe-ui`.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn bands_of_irregular_heights_equal_the_whole_render() {
+    use jaspe_geom::{Point, Rect, Region};
+    use jaspe_icons::IconCache;
+    use jaspe_raster::{Color, Surface};
+    use jaspe_text::GlyphCache;
+    use jaspe_theme::{Scheme, app_palette};
+    use jaspe_widgets::{Button, ButtonKind, List, TextField};
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    Label::add(&mut ui, root, LONG, font::CORPS, Token::Texte).unwrap();
+    Button::add(&mut ui, root, "Enregistrer", ButtonKind::Primary, false).unwrap();
+    TextField::add(
+        &mut ui,
+        root,
+        "Nom",
+        "Indice",
+        "Factures \u{5e9}\u{5dc}\u{5d5}\u{5dd} 2026",
+    )
+    .unwrap();
+    let rows: Vec<String> = (0..500).map(|i| format!("Fichier {i}")).collect();
+    List::add(&mut ui, root, Box::new(rows), false).unwrap();
+    let (w, h) = (300u32, 400u32);
+    let cuts = [1u32, 7, 13, 33, 61];
+    frame(&mut ui, w, h);
+    let mut whole = env.renderer(w, h, Theme::Dark);
+    whole.draw_all(&ui);
+    for cut in cuts {
+        let mut y = 0u32;
+        let mut diff = 0usize;
+        while y < h {
+            let bh = cut.min(h - y);
+            let mut s = Surface::new(w, bh, Color::from_argb(0xFF12_3456)).unwrap();
+            let mut g = GlyphCache::new(1 << 20);
+            let mut ic = IconCache::new(1 << 20);
+            let mut res = jaspe_ui::Resources {
+                palette: app_palette(Scheme::DEFAULT, Theme::Dark),
+                glyphs: &mut g,
+                icons: &mut ic,
+            };
+            let mut region = Region::new();
+            region.add(Rect::from_ltrb(0, 0, w as i32, h as i32));
+            assert_eq!(
+                ui.render(&mut s.canvas(), Point::new(0, y as i32), &region, &mut res),
+                0
+            );
+            for j in 0..bh {
+                for x in 0..w {
+                    let yy = (y + j) as i32;
+                    if s.pixel(x as i32, j as i32) != whole.screen.pixel(x as i32, yy) {
+                        diff += 1;
+                    }
+                }
+            }
+            y += bh;
+        }
+        assert_eq!(diff, 0, "bandes de {cut} px");
+    }
+}

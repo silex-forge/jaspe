@@ -424,7 +424,11 @@ impl<'f, 'a> Ui<'f, 'a> {
         let disabled = self.slot(p).is_some_and(|s| s.state.disabled);
         if let Some(s) = self.slot_mut(i) {
             let generation = s.generation;
+            // La liste de la case (vidée au retrait) est reprise avec sa
+            // capacité et son compteur de croissance.
+            let list = core::mem::take(&mut s.list);
             *s = Slot::dead(generation);
+            s.list = list;
             s.live = true;
             s.widget = Some(widget);
             s.node = Some(node);
@@ -470,7 +474,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             let children = core::mem::take(&mut s.children);
             let widget = s.widget.take();
             let generation = s.generation.wrapping_add(1);
-            // La capacité de la liste est gardée pour la prochaine case.
+            // La liste (vidée, capacité gardée) passe au prochain widget de
+            // la case : `add_boxed` la reprend.
             let mut list = core::mem::take(&mut s.list);
             list.clear();
             *s = Slot::dead(generation);
@@ -1556,7 +1561,8 @@ impl<'f, 'a> Ui<'f, 'a> {
                 Axis::Vertical => (r.y0(), r.y1(), vp.y0(), vp.y1()),
                 Axis::Horizontal => (r.x0(), r.x1(), vp.x0(), vp.x1()),
             };
-            let delta = if lo < vlo {
+            // Déplacement à l'écran qui amène `r` dans la vue.
+            let shift = if lo < vlo {
                 lo.saturating_sub(vlo)
             } else if hi > vhi {
                 hi.saturating_sub(vhi).min(lo.saturating_sub(vlo))
@@ -1564,11 +1570,11 @@ impl<'f, 'a> Ui<'f, 'a> {
                 0
             };
             // En droite-à-gauche, le défilement horizontal avance vers la
-            // gauche.
+            // gauche : le décalage change à l'inverse de l'écran.
             let delta = if axis == Axis::Horizontal && self.dir == Dir::Rtl {
-                delta.saturating_neg()
+                shift.saturating_neg()
             } else {
-                delta
+                shift
             };
             if delta != 0 {
                 let off = self.tree.scroll(node).unwrap_or(Fixed::ZERO);
@@ -1576,9 +1582,12 @@ impl<'f, 'a> Ui<'f, 'a> {
                     .tree
                     .set_scroll(node, off.saturating_add(Fixed::from_int(delta)));
                 self.geometry_dirty = true;
+                // Pour l'ancêtre suivant, `r` suit le contenu à l'écran,
+                // dans les deux sens (relecture 2, M3 : il suivait le
+                // décalage, à l'envers en droite-à-gauche).
                 r = match axis {
-                    Axis::Vertical => r.translate(0, delta.saturating_neg()),
-                    Axis::Horizontal => r.translate(delta.saturating_neg(), 0),
+                    Axis::Vertical => r.translate(0, shift.saturating_neg()),
+                    Axis::Horizontal => r.translate(shift.saturating_neg(), 0),
                 };
             }
         }

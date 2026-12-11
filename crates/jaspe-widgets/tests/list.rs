@@ -14,7 +14,7 @@ use jaspe_theme::{Theme, Token};
 use jaspe_ui::{
     ActionKind, Axis, Button as Mouse, Dir, Input, Item, Key, MemoryClipboard, Mods, Ui, WidgetId,
 };
-use jaspe_widgets::{List, ListModel, MAX_POOL};
+use jaspe_widgets::{List, ListModel, MAX_POOL, MAX_ROWS};
 
 /// Modèle de `len` rangées « Rangée n » qui compte ses lectures.
 struct Rows {
@@ -86,7 +86,10 @@ fn a_million_rows_cost_one_view() {
     send(&mut ui, Input::KeyDown(Key::End, Mods::NONE));
     frame(&mut ui, W, H);
     assert_eq!(list(&ui, l).selected(), Some(999_999));
-    assert_eq!(list(&ui, l).offset(), 1_000_000 * 32 - r.height() as i32);
+    assert_eq!(
+        list(&ui, l).offset(),
+        1_000_000 * 32 - i64::from(r.height())
+    );
     assert!(
         reads.load(Ordering::Relaxed) <= 3 * pool,
         "{}",
@@ -101,14 +104,14 @@ fn keyboard_moves_the_choice_and_keeps_it_visible() {
     let (mut ui, l, _) = setup(&env, 50, false);
     let mut work = ui.default_work();
     ui.set_focus(Some(l), true, &mut work).unwrap();
-    let view = ui.rect(l).unwrap().height() as i32;
+    let view = i64::from(ui.rect(l).unwrap().height());
     send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
     send(&mut ui, Input::KeyDown(Key::Down, Mods::NONE));
     assert_eq!(list(&ui, l).selected(), Some(1));
     send(&mut ui, Input::KeyDown(Key::PageDown, Mods::NONE));
     let page = usize::try_from(view / 32 - 1).unwrap();
     assert_eq!(list(&ui, l).selected(), Some(1 + page));
-    let sel = list(&ui, l).selected().unwrap() as i32;
+    let sel = list(&ui, l).selected().unwrap() as i64;
     let off = list(&ui, l).offset();
     assert!(
         sel * 32 >= off && sel * 32 + 32 <= off + view,
@@ -184,7 +187,7 @@ fn pointer_and_wheel() {
     );
     assert_eq!(
         list(&ui, l).offset(),
-        50 * 32 - r.height() as i32,
+        50 * 32 - i64::from(r.height()),
         "borné en bas"
     );
     // Survol dessiné sur la rangée sous le pointeur.
@@ -213,7 +216,7 @@ fn scrollbar_appears_on_overflow_and_drags() {
     drop(ui);
     let (mut ui, l, _) = setup(&env, 100, false);
     let r = ui.rect(l).unwrap();
-    let view = r.height() as i32;
+    let view = i64::from(r.height());
     let max = 100 * 32 - view;
     let thumb = |ui: &Ui<'_, '_>| {
         items(ui, l)
@@ -508,4 +511,97 @@ fn cancelled_capture_releases_the_scroll_thumb() {
         |i| matches!(i, Item::Pan { rect, color: Token::Encre, .. } if rect.x0() >= r.x1() - 12),
     );
     assert!(!thumb, "poignée encore dessinée saisie");
+}
+
+/// I4 (preuve P6 de la relecture 2) : avec 10⁹ rangées, la dernière est
+/// atteignable et dessinée (choisie, anneau de focus), au clavier comme à
+/// la souris ; le défilement tient sur 64 bits. Le modèle est virtuel :
+/// rien n'est alloué en proportion des rangées.
+#[test]
+fn a_billion_rows_reach_the_last_one() {
+    let env = Env::new();
+    let n = 1_000_000_000;
+    let (mut ui, l, reads) = setup(&env, n, false);
+    let mut work = ui.default_work();
+    ui.set_focus(Some(l), true, &mut work).unwrap();
+    send(&mut ui, Input::KeyDown(Key::End, Mods::NONE));
+    frame(&mut ui, W, H);
+    let r = ui.rect(l).unwrap();
+    let view = i64::from(r.height());
+    assert_eq!(list(&ui, l).selected(), Some(n - 1));
+    assert_eq!(list(&ui, l).offset(), n as i64 * 32 - view);
+    let items = ui.display_list(l).unwrap().items();
+    let chosen = items
+        .iter()
+        .find_map(|i| match i {
+            Item::Rect {
+                rect,
+                color: Token::Selection,
+            } => Some(*rect),
+            _ => None,
+        })
+        .expect("rangée choisie dessinée");
+    assert_eq!(chosen.y1(), r.y1(), "la dernière rangée touche le bas");
+    assert!(
+        items.iter().any(
+            |i| matches!(i, Item::PanRing { rect, color: Token::Focus, .. } if *rect == chosen)
+        ),
+        "anneau de focus sur la dernière rangée"
+    );
+    // Seules les rangées visibles sont lues.
+    assert!(reads.load(Ordering::Relaxed) <= 2 * MAX_POOL);
+    // À la souris : l'avant-dernière rangée, juste au-dessus.
+    let p = Point::new(r.x0() + 20, chosen.y0() - 4);
+    send(&mut ui, Input::PointerDown(p, Mouse::Primary));
+    send(&mut ui, Input::PointerUp(p, Mouse::Primary));
+    assert_eq!(list(&ui, l).selected(), Some(n - 2));
+    // La poignée tirée en bas atteint la fin, en haut le début.
+    let bar_x = r.x1() - 6;
+    frame(&mut ui, W, H);
+    let thumb_y = ui
+        .display_list(l)
+        .unwrap()
+        .items()
+        .iter()
+        .find_map(|i| match i {
+            Item::Pan { rect, .. } if rect.x0() >= r.x1() - 12 => Some(rect.y0() + 2),
+            _ => None,
+        })
+        .unwrap();
+    send(&mut ui, Input::PointerMove(Point::new(bar_x, thumb_y)));
+    send(
+        &mut ui,
+        Input::PointerDown(Point::new(bar_x, thumb_y), Mouse::Primary),
+    );
+    send(&mut ui, Input::PointerMove(Point::new(bar_x, r.y0() - 500)));
+    assert_eq!(list(&ui, l).offset(), 0);
+    send(&mut ui, Input::PointerMove(Point::new(bar_x, r.y1() + 500)));
+    assert_eq!(list(&ui, l).offset(), n as i64 * 32 - view);
+    send(
+        &mut ui,
+        Input::PointerUp(Point::new(bar_x, r.y1() + 500), Mouse::Primary),
+    );
+}
+
+/// Un modèle de `usize::MAX` rangées est pris jusqu'à `MAX_ROWS` : la
+/// dernière rangée prise est atteinte et dessinée, rien ne sature.
+#[test]
+fn rows_beyond_the_cap_are_not_taken() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, usize::MAX, false);
+    let mut work = ui.default_work();
+    ui.set_focus(Some(l), true, &mut work).unwrap();
+    send(&mut ui, Input::KeyDown(Key::End, Mods::NONE));
+    frame(&mut ui, W, H);
+    assert_eq!(list(&ui, l).selected(), Some(MAX_ROWS - 1));
+    assert!(
+        ui.display_list(l).unwrap().items().iter().any(|i| matches!(
+            i,
+            Item::Rect {
+                color: Token::Selection,
+                ..
+            }
+        )),
+        "dernière rangée prise dessinée"
+    );
 }

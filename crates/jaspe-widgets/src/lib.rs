@@ -36,6 +36,6 @@ pub use button::{Button, ButtonKind, ButtonShape};
 pub use checkbox::CheckBox;
 pub use field::{MAX_FIELD_BYTES, TextField};
 pub use label::Label;
-pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES};
+pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES, MAX_ROWS};
 pub use scroll::ScrollBar;
 pub use switch::Switch;

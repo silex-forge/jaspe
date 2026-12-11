@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.25.0 — 2026-12-11 · « Un milliard de rangées »
+
+Correction de la deuxième relecture : I4.
+
+- **I4, liste plafonnée à `i32::MAX` px** : avec 10⁹ rangées de 32 px, le contenu était plafonné à 2³¹ px ; Fin choisissait la rangée 999 999 999, mais la vue s'arrêtait vers la rangée 67 108 858 : ni la rangée choisie ni l'anneau de focus n'étaient jamais dessinés, et la souris ne l'atteignait pas. Le défilement de `List` et l'`Extent` de `ScrollBar` (contenu, décalage) passent sur 64 bits ; la poignée est placée et tirée avec des produits sur 128 bits. Un modèle est pris jusqu'à `MAX_ROWS` (2⁴⁸) rangées, soit 2⁵³ px : rien ne sature, au-delà les rangées ne sont ni montrées ni atteignables (documenté).
+- **Tests** : 10⁹ rangées (modèle virtuel, rien d'alloué en proportion ; seules les rangées visibles lues) : Fin choisit la dernière, dessinée au bas de la vue avec son anneau ; un clic choisit l'avant-dernière ; la poignée tirée en haut et en bas atteint le début et la fin. Un modèle de `usize::MAX` rangées : la dernière prise est atteinte et dessinée. Barre : poignée proportionnelle et glisser proportionnel pour un contenu de 2⁵³ px.
+- **Mutations** tuées : contenu replafonné à `i32::MAX`, poignée et glisser sur 64 bits, plafond `MAX_ROWS` retiré.
+- **Rupture** : `List::offset` rend un `i64` ; `Extent::content`, `Extent::offset`, `ScrollBar::press` et `ScrollBar::drag` sont sur 64 bits.
+
 ## 0.24.0 — 2026-12-11 · « Collage borné »
 
 Correction de la deuxième relecture : I5.

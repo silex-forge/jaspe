@@ -34,28 +34,30 @@ pub struct ScrollBar {
     grab: Option<i32>,
 }
 
-/// Géométrie d'un défilement : vue, contenu, décalage (px).
+/// Géométrie d'un défilement : vue, contenu, décalage (px). Le contenu
+/// et le décalage sont sur 64 bits : un milliard de rangées de 32 px
+/// dépasse `i32::MAX` (relecture 2, I4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Extent {
     /// Hauteur visible.
     pub view: i32,
     /// Hauteur du contenu.
-    pub content: i32,
+    pub content: i64,
     /// Décalage, entre 0 et `content - view`.
-    pub offset: i32,
+    pub offset: i64,
 }
 
 impl Extent {
     /// Décalage le plus grand.
     #[must_use]
-    pub fn max_offset(self) -> i32 {
-        self.content.saturating_sub(self.view).max(0)
+    pub fn max_offset(self) -> i64 {
+        self.content.saturating_sub(i64::from(self.view)).max(0)
     }
 
     /// Le contenu dépasse-t-il la vue ?
     #[must_use]
     pub fn overflows(self) -> bool {
-        self.content > self.view
+        self.content > i64::from(self.view)
     }
 }
 
@@ -84,18 +86,19 @@ fn thumb(track: i32, e: Extent) -> (i32, i32) {
     if !e.overflows() || track <= 0 {
         return (0, track.max(0));
     }
-    let content = i64::from(e.content.max(1));
-    let len = i64::from(track)
-        .saturating_mul(i64::from(e.view))
+    // Produits sur 128 bits : piste (< 2³¹) × contenu (< 2⁶³) tient.
+    let content = i128::from(e.content.max(1));
+    let len = i128::from(track)
+        .saturating_mul(i128::from(e.view))
         .checked_div(content)
         .unwrap_or(0);
     let len = i32::try_from(len)
         .unwrap_or(track)
         .clamp(MIN_THUMB.min(track), track);
-    let room = i64::from(track.saturating_sub(len));
-    let max = i64::from(e.max_offset().max(1));
+    let room = i128::from(track.saturating_sub(len));
+    let max = i128::from(e.max_offset().max(1));
     let top = room
-        .saturating_mul(i64::from(e.offset.clamp(0, e.max_offset())))
+        .saturating_mul(i128::from(e.offset.clamp(0, e.max_offset())))
         .checked_div(max)
         .unwrap_or(0);
     (i32::try_from(top).unwrap_or(0), len)
@@ -125,7 +128,7 @@ impl ScrollBar {
 
     /// Bouton enfoncé en `at` dans la barre : saisit la poignée, ou rend le
     /// nouveau décalage d'une page vers le point cliqué.
-    pub fn press(&mut self, bar: Rect, e: Extent, at: Point) -> Option<i32> {
+    pub fn press(&mut self, bar: Rect, e: Extent, at: Point) -> Option<i64> {
         if !e.overflows() {
             return None;
         }
@@ -134,7 +137,7 @@ impl ScrollBar {
             self.grab = Some(at.y.saturating_sub(t.y0()));
             return None;
         }
-        let page = e.view.saturating_sub(e.view / 8).max(1);
+        let page = i64::from(e.view.saturating_sub(e.view / 8).max(1));
         let to = if at.y < t.y0() {
             e.offset.saturating_sub(page)
         } else {
@@ -145,23 +148,23 @@ impl ScrollBar {
 
     /// Pointeur déplacé, poignée saisie : rend le nouveau décalage.
     #[must_use]
-    pub fn drag(&self, bar: Rect, e: Extent, at: Point) -> Option<i32> {
+    pub fn drag(&self, bar: Rect, e: Extent, at: Point) -> Option<i64> {
         let grab = self.grab?;
         let track = i32::try_from(bar.height()).unwrap_or(0);
         let (_, len) = thumb(track, e);
-        let room = i64::from(track.saturating_sub(len).max(1));
-        let top = i64::from(
+        let room = i128::from(track.saturating_sub(len).max(1));
+        let top = i128::from(
             at.y.saturating_sub(bar.y0())
                 .saturating_sub(grab)
                 .clamp(0, track.saturating_sub(len).max(0)),
         );
         let offset = top
-            .saturating_mul(i64::from(e.max_offset()))
+            .saturating_mul(i128::from(e.max_offset()))
             .saturating_add(room.checked_div(2).unwrap_or(0))
             .checked_div(room)
             .unwrap_or(0);
         // `top` est borné à la piste : le décalage l'est au contenu.
-        Some(i32::try_from(offset).unwrap_or(0))
+        Some(i64::try_from(offset).unwrap_or(0))
     }
 
     /// Bouton relâché.
@@ -230,8 +233,8 @@ mod tests {
         // Contenu immense : la poignée garde sa longueur minimale.
         let big = Extent {
             view: 100,
-            content: i32::MAX,
-            offset: i32::MAX,
+            content: i64::MAX,
+            offset: i64::MAX,
         };
         assert_eq!(thumb(100, big), (100 - MIN_THUMB, MIN_THUMB));
         // Sans débordement : toute la piste.
@@ -247,6 +250,32 @@ mod tests {
             (0, 100)
         );
         assert_eq!(thumb(0, e(0)), (0, 0));
+        // 2⁴⁸ rangées de 32 px : les produits dépassent 64 bits, la
+        // poignée reste proportionnelle.
+        let huge = |offset| Extent {
+            view: 100,
+            content: 1 << 53,
+            offset,
+        };
+        let max = (1_i64 << 53) - 100;
+        assert_eq!(thumb(100, huge(max)), (100 - MIN_THUMB, MIN_THUMB));
+        assert_eq!(thumb(100, huge(max / 2)).0, (100 - MIN_THUMB) / 2);
+    }
+
+    #[test]
+    fn dragging_a_huge_content_is_proportional() {
+        let bar = Rect::from_ltrb(0, 0, 12, 100);
+        let e = Extent {
+            view: 100,
+            content: 1 << 53,
+            offset: 0,
+        };
+        let mut b = ScrollBar::default();
+        assert_eq!(b.press(bar, e, Point::new(6, 5)), None);
+        let max = e.max_offset();
+        assert_eq!(b.drag(bar, e, Point::new(6, 10_000)), Some(max));
+        let mid = b.drag(bar, e, Point::new(6, 5 + 38)).unwrap();
+        assert!((mid - max / 2).abs() <= max / 76, "{mid} ≉ {}", max / 2);
     }
 
     #[test]

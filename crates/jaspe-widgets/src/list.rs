@@ -6,8 +6,10 @@
 //!
 //! Virtualisée : seules les rangées visibles ont un texte, tiré d'une
 //! réserve de textes réutilisés (une vue de `h` px en tient `h / 32 + 2`).
-//! Un million de rangées coûte autant qu'une vue pleine ; le modèle
+//! Un milliard de rangées coûte autant qu'une vue pleine ; le modèle
 //! ([`ListModel`]) n'est lu que pour les rangées qui entrent dans la vue.
+//! Le défilement est en pixels sur 64 bits (jusqu'à [`MAX_ROWS`] rangées,
+//! 2⁵³ px) ; la poignée de la barre est placée sur 128 bits.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -24,6 +26,9 @@ use crate::scroll::{Extent, ScrollBar, bar_rect};
 
 /// Rangées gardées au plus dans la réserve (une vue de 8 000 px).
 pub const MAX_POOL: usize = 256;
+/// Rangées prises d'un modèle, au plus (2⁴⁸) : au-delà, elles ne sont ni
+/// montrées ni atteignables. Le défilement est en pixels sur 64 bits.
+pub const MAX_ROWS: usize = 1 << 48;
 /// Octets lus au plus par rangée.
 pub const MAX_ROW_BYTES: usize = 1024;
 /// Marge de début et de fin d'une rangée (px), `espace.m`.
@@ -66,7 +71,7 @@ struct Slot {
 pub struct List {
     model: Box<dyn ListModel>,
     dense: bool,
-    offset: i32,
+    offset: i64,
     cursor: Option<usize>,
     selected: Option<usize>,
     hover: Option<usize>,
@@ -146,9 +151,9 @@ impl List {
         self.selected
     }
 
-    /// Décalage du défilement (px).
+    /// Décalage du défilement (px, sur 64 bits).
     #[must_use]
-    pub const fn offset(&self) -> i32 {
+    pub const fn offset(&self) -> i64 {
         self.offset
     }
 
@@ -174,20 +179,27 @@ impl List {
     /// Choisit la rangée `index` (sans action émise) ; l'appelant
     /// redessine.
     pub fn select(&mut self, index: Option<usize>) {
-        self.selected = index.filter(|&i| i < self.model.len());
+        self.selected = index.filter(|&i| i < self.len());
         self.cursor = self.selected;
     }
 
+    /// Rangées prises du modèle : au plus [`MAX_ROWS`].
+    fn len(&self) -> usize {
+        self.model.len().min(MAX_ROWS)
+    }
+
     fn extent(&self, r: Rect) -> Extent {
-        let content = i64::try_from(self.model.len())
+        // Au plus 2⁴⁸ rangées de 32 px : 2⁵³ px, loin de `i64::MAX`.
+        let content = i64::try_from(self.len())
             .unwrap_or(i64::MAX)
             .saturating_mul(i64::from(self.row_height()));
         let view = i32::try_from(r.height()).unwrap_or(0);
-        let content = i32::try_from(content).unwrap_or(i32::MAX);
         Extent {
             view,
             content,
-            offset: self.offset.clamp(0, content.saturating_sub(view).max(0)),
+            offset: self
+                .offset
+                .clamp(0, content.saturating_sub(i64::from(view)).max(0)),
         }
     }
 
@@ -209,12 +221,12 @@ impl List {
         if !rows.contains(at) {
             return None;
         }
-        let y = i64::from(at.y.saturating_sub(rows.y0())).saturating_add(i64::from(self.offset));
+        let y = i64::from(at.y.saturating_sub(rows.y0())).saturating_add(self.offset);
         let i = usize::try_from(y.checked_div(i64::from(self.row_height())).unwrap_or(0)).ok()?;
-        (i < self.model.len()).then_some(i)
+        (i < self.len()).then_some(i)
     }
 
-    fn scroll_to(&mut self, offset: i32, r: Rect) -> Reply {
+    fn scroll_to(&mut self, offset: i64, r: Rect) -> Reply {
         let e = self.extent(r);
         let to = offset.clamp(0, e.max_offset());
         if to == self.offset {
@@ -235,7 +247,7 @@ impl List {
         let rh = i64::from(self.row_height());
         let top = i64::try_from(index).unwrap_or(i64::MAX).saturating_mul(rh);
         let view = i64::from(i32::try_from(r.height()).unwrap_or(0));
-        let off = i64::from(self.offset);
+        let off = self.offset;
         let off = if top < off {
             top
         } else if top.saturating_add(rh) > off.saturating_add(view) {
@@ -243,13 +255,13 @@ impl List {
         } else {
             off
         };
-        self.offset = i32::try_from(off).unwrap_or(i32::MAX);
+        self.offset = off;
         let _ = self.scroll_to(self.offset, r);
         Reply::REPAINT
     }
 
     fn key(&mut self, key: Key, cx: &mut EventCx<'_, '_, '_>) -> Reply {
-        let len = self.model.len();
+        let len = self.len();
         if len == 0 {
             return Reply::IGNORED;
         }
@@ -376,7 +388,9 @@ impl Widget for List {
                 self.bar.release();
                 Reply::REPAINT
             }
-            Event::Wheel { dy, .. } if dy != 0 => self.scroll_to(self.offset.saturating_add(dy), r),
+            Event::Wheel { dy, .. } if dy != 0 => {
+                self.scroll_to(self.offset.saturating_add(i64::from(dy)), r)
+            }
             Event::Key(key, _) => self.key(key, cx),
             _ => Reply::IGNORED,
         }
@@ -399,20 +413,21 @@ impl Widget for List {
             .unwrap_or(0)
             .saturating_add(2);
         self.grow_pool(cx, visible);
-        let first = usize::try_from(self.offset.checked_div(rh).unwrap_or(0)).unwrap_or(0);
+        let first =
+            usize::try_from(self.offset.checked_div(i64::from(rh)).unwrap_or(0)).unwrap_or(0);
         let n = self.pool.len();
         out.push(Item::PushClip(rows));
         let w = i32::try_from(rows.width()).unwrap_or(0);
         let text_w = Fixed::from_int(w.saturating_sub(PAD.saturating_mul(2)).max(0));
         let line = i32::try_from(font::CORPS.line_height).unwrap_or(20);
         for k in 0..n {
-            let Some(row) = first.checked_add(k).filter(|&i| i < self.model.len()) else {
+            let Some(row) = first.checked_add(k).filter(|&i| i < self.len()) else {
                 break;
             };
             let top = i64::try_from(row)
                 .unwrap_or(i64::MAX)
                 .saturating_mul(i64::from(rh))
-                .saturating_sub(i64::from(self.offset))
+                .saturating_sub(self.offset)
                 .saturating_add(i64::from(rows.y0()));
             let Ok(y) = i32::try_from(top) else { break };
             if y >= rows.y1() {

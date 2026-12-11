@@ -2,6 +2,13 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.29.2 — 2026-12-11 · « Arrondi de l'interpolation »
+
+La mutation « arrondi de l'interpolation des points non touchés » (`div_round` remplacé par une division tronquée, dans `jaspe_text::var::interpolate`) n'était tuée par aucun test : les vraies polices n'y sont pas sensibles à l'unité près.
+
+- **Test** `interpolated_deltas_keep_their_rounding` (`crates/jaspe-text/tests/variation.rs`) : un contour synthétique de cinq points sur un axe 0 / 0 / 16 384, deux tuples dont la somme tombe à moins de 1/100 000 d'unité de la demi-unité (0,499 991 et −0,500 008), un point non touché interpolé à 1/7 entre ses références. Attendu calculé par une **référence indépendante** : le rationnel exact (dx × c / 16 384 − 2k/7) arrondi au plus proche, comme fontTools qui interpole en flottants et n'arrondit qu'à la fin ; cette référence est elle-même vérifiée sur deux valeurs écrites à la main.
+- **Mutation tuée** : la division tronquée déplace le point 1 d'une unité (x = 2 au lieu de 1). Une division par défaut (`div_euclid`) n'est pas tuée et ne peut pas l'être par une référence exacte : là où elle diffère de l'arrondi, le rationnel exact tombe toujours de son côté (écart d'au plus 1/65 536 avant l'arrondi final) ; l'arrondi est gardé, comme FreeType (`FT_MulDiv` arrondit).
+
 ## 0.29.1 — 2026-12-11 · « silex-forge »
 
 Le dépôt a été transféré à l'organisation `silex-forge` : https://github.com/silex-forge/jaspe.

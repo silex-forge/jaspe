@@ -263,6 +263,79 @@ fn untouched_points_are_interpolated_within_their_contour() {
     );
 }
 
+/// Arrondi au plus proche, moitié vers le haut, d'un rationnel exact :
+/// la référence indépendante, calculée sans le 16.16 de la police (comme
+/// fontTools, qui interpole en flottants et n'arrondit qu'à la fin).
+fn exact_round(num: i128, den: i128) -> i128 {
+    (2 * num + den).div_euclid(2 * den)
+}
+
+/// L'écart interpolé d'un point non touché garde son arrondi au 1/65 536
+/// près : deux tuples s'additionnent tout contre la moitié d'unité, et une
+/// interpolation tronquée vers zéro passerait de l'autre côté.
+///
+/// Contour (0, 0), (1, 0), (7, 0), (7, 100), (0, 100) ; axe 0 / 0 / 16 384
+/// (la valeur de l'axe est la coordonnée normalisée). À la coordonnée `c` :
+/// le tuple A, de sommet 1, déplace tout le contour de `dx` (facteur
+/// c / 16 384) ; le tuple B, de sommet `c` (facteur 1), touche les points 0
+/// (écart 0) et 2 (écart −2), et le point 1 reçoit −2 × 1/7 par
+/// interpolation. Écart exact du point 1 : dx × c / 16 384 − 2/7.
+/// - dx = 1, c = 12 873 : 0,499 991… → 0 (tronqué : 1) ;
+/// - dx = −1, c = 3 511 : −0,500 008… → −1 (tronqué : 0).
+#[test]
+fn interpolated_deltas_keep_their_rounding() {
+    for (dx, c) in [(1i16, 12_873i16), (-1, 3_511)] {
+        let mut fb = FontBuilder::new(1000);
+        fb.glyph(Glyph::Empty { advance: 500 });
+        fb.glyph(Glyph::Simple {
+            contours: vec![vec![
+                (0, 0, true),
+                (1, 0, true),
+                (7, 0, true),
+                (7, 100, true),
+                (0, 100, true),
+            ]],
+            advance: 300,
+        });
+        fb.table(*b"fvar", var::fvar(&[(WGHT, 0, 0, i32::from(ONE))]));
+        // Cinq points et quatre points fantômes, immobiles.
+        let a = tuple(&[ONE], &[dx, dx, dx, dx, dx, 0, 0, 0, 0], &[0; 9]);
+        let mut b = tuple(&[c], &[0, -2], &[0, 0]);
+        b.points = Some(vec![0, 2]);
+        let g = vec![
+            GlyphVar::default(),
+            GlyphVar {
+                shared_points: None,
+                tuples: vec![a, b],
+            },
+        ];
+        fb.table(*b"gvar", var::gvar(1, &[], &g));
+        let data = fb.build();
+        let f = Font::parse(&data)
+            .unwrap()
+            .with_variation(WGHT, i32::from(c));
+        assert_eq!(f.coords(), [c]);
+        // Écarts exacts : dx × c / 16 384 plus la part du tuple B (0 au
+        // point 0, −2/7 au point 1, −2 aux points 2 et 3, 0 au point 4).
+        let at = |b_num: i128, b_den: i128| {
+            let (dx, c) = (i128::from(dx), i128::from(c));
+            exact_round(dx * c * b_den + b_num * 16_384, 16_384 * b_den) as i32
+        };
+        let expected = [
+            (at(0, 1), 0),
+            (1 + at(-2, 7), 0),
+            (7 + at(-2, 1), 0),
+            (7 + at(-2, 1), 100),
+            (at(0, 1), 100),
+        ];
+        assert_eq!(points(&f, 1), expected, "dx = {dx}, c = {c}");
+    }
+    // Valeurs attendues écrites à la main, pour que la référence elle-même
+    // soit vérifiée : le point 1 reste en x = 1 puis passe en x = 0.
+    assert_eq!(exact_round(12_873 * 7 - 2 * 16_384, 16_384 * 7), 0);
+    assert_eq!(exact_round(-3_511 * 7 - 2 * 16_384, 16_384 * 7), -1);
+}
+
 #[test]
 fn shared_point_numbers_apply_to_every_tuple() {
     let g = vec![

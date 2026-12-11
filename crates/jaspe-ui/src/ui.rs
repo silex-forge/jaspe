@@ -16,7 +16,7 @@ use crate::display::{DisplayList, Item, Material, Painter, TextRef};
 use crate::event::{Action, Button, Clipboard, Event, Input, Key, Mods, Reply};
 use crate::source::GlyphCache;
 use crate::text::{Fonts, TextId, TextStore, TextStyle};
-use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, State, Widget};
+use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, Scroll, State, Widget};
 
 /// Widgets vivants au plus (un nœud de mise en page chacun).
 pub const MAX_WIDGETS: usize = jaspe_layout::MAX_NODES;
@@ -216,6 +216,8 @@ struct Slot {
     queued: bool,
     /// Groupe à focus itinérant : dernier membre focalisé.
     roving_last: Option<u32>,
+    /// Défilement d'une pile défilante au dernier placement.
+    scroll: Option<Scroll>,
 }
 
 impl Slot {
@@ -250,6 +252,7 @@ impl Slot {
             list_clip: Rect::EMPTY,
             queued: false,
             roving_last: None,
+            scroll: None,
         }
     }
 }
@@ -291,6 +294,34 @@ fn frame_rect(f: Frame) -> Rect {
         r(f.x.saturating_add(f.width)),
         r(f.y.saturating_add(f.height)),
     )
+}
+
+/// Pixels entiers (arrondis) d'une longueur 24.8.
+fn px64(v: Fixed) -> i64 {
+    i64::from(v.saturating_add(Fixed::from_raw(128)).floor())
+}
+
+/// Défilement du nœud `node` placé en `frame`, s'il est une pile défilante.
+fn scroll_of(tree: &Tree, node: NodeId, frame: Frame) -> Option<Scroll> {
+    let style = tree.style(node).ok()?;
+    let Kind::Stack(axis) = style.kind else {
+        return None;
+    };
+    if !style.scroll {
+        return None;
+    }
+    let vp = tree.viewport_at(frame, node)?;
+    let (width, height) = tree.content_size(node)?;
+    let (content, view) = match axis {
+        Axis::Horizontal => (width, vp.width),
+        Axis::Vertical => (height, vp.height),
+    };
+    Some(Scroll {
+        axis,
+        view: i32::try_from(px64(view)).unwrap_or(i32::MAX),
+        content: px64(content),
+        offset: px64(tree.scroll(node).unwrap_or(Fixed::ZERO)),
+    })
 }
 
 /// L'interface d'une fenêtre.
@@ -1205,6 +1236,45 @@ impl<'f, 'a> Ui<'f, 'a> {
         self.slot(i).map(|s| s.bounds)
     }
 
+    /// Défilement du widget au dernier [`Ui::frame`], s'il est une pile
+    /// défilante (`Style::scroll`).
+    #[must_use]
+    pub fn scroll(&self, id: WidgetId) -> Option<Scroll> {
+        let i = self.index(id).ok()?;
+        self.slot(i).and_then(|s| s.scroll)
+    }
+
+    /// Demande le décalage `offset` (borné à `[0, contenu − vue]`) pour la
+    /// pile défilante `id`, appliqué au prochain [`Ui::frame`] ; sans effet
+    /// sur un autre widget.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`].
+    pub fn set_scroll(&mut self, id: WidgetId, offset: i64) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        self.set_offset(i, offset);
+        Ok(())
+    }
+
+    /// Demande le décalage de la pile défilante `i` ; la géométrie est
+    /// relue au passage suivant.
+    fn set_offset(&mut self, i: u32, offset: i64) {
+        let Some(node) = self.slot(i).and_then(|s| s.node) else {
+            return;
+        };
+        if !self.tree.style(node).is_ok_and(|st| st.scroll) {
+            return;
+        }
+        // Borné au contenu au placement suivant (la géométrie n'est peut-être
+        // pas encore connue : une zone neuve garde le décalage demandé).
+        let wanted = i32::try_from(offset.clamp(0, i64::from(i32::MAX))).unwrap_or(0);
+        let wanted = Fixed::from_int(wanted);
+        if self.tree.scroll(node) != Some(wanted) {
+            let _ = self.tree.set_scroll(node, wanted);
+            self.geometry_dirty = true;
+        }
+    }
+
     /// Liste d'affichage au dernier [`Ui::frame`].
     #[must_use]
     pub fn display_list(&self, id: WidgetId) -> Option<&DisplayList> {
@@ -1619,14 +1689,23 @@ impl<'f, 'a> Ui<'f, 'a> {
             }
             self.set_hidden_index(i, hidden);
             let rect = frame_rect(frame);
+            // Le décalage demandé est gardé borné : un dépassement ne
+            // s'accumule pas.
+            if let Some(off) = self.tree.scroll(node) {
+                let _ = self.tree.set_scroll(node, off);
+            }
+            let scroll = scroll_of(&self.tree, node, frame);
             let s = self
                 .slots
                 .get_mut(usize::try_from(i).unwrap_or(usize::MAX))
                 .ok_or(UiError::UnknownWidget)?;
             s.frame = frame;
-            if s.rect != rect || s.clip != clip {
+            // Un nouveau décalage (ou contenu) redessine la zone elle-même :
+            // sa barre en dépend.
+            if s.rect != rect || s.clip != clip || s.scroll != scroll {
                 s.rect = rect;
                 s.clip = clip;
+                s.scroll = scroll;
                 self.enqueue(i);
             }
             placed = placed.saturating_add(1);
@@ -1687,6 +1766,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 texts: &mut self.texts,
                 atlas: self.atlas.as_ref(),
                 work,
+                scroll: s.scroll,
             };
             widget.paint(&mut cx, &mut self.scratch);
             let items = self.scratch.items().len();
@@ -1879,6 +1959,9 @@ impl<'f, 'a> Ui<'f, 'a> {
             clipboard,
             work,
             requests: Requests::default(),
+            // Décalage courant (une demande faite par une entrée précédente
+            // du même passage compte déjà), étendue du dernier placement.
+            scroll: s.node.and_then(|n| scroll_of(&self.tree, n, s.frame)),
         };
         let reply = widget.event(event, &mut cx);
         let requests = cx.requests;
@@ -1895,6 +1978,9 @@ impl<'f, 'a> Ui<'f, 'a> {
         // jamais au milieu d'un changement de focus.
         if requests.focus {
             self.focus_request = Some(i);
+        }
+        if let Some(offset) = requests.scroll {
+            self.set_offset(i, offset);
         }
         if let Some(all) = requests.close {
             let all = all || self.close_request.is_some_and(|(_, a)| a);

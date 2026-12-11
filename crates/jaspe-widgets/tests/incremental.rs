@@ -4,7 +4,8 @@
 //! entier d'une interface **neuve** construite dans le même état. Un rendu
 //! comparé à la même interface ne verrait pas une erreur d'état partagé
 //! (mise en forme perdue, cache périmé). Les menus (couches flottantes,
-//! sous-menus, élément courant au clavier) font partie de l'état.
+//! sous-menus, élément courant au clavier) font partie de l'état, comme
+//! le décalage des zones de défilement (enfants et contenu virtuel).
 // Polices du moteur : ces tests demandent la source `engine` (défaut).
 #![cfg(feature = "engine")]
 #![allow(
@@ -21,11 +22,12 @@ use jaspe_testkit::Rng;
 use jaspe_text::Work;
 use jaspe_theme::{Theme, Token, font};
 use jaspe_ui::{
-    Anchor, Axis, Content, Dim, Dir, Group, Input, Key, Kind, MemoryClipboard, Mods, Placement,
-    Reply, Space, Style, TextId, Ui, UiError, WidgetId,
+    Anchor, Axis, Content, Dim, Dir, DisplayList, Group, Input, Item, Key, Kind, MemoryClipboard,
+    Mods, PaintCx, Placement, Reply, Space, Style, TextId, Ui, UiError, WidgetId,
 };
 use jaspe_widgets::{
-    Button, ButtonKind, CheckBox, ItemKind, Label, Menu, MenuItem, Separator, TextField, Toolbar,
+    Button, ButtonKind, CheckBox, ItemKind, Label, Menu, MenuItem, ScrollArea, Separator,
+    TextField, Toolbar, VirtualContent,
 };
 
 /// Textes : longs (repliés), courts, marques empilées au-dessus et
@@ -71,6 +73,46 @@ enum Spec {
     Tools {
         off: u8,
     },
+    /// Zone de défilement de 120 × 72 px : `lines` étiquettes (ou lignes
+    /// virtuelles de 20 px si `virt`), décalage relu après chaque pas.
+    Scroll {
+        lines: usize,
+        virt: bool,
+        offset: i64,
+    },
+}
+
+/// Contenu virtuel : bandes de 20 px alternées.
+struct Bands(i64);
+
+impl VirtualContent for Bands {
+    fn height(&self) -> i64 {
+        self.0 * 20
+    }
+
+    fn paint(
+        &mut self,
+        _cx: &mut PaintCx<'_, '_, '_>,
+        out: &mut DisplayList,
+        view: jaspe_geom::Rect,
+        offset: i64,
+    ) {
+        let mut line = offset / 20;
+        let mut y = view.y0() - (offset % 20) as i32;
+        while y < view.y1() && line < self.0 {
+            let color = if line % 2 == 0 {
+                Token::Survol
+            } else {
+                Token::Selection
+            };
+            out.push(Item::Rect {
+                rect: jaspe_geom::Rect::from_ltrb(view.x0(), y, view.x1(), y + 20),
+                color,
+            });
+            y += 20;
+            line += 1;
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +125,9 @@ struct Model {
     tools: bool,
     /// Le générateur ouvre, change et parcourt aussi des menus (même règle).
     menus: bool,
+    /// Le générateur tire aussi les widgets du bureau : zones de défilement
+    /// (même règle).
+    desk: bool,
     menu: Option<MenuModel>,
 }
 
@@ -291,6 +336,42 @@ fn add_spec(ui: &mut Ui<'_, 'static>, row: WidgetId, spec: Spec) -> Live {
             }
             (bar, None, Some(tools))
         }
+        Spec::Scroll {
+            lines,
+            virt,
+            offset,
+        } => {
+            let id = if virt {
+                ScrollArea::add_virtual(ui, row, Box::new(Bands(lines as i64))).unwrap()
+            } else {
+                let id = ScrollArea::add(ui, row).unwrap();
+                for k in 0..lines {
+                    Label::add(ui, id, TEXTS[k % TEXTS.len()], font::CORPS, Token::Texte).unwrap();
+                }
+                id
+            };
+            let st = Style {
+                width: Dim::Px(Fixed::from_int(120)),
+                height: Dim::Px(Fixed::from_int(72)),
+                ..ui.style(id).unwrap()
+            };
+            ui.set_style(id, st).unwrap();
+            ScrollArea::scroll_to(ui, id, offset).unwrap();
+            (id, None, None)
+        }
+    }
+}
+
+/// Relit le décalage de chaque zone de défilement.
+fn read_scrolls(ui: &Ui<'_, '_>, model: &mut Model, rows: &[(WidgetId, Vec<Live>)]) {
+    for (specs, (_, live)) in model.rows.iter_mut().zip(rows) {
+        for (spec, &(id, _, _)) in specs.iter_mut().zip(live) {
+            if let Spec::Scroll { offset, .. } = spec {
+                *offset = ui
+                    .scroll(id)
+                    .map_or_else(|| ui.get::<ScrollArea>(id).unwrap().offset(), |s| s.offset);
+            }
+        }
     }
 }
 
@@ -313,9 +394,21 @@ fn build<'e>(env: &'e Env, m: &Model) -> (Ui<'e, 'static>, Vec<(WidgetId, Vec<Li
     (ui, rows)
 }
 
-fn random_spec(rng: &mut Rng, tools: bool) -> Spec {
+fn random_spec(rng: &mut Rng, tools: bool, desk: bool) -> Spec {
     let text = rng.below(TEXTS.len() as u64) as usize;
-    match rng.below(if tools { 5 } else { 4 }) {
+    let kinds = if desk {
+        6
+    } else if tools {
+        5
+    } else {
+        4
+    };
+    match rng.below(kinds) {
+        5 => Spec::Scroll {
+            lines: rng.below(12) as usize + 1,
+            virt: rng.coin(),
+            offset: rng.below(300) as i64,
+        },
         4 => Spec::Tools {
             off: rng.below(8) as u8,
         },
@@ -374,21 +467,31 @@ fn frame_with(ui: &mut Ui<'_, '_>, rd: &mut Renderer, size: Size, rng: &mut Rng)
 }
 
 fn run(seed: u64, steps: usize, env: &Env) {
-    run_checked(seed, steps, 1, env, false, false);
+    run_checked(seed, steps, 1, env, false, false, false);
 }
 
 /// [`run`], comparé à une interface neuve à partir du pas `check_from`
 /// seulement (les pas d'avant amènent l'état).
-fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: bool, menus: bool) {
+#[allow(clippy::fn_params_excessive_bools)]
+fn run_checked(
+    seed: u64,
+    steps: usize,
+    check_from: usize,
+    env: &Env,
+    tools: bool,
+    menus: bool,
+    desk: bool,
+) {
     let mut rng = Rng::new(seed);
     let mut model = Model {
         rows: (0..3)
-            .map(|_| (0..3).map(|_| random_spec(&mut rng, tools)).collect())
+            .map(|_| (0..3).map(|_| random_spec(&mut rng, tools, desk)).collect())
             .collect(),
         width: 320,
         rtl: false,
         tools,
         menus,
+        desk,
         menu: None,
     };
     let (mut ui, mut rows) = build(env, &model);
@@ -405,7 +508,14 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
         } else {
             rng.below(n as u64) as usize
         };
-        match rng.below(if model.menus { 11 } else { 8 }) {
+        let kinds = if model.desk {
+            12
+        } else if model.menus {
+            11
+        } else {
+            8
+        };
+        match rng.below(kinds) {
             0 | 1 if n > 0 => {
                 // Texte d'une étiquette, d'un bouton ou d'un champ.
                 let (id, t, _) = rows[r].1[k];
@@ -419,7 +529,7 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
                         *value = rng.below(VALUES.len() as u64) as usize;
                         ui.set_text(id, t, VALUES[*value].as_bytes()).unwrap();
                     }
-                    Spec::Check { .. } | Spec::Tools { .. } => {}
+                    Spec::Check { .. } | Spec::Tools { .. } | Spec::Scroll { .. } => {}
                 }
             }
             2 if n > 0 => {
@@ -432,7 +542,7 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
             }
             3 => model.width = rng.range_i32(200, 420) as u32,
             4 if n < 5 => {
-                let spec = random_spec(&mut rng, model.tools);
+                let spec = random_spec(&mut rng, model.tools, model.desk);
                 model.rows[r].push(spec);
                 let live = add_spec(&mut ui, rows[r].0, spec);
                 rows[r].1.push(live);
@@ -556,10 +666,58 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
                     _ => continue,
                 }
             }
+            11 if n > 0 => {
+                // Une zone de défilement : molette, décalage demandé, ou
+                // contenu qui grandit ou rétrécit.
+                let (id, _, _) = rows[r].1[k];
+                let Spec::Scroll { lines, virt, .. } = &mut model.rows[r][k] else {
+                    continue;
+                };
+                match rng.below(3) {
+                    0 => {
+                        let c = ui.rect(id).unwrap();
+                        let at = Point::new(c.x0() + 30, c.y0() + 30);
+                        let dy = rng.range_i32(-60, 60);
+                        let mut work = ui.default_work();
+                        ui.dispatch(
+                            Input::Wheel { at, dx: 0, dy },
+                            &mut MemoryClipboard::default(),
+                            &mut work,
+                        )
+                        .unwrap();
+                    }
+                    1 => ScrollArea::scroll_to(&mut ui, id, rng.below(400) as i64).unwrap(),
+                    _ => {
+                        let grow = rng.coin();
+                        if grow && *lines < 14 {
+                            *lines += 1;
+                        } else if !grow && *lines > 1 {
+                            *lines -= 1;
+                        } else {
+                            continue;
+                        }
+                        let n = *lines;
+                        if *virt {
+                            ui.update::<ScrollArea, _>(id, |a, _| {
+                                a.content_mut::<Bands>().unwrap().0 = n as i64;
+                                (Reply::REPAINT, ())
+                            })
+                            .unwrap();
+                        } else if grow {
+                            let t = TEXTS[(n - 1) % TEXTS.len()];
+                            Label::add(&mut ui, id, t, font::CORPS, Token::Texte).unwrap();
+                        } else {
+                            let last = ui.children(id).last().unwrap();
+                            ui.remove(last).unwrap();
+                        }
+                    }
+                }
+            }
             _ => continue,
         }
         frame_with(&mut ui, &mut rd, size(&model), &mut rng);
         read_back(&ui, &mut model, &mut live);
+        read_scrolls(&ui, &mut model, &rows);
         if steps_done < check_from {
             continue;
         }
@@ -601,11 +759,15 @@ fn incremental_render_equals_a_fresh_ui() {
     // Les mêmes nombres de graines avec des barres d'outils tirées aussi
     // (graines à part : les contre-exemples gardés restent reproduits).
     for seed in 0..seeds {
-        run_checked(0x7001_0000 + seed, steps, 1, &env, true, false);
+        run_checked(0x7001_0000 + seed, steps, 1, &env, true, false, false);
     }
     // Avec des menus, des sous-menus et le clavier dans les couches.
     for seed in 0..seeds {
-        run_checked(0x3e40_0000 + seed, steps, 1, &env, true, true);
+        run_checked(0x3e40_0000 + seed, steps, 1, &env, true, true, false);
+    }
+    // Avec les widgets du bureau : zones de défilement.
+    for seed in 0..seeds {
+        run_checked(0xde50_0000 + seed, steps, 1, &env, true, true, true);
     }
 }
 
@@ -700,6 +862,7 @@ fn an_exhausted_widening_draws_kept_lists_in_their_clip() {
         rtl: false,
         tools: false,
         menus: false,
+        desk: false,
         menu: None,
     };
     // Sans la correction, tout budget de 61 à 791 pas échoue (256 pixels) :
@@ -730,6 +893,7 @@ fn a_direction_change_redraws_every_text() {
         rtl: false,
         tools: false,
         menus: false,
+        desk: false,
         menu: None,
     };
     let (mut ui, _) = build(&env, &model);

@@ -12,7 +12,7 @@ Harnais : `mesures/galet/` (son propre espace de travail, jamais embarqué), un 
 
 | Variante | Contenu | Binaire UEFI | dont données de texte | Avec Galet (86 016 o) | Sous 320 Kio ? |
 |---|---|---:|---:|---:|---|
-| **boot (retenue)** | `jaspe-boot` : `jaspe-layout`, `jaspe-ui`, `jaspe-widgets` (liste, étiquette), `jaspe-display`, `jaspe-raster`, `jaspe-theme`, et **l'atlas pré-rendu `jaspe-atlas`** (3 faces, 211 glyphes) ; aucun moteur de polices, aucune icône | **165 376 o** | atlas 73 717 o | **251 392 o** | **oui** : marge **76 288 o** (et même sous l'ancien plafond de 256 Kio : marge 10 752 o) |
+| **boot (retenue)** | `jaspe-boot` : `jaspe-layout`, `jaspe-ui`, `jaspe-widgets` (liste, étiquette), `jaspe-display`, `jaspe-raster`, `jaspe-theme`, et **l'atlas pré-rendu `jaspe-atlas`** (3 faces, 211 glyphes) ; aucun moteur de polices, aucune icône | **166 912 o** (0.36.0 ; 165 376 o en 0.35.0) | atlas 73 717 o | **252 928 o** | **oui** : marge **74 752 o** (et même sous l'ancien plafond de 256 Kio : marge 9 216 o) |
 | tracé seul | `jaspe-geom`, `jaspe-raster`, `jaspe-theme`, sans texte | 4 608 o | — | 90 624 o | oui |
 | **(a)** | tracé + thème + **glyphes pré-rastérisés** (atlas A8 compressé par plages : Atkinson Hyperlegible Next à 16 px, graisses 400 et 600, ASCII, Latin-1, `œ Œ € ’ « » …` : 392 glyphes, masques bruts 53 547 o, **atlas 42 737 o**) | **49 664 o** | atlas 42 737 o ; **code 6 927 o** | **135 680 o** | oui |
 | (b) | (a) + texte vectoriel : `jaspe-text` et la police variable entière | 262 656 o | 114 552 o | 348 672 o | non |
@@ -22,7 +22,7 @@ Harnais : `mesures/galet/` (son propre espace de travail, jamais embarqué), un 
 
 Les variantes (a), (b) et (c) sont gardées pour comparaison : (a) ne donnait que l'apparence (tracé et glyphes, sans arbre de widgets) ; (c) embarquait le moteur de polices et la police variable entière.
 
-**Plafonds qui font échouer** (`mesurer.sh`, donc `check.sh` et l'intégration continue) : profil boot en UEFI **169 984 o** (mesure 165 376 o + 4 608 o, ≈ 3 %) ; le même profil pour `x86_64-unknown-none` (ELF dépouillé, point d'entrée `efi_main`) **166 912 o** (mesure 161 928 o + 4 984 o). Le code de la variante (a) garde son plafond de 48 Kio (J-G7).
+**Plafonds qui font échouer** (`mesurer.sh`, donc `check.sh` et l'intégration continue) : profil boot en UEFI **169 984 o** (mesure 165 376 o + 4 608 o, ≈ 3 %, en 0.35.0) ; le même profil pour `x86_64-unknown-none` (ELF dépouillé, point d'entrée `efi_main`) **166 912 o** (mesure 161 928 o + 4 984 o). En 0.36.0, le défilement exposé aux widgets (`Scroll`, calculé au placement de chaque pile défilante) ajoute 1 536 o au profil, qui n'en défile aucune : **166 912 o** en UEFI, **163 272 o** nu, plafonds inchangés. Le code de la variante (a) garde son plafond de 48 Kio (J-G7).
 
 **Répartition** (symboles du binaire ELF équivalent pour `x86_64-unknown-none`, `llvm-nm --size-sort`) :
 

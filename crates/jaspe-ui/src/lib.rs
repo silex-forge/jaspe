@@ -64,4 +64,4 @@ pub use ui::{
     Anchor, FrameStats, Group, LayerEffects, MAX_FOCUS_ROUNDS, MAX_LAYERS, MAX_WIDGETS, Placement,
     Resources, Ui, UiError, WORK_PER_WIDGET, WidgetId, click, press,
 };
-pub use widget::{EventCx, PaintCx, Role, Roving, State, Widget};
+pub use widget::{EventCx, PaintCx, Role, Roving, Scroll, State, Widget};

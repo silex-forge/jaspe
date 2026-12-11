@@ -12,6 +12,8 @@
 //!   sélection, bidirectionnel, presse-papiers abstrait) ; avec le
 //!   moteur de polices seulement (fonctionnalité `engine`, par défaut).
 //! - [`List`] : liste défilante virtualisée, avec sa [`ScrollBar`].
+//! - [`ScrollArea`] : zone de défilement verticale, sur des enfants ou sur
+//!   un contenu virtuel de hauteur 64 bits ([`VirtualContent`]).
 //! - [`Toolbar`] : barre d'outils, un seul arrêt de tabulation parcouru
 //!   aux flèches ; boutons d'outil, [`Separator`], place extensible ;
 //!   trop étroite, ses derniers outils passent dans un menu de
@@ -31,6 +33,7 @@
 
 extern crate alloc;
 
+mod area;
 mod button;
 mod checkbox;
 #[cfg(feature = "engine")]
@@ -43,6 +46,7 @@ pub mod scroll;
 mod switch;
 mod toolbar;
 
+pub use area::{STEP, ScrollArea, VirtualContent};
 pub use button::{Button, ButtonKind, ButtonShape};
 pub use checkbox::CheckBox;
 #[cfg(feature = "engine")]

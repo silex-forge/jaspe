@@ -88,6 +88,33 @@ impl Role {
     }
 }
 
+/// Défilement d'une pile défilante (`Style::scroll`), en pixels entiers,
+/// au dernier [`crate::Ui::frame`] : vue et contenu le long de l'axe de la
+/// pile, décalage entre 0 et [`Scroll::max_offset`] (logique : en
+/// droite-à-gauche, un décalage horizontal avance vers la gauche). Le
+/// contenu et le décalage sont sur 64 bits, comme ceux d'un contenu virtuel
+/// qu'un widget tient lui-même ; ceux de la mise en page tiennent dans
+/// ±2²³ px.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Scroll {
+    /// Axe de la pile.
+    pub axis: Axis,
+    /// Longueur visible (boîte intérieure de la pile).
+    pub view: i32,
+    /// Longueur du contenu.
+    pub content: i64,
+    /// Décalage appliqué.
+    pub offset: i64,
+}
+
+impl Scroll {
+    /// Décalage le plus grand : contenu − vue, ou zéro.
+    #[must_use]
+    pub fn max_offset(self) -> i64 {
+        self.content.saturating_sub(i64::from(self.view)).max(0)
+    }
+}
+
 /// Groupe à focus itinérant ([`Widget::roving`]) : ses membres (les
 /// widgets focalisables dont il est le plus proche ancêtre itinérant) sont
 /// un seul arrêt de tabulation, le dernier membre focalisé, ou le premier
@@ -173,6 +200,8 @@ pub(crate) struct Requests {
     pub(crate) reveal: Option<Rect>,
     /// Fermer la couche du widget (`false`) ou toutes (`true`).
     pub(crate) close: Option<bool>,
+    /// Nouveau décalage de la pile défilante du widget.
+    pub(crate) scroll: Option<i64>,
 }
 
 /// Contexte d'un événement.
@@ -186,6 +215,7 @@ pub struct EventCx<'c, 'f, 'a> {
     pub(crate) clipboard: &'c mut dyn Clipboard,
     pub(crate) work: &'c mut Work,
     pub(crate) requests: Requests,
+    pub(crate) scroll: Option<Scroll>,
 }
 
 impl<'f, 'a> EventCx<'_, 'f, 'a> {
@@ -243,6 +273,21 @@ impl<'f, 'a> EventCx<'_, 'f, 'a> {
         self.requests.close = Some(true);
     }
 
+    /// Défilement du widget, s'il est une pile défilante : vue et contenu
+    /// du dernier passage, décalage courant (les demandes des entrées
+    /// précédentes, même sans passage entre elles, y sont).
+    #[must_use]
+    pub const fn scroll(&self) -> Option<Scroll> {
+        self.scroll
+    }
+
+    /// Demande le décalage `offset` (borné au contenu) pour la pile
+    /// défilante du widget, appliqué après l'événement ; sans effet sur un
+    /// autre widget. La dernière demande l'emporte.
+    pub fn scroll_to(&mut self, offset: i64) {
+        self.requests.scroll = Some(offset);
+    }
+
     /// Magasin des textes.
     pub fn texts(&mut self) -> &mut TextStore<'f, 'a> {
         self.texts
@@ -284,9 +329,16 @@ pub struct PaintCx<'c, 'f, 'a> {
     pub(crate) texts: &'c mut TextStore<'f, 'a>,
     pub(crate) atlas: Option<&'c Atlas<'a>>,
     pub(crate) work: &'c mut Work,
+    pub(crate) scroll: Option<Scroll>,
 }
 
 impl<'f, 'a> PaintCx<'_, 'f, 'a> {
+    /// Défilement du widget, s'il est une pile défilante.
+    #[must_use]
+    pub const fn scroll(&self) -> Option<Scroll> {
+        self.scroll
+    }
+
     /// Icône `name` de l'atlas de l'interface ([`crate::Ui::set_atlas`]).
     #[must_use]
     pub fn icon(&self, name: &str) -> Option<IconId> {

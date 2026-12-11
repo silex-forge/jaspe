@@ -9,6 +9,7 @@ Rendues par Jaspe lui-même (`jaspe-ui` et `jaspe-widgets`, rastérisation sur l
 | `barre-outils-*.png` | barre d'outils de `fichiers.html` (Précédent, Suivant inactif, Dossier parent, séparateur, place, « Nouveau dossier », Plus d'actions) : au repos, outil survolé, outil appuyé, focus au clavier sur le dernier membre, barre inactive, focus en droite-à-gauche (flèches de sens inversées) |
 | `listes-*.png` | liste au repos, rangée survolée, rangée choisie au focus du clavier avec poignée survolée, liste dense avec rangée choisie et poignée saisie |
 | `menus-*.png` | menu contextuel de `fichiers.html` sous un bouton (Ouvrir, Ouvrir avec, séparateur, Couper, Copier, Coller inactif, séparateur, Supprimer destructif) : ouvert au clavier (premier élément courant), Couper survolé ; avec le sous-menu « Ouvrir avec » ouvert au clavier, en gauche-à-droite et de droite à gauche |
+| `defilement-*.png` | zone de défilement sur dix étiquettes (`zone_defilement_planche_*`) : au repos (poignée `bordure_forte` de 6 px), poignée survolée (`texte_doux`, 8 px), saisie et glissée (`encre`), focus au clavier au bout du contenu, droite-à-gauche (barre et gouttière à gauche) ; contenu virtuel d'un milliard de lignes de 20 px, au milieu (poignée à sa longueur minimale) |
 
 ## Comparaison à `design/mockups/composants.html`
 
@@ -24,3 +25,4 @@ Comparées côte à côte à la planche des composants (capture `design/mockups/
 8. **Bouton d'outil** : survol et focus suivent les pans de 2 px des contrôles, là où `.btn-ic` de la maquette est carré ; l'appui, que la maquette ne montre pas, ajoute le contour `texte_doux` du bouton ordinaire appuyé (3:1 au moins sur `survol` dans les douze palettes, vérifié par le calcul).
 9. **Séparateur de barre** : boîte de 9 px (le filet de 1 px et ses deux marges de 4 px de `.sep-v`), la mise en page n'ayant pas de marges propres.
 10. **Menus** : le sous-menu s'aligne sur le haut de son élément (son premier élément tombe donc 4 px plus bas que lui) ; l'élément parent d'un sous-menu ouvert n'est plus courant (un seul élément courant à l'écran, celui du focus). `danger` sombre éclairci (`#F5827B`) pour que le destructif garde 4,5:1 sur l'élément courant.
+11. **Zone de défilement** : la gouttière de 12 px est toujours réservée (comme `scrollbar-gutter: stable`) ; elle reste vide tant que le contenu tient. Rien n'apparaît ni ne remet en page au premier débordement. L'anneau de focus de la zone est dessiné sous ses enfants : un enfant opaque en couvre la part qui le touche.

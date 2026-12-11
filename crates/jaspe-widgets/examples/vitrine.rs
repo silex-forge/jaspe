@@ -11,7 +11,8 @@
 //! `design/mockups/fichiers.html`) et le sous-menu « Ouvrir avec ».
 //!
 //! La liste compte un milliard de rangées : seules les rangées visibles
-//! sont lues et mises en forme.
+//! sont lues et mises en forme. Le panneau de réglages est une zone de
+//! défilement, avancée de 48 px.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -31,8 +32,8 @@ use jaspe_ui::{
     Align, Axis, Dim, Dir, Edges, Fonts, Group, Kind, Reply, Resources, Space, Style, Ui,
 };
 use jaspe_widgets::{
-    Button, ButtonKind, CheckBox, ItemKind, Label, List, ListModel, Menu, MenuItem, Separator,
-    Switch, TextField, Toolbar,
+    Button, ButtonKind, CheckBox, ItemKind, Label, List, ListModel, Menu, MenuItem, ScrollArea,
+    Separator, Switch, TextField, Toolbar,
 };
 
 const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
@@ -150,21 +151,25 @@ fn main() -> Result<(), String> {
         (jaspe_ui::Reply::REPAINT, ())
     })
     .map_err(err)?;
-    let side = ui
-        .add(
-            body,
-            Style {
-                width: Dim::Px(jaspe_geom::Fixed::from_int(300)),
-                gap: Space::M,
-                align: Align::Start,
-                ..Style::new(Kind::Stack(Axis::Vertical))
-            },
-            Group::default(),
-        )
-        .map_err(err)?;
+    // Panneau de réglages dans une zone de défilement (gouttière au bout).
+    let side = ScrollArea::add(&mut ui, body).map_err(err)?;
+    let st = ui.style(side).map_err(err)?;
+    ui.set_style(
+        side,
+        Style {
+            width: Dim::Px(jaspe_geom::Fixed::from_int(300)),
+            gap: Space::M,
+            align: Align::Start,
+            ..st
+        },
+    )
+    .map_err(err)?;
     Label::add(&mut ui, side, "Partage", font::TITRE, Token::Texte).map_err(err)?;
     TextField::add(&mut ui, side, "Nom", "Nom du dossier", "Vacances 2026").map_err(err)?;
     CheckBox::add(&mut ui, side, "Afficher les fichiers masqués", true).map_err(err)?;
+    CheckBox::add(&mut ui, side, "Disponible hors ligne", false).map_err(err)?;
+    CheckBox::add(&mut ui, side, "Garder l'historique des versions", true).map_err(err)?;
+    CheckBox::add(&mut ui, side, "Me prévenir des changements", false).map_err(err)?;
     let mut work = ui.default_work();
     Switch::add(&mut ui, side, "Privé", "Partagé", false, &mut work).map_err(err)?;
     let actions = ui
@@ -179,9 +184,20 @@ fn main() -> Result<(), String> {
         .map_err(err)?;
     Button::add(&mut ui, actions, "Annuler", ButtonKind::Normal, false).map_err(err)?;
     Button::add(&mut ui, actions, "Enregistrer", ButtonKind::Primary, false).map_err(err)?;
+    Label::add(&mut ui, side, "Historique", font::TITRE, Token::Texte).map_err(err)?;
+    Label::add(
+        &mut ui,
+        side,
+        "Les versions des sept derniers jours sont gardées ; les plus anciennes \
+         sont effacées chaque nuit, sauf celles que vous épinglez.",
+        font::CORPS,
+        Token::TexteDoux,
+    )
+    .map_err(err)?;
     if rtl {
         ui.set_direction(Dir::Rtl);
     }
+    ui.set_scroll(side, 48).map_err(err)?;
     if menu {
         // Clic secondaire sur la troisième rangée de la liste.
         let x = if rtl { W as i32 - 200 } else { 200 };

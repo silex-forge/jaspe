@@ -1,7 +1,6 @@
 //! Icônes de tête des entrées du menu de démarrage : jeu fermé pré-rendu
 //! depuis ses fichiers sources (empreinte figée), « autre système »
-//! d'IconPark, emplacement du logo de Silex (vide tant que le fichier
-//! redessiné n'est pas versé), alignement,
+//! d'IconPark, logo de Silex, alignement,
 //! menu sans icône identique, rendu incrémental, régime établi, contrastes
 //! dans les douze palettes, images de référence (les deux sources).
 #![allow(
@@ -173,10 +172,11 @@ fn screen() -> Vec<u32> {
 }
 
 /// Le jeu pré-rendu vient des fichiers sources du dépôt (les tables sont
-/// régénérées à chaque construction), et ces fichiers sont ceux qu'on a
-/// relus : un fichier source modifié ou ajouté (le logo de Silex redessiné)
-/// fait échouer ce test ; on relit alors les images de référence
-/// (`JASPE_BLESS=1`), la charte, et on met à jour cette empreinte.
+/// régénérées à chaque construction), et ces fichiers sont ceux dont les
+/// images de référence ont été relues : un fichier source modifié (le logo
+/// retouché) fait échouer ce test jusqu'à `design/outils/regenerer-logos.sh`,
+/// qui réécrit cette empreinte (`tests/ref/boot_icones_sources.txt`), les
+/// références et les captures d'une seule commande.
 #[test]
 fn the_pre_rendered_set_comes_from_the_reviewed_sources() {
     let mut sources = Vec::new();
@@ -197,24 +197,31 @@ fn the_pre_rendered_set_comes_from_the_reviewed_sources() {
         fnv(&sources),
         "tables engendrées d'autres fichiers"
     );
+    let path = jaspe_testkit::reference_dir().join("boot_icones_sources.txt");
+    let got = format!("{:#018x}\n", fnv(&sources));
+    if std::env::var_os("JASPE_BLESS").is_some_and(|v| v == "1") {
+        std::fs::write(&path, &got).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("{} illisible ({e}) ; JASPE_BLESS=1", path.display()));
     assert_eq!(
-        fnv(&sources),
-        0xbcc5_01df_128c_7c8d,
-        "sources modifiées : relire et figer"
+        got, want,
+        "sources modifiées : design/outils/regenerer-logos.sh"
     );
 }
 
-/// Tant que le logo de Silex n'est pas versé, son emplacement est vide (la
-/// colonne d'icônes reste réservée) ; une fois versé, il se dessine.
+/// Le logo de Silex versé se dessine (sans lui, l'emplacement resterait
+/// vide et la colonne réservée).
 #[test]
 #[cfg_attr(miri, ignore = "deux écrans entiers par thème : trop long sous Miri")]
-fn the_silex_slot_waits_for_the_logo() {
+fn the_silex_logo_is_drawn() {
     let fonts = Fonts::new();
     let without = [None, None, Some(BootIcon::OtherSystem), None];
     for theme in [Theme::Light, Theme::Dark] {
         let a = shot(&mut menu(&fonts, theme, &ICONS, 5));
         let b = shot(&mut menu(&fonts, theme, &without, 5));
-        assert_eq!(a == b, !logo_delivered(), "{theme:?}");
+        assert!(logo_delivered() && a != b, "{theme:?}");
     }
 }
 
@@ -342,11 +349,19 @@ fn a_steady_menu_with_icons_does_not_allocate() {
 
 /// Lisibilité sur les fonds d'une rangée (champ, survol, sélection) dans
 /// les douze palettes : « autre système » par l'encre d'icône à 3:1
-/// (objet graphique, WCAG 1.4.11). Le logo de Silex, jamais recoloré, se
-/// mesurera à son versement (la plus forte de ses teintes contre chaque
-/// fond).
+/// (objet graphique, WCAG 1.4.11) ; le logo de Silex, jamais recoloré :
+/// la plus forte de ses teintes contre chaque fond (sa silhouette se lit
+/// si une teinte au moins s'en détache à 3:1) ; pire cas affiché
+/// (`--nocapture`).
 #[test]
 fn icon_contrasts_in_every_palette() {
+    let logo = jaspe_svg_subset::parse_literal(
+        &std::fs::read(root().join("design/logo/silex.svg")).unwrap(),
+    )
+    .unwrap()
+    .colors;
+    let logo: Vec<Rgb> = logo.into_iter().map(Rgb::from_hex).collect();
+    let mut worst = (f64::MAX, String::new());
     let mut failures = Vec::new();
     for scheme in Scheme::ALL {
         for theme in Theme::ALL {
@@ -358,9 +373,22 @@ fn icon_contrasts_in_every_palette() {
                         "{scheme:?} {theme:?} : encre d'icône sur {bg:?} = {c:.2}:1"
                     ));
                 }
+                let best = logo
+                    .iter()
+                    .map(|&l| contrast(l, p.get(bg)))
+                    .fold(0.0, f64::max);
+                if best < worst.0 {
+                    worst = (best, format!("{scheme:?} {theme:?} {bg:?}"));
+                }
+                if best < 3.0 {
+                    failures.push(format!(
+                        "{scheme:?} {theme:?} : logo sur {bg:?}, meilleure teinte {best:.2}:1"
+                    ));
+                }
             }
         }
     }
+    println!("logo de Silex : pire cas {:.2}:1 ({})", worst.0, worst.1);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

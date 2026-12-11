@@ -214,16 +214,89 @@ pub fn render(
 /// [`IconError::BadScale`] si `scale` n'est pas 1 ou 2,
 /// [`IconError::ColorTooSmall`] pour la forme multicolore d'une icône à
 /// gabarits sous 24 px.
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Planes, IconError> {
     if !(1..=2).contains(&scale) {
         return Err(IconError::BadScale);
     }
-    let literal = is_literal(icon);
-    if !line && !literal && !size.allows_color() {
+    if !line && !is_literal(icon) && !size.allows_color() {
         return Err(IconError::ColorTooSmall);
     }
-    let px = size.px() * scale;
+    rasterize(
+        icon,
+        size.px() * scale,
+        line,
+        Fit::Icon(size.stroke_factor()),
+    )
+}
+
+/// Côté au plus d'un logo rendu par [`logo_planes`] ou [`render_logo`]
+/// (lanceur d'applications, écran de connexion, « À propos ») : 256 px,
+/// soit au plus 1 Mio de poids pour un logo à 16 couleurs.
+pub const MAX_LOGO_SIDE: u32 = 256;
+
+/// Poids par plan d'un logo (dessin aux couleurs littérales,
+/// [`jaspe_svg_subset::parse_literal`]) à `side` pixels de côté
+/// (1 à [`MAX_LOGO_SIDE`]), un plan par couleur, ou un seul en forme
+/// « trait » si `line`.
+///
+/// Rendu fidèle au fichier, à la différence des icônes ([`planes`]) : pas de
+/// facteur de trait (un contour de 2 unités sur 32 fait 4 px à 64 px),
+/// épaisseurs gardées fractionnaires et anticrénelées (un trait de moins
+/// d'un demi-pixel est sauté, au lieu de grossir jusqu'à l'épaisseur du
+/// contour), aucun calage des segments droits sur la grille.
+///
+/// # Errors
+/// [`IconError::BadScale`] si `side` est nul ou dépasse [`MAX_LOGO_SIDE`],
+/// [`IconError::BadIcon`] pour un dessin à gabarits (une icône).
+pub fn logo_planes(icon: &Icon, side: u32, line: bool) -> Result<Planes, IconError> {
+    if !(1..=MAX_LOGO_SIDE).contains(&side) {
+        return Err(IconError::BadScale);
+    }
+    if !is_literal(icon) {
+        return Err(IconError::BadIcon);
+    }
+    rasterize(icon, side, line, Fit::Logo)
+}
+
+/// Rend un logo à `side` pixels (voir [`logo_planes`]) dans ses propres
+/// couleurs, ou tout entier dans `line` (forme « trait »).
+///
+/// # Errors
+/// Celles de [`logo_planes`].
+pub fn render_logo(icon: &Icon, side: u32, line: Option<Color>) -> Result<IconImage, IconError> {
+    let p = logo_planes(icon, side, line.is_some())?;
+    let mut colors = [Color::from_argb(0); MAX_COLORS];
+    let used = match line {
+        Some(c) => {
+            colors[0] = c;
+            1
+        }
+        None => {
+            for (d, &rgb) in colors.iter_mut().zip(&icon.colors) {
+                *d = Color::from_argb(0xff00_0000 | rgb);
+            }
+            icon.colors.len().min(MAX_COLORS)
+        }
+    };
+    Ok(tint(&p, &colors[..used]))
+}
+
+/// Ajustement du dessin à la grille de pixels.
+#[derive(Clone, Copy)]
+enum Fit {
+    /// Icône : facteur de trait (numérateur, dénominateur), épaisseur
+    /// arrondie au pixel entier (au moins 1), segments droits calés.
+    Icon((i64, i64)),
+    /// Logo : fidèle au fichier (voir [`logo_planes`]).
+    Logo,
+}
+
+/// Épaisseur minimale d'un trait de logo : un demi-pixel (24.8).
+const MIN_LOGO_STROKE: i64 = 128;
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn rasterize(icon: &Icon, px: u32, line: bool, fit: Fit) -> Result<Planes, IconError> {
+    let literal = is_literal(icon);
     let n = (px * px) as usize;
     let p = i64::from(px);
     let max_raw = i64::from(icon.width.raw().max(icon.height.raw()).max(1));
@@ -231,7 +304,6 @@ pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Pla
     let off_x = (p * 256 - i64::from(icon.width.raw()) * p * 256 / max_raw) / 2;
     let off_y = (p * 256 - i64::from(icon.height.raw()) * p * 256 / max_raw) / 2;
     let map = |v: Fixed, off: i64| off + (i64::from(v.raw()) * p * 256 + max_raw / 2) / max_raw;
-    let (fnum, fden) = size.stroke_factor();
     let planes = match (line, literal) {
         (true, _) => 1,
         (false, true) => icon.colors.len().clamp(1, MAX_COLORS),
@@ -253,10 +325,11 @@ pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Pla
             (false, true, _) => usize::from(layer.color.unwrap_or(0)).min(planes - 1),
             (false, false, s) => s.index(),
         };
-        // Épaisseur en pixels entiers ; demi-pixel de grille si impaire.
-        let (rule, stroke, half) = match layer.kind {
-            LayerKind::Fill(rule) => (rule, None, false),
-            LayerKind::Stroke(st) => {
+        // Icône : épaisseur en pixels entiers, demi-pixel de grille si
+        // impaire. Logo : épaisseur exacte (24.8), sautée sous le demi-pixel.
+        let (rule, stroke, half) = match (layer.kind, fit) {
+            (LayerKind::Fill(rule), _) => (rule, None, false),
+            (LayerKind::Stroke(st), Fit::Icon((fnum, fden))) => {
                 let w = i64::from(st.width.raw());
                 let wpx = ((w * p * fnum * 2 + max_raw * fden) / (2 * max_raw * fden)).max(1);
                 let style = StrokeStyle {
@@ -265,7 +338,19 @@ pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Pla
                 };
                 (FillRule::NonZero, Some(style), wpx % 2 == 1)
             }
+            (LayerKind::Stroke(st), Fit::Logo) => {
+                let w = (i64::from(st.width.raw()) * p * 256 + max_raw / 2) / max_raw;
+                if w < MIN_LOGO_STROKE {
+                    continue;
+                }
+                let style = StrokeStyle {
+                    width: Fixed::from_raw(w.min(i64::from(i32::MAX)) as i32),
+                    ..st
+                };
+                (FillRule::NonZero, Some(style), false)
+            }
         };
+        let grid = matches!(fit, Fit::Icon(_));
         let snap = |v: i64| {
             if half {
                 round_px(v - 128) + 128
@@ -278,10 +363,10 @@ pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Pla
             pts.clear();
             for v in &c.vertices {
                 let (mut x, mut y) = (map(v.point.x, off_x), map(v.point.y, off_y));
-                if v.snap_x {
+                if grid && v.snap_x {
                     x = snap(x);
                 }
-                if v.snap_y {
+                if grid && v.snap_y {
                     y = snap(y);
                 }
                 let c = |v: i64| {

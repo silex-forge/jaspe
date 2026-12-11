@@ -31,6 +31,7 @@ engine = ["jaspe-widgets/engine"]
 atlas = ["jaspe-widgets/atlas"]
 
 [dev-dependencies]
+jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 jaspe-atlas = { path = "../jaspe-atlas" }
 jaspe-testkit = { path = "../jaspe-testkit" }
 jaspe-text = { path = "../jaspe-text" }

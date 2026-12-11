@@ -106,27 +106,39 @@ fn colors_are_bounded() {
     assert_eq!(lit(&same).unwrap().colors.len(), 1);
 }
 
-/// Les logos (`design/logo/*.svg`, un fichier par pierre, charte § 5.7 :
-/// en cours de redessin, le dossier est vide ou absent tant qu'ils ne sont
-/// pas versés) passent tous le lecteur à couleurs littérales : un fichier
-/// refusé fait échouer ce test.
+/// Les logos des pierres (`design/logo/*.svg`, un fichier par minéral,
+/// charte § 5.7) passent tous le lecteur à couleurs littérales : un
+/// fichier refusé, manquant ou en trop fait échouer ce test.
 #[test]
-fn every_logo_file_is_accepted() {
+fn every_stone_logo_is_accepted() {
+    const STONES: [&str; 11] = [
+        "ardoise",
+        "basalte",
+        "cornaline",
+        "galet",
+        "geode",
+        "jaspe",
+        "obsidienne",
+        "onyx",
+        "pyrite",
+        "quartz",
+        "silex",
+    ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/logo");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    for path in entries
+    let mut found: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "svg"))
-    {
-        let bytes = std::fs::read(&path).unwrap();
-        let icon =
-            parse_literal(&bytes).unwrap_or_else(|e| panic!("{} refusé : {e:?}", path.display()));
+        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_string())
+        .collect();
+    found.sort();
+    assert_eq!(found, STONES, "un fichier par pierre, ni plus ni moins");
+    for s in STONES {
+        let bytes = std::fs::read(dir.join(format!("{s}.svg"))).unwrap();
+        let icon = parse_literal(&bytes).unwrap_or_else(|e| panic!("{s}.svg refusé : {e:?}"));
         assert!(
             !icon.layers.is_empty() && icon.layers.iter().all(|l| l.color.is_some()),
-            "{}",
-            path.display()
+            "{s}"
         );
     }
 }

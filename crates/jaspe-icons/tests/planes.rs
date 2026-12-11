@@ -151,12 +151,12 @@ fn literal_drawings_stay_out_of_atlases() {
     assert_eq!(atlas.icon(IconId::of("Hardware/computer")).unwrap(), t);
 }
 
-/// Logos versés (`design/logo/*.svg`, charte § 5.7 ; dossier absent tant
-/// qu'ils sont en cours de redessin) : chacun se rend à 16, 24, 32 et 48 px
-/// par `parse_literal` et `render`. Les fichiers peuvent être retouchés : aucun rendu n'est figé ici, la planche
+/// Logos des pierres (`design/logo/*.svg`, charte § 5.7) : chacun se rend
+/// à 16, 24, 32, 48, 64 et 128 px par `parse_literal` et `render_logo`. Les fichiers peuvent être retouchés : aucun rendu n'est figé ici, la planche
 /// `target/raster-diff/logos_{clair,sombre}.ppm` n'est écrite (pour la charte,
 /// convertie en PNG) qu'avec `JASPE_BLESS=1`. Coût d'un logo pré-rendu à
-/// 24 px affiché (`--nocapture`) : un plan de 576 octets par couleur.
+/// 24 px affiché (`--nocapture`) : un plan de 576 octets par couleur
+/// utilisée.
 #[test]
 #[cfg_attr(miri, ignore = "onze logos rastérisés : trop long sous Miri")]
 fn every_logo_renders_at_every_size() {
@@ -173,34 +173,35 @@ fn every_logo_renders_at_every_size() {
     if names.is_empty() {
         return;
     }
-    let sizes = [IconSize::S16, IconSize::S24, IconSize::S32, IconSize::S48];
-    let (cw, ch) = (64u32, 64u32);
+    let sizes = [16u32, 24, 32, 48, 64, 128];
+    let (cw, ch) = (136u32, 136u32);
     for (theme, t) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
         let p = app_palette(Scheme::Etincelle, theme);
         let (w, h) = (cw * sizes.len() as u32, ch * names.len() as u32);
         let mut s = Surface::new(w, h, Color::from_argb(p.get(Token::Surface).argb())).unwrap();
         for (row, path) in names.iter().enumerate() {
             let icon = parse_literal(&std::fs::read(path).unwrap()).unwrap();
-            let p24 = planes(&icon, IconSize::S24, 1, false).unwrap();
+            let p24 = jaspe_icons::logo_planes(&icon, 24, false).unwrap();
             if theme == Theme::Light {
+                let used = (0..p24.count).filter(|&k| p24.used(k)).count();
                 println!(
                     "{} : {} o à 24 px",
                     path.file_stem().unwrap().to_str().unwrap(),
-                    p24.data.len()
+                    used * 576
                 );
             }
             for (col, &size) in sizes.iter().enumerate() {
-                let img = render(&icon, size, 1, &PAINT4).unwrap();
+                let img = jaspe_icons::render_logo(&icon, size, None).unwrap();
                 assert!(
                     img.data().iter().any(|&px| px >> 24 == 0xff),
                     "{path:?} {size:?} vide"
                 );
-                let off = (cw - size.px()) / 2;
+                let off = (cw - size) / 2;
                 img.draw(
                     &mut s.canvas(),
                     Point::new(
                         (col as u32 * cw + off) as i32,
-                        (row as u32 * ch + (ch - size.px()) / 2) as i32,
+                        (row as u32 * ch + (ch - size) / 2) as i32,
                     ),
                 );
             }

@@ -441,17 +441,33 @@ Une application sans icône reçoit un **monogramme** : une tuile à pans de 4 p
 
 Se retournent : `Arrows/left`, `Arrows/right`, `Arrows/right-small` (chevron d'arbre replié), `Arrows/undo`, `Arrows/transfer-data`, `Office/log` (lignes alignées au début). Ne se retournent jamais : `Time/history` (une horloge), `Others/terminal` (du code), `Base/search`, `Character/*`, `Arrows/up`, `Arrows/down`, `Arrows/down-small`, et tout logo.
 
-### 5.7 Logos : le logo de Silex et ceux des pierres
+### 5.7 Logos des pierres
 
-> **Statut : prévu, en cours de redessin** (2026-12-11). Les premiers dessins (le silex taillé de l'icône du site et dix pierres) ont été écartés par l'utilisateur : « Vire les éclats orange. Design plus moderne please. Obsidienne en noir ». Rien n'est versé tant que la seconde version n'est pas livrée ; la règle ci-dessous, elle, est fixée.
+> **Statut : validée le 2026-12-11, révisable** (« Cette version est bonne (pour le moment !) ») ; troisième version, 2026-12-11 : après « Vire les éclats orange. Design plus moderne please. Obsidienne en noir », l'utilisateur a écarté le style plat de la seconde et donné une référence de style, des pierres rondes à contour épais dessinées comme pour un jeu vidéo ; seul le style en est repris. Les fichiers peuvent encore être retouchés : tout ce qui en dérive se régénère d'une commande (`design/outils/regenerer-logos.sh`).
 
-**Un fichier, une source.** Un SVG par minéral — Silex (le système), Basalte, Galet, Jaspe, Pyrite, Géode, Ardoise, Obsidienne, Onyx, Quartz, Cornaline — dans `design/logo/<pierre>.svg`, copié à l'octet près de sa source et noté ici avec sa taille et sa somme SHA-256. On s'en sert partout, tel quel : on ne le redessine pas par taille, on n'en tire pas de variante par thème, on ne le recolore pas. Toute évolution se fait dans ce fichier, puis on régénère.
+**Un fichier par pierre, source unique.** Un SVG par minéral dans `design/logo/<pierre>.svg`, copié à l'octet près du dessin livré (brouillon `drafts/logos/v3/` de l'arbre de Silex, dont le `LISEZMOI.md` donne la règle de la famille, les couleurs et les contrastes mesurés). On s'en sert partout, tel quel : on ne le redessine pas par taille, on n'en tire pas de variante par thème, on ne le recolore pas. Toute évolution se fait dans ce fichier, puis on régénère. `silex.svg` (un rognon taillé gris-brun) est le logo du système ; il remplacera l'icône du site.
 
-**Comment on en dérive les rendus.** Mécaniquement, à la construction, par le lecteur SVG de Jaspe : `jaspe_svg_subset::parse_literal` (le lecteur durci des icônes, aux couleurs littérales du fichier, au plus 16) puis `jaspe_icons::render`, ou `jaspe_icons::planes` pour un pré-rendu en poids teint sans rastériseur (`draw_planes`). Aucun PNG édité à la main ; aucun rendu figé ailleurs que dans des fichiers régénérables. Tests : tout fichier de `design/logo/` passe le lecteur (`every_logo_file_is_accepted`) et se rend à 16, 24, 32 et 48 px (`every_logo_renders_at_every_size`, qui écrit une planche avec `JASPE_BLESS=1`) ; le menu de démarrage fige l'empreinte de ses fichiers sources (`the_pre_rendered_set_comes_from_the_reviewed_sources`) : un logo versé ou retouché le fait échouer jusqu'à relecture.
+| Pierre | Rôle | Octets | SHA-256 |
+|---|---|---|---|
+| `silex.svg` | le système | 930 | `451bcef20b0efbd5d8a3f3c85acf932f299665cb249008155567469bbcb5010a` |
+| `basalte.svg` | le noyau | 1549 | `a42f959fb676311f362cb18002913da7260104ff050b60d9c0a191356deda792` |
+| `galet.svg` | le chargeur | 1086 | `6bd8992ce7adab73c2b65ef41a566a310a5ef4b6944380cf466351afa8945d2e` |
+| `jaspe.svg` | la boîte à outils | 880 | `7166ee767026b12c5056c0db0d084f3131744b60ab39af12f47a1fc7cf169dfc` |
+| `pyrite.svg` | le compilateur | 976 | `6f2c82c0e3b90c35a382b2b40a3b3f4970cae4b43cfd5a9aec142d7221e3a18d` |
+| `geode.svg` | les applications | 921 | `c3535989879f1803e8595b2a60a67144340bfa8918fc60d0cbdbac0084b3d98e` |
+| `ardoise.svg` | les fichiers | 1032 | `60c43c784c91521f9858ce10e8b814e0eebc5683ea5886bf815433974d975687` |
+| `obsidienne.svg` | le coffre | 634 | `924a2157b29e0d77d3e654ac5ac805de058c7de241b681dc82bf30d600c05d01` |
+| `onyx.svg` | la cryptographie | 862 | `bbda505415640444d31acfa9b877d8213feb729bb0d5161dd0b54d573b786b1b` |
+| `quartz.svg` | les pilotes | 1009 | `b60849265e779c67b2791b751ce9c108e1f9af956b553b7a816554de52345a05` |
+| `cornaline.svg` | les comptes | 740 | `9eaf94ec1ea8f3be6a2fc7092e0f1bed060900a791dee7530662ef377e4921c0` |
 
-**Profil de démarrage.** Le menu de Galet (`jaspe-boot`) pré-rend à 24 px `design/logo/silex.svg` dès qu'il existe : `BootIcon::Silex`, dont l'emplacement est prévu et vide d'ici là (la colonne d'icônes reste réservée). Les autres pierres n'y entrent pas (un logo pré-rendu à 24 px coûte un plan de 576 octets par couleur).
+**Rendus dérivés mécaniquement.** À la construction, par le lecteur SVG de Jaspe : `jaspe_svg_subset::parse_literal` (le lecteur durci des icônes, aux couleurs littérales du fichier, au plus 16) puis `jaspe_icons::render_logo` (de 1 à 256 px, taille libre), ou `jaspe_icons::logo_planes` pour un pré-rendu en poids teint sans rastériseur (`draw_planes`). Le rendu de logo est fidèle au fichier, à la différence de celui des icônes : pas de facteur de trait (le contour de 2 unités fait 4 px à 64 px), épaisseurs fractionnaires anticrénelées (un trait sous le demi-pixel est sauté), aucun calage des segments droits sur la grille. Aucun PNG édité à la main. Tests : les onze fichiers, ni plus ni moins, passent le lecteur (`every_stone_logo_is_accepted`) et se rendent de 16 à 256 px (`every_stone_logo_renders_up_to_256`, `every_logo_renders_at_every_size`) ; le menu de démarrage compare l'empreinte de ses fichiers sources à celle des images relues (`the_pre_rendered_set_comes_from_the_reviewed_sources`) : un logo retouché fait échouer les tests jusqu'à la régénération. Planches : `design/logo/rendus-clair.png`, `design/logo/rendus-sombre.png` (une pierre par rangée, ordre alphabétique, 16, 24, 32, 48, 64 et 128 px, sur `surface`).
 
-**À fixer au versement** : tailles minimales, zone de protection, fonds autorisés (contraste mesuré dans les douze palettes sur `champ`, `survol`, `selection`), et ce qu'on ne fait pas. D'office : un logo ne se retourne jamais en droite-à-gauche (§ 5.6), ne reçoit ni ombre, ni contour, ni halo.
+**Où ils servent.** Le menu de démarrage de Galet (`jaspe-boot`) pré-rend `silex.svg` à 24 px (`BootIcon::Silex`, 5 plans, 2 880 octets de poids) ; les autres pierres n'y entrent pas (2,8 à 3,9 Kio chacune à 24 px, sans usage au démarrage). Le lanceur d'applications pourra les prendre comme icônes d'exemple.
+
+**Lisibilité** (mesurée par le dessinateur, non corrigée ici) : le contour très foncé porte chaque pierre sur les fonds clairs (≥ 8,6:1), la masse la porte sur les fonds sombres ; quelques masses claires restent sous 3:1 sur `surface` et `bureau` sombres ou clairs selon la pierre (tableau du `LISEZMOI.md` du brouillon). Obsidienne, noire par demande, est portée par son contour gris acier `#6B7480` (3,05:1 au pire). Dans le menu de démarrage, la meilleure teinte du logo de Silex fait au moins 10,26:1 sur `champ`, `survol` et `selection` dans les douze palettes (pire cas : Malachite sombre, sélection ; test `icon_contrasts_in_every_palette`).
+
+**Ce qu'on ne fait pas.** Recolorer (ni en `encre`, ni par thème) ; étirer, tourner, retourner en droite-à-gauche (un logo ne se retourne jamais, § 5.6) ; ajouter une ombre, un contour ou un halo ; en garder une copie modifiée ailleurs que dans `design/logo/`. Tailles minimales et zone de protection seront fixées à la validation.
 
 ---
 

@@ -17,7 +17,7 @@ const _: () = {
     let n = (SIDE as usize) * (SIDE as usize);
     assert!(SIDE == 24);
     assert!(LOGO_COLORS.len() <= MAX_PLANES && OTHER_SLOTS.len() <= MAX_PLANES);
-    // Logo absent (en cours de redessin) : zéro plan, rien de dessiné.
+    // Logo absent : zéro plan, rien de dessiné.
     assert!(LOGO_PLANES.len() == n * LOGO_COLORS.len());
     assert!(OTHER_PLANES.len() == n * OTHER_SLOTS.len());
     let mut i = 0;
@@ -30,9 +30,9 @@ const _: () = {
 /// Icône de tête d'une entrée du menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BootIcon {
-    /// Logo de Silex (`design/logo/silex.svg`, ses propres couleurs ; en
-    /// cours de redessin : tant que le fichier n'est pas versé, l'icône ne
-    /// dessine rien et sa colonne reste réservée).
+    /// Logo de Silex (`design/logo/silex.svg`, ses propres couleurs,
+    /// jamais recolorées ; validé le 2026-12-11, révisable, charte
+    /// § 5.7).
     Silex,
     /// Autre système (`computer` d'IconPark, couleurs d'icône de la
     /// palette).

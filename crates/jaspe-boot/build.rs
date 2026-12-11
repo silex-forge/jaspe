@@ -2,9 +2,8 @@
 //! l'icône « autre système » (`computer` d'IconPark), prise telle quelle
 //! dans l'atlas de `jaspe-iconpark` (même dérivation que sur le bureau), et
 //! le logo de Silex, lu dans son fichier canonique `design/logo/silex.svg`
-//! par `jaspe_svg_subset::parse_literal` (ses propres couleurs) — fichier
-//! en cours de redessin : tant qu'il est absent, l'emplacement du logo est
-//! vide (zéro plan). Rendus en poids par plan (`jaspe_icons::planes`) à
+//! par `jaspe_svg_subset::parse_literal` (ses propres couleurs ; s'il
+//! manquait, l'emplacement du logo resterait vide, zéro plan). Rendus en poids par plan (`jaspe_icons::planes`) à
 //! 24 px ; le menu les teint à l'exécution sans rastériseur. Écrit
 //! `OUT_DIR/boot_icons.rs`, avec l'empreinte des fichiers sources lus ;
 //! aucun SVG n'est lu à l'exécution.
@@ -12,7 +11,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use jaspe_icons::{Atlas, IconSize, planes};
+use jaspe_icons::{Atlas, IconSize, logo_planes, planes};
 
 /// Tables d'un dessin : poids des plans gardés, et pour chacun sa couleur
 /// (littérale `0xRRGGBB`) ou son emplacement (0 à 3).
@@ -53,7 +52,9 @@ fn main() {
                 .unwrap_or_else(|e| panic!("{} refusé : {e:?}", logo_path.display()));
             sources.extend_from_slice(b"silex.svg\0");
             sources.extend_from_slice(&svg);
-            let p = planes(&logo, IconSize::S24, 1, false).expect("logo à 24 px");
+            // Rendu de logo : fidèle au fichier (ni facteur de trait, ni
+            // épaisseur arrondie, ni calage sur la grille).
+            let p = logo_planes(&logo, 24, false).expect("logo à 24 px");
             (logo.colors, Some(p))
         }
         Err(_) => (Vec::new(), None),

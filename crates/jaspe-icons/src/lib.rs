@@ -23,7 +23,10 @@ mod render;
 
 pub use cache::{DEFAULT_CACHE_BYTES, IconCache};
 pub use format::{Atlas, IconId, MAX_ICONS, encode, name_hash};
-pub use render::{IconImage, IconSize, Paint, Planes, draw_planes, planes, render};
+pub use render::{
+    IconImage, IconSize, MAX_LOGO_SIDE, Paint, Planes, draw_planes, logo_planes, planes, render,
+    render_logo,
+};
 
 /// Erreur des icônes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

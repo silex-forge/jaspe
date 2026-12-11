@@ -473,3 +473,38 @@ fn field_sheets_match_their_digest() {
         &planche(&env, jaspe_theme::Theme::Light),
     );
 }
+
+/// I6 (preuve P3 de la relecture 2) : la fenêtre perd le focus pendant un
+/// glisser ; le bouton est relâché ailleurs. Le survol qui suit ne
+/// sélectionne rien (`PointerCancel` a clos le glisser), de même après la
+/// désactivation du champ.
+#[test]
+fn hover_after_a_cancelled_press_does_not_drag() {
+    let env = Env::new();
+    let mut clip = MemoryClipboard::default();
+    for cancel in [Input::Blur, Input::PointerLeave] {
+        let (mut ui, f) = setup(&env, "abcdefghijklmnop");
+        let r = ui.rect(f).unwrap();
+        let start = Point::new(r.x0() + 14, center(r).y);
+        send(&mut ui, &mut clip, Input::PointerMove(start));
+        send(
+            &mut ui,
+            &mut clip,
+            Input::PointerDown(start, Mouse::Primary),
+        );
+        let sel0 = ui.get::<TextField>(f).unwrap().selection();
+        if cancel == Input::PointerLeave {
+            // Désactivé puis réactivé pendant la pression.
+            ui.set_disabled(f, true).unwrap();
+            frame(&mut ui, 300, 60);
+            ui.set_disabled(f, false).unwrap();
+        } else {
+            send(&mut ui, &mut clip, cancel);
+        }
+        assert_eq!(ui.captured(), None);
+        let far = Point::new(r.x0() + 120, center(r).y);
+        send(&mut ui, &mut clip, Input::PointerMove(far));
+        let sel1 = ui.get::<TextField>(f).unwrap().selection();
+        assert_eq!(sel1, sel0, "{cancel:?} : le survol a sélectionné");
+    }
+}

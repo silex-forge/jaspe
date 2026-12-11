@@ -2,6 +2,16 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.23.0 — 2026-12-11 · « Capture annulée »
+
+Corrections de la deuxième relecture : I6 et M6.
+
+- **I6, capture lâchée sans prévenir** : `Input::Blur` retirait la capture sans rien livrer au widget ; un champ restait en train de glisser, et un simple survol, bouton relâché, étirait sa sélection (preuve P3 : 1..1 → 1..16). Nouvel événement `Event::PointerCancel` : la perte du focus de la fenêtre et la désactivation du widget qui capture le lui livrent. Chaque pression qui donne la capture est close par exactement un `PointerUp` ou un `PointerCancel`. Le champ abandonne son glisser, la liste lâche la poignée de sa barre.
+- **M6, inactivité héritée** : `set_disabled(false)` sur l'enfant d'un parent inactif le réactivait. Chaque widget garde son inactivité propre ; il est inactif s'il l'est lui-même ou si un ancêtre l'est. Désactiver le widget qui a le focus lui livre `FocusOut` (le champ abandonnait son glisser seulement au relâché). `set_disabled` n'ayant ni budget ni presse-papiers, ces événements sont livrés au début de l'entrée, de l'image ou du changement de focus suivants (une place chacun : ni la capture ni le focus ne se reprennent sans passer par l'un d'eux).
+- **Tests** (`crates/jaspe-ui/tests/focus.rs`) : annulation à `Blur` (relâché tardif ignoré) ; désactivation du widget qui capture et a le focus (`PointerCancel` puis `FocusOut`, une fois, par l'image ou par l'entrée suivante) ; parent inactif plus fort que l'enfant réactivé, inactivité propre gardée, enfant ajouté sous un parent inactif ; **automate de la capture** sous 300 suites aléatoires de 60 entrées (pressions, relâchés, déplacements, `Blur`, désactivations, retraits) : chaque pression close une fois, capture tenue seulement par un actif, pression seulement sous le capturant, jamais de focus sur un inactif. `jaspe-widgets` : survol après une pression annulée (par `Blur`, par une désactivation) sans sélection ; poignée de la liste lâchée.
+- **Mutations** tuées : `Blur` sans `PointerCancel`, désactivation sans annulation, sans `FocusOut`, inactivité propre ignorée, événements différés jamais livrés par l'image, champ et liste sourds à `PointerCancel`.
+- **Rupture** : `Event` gagne une variante (`PointerCancel`).
+
 ## 0.22.2 — 2026-12-11 · « Focus différé »
 
 Correction de la deuxième relecture : I3.

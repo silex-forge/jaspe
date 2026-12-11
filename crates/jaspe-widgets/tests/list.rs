@@ -480,3 +480,32 @@ fn list_sheets_match_their_digest() {
         &planche(&env, Theme::Light),
     );
 }
+
+/// I6 : la poignée saisie est lâchée quand la capture est annulée (la
+/// fenêtre perd le focus) ; le pointeur qui revient ne fait plus défiler.
+#[test]
+fn cancelled_capture_releases_the_scroll_thumb() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 1000, false);
+    let r = ui.rect(l).unwrap();
+    let grab = Point::new(r.x1() - 6, r.y0() + 4);
+    send(&mut ui, Input::PointerMove(grab));
+    send(&mut ui, Input::PointerDown(grab, Mouse::Primary));
+    frame(&mut ui, W, H);
+    assert!(list(&ui, l).offset() == 0);
+    send(&mut ui, Input::Blur);
+    send(
+        &mut ui,
+        Input::PointerMove(Point::new(r.x1() - 6, r.y1() - 4)),
+    );
+    assert_eq!(
+        list(&ui, l).offset(),
+        0,
+        "la poignée suit encore le pointeur"
+    );
+    frame(&mut ui, W, H);
+    let thumb = ui.display_list(l).unwrap().items().iter().any(
+        |i| matches!(i, Item::Pan { rect, color: Token::Encre, .. } if rect.x0() >= r.x1() - 12),
+    );
+    assert!(!thumb, "poignée encore dessinée saisie");
+}

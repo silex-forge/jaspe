@@ -372,7 +372,7 @@ impl Widget for List {
                     None => Reply::HANDLED,
                 }
             }
-            Event::PointerUp { .. } if self.bar.grabbed() => {
+            Event::PointerUp { .. } | Event::PointerCancel if self.bar.grabbed() => {
                 self.bar.release();
                 Reply::REPAINT
             }

@@ -144,6 +144,12 @@ pub enum Event {
         /// Relâché au-dessus du widget (un clic) ?
         inside: bool,
     },
+    /// La capture est perdue sans relâchement (fenêtre qui perd le focus,
+    /// widget désactivé) : comme un relâché ailleurs, sans position. Le
+    /// widget abandonne ce que la pression avait commencé (glisser,
+    /// sélection, poignée saisie). Chaque pression qui donne la capture est
+    /// close par exactement un `PointerUp` ou un `PointerCancel`.
+    PointerCancel,
     /// Molette au-dessus du widget ou d'un descendant.
     Wheel {
         /// Défilement horizontal.

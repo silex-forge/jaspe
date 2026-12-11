@@ -450,7 +450,7 @@ impl Widget for TextField {
                 }
                 _ => Reply::HANDLED,
             },
-            Event::PointerUp { .. } => {
+            Event::PointerUp { .. } | Event::PointerCancel => {
                 self.dragging = false;
                 Reply::HANDLED
             }

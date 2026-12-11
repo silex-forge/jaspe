@@ -256,3 +256,224 @@ fn focus_request_from_an_event_is_applied_once() {
     coherent(&ui, &all);
     assert_eq!(ui.dropped_focus_requests(), 0);
 }
+
+// ---- I6 : annulation de la capture ----------------------------------
+
+fn events_of(log: &Log, name: &str) -> Vec<Event> {
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|(n, _)| *n == name)
+        .map(|(_, e)| *e)
+        .collect()
+}
+
+/// I6 (preuve P3) : la perte du focus de la fenêtre pendant une pression
+/// lâche la capture **en le disant** au widget (`PointerCancel`) ; un
+/// survol qui suit n'est plus un glisser.
+#[test]
+fn blur_cancels_the_capture() {
+    let f = fonts();
+    let log = Log::default();
+    let (mut ui, ids) = setup(&f, &[false, false], &log);
+    let a = ids[0];
+    send(&mut ui, Input::PointerMove(Point::new(10, 10)));
+    send(
+        &mut ui,
+        Input::PointerDown(Point::new(10, 10), Button::Primary),
+    );
+    assert_eq!(ui.captured(), Some(a));
+    log.lock().unwrap().clear();
+    send(&mut ui, Input::Blur);
+    assert_eq!(ui.captured(), None);
+    assert!(!ui.state(a).unwrap().pressed);
+    assert_eq!(events_of(&log, "a"), [Event::PointerCancel]);
+    // Le bouton relâché hors de la fenêtre n'est jamais vu : un relâché
+    // tardif ne livre rien.
+    log.lock().unwrap().clear();
+    send(
+        &mut ui,
+        Input::PointerUp(Point::new(10, 10), Button::Primary),
+    );
+    assert!(events_of(&log, "a").is_empty());
+}
+
+/// I6 et M6 : désactiver le widget qui capture et tient le focus lui
+/// livre `PointerCancel` puis `FocusOut`, avant toute autre entrée ou
+/// image (ils sont différés : `set_disabled` n'a ni budget ni
+/// presse-papiers).
+#[test]
+fn disabling_the_captor_cancels_and_takes_the_focus_out() {
+    let f = fonts();
+    let log = Log::default();
+    let (mut ui, ids) = setup(&f, &[false, false], &log);
+    let a = ids[0];
+    send(&mut ui, Input::PointerMove(Point::new(10, 10)));
+    send(
+        &mut ui,
+        Input::PointerDown(Point::new(10, 10), Button::Primary),
+    );
+    assert_eq!((ui.captured(), ui.focused()), (Some(a), Some(a)));
+    log.lock().unwrap().clear();
+    ui.set_disabled(a, true).unwrap();
+    assert_eq!((ui.captured(), ui.focused()), (None, None));
+    let mut work = ui.default_work();
+    ui.frame(Size::new(200, 60), &mut work).unwrap();
+    assert_eq!(
+        events_of(&log, "a"),
+        [Event::PointerCancel, Event::FocusOut]
+    );
+    // Une seule fois.
+    send(&mut ui, Input::PointerMove(Point::new(50, 10)));
+    assert_eq!(
+        events_of(&log, "a"),
+        [Event::PointerCancel, Event::FocusOut]
+    );
+    // Par `dispatch` aussi, avant l'entrée elle-même.
+    let b = ids[1];
+    send(
+        &mut ui,
+        Input::PointerDown(Point::new(50, 10), Button::Primary),
+    );
+    log.lock().unwrap().clear();
+    ui.set_disabled(b, true).unwrap();
+    send(&mut ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    let got = events_of(&log, "b");
+    assert_eq!(&got[..2], [Event::PointerCancel, Event::FocusOut]);
+}
+
+/// M6 : l'inactivité d'un parent s'hérite et ne se lève que par lui ;
+/// réactiver un enfant d'un parent inactif ne le réactive pas.
+#[test]
+fn disabled_parent_wins_over_enabled_child() {
+    let f = fonts();
+    let log = Log::default();
+    let (mut ui, _) = setup(&f, &[], &log);
+    let g = ui
+        .add(
+            ui.root(),
+            Style::new(Kind::Stack(Axis::Horizontal)),
+            jaspe_ui::Group::default(),
+        )
+        .unwrap();
+    let c = ui
+        .add(
+            g,
+            leaf(),
+            Spy {
+                name: "c",
+                sticky: false,
+                log: log.clone(),
+            },
+        )
+        .unwrap();
+    let disabled = |ui: &Ui<'_, '_>, id| ui.state(id).unwrap().disabled;
+    ui.set_disabled(g, true).unwrap();
+    assert!(disabled(&ui, c));
+    ui.set_disabled(c, false).unwrap();
+    assert!(disabled(&ui, c), "réactivé sous un parent inactif");
+    ui.set_disabled(g, false).unwrap();
+    assert!(!disabled(&ui, c));
+    // L'inactivité propre de l'enfant survit à celle du parent.
+    ui.set_disabled(c, true).unwrap();
+    ui.set_disabled(g, true).unwrap();
+    ui.set_disabled(g, false).unwrap();
+    assert!(disabled(&ui, c));
+    // Un enfant ajouté sous un parent inactif l'est, et le redevient
+    // actif avec lui.
+    ui.set_disabled(g, true).unwrap();
+    let d = ui
+        .add(
+            g,
+            leaf(),
+            Spy {
+                name: "d",
+                sticky: false,
+                log: log.clone(),
+            },
+        )
+        .unwrap();
+    assert!(disabled(&ui, d));
+    ui.set_disabled(g, false).unwrap();
+    assert!(!disabled(&ui, d));
+}
+
+/// Automate de la capture : sous des suites aléatoires d'entrées
+/// (pressions, relâchés, déplacements, perte du focus de la fenêtre,
+/// désactivations, retraits), chaque pression qui donne la capture à un
+/// widget est close par exactement un `PointerUp` ou un `PointerCancel`
+/// livré à ce widget, la capture n'est tenue que par un widget actif et
+/// pressé seulement sous le pointeur, et le focus n'est jamais sur un
+/// inactif.
+#[test]
+fn capture_state_machine_under_random_inputs() {
+    use jaspe_testkit::Rng;
+    let f = fonts();
+    let cases = if cfg!(miri) { 4 } else { 300 };
+    for seed in 0..cases {
+        let mut rng = Rng::new(0x16_0000 + seed);
+        let log = Log::default();
+        let (mut ui, ids) = setup(&f, &[false, false, true, false], &log);
+        let mut live: Vec<(WidgetId, &'static str)> =
+            ids.into_iter().zip(["a", "b", "c", "d"]).collect();
+        // Pression ouverte, vue par le widget : son nom.
+        let mut open: Option<&'static str> = None;
+        for step in 0..60 {
+            let p = Point::new(rng.below(200) as i32, rng.below(60) as i32);
+            let mut removed = None;
+            match rng.below(9) {
+                0 | 1 => send(&mut ui, Input::PointerDown(p, Button::Primary)),
+                2 => send(&mut ui, Input::PointerUp(p, Button::Primary)),
+                3 | 4 => send(&mut ui, Input::PointerMove(p)),
+                5 => send(&mut ui, Input::Blur),
+                6 => {
+                    let k = rng.below(live.len() as u64) as usize;
+                    ui.set_disabled(live[k].0, rng.coin()).unwrap();
+                }
+                7 if live.len() > 1 && rng.below(4) == 0 => {
+                    let k = rng.below(live.len() as u64) as usize;
+                    let (id, name) = live.remove(k);
+                    ui.remove(id).unwrap();
+                    removed = Some(name);
+                }
+                _ => {}
+            }
+            // L'image livre les annulations différées.
+            let mut work = ui.default_work();
+            ui.frame(Size::new(200, 60), &mut work).unwrap();
+            for (n, e) in log.lock().unwrap().drain(..) {
+                match e {
+                    Event::PointerDown { .. } => {
+                        assert_eq!(
+                            open, None,
+                            "graine {seed}, pas {step} : {n} pressé deux fois"
+                        );
+                        open = Some(n);
+                    }
+                    Event::PointerUp { .. } | Event::PointerCancel => {
+                        assert_eq!(open, Some(n), "graine {seed}, pas {step} : {n} {e:?}");
+                        open = None;
+                    }
+                    _ => {}
+                }
+            }
+            // Un widget retiré pendant sa pression n'existe plus : personne
+            // à prévenir.
+            if removed.is_some() && removed == open {
+                open = None;
+            }
+            let captor = ui.captured();
+            let named = captor.and_then(|c| live.iter().find(|(i, _)| *i == c).map(|(_, n)| *n));
+            assert_eq!(named, open, "graine {seed}, pas {step}");
+            for &(i, _) in &live {
+                let s = ui.state(i).unwrap();
+                assert!(!(s.disabled && s.focused), "graine {seed}, pas {step}");
+                assert!(
+                    !(s.disabled && captor == Some(i)),
+                    "graine {seed}, pas {step}"
+                );
+                assert!(!s.pressed || captor == Some(i), "graine {seed}, pas {step}");
+            }
+        }
+    }
+}

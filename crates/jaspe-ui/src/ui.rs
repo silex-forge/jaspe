@@ -98,6 +98,9 @@ struct Slot {
     parent: Option<u32>,
     children: Vec<u32>,
     state: State,
+    /// Inactif par lui-même ([`Ui::set_disabled`]) ; `state.disabled` y
+    /// ajoute l'inactivité héritée des ancêtres.
+    own_disabled: bool,
     /// Cadre physique (24.8) et rectangle arrondi au dernier passage.
     frame: Frame,
     rect: Rect,
@@ -130,6 +133,7 @@ impl Slot {
                 focus_visible: false,
                 disabled: false,
             },
+            own_disabled: false,
             frame: Frame {
                 x: Fixed::ZERO,
                 y: Fixed::ZERO,
@@ -214,6 +218,14 @@ pub struct Ui<'f, 'a> {
     focus_request: Option<u32>,
     /// Demandes de focus perdues au-delà de [`MAX_FOCUS_ROUNDS`].
     dropped_focus: u64,
+    /// Événements dus à un widget désactivé ([`Ui::set_disabled`], qui n'a
+    /// ni budget ni presse-papiers) : `PointerCancel` à celui qui
+    /// capturait, `FocusOut` à celui qui avait le focus. Livrés au début
+    /// de l'entrée, de l'image ou du changement de focus suivants ; une
+    /// place chacun suffit, puisque ni la capture ni le focus ne se
+    /// reprennent sans passer par l'un d'eux.
+    pending_cancel: Option<u32>,
+    pending_focus_out: Option<u32>,
     actions: Actions,
     atlas: Option<Atlas<'a>>,
     growth: u64,
@@ -293,6 +305,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             pending_reveal: None,
             focus_request: None,
             dropped_focus: 0,
+            pending_cancel: None,
+            pending_focus_out: None,
             actions: Actions::default(),
             atlas: None,
             growth: 0,
@@ -480,8 +494,14 @@ impl<'f, 'a> Ui<'f, 'a> {
             if self.pending_reveal.is_some_and(|(p, _)| p == k) {
                 self.pending_reveal = None;
             }
-            if self.focus_request == Some(k) {
-                self.focus_request = None;
+            for pending in [
+                &mut self.focus_request,
+                &mut self.pending_cancel,
+                &mut self.pending_focus_out,
+            ] {
+                if *pending == Some(k) {
+                    *pending = None;
+                }
             }
             push_counted(&mut self.free, k, &mut self.growth);
             self.live = self.live.saturating_sub(1);
@@ -683,28 +703,56 @@ impl<'f, 'a> Ui<'f, 'a> {
         self.slot(i).map(|s| &s.list)
     }
 
-    /// Rend le widget et son sous-arbre inactifs (ou actifs) : un widget
-    /// inactif perd survol, pression, capture et focus.
+    /// Rend le widget inactif (ou actif) ; son sous-arbre hérite de son
+    /// inactivité. Un widget est inactif s'il l'est lui-même ou si un
+    /// ancêtre l'est : réactiver un enfant d'un parent inactif ne le
+    /// réactive pas. Un widget qui devient inactif perd survol, pression,
+    /// capture et focus ; celui qui capturait reçoit `PointerCancel`, celui
+    /// qui avait le focus `FocusOut`, au début de l'entrée ou de l'image
+    /// suivante.
     ///
     /// # Errors
     /// [`UiError::UnknownWidget`].
     pub fn set_disabled(&mut self, id: WidgetId, disabled: bool) -> Result<(), UiError> {
         let i = self.index(id)?;
+        if let Some(s) = self.slot_mut(i) {
+            s.own_disabled = disabled;
+        }
         self.stack.clear();
         push_counted(&mut self.stack, i, &mut self.growth);
         while let Some(k) = self.stack.pop() {
+            // Parent traité avant ses enfants (pile en profondeur).
+            let inherited = self
+                .slot(k)
+                .and_then(|s| s.parent)
+                .and_then(|p| self.slot(p))
+                .is_some_and(|p| p.state.disabled);
             let Some(s) = self.slots.get_mut(usize::try_from(k).unwrap_or(usize::MAX)) else {
                 continue;
             };
-            if s.state.disabled != disabled {
-                s.state.disabled = disabled;
-                if disabled {
+            let now = s.own_disabled || inherited;
+            if s.state.disabled != now {
+                s.state.disabled = now;
+                if now {
                     s.state.hovered = false;
                     s.state.pressed = false;
                     s.state.focused = false;
                     s.state.focus_visible = false;
                 }
                 self.enqueue(k);
+                if now {
+                    if self.hover == Some(k) {
+                        self.hover = None;
+                    }
+                    if self.focus == Some(k) {
+                        self.focus = None;
+                        self.pending_focus_out = Some(k);
+                    }
+                    if self.capture == Some(k) {
+                        self.capture = None;
+                        self.pending_cancel = Some(k);
+                    }
+                }
             }
             let n = self.slot(k).map_or(0, |s| s.children.len());
             for c in 0..n {
@@ -713,15 +761,19 @@ impl<'f, 'a> Ui<'f, 'a> {
                     push_counted(&mut self.stack, child, &mut self.growth);
                 }
             }
-            if disabled {
-                for held in [&mut self.hover, &mut self.focus, &mut self.capture] {
-                    if *held == Some(k) {
-                        *held = None;
-                    }
-                }
-            }
         }
         Ok(())
+    }
+
+    /// Livre les événements dus aux désactivations (voir
+    /// `pending_cancel`).
+    fn flush_deferred(&mut self, clipboard: &mut dyn Clipboard, work: &mut Work) {
+        if let Some(c) = self.pending_cancel.take() {
+            self.call(c, &Event::PointerCancel, clipboard, work);
+        }
+        if let Some(f) = self.pending_focus_out.take() {
+            self.call(f, &Event::FocusOut, clipboard, work);
+        }
     }
 
     /// Widget focalisé.
@@ -765,6 +817,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             None => None,
         };
         let clipboard = &mut crate::event::NoClipboard;
+        self.flush_deferred(clipboard, work);
         let moved = self.move_focus(target, visible, clipboard, work);
         let settled = self.settle_focus(clipboard, work);
         moved.and(settled)
@@ -880,6 +933,11 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// le sera au passage suivant ; [`UiError::Layout`].
     pub fn frame(&mut self, size: Size, work: &mut Work) -> Result<FrameStats, UiError> {
         let mut stats = FrameStats::default();
+        if self.pending_cancel.is_some() || self.pending_focus_out.is_some() {
+            let clipboard = &mut crate::event::NoClipboard;
+            self.flush_deferred(clipboard, work);
+            self.settle_focus(clipboard, work)?;
+        }
         if size != self.size {
             let old = Rect::from_origin_size(Point::ORIGIN, self.size);
             let new = Rect::from_origin_size(Point::ORIGIN, size);
@@ -1600,6 +1658,7 @@ impl<'f, 'a> Ui<'f, 'a> {
         clipboard: &mut dyn Clipboard,
         work: &mut Work,
     ) -> Result<(), UiError> {
+        self.flush_deferred(clipboard, work);
         let routed = self.route(input, clipboard, work);
         // Même après un budget épuisé : les demandes faites pendant
         // l'entrée sont appliquées ou perdues, jamais gardées pour une
@@ -1697,8 +1756,11 @@ impl<'f, 'a> Ui<'f, 'a> {
                 }
             }
             Input::Blur => {
+                // Le relâché ne sera pas vu : la capture est annulée, et le
+                // widget le sait (un glisser ne survit pas à un survol).
                 if let Some(c) = self.capture.take() {
                     self.set_state(c, |s| s.pressed = false);
+                    self.call(c, &Event::PointerCancel, clipboard, work);
                 }
                 self.update_hover(None, work)?;
             }

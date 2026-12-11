@@ -7,7 +7,10 @@
 # Compilation bornée à 8 tâches par défaut (CARGO_BUILD_JOBS pour changer) ;
 # Miri, 8 tests à la fois (MIRI_JOBS pour changer), plafond de 150 s de
 # processeur par test (MIRI_MAX_SECS), tranche k sur n (MIRI_SHARD=k/n).
-set -euo pipefail
+set -Eeuo pipefail
+# Toute commande en échec arrête la porte, et le dit (une étape tronquée ou
+# une écriture refusée, disque plein, ne doit jamais finir en « vert »).
+trap 'echo "check.sh : échec (code $?) à la ligne $LINENO : $BASH_COMMAND" >&2' ERR
 
 cd "$(dirname "$0")"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
@@ -18,6 +21,20 @@ export RUST_TEST_THREADS="${RUST_TEST_THREADS:-8}"
 MIRI_TOOLCHAIN="${MIRI_TOOLCHAIN:-nightly-2026-12-06}"
 
 step() { printf '\n== %s\n' "$*"; }
+
+# Un fichier de travail relu par la porte doit être un fichier ordinaire
+# (ni lien, ni périphérique : un lien vers /dev/zero se lirait sans fin) et
+# de taille bornée (1 Mio). Sinon, la porte échoue.
+WORK_MAX_BYTES=1048576
+bounded() {
+    local f
+    for f in "$@"; do
+        if [[ -L "$f" || ! -f "$f" ]] || (($(stat -c %s -- "$f") > WORK_MAX_BYTES)); then
+            echo "check.sh : fichier de travail refusé (pas un fichier ordinaire de taille bornée) : $f" >&2
+            return 1
+        fi
+    done
+}
 
 MODE="${1:-}"
 case "$MODE" in
@@ -126,7 +143,9 @@ miri() {
         done
         [[ -f "${dir}src/lib.rs" ]] && printf '%s\t--doc\t\n' "$pkg" >>"$work/all"
     done
+    bounded "$work/all"
     awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' "$work/all" >"$work/list"
+    bounded "$work/list"
     # Durée comptée en temps de processeur (utilisateur + système, enfants
     # compris) : elle ne dépend pas de la charge de la machine, le
     # plafond ne bat donc pas au rythme des autres travaux.
@@ -140,6 +159,7 @@ miri() {
             echo "$1 $2 $3" >>"$work/failed"
             return
         fi
+        bounded "$log.cpu" || return 1
         cpu="$(tail -n 1 "$log.cpu")"
         spent="$(awk '{ printf "%d", $1 + $2 + 0.5 }' <<<"$cpu")"
         echo "$spent s  $1 $2 $3" >>"$work/times"
@@ -148,13 +168,34 @@ miri() {
         fi
     }
     echo "$(wc -l <"$work/list") tests sous Miri (tranche $k/$n sur $(wc -l <"$work/all")), $jobs à la fois, plafond $max s par test"
+    # Nombre de tâches en cours tenu à la main : pas de `jobs | wc -l` (sous
+    # `set -E` et `pipefail`, ce tuyau a fini en SIGPIPE, code 141). Le
+    # statut rendu par `wait -n` n'a pas à être lu : chaque test inscrit
+    # son résultat, et le comptage plus bas échoue s'il en manque un.
+    local running=0
     while IFS=$'\t' read -r pkg target name; do
-        while (($(jobs -rp | wc -l) >= jobs)); do
-            wait -n || true
-        done
+        if ((running >= jobs)); then
+            wait -n || :
+            running=$((running - 1))
+        fi
         run_one "$pkg" "$target" "$name" &
+        running=$((running + 1))
     done <"$work/list"
     wait
+    # Comptage explicite : chaque test de la tranche doit avoir laissé un
+    # résultat (durée ou échec). Une écriture perdue (disque plein, journal
+    # tronqué) ou un test qui n'a pas tourné fait échouer le passage, au
+    # lieu d'un « vert » sur une partie seulement des tests.
+    local expected got
+    bounded "$work/list" "$work/times"
+    [[ -e "$work/failed" ]] && bounded "$work/failed"
+    [[ -e "$work/slow" ]] && bounded "$work/slow"
+    expected="$(wc -l <"$work/list")"
+    got=$(($(wc -l <"$work/times") + $( [[ -f "$work/failed" ]] && wc -l <"$work/failed" || echo 0)))
+    if ((expected == 0 || got != expected)); then
+        echo "Miri : $got résultats sur $expected tests attendus (écriture perdue ou test non lancé)" >&2
+        return 1
+    fi
     echo "Les plus lents :"
     # sed lit toute l'entrée : avec head, sort peut mourir de SIGPIPE et
     # pipefail ferait échouer le script alors que tout est vert.
@@ -164,7 +205,9 @@ miri() {
         echo "Échecs sous Miri :" >&2
         while IFS= read -r f; do
             echo "--- $f" >&2
-            tail -n 40 "$work/$(printf '%s' "${f// /}" | tr -c 'A-Za-z0-9_' '_').log" >&2 || true
+            local log="$work/$(printf '%s' "${f// /}" | tr -c 'A-Za-z0-9_' '_').log"
+            bounded "$log"
+            tail -n 40 "$log" >&2
         done <"$work/failed"
         status=1
     fi

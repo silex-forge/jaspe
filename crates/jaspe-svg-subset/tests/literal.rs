@@ -142,3 +142,53 @@ fn every_stone_logo_is_accepted() {
         );
     }
 }
+
+/// Chaque pierre a son nom et son rôle (`design/logo/pierres.toml`, charte
+/// 5.7) : une entrée par logo, ni plus ni moins, chacune avec ses clés de
+/// catalogue (`pierre.<id>.nom`, `pierre.<id>.role`) et son texte source.
+#[test]
+fn every_stone_has_a_name_and_a_role() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/logo");
+    let text = std::fs::read_to_string(dir.join("pierres.toml")).unwrap();
+    let mut stones: Vec<String> = Vec::new();
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let check = |id: &str, f: &[(String, String)]| {
+        let get = |k: &str| f.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
+        assert_eq!(
+            get("cle_nom"),
+            Some(format!("pierre.{id}.nom").as_str()),
+            "{id}"
+        );
+        assert_eq!(
+            get("cle_role"),
+            Some(format!("pierre.{id}.role").as_str()),
+            "{id}"
+        );
+        for k in ["nom", "role"] {
+            assert!(get(k).is_some_and(|v| !v.trim().is_empty()), "{id} : {k}");
+        }
+    };
+    for line in text.lines().map(str::trim) {
+        if let Some(id) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            if let Some(prev) = stones.last() {
+                check(prev, &fields);
+            }
+            stones.push(id.to_string());
+            fields.clear();
+        } else if let Some((k, v)) = line.split_once('=')
+            && !line.starts_with('#')
+        {
+            fields.push((k.trim().to_string(), v.trim().trim_matches('"').to_string()));
+        }
+    }
+    check(stones.last().unwrap(), &fields);
+    let mut logos: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "svg"))
+        .map(|p| p.file_stem().unwrap().to_str().unwrap().to_string())
+        .collect();
+    logos.sort();
+    stones.sort();
+    assert_eq!(stones, logos, "une entrée par logo, ni plus ni moins");
+}

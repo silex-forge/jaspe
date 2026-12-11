@@ -461,19 +461,21 @@ Se retournent : `Arrows/left`, `Arrows/right`, `Arrows/right-small` (chevron d'a
 
 **Un fichier par pierre, source unique.** Un SVG par minéral dans `design/logo/<pierre>.svg`, copié à l'octet près du dessin livré (brouillon `drafts/logos/v3/` de l'arbre de Silex, dont le `LISEZMOI.md` donne la règle de la famille, les couleurs et les contrastes mesurés). On s'en sert partout, tel quel : on ne le redessine pas par taille, on n'en tire pas de variante par thème, on ne le recolore pas. Toute évolution se fait dans ce fichier, puis on régénère. `silex.svg` (un rognon taillé gris-brun) est le logo du système ; il remplacera l'icône du site.
 
-| Pierre | Rôle | Octets | SHA-256 |
+| Pierre | Rôle affiché (ce qu'elle est) | Octets | SHA-256 |
 |---|---|---|---|
-| `silex.svg` | le système | 930 | `451bcef20b0efbd5d8a3f3c85acf932f299665cb249008155567469bbcb5010a` |
-| `basalte.svg` | le noyau | 1549 | `a42f959fb676311f362cb18002913da7260104ff050b60d9c0a191356deda792` |
-| `galet.svg` | le chargeur | 1086 | `6bd8992ce7adab73c2b65ef41a566a310a5ef4b6944380cf466351afa8945d2e` |
-| `jaspe.svg` | la boîte à outils | 880 | `7166ee767026b12c5056c0db0d084f3131744b60ab39af12f47a1fc7cf169dfc` |
-| `pyrite.svg` | le compilateur | 976 | `6f2c82c0e3b90c35a382b2b40a3b3f4970cae4b43cfd5a9aec142d7221e3a18d` |
-| `geode.svg` | les applications | 921 | `c3535989879f1803e8595b2a60a67144340bfa8918fc60d0cbdbac0084b3d98e` |
-| `ardoise.svg` | les fichiers | 1032 | `60c43c784c91521f9858ce10e8b814e0eebc5683ea5886bf815433974d975687` |
-| `obsidienne.svg` | le coffre | 634 | `924a2157b29e0d77d3e654ac5ac805de058c7de241b681dc82bf30d600c05d01` |
-| `onyx.svg` | la cryptographie | 862 | `bbda505415640444d31acfa9b877d8213feb729bb0d5161dd0b54d573b786b1b` |
-| `quartz.svg` | les pilotes | 1009 | `b60849265e779c67b2791b751ce9c108e1f9af956b553b7a816554de52345a05` |
-| `cornaline.svg` | les comptes | 740 | `9eaf94ec1ea8f3be6a2fc7092e0f1bed060900a791dee7530662ef377e4921c0` |
+| `silex.svg` | Système (le système) | 930 | `451bcef20b0efbd5d8a3f3c85acf932f299665cb249008155567469bbcb5010a` |
+| `basalte.svg` | Kernel (le noyau) | 1549 | `a42f959fb676311f362cb18002913da7260104ff050b60d9c0a191356deda792` |
+| `galet.svg` | Amorceur (le chargeur) | 1086 | `6bd8992ce7adab73c2b65ef41a566a310a5ef4b6944380cf466351afa8945d2e` |
+| `jaspe.svg` | Interface (la boîte à outils) | 880 | `7166ee767026b12c5056c0db0d084f3131744b60ab39af12f47a1fc7cf169dfc` |
+| `pyrite.svg` | Compilateur (le compilateur) | 976 | `6f2c82c0e3b90c35a382b2b40a3b3f4970cae4b43cfd5a9aec142d7221e3a18d` |
+| `geode.svg` | Applications (les applications) | 921 | `c3535989879f1803e8595b2a60a67144340bfa8918fc60d0cbdbac0084b3d98e` |
+| `ardoise.svg` | Fichiers (les fichiers) | 1032 | `60c43c784c91521f9858ce10e8b814e0eebc5683ea5886bf815433974d975687` |
+| `obsidienne.svg` | Coffre (le coffre) | 634 | `924a2157b29e0d77d3e654ac5ac805de058c7de241b681dc82bf30d600c05d01` |
+| `onyx.svg` | Cryptographie (la cryptographie) | 862 | `bbda505415640444d31acfa9b877d8213feb729bb0d5161dd0b54d573b786b1b` |
+| `quartz.svg` | Pilotes (les pilotes) | 1009 | `b60849265e779c67b2791b751ce9c108e1f9af956b553b7a816554de52345a05` |
+| `cornaline.svg` | Comptes (les comptes) | 740 | `9eaf94ec1ea8f3be6a2fc7092e0f1bed060900a791dee7530662ef377e4921c0` |
+
+**Nom et rôle.** Sous le nom de chaque pierre, partout où elle se montre, le nom de ce qu'elle est (demande de l'utilisateur : « Sous le nom de chaque pierre il faut le nom de ce que c'est : exemple Basalte Kernel / Galet Amorceur ») : Silex — Système, Basalte — Kernel, Galet — Amorceur, Jaspe — Interface, Pyrite — Compilateur, Géode — Applications, Ardoise — Fichiers, Obsidienne — Coffre, Onyx — Cryptographie, Quartz — Pilotes, Cornaline — Comptes. Ce sont des chaînes localisables, jamais du texte en dur : `design/logo/pierres.toml` donne pour chaque pierre ses clés de catalogue (`pierre.<id>.nom`, `pierre.<id>.role`) et le texte français source, une entrée par logo (test `every_stone_has_a_name_and_a_role`). Dans une tuile (lanceur, « À propos ») : le nom en `corps`, `texte` ; le rôle dessous, libellé secondaire en `legende`, `texte_doux`, sur une ligne, élidé « … » avec infobulle s'il ne tient pas (11.1) ; le nom accessible de la tuile réunit les deux, « Basalte, Kernel ».
 
 **Rendus dérivés mécaniquement.** À la construction, par le lecteur SVG de Jaspe : `jaspe_svg_subset::parse_literal` (le lecteur durci des icônes, aux couleurs littérales du fichier, au plus 16) puis `jaspe_icons::render_logo` (de 1 à 256 px, taille libre), ou `jaspe_icons::logo_planes` pour un pré-rendu en poids teint sans rastériseur (`draw_planes`). Le rendu de logo est fidèle au fichier, à la différence de celui des icônes : pas de facteur de trait (le contour de 2 unités fait 4 px à 64 px), épaisseurs fractionnaires anticrénelées (un trait sous le demi-pixel est sauté), aucun calage des segments droits sur la grille. Aucun PNG édité à la main. Tests : les onze fichiers, ni plus ni moins, passent le lecteur (`every_stone_logo_is_accepted`) et se rendent de 16 à 256 px (`every_stone_logo_renders_up_to_256`, `every_logo_renders_at_every_size`) ; le menu de démarrage compare l'empreinte de ses fichiers sources à celle des images relues (`the_pre_rendered_set_comes_from_the_reviewed_sources`) : un logo retouché fait échouer les tests jusqu'à la régénération. Planches : `design/logo/rendus-clair.png`, `design/logo/rendus-sombre.png` (une pierre par rangée, ordre alphabétique, 16, 24, 32, 48, 64 et 128 px, sur `surface`).
 
@@ -519,7 +521,7 @@ Chaque élément a une infobulle qui dit ce qu'il est et son état en mots. Un c
 
 ### 6.3 Lanceur
 
-Surface flottante `eleve`, pans de 4, strate de 2, ancrée au panneau. Champ de recherche en tête (focus à l'ouverture), puis une liste de lignes de 40 px (icône 32 multicolore, nom, ligne de description en `texte_doux`). Navigation aux flèches, Entrée lance, Échap ferme. Pas de grille d'icônes : une liste se lit et se traduit mieux.
+Surface flottante `eleve`, pans de 4, strate de 2, ancrée au panneau. Champ de recherche en tête (focus à l'ouverture), puis une liste de lignes de 40 px (icône 32 multicolore, nom, ligne de description en `texte_doux`). Une pierre du système (5.7) y montre son rôle en ligne de description (« Basalte » puis « Kernel »), nom accessible « Basalte, Kernel ». Navigation aux flèches, Entrée lance, Échap ferme. Pas de grille d'icônes : une liste se lit et se traduit mieux.
 
 ### 6.4 Bouton
 

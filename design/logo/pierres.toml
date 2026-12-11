@@ -1,0 +1,73 @@
+# Les pierres de Silex : nom et rôle de chaque logo de ce dossier (charte 5.7).
+# Chaînes localisables : `cle_nom` et `cle_role` sont les clés du catalogue
+# de messages ; `nom` et `role` en sont le texte français, langue source.
+# Le lanceur affiche le rôle sous le nom (libellé secondaire `texte_doux`,
+# élidé « … » avec infobulle) ; le nom accessible d'une tuile réunit les
+# deux : « Basalte, Kernel ». Une entrée par fichier `<pierre>.svg`, ni plus
+# ni moins (test `every_stone_has_a_name_and_a_role`).
+
+[silex]
+cle_nom = "pierre.silex.nom"
+cle_role = "pierre.silex.role"
+nom = "Silex"
+role = "Système"
+
+[basalte]
+cle_nom = "pierre.basalte.nom"
+cle_role = "pierre.basalte.role"
+nom = "Basalte"
+role = "Kernel"
+
+[galet]
+cle_nom = "pierre.galet.nom"
+cle_role = "pierre.galet.role"
+nom = "Galet"
+role = "Amorceur"
+
+[jaspe]
+cle_nom = "pierre.jaspe.nom"
+cle_role = "pierre.jaspe.role"
+nom = "Jaspe"
+role = "Interface"
+
+[pyrite]
+cle_nom = "pierre.pyrite.nom"
+cle_role = "pierre.pyrite.role"
+nom = "Pyrite"
+role = "Compilateur"
+
+[geode]
+cle_nom = "pierre.geode.nom"
+cle_role = "pierre.geode.role"
+nom = "Géode"
+role = "Applications"
+
+[ardoise]
+cle_nom = "pierre.ardoise.nom"
+cle_role = "pierre.ardoise.role"
+nom = "Ardoise"
+role = "Fichiers"
+
+[obsidienne]
+cle_nom = "pierre.obsidienne.nom"
+cle_role = "pierre.obsidienne.role"
+nom = "Obsidienne"
+role = "Coffre"
+
+[onyx]
+cle_nom = "pierre.onyx.nom"
+cle_role = "pierre.onyx.role"
+nom = "Onyx"
+role = "Cryptographie"
+
+[quartz]
+cle_nom = "pierre.quartz.nom"
+cle_role = "pierre.quartz.role"
+nom = "Quartz"
+role = "Pilotes"
+
+[cornaline]
+cle_nom = "pierre.cornaline.nom"
+cle_role = "pierre.cornaline.role"
+nom = "Cornaline"
+role = "Comptes"

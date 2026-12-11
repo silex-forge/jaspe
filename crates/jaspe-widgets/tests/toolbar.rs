@@ -12,7 +12,7 @@ use jaspe_theme::{Scheme, Theme, Token, app_palette};
 use jaspe_ui::{
     ActionKind, Axis, Button as Mouse, Dir, Input, Item, Key, Mods, Role, Ui, Widget, WidgetId,
 };
-use jaspe_widgets::{Button, ButtonKind, Separator, Toolbar};
+use jaspe_widgets::{Button, ButtonKind, MenuItem, Separator, Toolbar};
 
 const W: u32 = 640;
 const H: u32 = 120;
@@ -398,4 +398,141 @@ fn toolbar_sheets_match_their_digest() {
     let env = Env::new();
     assert_digest("toolbar_planche_sombre", &planche(&env, Theme::Dark));
     assert_digest("toolbar_planche_clair", &planche(&env, Theme::Light));
+}
+
+/// Hauteur de la fenêtre où s'ouvre le menu de débordement.
+const TALL: u32 = 300;
+
+/// Barre de cinq outils (le troisième inactif) et d'un bouton de
+/// débordement, dans une fenêtre de `w` × [`TALL`] px.
+struct Narrow<'e> {
+    ui: Ui<'e, 'static>,
+    bar: WidgetId,
+    tools: [WidgetId; 5],
+    more: WidgetId,
+}
+
+fn narrow(env: &Env, dir: Dir, w: u32) -> Narrow<'_> {
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let bar = Toolbar::add(&mut ui, root).unwrap();
+    let mut tool = |icon, label| Toolbar::add_tool(&mut ui, bar, icon, label).unwrap();
+    let tools = [
+        tool("plus", "Nouveau"),
+        tool("copy", "Copier"),
+        tool("refresh", "Actualiser"),
+        tool("search", "Chercher"),
+        tool("delete", "Supprimer"),
+    ];
+    let more = Toolbar::add_overflow(&mut ui, bar, "Plus d'outils").unwrap();
+    ui.set_disabled(tools[2], true).unwrap();
+    ui.set_direction(dir);
+    frame(&mut ui, w, TALL);
+    Narrow {
+        ui,
+        bar,
+        tools,
+        more,
+    }
+}
+
+#[test]
+fn a_narrow_bar_sheds_its_last_tools_behind_an_overflow_button() {
+    let env = Env::new();
+    // Assez large : tous les outils, pas de bouton de débordement.
+    let n = narrow(&env, Dir::Ltr, W);
+    assert!(n.tools.iter().all(|&t| n.ui.hidden(t) == Some(false)));
+    assert_eq!(n.ui.hidden(n.more), Some(true));
+    assert_eq!(
+        n.ui.shed(n.more),
+        Some(false),
+        "une marque n'est pas délestée"
+    );
+    // 200 px : la barre (184) garde trois outils et le bouton (4 × 32 px,
+    // trois écarts, 8 px de marge de chaque côté).
+    let mut n = narrow(&env, Dir::Ltr, 200);
+    let shed: Vec<_> = n.tools.iter().map(|&t| n.ui.shed(t).unwrap()).collect();
+    assert_eq!(shed, [false, false, false, true, true]);
+    assert_eq!(n.ui.hidden(n.more), Some(false));
+    let b = n.ui.rect(n.bar).unwrap();
+    assert_eq!(n.ui.rect(n.more).unwrap().x0(), b.x0() + 8 + 3 * 36);
+    // Le bouton de débordement est un membre du groupe : atteint aux
+    // flèches, les délestés sont sautés.
+    let mut key = |k| {
+        send(&mut n.ui, Input::KeyDown(k, Mods::NONE));
+        frame(&mut n.ui, 200, TALL);
+        n.ui.focused()
+    };
+    assert_eq!(key(Key::Tab), Some(n.tools[0]));
+    assert_eq!(key(Key::End), Some(n.more));
+    assert_eq!(key(Key::Left), Some(n.tools[1]), "l'inactif est sauté");
+    // Élargie : tout revient, le bouton disparaît.
+    frame(&mut n.ui, W, TALL);
+    assert!(n.tools.iter().all(|&t| n.ui.shed(t) == Some(false)));
+    assert_eq!(n.ui.hidden(n.more), Some(true));
+}
+
+#[test]
+fn the_overflow_menu_lists_the_shed_tools() {
+    let env = Env::new();
+    for dir in [Dir::Ltr, Dir::Rtl] {
+        // 160 px : deux outils montrés, trois délestés (dont l'inactif).
+        let mut n = narrow(&env, dir, 160);
+        let shed: Vec<_> = n.tools.iter().map(|&t| n.ui.shed(t).unwrap()).collect();
+        assert_eq!(shed, [false, false, true, true, true], "{dir:?}");
+        let mut work = n.ui.default_work();
+        // Le bouton activé au clavier a le focus ; il le retrouvera.
+        n.ui.set_focus(Some(n.more), true, &mut work).unwrap();
+        let o = Toolbar::open_overflow(&mut n.ui, n.bar, true, &mut work).unwrap();
+        frame(&mut n.ui, 160, TALL);
+        // Sous le bouton, aligné à son début.
+        let (m, more) = (n.ui.rect(o.menu()).unwrap(), n.ui.rect(n.more).unwrap());
+        assert_eq!(m.y0(), more.y1());
+        match dir {
+            Dir::Ltr => assert_eq!(m.x0(), more.x0().min(160 - m.width() as i32)),
+            Dir::Rtl => assert_eq!(m.x1(), more.x1().max(m.width() as i32)),
+        }
+        // Un élément par outil délesté, dans l'ordre, nommé comme lui,
+        // avec son icône ; l'inactif l'est aussi dans le menu.
+        let items: Vec<_> = n.ui.children(o.menu()).collect();
+        assert_eq!(items.len(), 3);
+        for (k, &item) in items.iter().enumerate() {
+            assert_eq!(o.tool(item), Some(n.tools[k + 2]));
+            let label = n.ui.get::<MenuItem>(item).unwrap().label();
+            let tool = n.ui.get::<Button>(n.tools[k + 2]).unwrap().label();
+            assert_eq!(n.ui.texts().get(label), n.ui.texts().get(tool));
+            assert!(
+                n.ui.display_list(item)
+                    .unwrap()
+                    .items()
+                    .iter()
+                    .any(|i| matches!(i, Item::Icon { .. }))
+            );
+        }
+        assert!(n.ui.state(items[0]).unwrap().disabled);
+        assert_eq!(n.ui.focused(), Some(items[1]), "premier actif, au clavier");
+        assert_eq!(o.tool(n.more), None);
+        // Choisi : le menu se ferme, l'application reçoit l'élément et
+        // retrouve l'outil.
+        n.ui.drain_actions().for_each(drop);
+        for k in [Key::Down, Key::Enter] {
+            send(&mut n.ui, Input::KeyDown(k, Mods::NONE));
+            frame(&mut n.ui, 160, TALL);
+        }
+        let got: Vec<_> = n.ui.drain_actions().collect();
+        assert_eq!(got[0].kind, ActionKind::Activated);
+        assert_eq!(o.tool(got[0].id), Some(n.tools[4]));
+        assert_eq!(n.ui.layers().count(), 0);
+        assert_eq!(n.ui.focused(), Some(n.more), "{dir:?} : focus rendu");
+    }
+    // Un outil caché par l'application n'est pas dans le menu : sa place
+    // libérée, deux outils seulement sont délestés.
+    let mut n = narrow(&env, Dir::Ltr, 160);
+    n.ui.set_hidden(n.tools[0], true).unwrap();
+    frame(&mut n.ui, 160, TALL);
+    let mut work = n.ui.default_work();
+    let o = Toolbar::open_overflow(&mut n.ui, n.bar, false, &mut work).unwrap();
+    let items: Vec<_> = n.ui.children(o.menu()).collect();
+    let tools: Vec<_> = items.iter().map(|&i| o.tool(i)).collect();
+    assert_eq!(tools, [Some(n.tools[3]), Some(n.tools[4])]);
 }

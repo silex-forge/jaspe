@@ -4,7 +4,11 @@
 //! ```sh
 //! cargo run --release -p jaspe-widgets --example vitrine -- vitrine.ppm
 //! cargo run --release -p jaspe-widgets --example vitrine -- vitrine-rtl.ppm --sombre --rtl
+//! cargo run --release -p jaspe-widgets --example vitrine -- menu.ppm --menu
 //! ```
+//!
+//! `--menu` ouvre en plus le menu contextuel de la liste (celui de
+//! `design/mockups/fichiers.html`) et le sous-menu « Ouvrir avec ».
 //!
 //! La liste compte un milliard de rangées : seules les rangées visibles
 //! sont lues et mises en forme.
@@ -23,9 +27,12 @@ use jaspe_raster::{Color, Surface};
 use jaspe_testkit::{Pnm, PnmKind};
 use jaspe_text::{Font, GlyphCache};
 use jaspe_theme::{Scheme, Theme, Token, app_palette, font};
-use jaspe_ui::{Align, Axis, Dim, Dir, Edges, Fonts, Group, Kind, Resources, Space, Style, Ui};
+use jaspe_ui::{
+    Align, Axis, Dim, Dir, Edges, Fonts, Group, Kind, Reply, Resources, Space, Style, Ui,
+};
 use jaspe_widgets::{
-    Button, ButtonKind, CheckBox, Label, List, ListModel, Separator, Switch, TextField, Toolbar,
+    Button, ButtonKind, CheckBox, ItemKind, Label, List, ListModel, Menu, MenuItem, Separator,
+    Switch, TextField, Toolbar,
 };
 
 const ATKINSON: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
@@ -48,6 +55,33 @@ impl ListModel for Files {
     }
 }
 
+/// Menu contextuel de `fichiers.html`, au clavier, avec son sous-menu.
+fn context_menu(ui: &mut Ui<'_, '_>, at: Point) -> Result<(), String> {
+    let m = Menu::context(ui, at).map_err(err)?;
+    let mut item = |icon, label, sc| Menu::add_item(ui, m, icon, label, sc).map_err(err);
+    item(Some("folder-open"), "Ouvrir", Some("Entrée"))?;
+    let with = Menu::add_submenu(ui, m, None, "Ouvrir avec").map_err(err)?;
+    Menu::add_separator(ui, m).map_err(err)?;
+    let mut item = |icon, label, sc| Menu::add_item(ui, m, icon, label, sc).map_err(err);
+    item(Some("copy"), "Copier", Some("Ctrl+C"))?;
+    let paste = item(Some("file-text"), "Coller", Some("Ctrl+V"))?;
+    item(Some("info"), "Propriétés", Some("Alt+Entrée"))?;
+    Menu::add_separator(ui, m).map_err(err)?;
+    let delete = Menu::add_item(ui, m, Some("delete"), "Supprimer…", Some("Suppr")).map_err(err)?;
+    ui.set_disabled(paste, true).map_err(err)?;
+    ui.update::<MenuItem, _>(delete, |d, _| {
+        d.set_kind(ItemKind::Destructive);
+        (Reply::REPAINT, ())
+    })
+    .map_err(err)?;
+    let mut work = ui.default_work();
+    let sub = Menu::open_submenu(ui, with, &mut work).map_err(err)?;
+    Menu::add_item(ui, sub, Some("notepad"), "Éditeur de texte", None).map_err(err)?;
+    Menu::add_item(ui, sub, Some("picture"), "Visionneuse d'images", None).map_err(err)?;
+    Menu::focus_first(ui, sub, true, &mut work).map_err(err)?;
+    Ok(())
+}
+
 /// Erreur d'une crate `no_std` (sans `std::error::Error`), en texte.
 fn err<E: std::fmt::Debug>(e: E) -> String {
     format!("{e:?}")
@@ -65,6 +99,7 @@ fn main() -> Result<(), String> {
         Theme::Light
     };
     let rtl = args.iter().any(|a| a == "--rtl");
+    let menu = args.iter().any(|a| a == "--menu");
 
     let face = Font::parse(ATKINSON).map_err(err)?;
     let regular = [face.with_weight(400)];
@@ -146,6 +181,11 @@ fn main() -> Result<(), String> {
     Button::add(&mut ui, actions, "Enregistrer", ButtonKind::Primary, false).map_err(err)?;
     if rtl {
         ui.set_direction(Dir::Rtl);
+    }
+    if menu {
+        // Clic secondaire sur la troisième rangée de la liste.
+        let x = if rtl { W as i32 - 200 } else { 200 };
+        context_menu(&mut ui, Point::new(x, 150))?;
     }
 
     let started = Instant::now();

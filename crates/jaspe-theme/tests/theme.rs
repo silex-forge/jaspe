@@ -31,7 +31,7 @@ fn values_come_from_tokens_toml() {
     assert_eq!(p.bureau, Rgb::from_hex(0x18_1c21));
     assert_eq!(p.strate, Rgb::from_hex(0x08_0d11));
     assert_eq!(p.accent, Rgb::from_hex(0xff_a838));
-    assert_eq!(p.danger, Rgb::from_hex(0xf4_7b74));
+    assert_eq!(p.danger, Rgb::from_hex(0xf5_827b));
     assert_eq!(
         app_palette(Scheme::Etincelle, Theme::Light).bureau,
         Rgb::from_hex(0xcd_d0d2)
@@ -108,6 +108,13 @@ const PAIRS: &[Pair] = &[
     ("encre/bureau", |p| (p.encre, p.bureau), 3.0),
     ("texte/selection", |p| (p.texte, p.selection), 4.5),
     ("encre/selection", |p| (p.encre, p.selection), 3.0),
+    // Menus : élément destructif et raccourci sur l'élément courant,
+    // liseré de l'élément courant sur la surface du menu.
+    ("danger/selection", |p| (p.danger, p.selection), 4.5),
+    ("texte_doux/selection", |p| (p.texte_doux, p.selection), 4.5),
+    ("encre/eleve", |p| (p.encre, p.eleve), 3.0),
+    ("texte_doux/eleve", |p| (p.texte_doux, p.eleve), 4.5),
+    ("danger/eleve", |p| (p.danger, p.eleve), 4.5),
 ];
 
 #[test]

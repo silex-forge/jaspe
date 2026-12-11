@@ -9,7 +9,15 @@
 //!   défilante ; clavier au widget focalisé puis à ses ancêtres ;
 //!   Tab/Maj+Tab dans l'ordre de l'arbre (le même en droite-à-gauche).
 //! - **États** ([`State`]) : survol, pression, focus (anneau seulement
-//!   au clavier), inactif (hérité par le sous-arbre).
+//!   au clavier), inactif (hérité par le sous-arbre) ; caché
+//!   ([`Ui::set_hidden`] ou délesté par la mise en page) : ni place, ni
+//!   dessin, ni pointeur, ni focus.
+//! - **Couches flottantes** ([`Ui::open_layer`]) : menus et sous-menus
+//!   posés contre une ancre ([`Placement`]), gardés dans la fenêtre,
+//!   dessinés au-dessus de l'arbre ; tant qu'une couche est ouverte, le
+//!   pointeur, la molette et Tab restent dans les couches ; Échap ferme
+//!   celle du focus, un clic dehors les ferme toutes (et n'atteint rien),
+//!   le focus revient à l'ouvreur ; au plus [`MAX_LAYERS`].
 //! - **Invalidation fine** : une réponse ([`Reply`]) salit le dessin ou
 //!   la mise en page du seul widget ; chaque widget garde sa liste
 //!   d'affichage ([`DisplayList`]) ; une liste identique n'abîme rien, une
@@ -47,10 +55,10 @@ pub use event::{
     Action, ActionKind, Button, Clipboard, ClipboardError, Event, Input, Key, MemoryClipboard,
     Mods, NoClipboard, Reply,
 };
-pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Space, Style};
+pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Shed, Space, Style};
 pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
 pub use ui::{
-    FrameStats, Group, MAX_FOCUS_ROUNDS, MAX_WIDGETS, Resources, Ui, UiError, WORK_PER_WIDGET,
-    WidgetId, click, press,
+    Anchor, FrameStats, Group, MAX_FOCUS_ROUNDS, MAX_LAYERS, MAX_WIDGETS, Placement, Resources, Ui,
+    UiError, WORK_PER_WIDGET, WidgetId, click, press,
 };
 pub use widget::{EventCx, PaintCx, Role, Roving, State, Widget};

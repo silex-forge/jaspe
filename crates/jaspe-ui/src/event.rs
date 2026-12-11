@@ -218,6 +218,9 @@ pub enum ActionKind {
     Submitted,
     /// Ligne choisie (rang).
     Selected(usize),
+    /// Couche flottante fermée ([`crate::Ui::open_layer`]) : l'action
+    /// porte l'identifiant de sa racine, déjà retirée.
+    Closed,
 }
 
 /// Action d'un widget.

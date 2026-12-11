@@ -51,7 +51,7 @@ Une seule base minérale, grise et froide (teinte OKLCH 250), commune à tous le
 
 | Jeton | Rôle | Sombre | Clair |
 |---|---|---|---|
-| `danger` | erreur, action destructive, limite atteinte | `#F47B74` | `#B02A2D` |
+| `danger` | erreur, action destructive, limite atteinte | `#F5827B` | `#B02A2D` |
 | `sur_danger` | texte sur `danger` | `#181C21` | `#FFFFFF` |
 
 Il n'y a pas de vert « succès » ni de jaune « avertissement » : un succès est un texte neutre avec l'icône `Character/check` ; un avertissement est un texte neutre avec `Character/attention`. Cela garde l'étincelle unique et évite les paires rouge/vert.

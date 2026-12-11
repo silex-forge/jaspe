@@ -8,6 +8,7 @@ Rendues par Jaspe lui-même (`jaspe-ui` et `jaspe-widgets`, rastérisation sur l
 | `champs-*.png` | champ vide avec indice, rempli, au focus avec curseur, sélection complète, en erreur, inactif |
 | `barre-outils-*.png` | barre d'outils de `fichiers.html` (Précédent, Suivant inactif, Dossier parent, séparateur, place, « Nouveau dossier », Plus d'actions) : au repos, outil survolé, outil appuyé, focus au clavier sur le dernier membre, barre inactive, focus en droite-à-gauche (flèches de sens inversées) |
 | `listes-*.png` | liste au repos, rangée survolée, rangée choisie au focus du clavier avec poignée survolée, liste dense avec rangée choisie et poignée saisie |
+| `menus-*.png` | menu contextuel de `fichiers.html` sous un bouton (Ouvrir, Ouvrir avec, séparateur, Couper, Copier, Coller inactif, séparateur, Supprimer destructif) : ouvert au clavier (premier élément courant), Couper survolé ; avec le sous-menu « Ouvrir avec » ouvert au clavier, en gauche-à-droite et de droite à gauche |
 
 ## Comparaison à `design/mockups/composants.html`
 
@@ -22,3 +23,4 @@ Comparées côte à côte à la planche des composants (capture `design/mockups/
 7. **Anneau de focus du bouton danger** : `sur_danger`, comme le bouton principal prend `sur_accent`. La maquette laissait `focus` sur le fond `danger` : 1,03:1 à 1,49:1 selon le schéma et le thème, un anneau invisible (WCAG 1.4.11 demande 3:1). La maquette est corrigée (`design/mockups/src/base.css`) ; le test `focus_ring_is_visible_on_every_button_kind_and_palette` exige 3:1 pour chaque sorte de bouton dans les douze palettes (relecture 2, M5).
 8. **Bouton d'outil** : survol et focus suivent les pans de 2 px des contrôles, là où `.btn-ic` de la maquette est carré ; l'appui, que la maquette ne montre pas, ajoute le contour `texte_doux` du bouton ordinaire appuyé (3:1 au moins sur `survol` dans les douze palettes, vérifié par le calcul).
 9. **Séparateur de barre** : boîte de 9 px (le filet de 1 px et ses deux marges de 4 px de `.sep-v`), la mise en page n'ayant pas de marges propres.
+10. **Menus** : le sous-menu s'aligne sur le haut de son élément (son premier élément tombe donc 4 px plus bas que lui) ; l'élément parent d'un sous-menu ouvert n'est plus courant (un seul élément courant à l'écran, celui du focus). `danger` sombre éclairci (`#F5827B`) pour que le destructif garde 4,5:1 sur l'élément courant.

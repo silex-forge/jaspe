@@ -61,6 +61,10 @@ pub enum Role {
     ToolBar,
     /// Séparateur.
     Separator,
+    /// Menu (couche flottante d'éléments).
+    Menu,
+    /// Élément de menu.
+    MenuItem,
 }
 
 impl Role {
@@ -78,6 +82,8 @@ impl Role {
             Self::ScrollBar => "scrollbar",
             Self::ToolBar => "toolbar",
             Self::Separator => "separator",
+            Self::Menu => "menu",
+            Self::MenuItem => "menuitem",
         }
     }
 }
@@ -165,6 +171,8 @@ impl Actions {
 pub(crate) struct Requests {
     pub(crate) focus: bool,
     pub(crate) reveal: Option<Rect>,
+    /// Fermer la couche du widget (`false`) ou toutes (`true`).
+    pub(crate) close: Option<bool>,
 }
 
 /// Contexte d'un événement.
@@ -219,6 +227,20 @@ impl<'f, 'a> EventCx<'_, 'f, 'a> {
     /// défilantes ancêtres.
     pub fn reveal(&mut self, rect: Rect) {
         self.requests.reveal = Some(rect);
+    }
+
+    /// Demande la fermeture de la couche flottante du widget et de celles
+    /// qui sont au-dessus (après l'entrée) ; sans effet hors d'une couche.
+    pub fn close_layer(&mut self) {
+        if self.requests.close.is_none() {
+            self.requests.close = Some(false);
+        }
+    }
+
+    /// Demande la fermeture de toutes les couches flottantes (après
+    /// l'entrée) : un élément de menu choisi.
+    pub fn close_all_layers(&mut self) {
+        self.requests.close = Some(true);
     }
 
     /// Magasin des textes.

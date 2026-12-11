@@ -40,7 +40,7 @@ texte_inactif = "#6F757B"
 cadre_systeme = "#E7EEF5"
 
 [theme.sombre.etat]
-danger = "#F47B74"
+danger = "#F5827B"
 sur_danger = "#181C21"
 
 [theme.sombre.terminal]

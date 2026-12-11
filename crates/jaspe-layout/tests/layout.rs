@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use jaspe_geom::{Fixed, Rect};
 use jaspe_layout::{
     Align, Axis, Content, Dim, Dir, Edges, Frame, Justify, Kind, LayoutError, MAX_DEPTH, MAX_NODES,
-    Measure, NodeId, Space, Stats, Style, Tree, Work,
+    Measure, NodeId, Shed, Space, Stats, Style, Tree, Work,
 };
 use jaspe_testkit::Rng;
 
@@ -894,6 +894,16 @@ fn incremental_equals_full_under_random_mutations() {
                 4 => {
                     t.set_scroll(n, px(rng.range_i32(-20, 300))).unwrap();
                 }
+                5 => {
+                    // Replié ou montré, délestable ou marque de débordement.
+                    let mut st = t.style(n).unwrap();
+                    if rng.coin() {
+                        st.collapsed = !st.collapsed;
+                    } else {
+                        st.shed = [Shed::Keep, Shed::Drop, Shed::Marker][rng.below(3) as usize];
+                    }
+                    t.set_style(n, st).unwrap();
+                }
                 _ => {}
             }
             let (w, h) = if rng.below(4) == 0 {
@@ -907,13 +917,47 @@ fn incremental_equals_full_under_random_mutations() {
                 full.set_scroll(new, t.scroll(old).unwrap()).unwrap();
             }
             full.compute(order[0], w, h, &mut m).unwrap();
-            let got: Vec<(Frame, bool)> = nodes(&t, root)
+            // Les nœuds cachés par un ancêtre gardent leur dernier cadre :
+            // seuls les nœuds montrés jusqu'à la racine sont comparés.
+            let visible = |t: &Tree, x: NodeId| {
+                let mut cur = Some(x);
+                while let Some(c) = cur {
+                    if t.shown(c) != Some(true) {
+                        return false;
+                    }
+                    cur = t.parent(c).unwrap();
+                }
+                true
+            };
+            let got: Vec<(Frame, bool, bool)> = nodes(&t, root)
                 .iter()
-                .map(|&x| (t.absolute(x).unwrap(), t.overflows(x).unwrap()))
+                .map(|&x| {
+                    let v = visible(&t, x);
+                    (
+                        if v {
+                            t.absolute(x).unwrap()
+                        } else {
+                            Frame::default()
+                        },
+                        v && t.overflows(x).unwrap(),
+                        v,
+                    )
+                })
                 .collect();
-            let want: Vec<(Frame, bool)> = order
+            let want: Vec<(Frame, bool, bool)> = order
                 .iter()
-                .map(|&x| (full.absolute(x).unwrap(), full.overflows(x).unwrap()))
+                .map(|&x| {
+                    let v = visible(&full, x);
+                    (
+                        if v {
+                            full.absolute(x).unwrap()
+                        } else {
+                            Frame::default()
+                        },
+                        v && full.overflows(x).unwrap(),
+                        v,
+                    )
+                })
                 .collect();
             assert_eq!(got, want);
         }

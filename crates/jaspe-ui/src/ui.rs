@@ -33,6 +33,69 @@ pub const MAX_FOCUS_ROUNDS: usize = 4;
 /// textes : budget par défaut de [`Ui::default_work`].
 pub const WORK_PER_WIDGET: u64 = 1024;
 
+/// Couches flottantes ouvertes au plus ([`Ui::open_layer`]) : un menu et
+/// ses sous-menus.
+pub const MAX_LAYERS: usize = 8;
+
+/// Placement d'une couche contre son ancre ; la couche reste dans la
+/// fenêtre (retournée de l'autre côté de l'ancre, puis poussée).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Placement {
+    /// Sous l'ancre, alignée à son début (menu d'un bouton, menu
+    /// contextuel à une ancre vide) ; au-dessus s'il manque de place.
+    Below,
+    /// Après l'ancre, alignée en haut (sous-menu) ; avant s'il manque de
+    /// place.
+    After,
+}
+
+/// Ancre d'une couche flottante.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Anchor {
+    /// Rectangle physique fixe.
+    Rect(Rect),
+    /// Point physique (clic secondaire d'un menu contextuel) : la couche
+    /// part de ce point.
+    Point(Point),
+    /// Rectangle courant d'un widget (bouton, élément de menu) : la
+    /// couche le suit quand il bouge ; s'il disparaît, elle garde sa
+    /// dernière place.
+    Widget(WidgetId),
+}
+
+impl From<Rect> for Anchor {
+    fn from(r: Rect) -> Self {
+        Self::Rect(r)
+    }
+}
+
+impl From<Point> for Anchor {
+    fn from(p: Point) -> Self {
+        Self::Point(p)
+    }
+}
+
+impl From<WidgetId> for Anchor {
+    fn from(id: WidgetId) -> Self {
+        Self::Widget(id)
+    }
+}
+
+/// Une couche flottante ouverte.
+#[derive(Clone, Copy, Debug)]
+struct Layer {
+    root: u32,
+    anchor: Anchor,
+    /// Derniers bords de l'ancre (gauche, haut, droite, bas) : ceux d'un
+    /// point sont confondus, ce qu'un [`Rect`] vide ne garderait pas.
+    last: [i32; 4],
+    placement: Placement,
+    /// Focus à l'ouverture, rendu à la fermeture s'il est encore là.
+    opener: Option<WidgetId>,
+    /// Début de son sous-arbre dans l'ordre de dessin.
+    start: usize,
+}
+
 /// Identifiant stable d'un widget ; périmé quand le widget est retiré
 /// (une case réutilisée ne ressuscite pas l'ancien identifiant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -53,6 +116,8 @@ pub enum UiError {
     /// Budget de travail épuisé : ce qui reste à faire l'est au passage
     /// suivant.
     Exhausted,
+    /// [`MAX_LAYERS`] couches déjà ouvertes.
+    TooManyLayers,
 }
 
 impl fmt::Display for UiError {
@@ -62,6 +127,7 @@ impl fmt::Display for UiError {
             Self::TooManyWidgets => f.write_str("trop de widgets"),
             Self::Layout(e) => write!(f, "mise en page : {e}"),
             Self::Exhausted => f.write_str("budget de l'interface dépassé"),
+            Self::TooManyLayers => f.write_str("trop de couches flottantes"),
         }
     }
 }
@@ -101,6 +167,10 @@ struct Slot {
     /// Inactif par lui-même ([`Ui::set_disabled`]) ; `state.disabled` y
     /// ajoute l'inactivité héritée des ancêtres.
     own_disabled: bool,
+    /// Caché par lui-même ([`Ui::set_hidden`]) ; `hidden` y ajoute les
+    /// ancêtres cachés et le délestage de la mise en page.
+    own_hidden: bool,
+    hidden: bool,
     /// Cadre physique (24.8) et rectangle arrondi au dernier passage.
     frame: Frame,
     rect: Rect,
@@ -136,6 +206,8 @@ impl Slot {
                 disabled: false,
             },
             own_disabled: false,
+            own_hidden: false,
+            hidden: false,
             frame: Frame {
                 x: Fixed::ZERO,
                 y: Fixed::ZERO,
@@ -177,6 +249,11 @@ impl Widget for Group {
 
 /// Arrondi au pixel d'un cadre (chaque bord à part, comme
 /// [`Tree::rect`]).
+/// Bords (gauche, haut, droite, bas) d'un rectangle.
+const fn edges(r: Rect) -> [i32; 4] {
+    [r.x0(), r.y0(), r.x1(), r.y1()]
+}
+
 fn frame_rect(f: Frame) -> Rect {
     let r = |v: Fixed| v.saturating_add(Fixed::from_raw(128)).floor();
     Rect::from_ltrb(
@@ -231,6 +308,11 @@ pub struct Ui<'f, 'a> {
     pending_focus_out: Option<u32>,
     actions: Actions,
     atlas: Option<Atlas<'a>>,
+    /// Couches flottantes, de la plus basse à la plus haute.
+    layers: Vec<Layer>,
+    /// Fermeture demandée par un widget pendant l'entrée : son widget et
+    /// « toutes ».
+    close_request: Option<(u32, bool)>,
     growth: u64,
     /// Textes de listes gardées sans mise en forme dessinée (compteur).
     missing_texts: u32,
@@ -312,6 +394,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             pending_focus_out: None,
             actions: Actions::default(),
             atlas: None,
+            layers: Vec::new(),
+            close_request: None,
             growth: 0,
             missing_texts: 0,
         })
@@ -514,9 +598,358 @@ impl<'f, 'a> Ui<'f, 'a> {
             push_counted(&mut self.free, k, &mut self.growth);
             self.live = self.live.saturating_sub(1);
         }
+        // Une couche dont la racine est retirée est fermée.
+        let slots = &self.slots;
+        self.layers.retain(|l| {
+            usize::try_from(l.root)
+                .ok()
+                .and_then(|r| slots.get(r))
+                .is_some_and(|s| s.live)
+        });
+        if self
+            .close_request
+            .is_some_and(|(w, _)| !self.slot(w).is_some_and(|s| s.live))
+        {
+            self.close_request = None;
+        }
         self.order_dirty = true;
         self.layout_dirty = true;
         Ok(())
+    }
+
+    // ---- Couches flottantes -------------------------------------------
+
+    /// Ouvre une couche flottante : `widget` en est la racine, de style
+    /// `style`, mise en page à sa taille naturelle (bornée par la fenêtre)
+    /// et posée contre `anchor` selon `placement`. Ses enfants
+    /// s'ajoutent par [`Ui::add`]. Le focus courant est noté : il lui est
+    /// rendu à la fermeture. La couche se ferme par Échap, par un clic
+    /// hors de toutes les couches, par [`Ui::close_layer`] ou à la demande
+    /// d'un de ses widgets ([`EventCx::close_layer`]) ; l'action
+    /// [`crate::ActionKind::Closed`] le signale.
+    ///
+    /// # Errors
+    /// [`UiError::TooManyLayers`], [`UiError::TooManyWidgets`],
+    /// [`UiError::Layout`].
+    pub fn open_layer<W: Widget>(
+        &mut self,
+        anchor: impl Into<Anchor>,
+        placement: Placement,
+        style: Style,
+        widget: W,
+    ) -> Result<WidgetId, UiError> {
+        if self.layers.len() >= MAX_LAYERS {
+            return Err(UiError::TooManyLayers);
+        }
+        let anchor = anchor.into();
+        let last = match anchor {
+            Anchor::Rect(r) => edges(r),
+            Anchor::Point(p) => [p.x, p.y, p.x, p.y],
+            Anchor::Widget(w) => edges(self.rect(w).ok_or(UiError::UnknownWidget)?),
+        };
+        let node = self.tree.add(style)?;
+        let i = if let Some(i) = self.free.pop() {
+            i
+        } else {
+            let Ok(i) = u32::try_from(self.slots.len()) else {
+                let _ = self.tree.remove(node);
+                return Err(UiError::TooManyWidgets);
+            };
+            push_counted(&mut self.slots, Slot::dead(0), &mut self.growth);
+            i
+        };
+        if let Some(s) = self.slot_mut(i) {
+            let generation = s.generation;
+            let list = core::mem::take(&mut s.list);
+            *s = Slot::dead(generation);
+            s.list = list;
+            s.live = true;
+            s.widget = Some(Box::new(widget));
+            s.node = Some(node);
+        }
+        self.live = self.live.saturating_add(1);
+        let opener = self.focus.map(|f| self.id_of(f));
+        push_counted(
+            &mut self.layers,
+            Layer {
+                root: i,
+                anchor,
+                last,
+                placement,
+                opener,
+                start: 0,
+            },
+            &mut self.growth,
+        );
+        self.order_dirty = true;
+        self.layout_dirty = true;
+        self.enqueue(i);
+        Ok(self.id_of(i))
+    }
+
+    /// Ferme la couche de racine `id` et celles qui sont au-dessus ; le
+    /// focus, s'il y était, revient à l'ouvreur de `id`.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`] si `id` n'est pas la racine d'une couche
+    /// ouverte.
+    pub fn close_layer(&mut self, id: WidgetId, work: &mut Work) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        let k = self
+            .layers
+            .iter()
+            .position(|l| l.root == i)
+            .ok_or(UiError::UnknownWidget)?;
+        let clipboard = &mut crate::event::NoClipboard;
+        self.flush_deferred(clipboard, work);
+        self.close_from(k, clipboard, work)?;
+        self.settle_focus(clipboard, work)
+    }
+
+    /// Racines des couches ouvertes, de la plus basse à la plus haute.
+    pub fn layers(&self) -> impl Iterator<Item = WidgetId> + '_ {
+        self.layers.iter().map(|l| self.id_of(l.root))
+    }
+
+    /// Racine de la couche ouverte qui contient `id` (`None` : dans
+    /// l'arbre).
+    #[must_use]
+    pub fn layer(&self, id: WidgetId) -> Option<WidgetId> {
+        let i = self.index(id).ok()?;
+        let k = self.layer_of(i)?;
+        self.layers.get(k).map(|l| self.id_of(l.root))
+    }
+
+    /// Enfants, dans l'ordre.
+    pub fn children(&self, id: WidgetId) -> impl Iterator<Item = WidgetId> + '_ {
+        let kids = self
+            .index(id)
+            .ok()
+            .and_then(|i| self.slot(i))
+            .map_or(&[][..], |s| s.children.as_slice());
+        kids.iter().map(|&c| self.id_of(c))
+    }
+
+    /// Couche de `i` : celle dont la racine est son plus lointain ancêtre
+    /// (au plus `MAX_DEPTH` ancêtres).
+    fn layer_of(&self, i: u32) -> Option<usize> {
+        if self.layers.is_empty() {
+            return None;
+        }
+        let mut cur = i;
+        for _ in 0..=jaspe_layout::MAX_DEPTH {
+            match self.slot(cur).and_then(|s| s.parent) {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        self.layers.iter().position(|l| l.root == cur)
+    }
+
+    /// Ferme les couches `k` et au-dessus, de la plus haute à la plus
+    /// basse ; le focus, s'il y était, revient à l'ouvreur de `k` (avec
+    /// l'anneau s'il était visible).
+    fn close_from(
+        &mut self,
+        k: usize,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Result<(), UiError> {
+        let Some(layer) = self.layers.get(k).copied() else {
+            return Ok(());
+        };
+        let inside = self
+            .focus
+            .and_then(|f| self.layer_of(f))
+            .is_some_and(|l| l >= k);
+        let visible = self
+            .focus
+            .and_then(|f| self.slot(f))
+            .is_some_and(|s| s.state.focus_visible);
+        while self.layers.len() > k {
+            let Some(top) = self.layers.last().copied() else {
+                break;
+            };
+            let id = self.id_of(top.root);
+            self.actions.push(Action {
+                id,
+                kind: crate::event::ActionKind::Closed,
+            });
+            // Retire aussi l'entrée de la couche.
+            self.remove(id)?;
+        }
+        if inside {
+            let back = layer
+                .opener
+                .and_then(|o| self.index(o).ok())
+                .filter(|&o| self.focusable(o));
+            self.move_focus(back, visible, clipboard, work)?;
+        }
+        Ok(())
+    }
+
+    /// Le point `p` est-il dans une couche ? Rend la plus haute.
+    fn layer_at(&self, p: Point) -> Option<usize> {
+        self.layers
+            .iter()
+            .rposition(|l| self.slot(l.root).is_some_and(|s| s.rect.contains(p)))
+    }
+
+    /// Position d'une couche de taille `size` contre son ancre.
+    fn layer_origin(&self, layer: &Layer, size: Size) -> Point {
+        let (w, h) = (
+            i32::try_from(size.width).unwrap_or(i32::MAX),
+            i32::try_from(size.height).unwrap_or(i32::MAX),
+        );
+        let (ww, wh) = (
+            i32::try_from(self.size.width).unwrap_or(i32::MAX),
+            i32::try_from(self.size.height).unwrap_or(i32::MAX),
+        );
+        let [ax0, ay0, ax1, ay1] = match layer.anchor {
+            Anchor::Widget(w) => self.rect(w).map_or(layer.last, edges),
+            Anchor::Rect(r) => edges(r),
+            Anchor::Point(p) => [p.x, p.y, p.x, p.y],
+        };
+        let ltr = self.dir == Dir::Ltr;
+        let fits_x = |x: i32| x >= 0 && x.saturating_add(w) <= ww;
+        let fits_y = |y: i32| y >= 0 && y.saturating_add(h) <= wh;
+        let (x, y) = match layer.placement {
+            Placement::Below => {
+                let x = if ltr { ax0 } else { ax1.saturating_sub(w) };
+                let below = ay1;
+                let above = ay0.saturating_sub(h);
+                let y = if fits_y(below) || !fits_y(above) {
+                    below
+                } else {
+                    above
+                };
+                (x, y)
+            }
+            Placement::After => {
+                let after = if ltr { ax1 } else { ax0.saturating_sub(w) };
+                let before = if ltr { ax0.saturating_sub(w) } else { ax1 };
+                let x = if fits_x(after) || !fits_x(before) {
+                    after
+                } else {
+                    before
+                };
+                (x, ay0)
+            }
+        };
+        // Poussée dans la fenêtre (au coin haut gauche si elle est plus
+        // grande).
+        let clampv = |v: i32, len: i32, room: i32| v.min(room.saturating_sub(len)).max(0);
+        Point::new(clampv(x, w, ww), clampv(y, h, wh))
+    }
+
+    // ---- Widgets cachés -----------------------------------------------
+
+    /// Cache (ou montre) le widget et son sous-arbre : ni place dans la
+    /// mise en page, ni dessin, ni pointeur, ni focus. Un widget caché
+    /// perd survol, pression, capture et focus comme un widget inactif.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`], [`UiError::Layout`].
+    pub fn set_hidden(&mut self, id: WidgetId, hidden: bool) -> Result<(), UiError> {
+        let i = self.index(id)?;
+        let node = self
+            .slot(i)
+            .and_then(|s| s.node)
+            .ok_or(UiError::UnknownWidget)?;
+        let mut style = self.tree.style(node)?;
+        if style.collapsed != hidden {
+            style.collapsed = hidden;
+            self.tree.set_style(node, style)?;
+            self.layout_dirty = true;
+        }
+        if let Some(s) = self.slot_mut(i) {
+            s.own_hidden = hidden;
+        }
+        // Effet immédiat, avant le prochain passage (qui le confirme).
+        self.stack.clear();
+        push_counted(&mut self.stack, i, &mut self.growth);
+        while let Some(k) = self.stack.pop() {
+            let inherited = self
+                .slot(k)
+                .and_then(|s| s.parent)
+                .and_then(|p| self.slot(p))
+                .is_some_and(|p| p.hidden);
+            let own = self.slot(k).is_some_and(|s| s.own_hidden);
+            self.set_hidden_index(k, own || inherited);
+            let n = self.slot(k).map_or(0, |s| s.children.len());
+            for c in 0..n {
+                let child = self.slot(k).and_then(|s| s.children.get(c).copied());
+                if let Some(child) = child {
+                    push_counted(&mut self.stack, child, &mut self.growth);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Caché (par lui-même, un ancêtre ou le délestage) ?
+    #[must_use]
+    pub fn hidden(&self, id: WidgetId) -> Option<bool> {
+        let i = self.index(id).ok()?;
+        self.slot(i).map(|s| s.hidden)
+    }
+
+    /// Note que `k` est caché ou non ; caché, il perd survol, pression,
+    /// capture et focus (événements différés, comme pour un inactif).
+    fn set_hidden_index(&mut self, k: u32, hidden: bool) {
+        let Some(s) = self.slots.get_mut(usize::try_from(k).unwrap_or(usize::MAX)) else {
+            return;
+        };
+        if s.hidden == hidden {
+            return;
+        }
+        s.hidden = hidden;
+        if hidden {
+            s.state.hovered = false;
+            s.state.pressed = false;
+            s.state.focused = false;
+            s.state.focus_visible = false;
+            if self.hover == Some(k) {
+                self.hover = None;
+            }
+            if self.focus == Some(k) {
+                self.focus = None;
+                self.pending_focus_out = Some(k);
+            }
+            if self.capture == Some(k) {
+                self.capture = None;
+                self.pending_cancel = Some(k);
+            }
+        }
+        self.enqueue(k);
+    }
+
+    /// Style de mise en page.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`].
+    pub fn style(&self, id: WidgetId) -> Result<Style, UiError> {
+        let i = self.index(id)?;
+        let node = self
+            .slot(i)
+            .and_then(|s| s.node)
+            .ok_or(UiError::UnknownWidget)?;
+        Ok(self.tree.style(node)?)
+    }
+
+    /// Délesté au dernier placement ([`jaspe_layout::Shed::Drop`] dans une
+    /// pile trop étroite), et non caché par [`Ui::set_hidden`] : ce qu'un
+    /// menu de débordement doit reprendre.
+    #[must_use]
+    pub fn shed(&self, id: WidgetId) -> Option<bool> {
+        let s = self.slot(self.index(id).ok()?)?;
+        let node = s.node?;
+        let style = self.tree.style(node).ok()?;
+        Some(
+            !s.own_hidden
+                && style.shed == jaspe_layout::Shed::Drop
+                && self.tree.shown(node) == Some(false),
+        )
     }
 
     /// Change le style de mise en page.
@@ -966,6 +1399,16 @@ impl<'f, 'a> Ui<'f, 'a> {
             let w = Fixed::from_int(i32::try_from(size.width).unwrap_or(i32::MAX));
             let h = Fixed::from_int(i32::try_from(size.height).unwrap_or(i32::MAX));
             self.tree.compute_with(root, w, h, &mut self.texts, work)?;
+            for k in 0..self.layers.len() {
+                let node = self
+                    .layers
+                    .get(k)
+                    .and_then(|l| self.slot(l.root))
+                    .and_then(|s| s.node);
+                if let Some(node) = node {
+                    self.tree.compute_fit(node, w, h, &mut self.texts, work)?;
+                }
+            }
             self.layout_dirty = false;
             self.geometry_dirty = true;
             stats.laid_out = true;
@@ -989,23 +1432,57 @@ impl<'f, 'a> Ui<'f, 'a> {
         Ok(stats)
     }
 
+    /// Ordre de dessin : l'arbre, puis chaque couche de la plus basse à la
+    /// plus haute (chacune en préfixe, d'un seul tenant).
     fn rebuild_order(&mut self) {
         self.order.clear();
-        self.stack.clear();
-        push_counted(&mut self.stack, self.root, &mut self.growth);
-        while let Some(i) = self.stack.pop() {
-            push_counted(&mut self.order, i, &mut self.growth);
-            let Some(s) = self.slots.get(usize::try_from(i).unwrap_or(usize::MAX)) else {
-                continue;
-            };
-            for &c in s.children.iter().rev() {
-                if self.stack.len() == self.stack.capacity() {
-                    self.growth = self.growth.saturating_add(1);
+        for k in 0..=self.layers.len() {
+            let top = match k.checked_sub(1) {
+                None => self.root,
+                Some(l) => {
+                    let Some(layer) = self.layers.get_mut(l) else {
+                        break;
+                    };
+                    layer.start = self.order.len();
+                    layer.root
                 }
-                self.stack.push(c);
+            };
+            self.stack.clear();
+            push_counted(&mut self.stack, top, &mut self.growth);
+            while let Some(i) = self.stack.pop() {
+                push_counted(&mut self.order, i, &mut self.growth);
+                let Some(s) = self.slots.get(usize::try_from(i).unwrap_or(usize::MAX)) else {
+                    continue;
+                };
+                for &c in s.children.iter().rev() {
+                    if self.stack.len() == self.stack.capacity() {
+                        self.growth = self.growth.saturating_add(1);
+                    }
+                    self.stack.push(c);
+                }
             }
         }
         self.order_dirty = false;
+    }
+
+    /// Tranche de l'ordre où cherchent le pointeur (toutes les couches)
+    /// quand une couche est ouverte.
+    fn pointer_range(&self) -> core::ops::Range<usize> {
+        let start = self.layers.first().map_or(0, |l| l.start);
+        start..self.order.len()
+    }
+
+    /// Tranche de l'ordre de la couche `k` (`None` : l'arbre sans couche).
+    fn layer_range(&self, k: Option<usize>) -> core::ops::Range<usize> {
+        let end_of = |k: usize| {
+            self.layers
+                .get(k.saturating_add(1))
+                .map_or(self.order.len(), |l| l.start)
+        };
+        match k {
+            None => 0..self.layers.first().map_or(self.order.len(), |l| l.start),
+            Some(k) => self.layers.get(k).map_or(0, |l| l.start)..end_of(k),
+        }
     }
 
     /// Relit les cadres de haut en bas (l'ordre préfixe place le parent
@@ -1021,15 +1498,30 @@ impl<'f, 'a> Ui<'f, 'a> {
             let Some(&i) = self.order.get(k) else { break };
             let Some(s) = self.slot(i) else { continue };
             let Some(node) = s.node else { continue };
+            let parent_hidden = s
+                .parent
+                .and_then(|p| self.slot(p))
+                .is_some_and(|p| p.hidden);
+            let hidden = s.own_hidden || parent_hidden || self.tree.shown(node) == Some(false);
             let (frame, clip) = match s.parent.and_then(|p| self.slot(p)) {
-                None => (
-                    self.tree.frame(node).map_or(Frame::default(), |f| Frame {
-                        x: Fixed::ZERO,
-                        y: Fixed::ZERO,
-                        ..f
-                    }),
-                    window,
-                ),
+                None => {
+                    let f = self.tree.frame(node).unwrap_or_default();
+                    let origin = self
+                        .layers
+                        .iter()
+                        .find(|l| l.root == i)
+                        .map_or(Point::ORIGIN, |l| {
+                            self.layer_origin(l, frame_rect(f).size())
+                        });
+                    (
+                        Frame {
+                            x: Fixed::from_int(origin.x),
+                            y: Fixed::from_int(origin.y),
+                            ..f
+                        },
+                        window,
+                    )
+                }
                 Some(p) => {
                     let pnode = p.node.ok_or(UiError::UnknownWidget)?;
                     let frame = self
@@ -1046,6 +1538,17 @@ impl<'f, 'a> Ui<'f, 'a> {
                     (frame, clip)
                 }
             };
+            // Caché : rien ne se dessine ni ne se touche.
+            let clip = if hidden { Rect::EMPTY } else { clip };
+            // Une couche garde la dernière place de son widget d'ancre.
+            if let Some(k) = self.layers.iter().position(|l| l.root == i)
+                && let Some(Anchor::Widget(w)) = self.layers.get(k).map(|l| l.anchor)
+                && let Some(r) = self.rect(w)
+                && let Some(l) = self.layers.get_mut(k)
+            {
+                l.last = edges(r);
+            }
+            self.set_hidden_index(i, hidden);
             let rect = frame_rect(frame);
             let s = self
                 .slots
@@ -1358,14 +1861,18 @@ impl<'f, 'a> Ui<'f, 'a> {
 
     fn focusable(&self, i: u32) -> bool {
         self.slot(i).is_some_and(|s| {
-            s.live && !s.state.disabled && s.widget.as_ref().is_some_and(|w| w.focusable())
+            s.live
+                && !s.state.disabled
+                && !s.hidden
+                && s.widget.as_ref().is_some_and(|w| w.focusable())
         })
     }
 
     /// Widget interactif le plus haut sous `p` (le dernier dessiné), même
     /// inactif : un widget inactif cache ceux qu'il recouvre.
     fn hit(&self, p: Point, work: &mut Work) -> Result<Option<u32>, UiError> {
-        for &i in self.order.iter().rev() {
+        let range = self.pointer_range();
+        for &i in self.order.get(range).unwrap_or_default().iter().rev() {
             if !work.spend(1) {
                 return Err(UiError::Exhausted);
             }
@@ -1383,7 +1890,8 @@ impl<'f, 'a> Ui<'f, 'a> {
 
     /// Widget le plus profond sous `p`, interactif ou non (molette).
     fn deepest(&self, p: Point, work: &mut Work) -> Result<Option<u32>, UiError> {
-        for &i in self.order.iter().rev() {
+        let range = self.pointer_range();
+        for &i in self.order.get(range).unwrap_or_default().iter().rev() {
             if !work.spend(1) {
                 return Err(UiError::Exhausted);
             }
@@ -1443,7 +1951,27 @@ impl<'f, 'a> Ui<'f, 'a> {
         if requests.focus {
             self.focus_request = Some(i);
         }
+        if let Some(all) = requests.close {
+            let all = all || self.close_request.is_some_and(|(_, a)| a);
+            self.close_request = Some((i, all));
+        }
         reply
+    }
+
+    /// Applique la fermeture demandée par un widget pendant l'entrée.
+    fn apply_close(
+        &mut self,
+        clipboard: &mut dyn Clipboard,
+        work: &mut Work,
+    ) -> Result<(), UiError> {
+        let Some((i, all)) = self.close_request.take() else {
+            return Ok(());
+        };
+        let k = if all { Some(0) } else { self.layer_of(i) };
+        match k {
+            Some(k) if k < self.layers.len() => self.close_from(k, clipboard, work),
+            _ => Ok(()),
+        }
     }
 
     /// Livre `event` à `i` puis à ses ancêtres tant qu'il n'est pas
@@ -1604,13 +2132,22 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// Prochain widget focalisable dans l'ordre de l'arbre (sens logique,
     /// le même en droite-à-gauche), en bouclant.
     fn next_focus(&self, back: bool, work: &mut Work) -> Result<Option<u32>, UiError> {
-        let n = self.order.len();
+        // Dans la couche du focus, ou la plus haute ; sans couche, l'arbre.
+        let range = if self.layers.is_empty() {
+            self.layer_range(None)
+        } else {
+            let k = self
+                .focus
+                .and_then(|f| self.layer_of(f))
+                .unwrap_or(self.layers.len().saturating_sub(1));
+            self.layer_range(Some(k))
+        };
+        let order = self.order.get(range).unwrap_or_default();
+        let n = order.len();
         if n == 0 {
             return Ok(None);
         }
-        let start = self
-            .focus
-            .and_then(|f| self.order.iter().position(|&i| i == f));
+        let start = self.focus.and_then(|f| order.iter().position(|&i| i == f));
         for step in 1..=n {
             if !work.spend(1) {
                 return Err(UiError::Exhausted);
@@ -1625,7 +2162,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 (None, false) => step.saturating_sub(1),
                 (None, true) => n.saturating_sub(step),
             };
-            if let Some(&i) = self.order.get(k)
+            if let Some(&i) = order.get(k)
                 && self.focusable(i)
                 && self.tab_stop(i, work)?
             {
@@ -1779,8 +2316,9 @@ impl<'f, 'a> Ui<'f, 'a> {
         // Même après un budget épuisé : les demandes faites pendant
         // l'entrée sont appliquées ou perdues, jamais gardées pour une
         // autre entrée.
+        let closed = self.apply_close(clipboard, work);
         let settled = self.settle_focus(clipboard, work);
-        routed.and(settled)
+        routed.and(closed).and(settled)
     }
 
     fn route(
@@ -1808,6 +2346,20 @@ impl<'f, 'a> Ui<'f, 'a> {
                 self.pointer = Some(p);
                 if self.capture.is_some() {
                     return Ok(());
+                }
+                if !self.layers.is_empty() {
+                    match self.layer_at(p) {
+                        // Hors de toute couche : toutes se ferment, et le
+                        // clic n'atteint rien.
+                        None => {
+                            self.close_from(0, clipboard, work)?;
+                            return self.update_hover(Some(p), work);
+                        }
+                        Some(k) => self.close_from(k.saturating_add(1), clipboard, work)?,
+                    }
+                    if self.order_dirty {
+                        self.rebuild_order();
+                    }
                 }
                 let target = self.hit(p, work)?;
                 let Some(t) = target.filter(|&t| self.slot(t).is_some_and(|s| !s.state.disabled))
@@ -1848,6 +2400,9 @@ impl<'f, 'a> Ui<'f, 'a> {
                 self.update_hover(Some(p), work)?;
             }
             Input::Wheel { at, dx, dy } => {
+                if !self.layers.is_empty() && self.layer_at(at).is_none() {
+                    return Ok(());
+                }
                 let Some(t) = self.deepest(at, work)? else {
                     return Ok(());
                 };
@@ -1870,6 +2425,12 @@ impl<'f, 'a> Ui<'f, 'a> {
                     if let Some(to) = self.roving_target(key, work)? {
                         self.move_focus(Some(to), true, clipboard, work)?;
                     }
+                } else if !handled && plain && key == Key::Escape && !self.layers.is_empty() {
+                    let k = self
+                        .focus
+                        .and_then(|f| self.layer_of(f))
+                        .unwrap_or(self.layers.len().saturating_sub(1));
+                    self.close_from(k, clipboard, work)?;
                 } else if !handled && key == Key::Tab && !mods.ctrl && !mods.alt {
                     let next = self.next_focus(mods.shift, work)?;
                     if next.is_some() {
@@ -1889,6 +2450,8 @@ impl<'f, 'a> Ui<'f, 'a> {
                     self.set_state(c, |s| s.pressed = false);
                     self.call(c, &Event::PointerCancel, clipboard, work);
                 }
+                // Une fenêtre qui perd le focus ferme ses menus.
+                self.close_from(0, clipboard, work)?;
                 self.update_hover(None, work)?;
             }
         }

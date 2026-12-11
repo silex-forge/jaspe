@@ -203,7 +203,8 @@ impl Button {
     }
 
     /// Icône dans le sens `dir`.
-    fn icon_for(&self, dir: Dir) -> Option<&'static str> {
+    #[must_use]
+    pub fn icon_for(&self, dir: Dir) -> Option<&'static str> {
         match (dir, self.icon_rtl) {
             (Dir::Rtl, Some(name)) => Some(name),
             _ => self.icon,

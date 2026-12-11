@@ -3,7 +3,8 @@
 //! tenu à jour par les seuls dégâts est identique, au pixel, au rendu
 //! entier d'une interface **neuve** construite dans le même état. Un rendu
 //! comparé à la même interface ne verrait pas une erreur d'état partagé
-//! (mise en forme perdue, cache périmé).
+//! (mise en forme perdue, cache périmé). Les menus (couches flottantes,
+//! sous-menus, élément courant au clavier) font partie de l'état.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -13,14 +14,17 @@
 mod common;
 
 use common::{Env, Renderer};
-use jaspe_geom::{Fixed, Size};
+use jaspe_geom::{Fixed, Point, Size};
 use jaspe_testkit::Rng;
 use jaspe_text::Work;
 use jaspe_theme::{Theme, Token, font};
 use jaspe_ui::{
-    Axis, Content, Dim, Dir, Group, Kind, Reply, Space, Style, TextId, Ui, UiError, WidgetId,
+    Anchor, Axis, Content, Dim, Dir, Group, Input, Key, Kind, MemoryClipboard, Mods, Placement,
+    Reply, Space, Style, TextId, Ui, UiError, WidgetId,
 };
-use jaspe_widgets::{Button, ButtonKind, CheckBox, Label, Separator, TextField, Toolbar};
+use jaspe_widgets::{
+    Button, ButtonKind, CheckBox, ItemKind, Label, Menu, MenuItem, Separator, TextField, Toolbar,
+};
 
 /// Textes : longs (repliés), courts, marques empilées au-dessus et
 /// au-dessous, approches négatives, droite-à-gauche, vide.
@@ -59,8 +63,9 @@ enum Spec {
     Field {
         value: usize,
     },
-    /// Barre d'outils : trois outils, séparateur, place, bouton ; `off`
-    /// dit quels outils sont inactifs (un bit chacun).
+    /// Barre d'outils : trois outils, séparateur, place, bouton, bouton de
+    /// débordement (montré si la barre est trop étroite) ; `off` dit quels
+    /// outils sont inactifs (un bit chacun).
     Tools {
         off: u8,
     },
@@ -74,6 +79,146 @@ struct Model {
     /// Le générateur tire aussi des barres d'outils (sans elles, la suite
     /// tirée est celle des graines d'avant leur arrivée).
     tools: bool,
+    /// Le générateur ouvre, change et parcourt aussi des menus (même règle).
+    menus: bool,
+    menu: Option<MenuModel>,
+}
+
+/// Élément de menu : libellé, raccourci, inactif, destructif.
+#[derive(Clone, Copy, Debug)]
+struct ItemSpec {
+    text: usize,
+    shortcut: Option<usize>,
+    off: bool,
+    danger: bool,
+}
+
+/// Ancre d'un menu : un point, ou le widget `k` de la rangée `r`.
+#[derive(Clone, Copy, Debug)]
+enum MenuAnchor {
+    Point(i32, i32),
+    Widget(usize, usize),
+}
+
+/// Menu ouvert : son premier élément ouvre un sous-menu, parfois ouvert ;
+/// focus (couche, élément, anneau) relu de l'interface après chaque pas.
+#[derive(Clone, Debug)]
+struct MenuModel {
+    anchor: MenuAnchor,
+    items: Vec<ItemSpec>,
+    sub: Option<Vec<ItemSpec>>,
+    focus: Option<(usize, usize, bool)>,
+}
+
+const SHORTCUTS: [&str; 3] = ["Ctrl+X", "Entrée", "\u{5e9}+1"];
+
+/// Menu vivant : racine et éléments du menu, puis du sous-menu.
+#[derive(Clone, Debug, Default)]
+struct MenuLive {
+    layers: Vec<(WidgetId, Vec<WidgetId>)>,
+}
+
+fn add_items(
+    ui: &mut Ui<'_, 'static>,
+    menu: WidgetId,
+    items: &[ItemSpec],
+    sub: bool,
+) -> Vec<WidgetId> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(j, it)| {
+            let id = if sub && j == 0 {
+                Menu::add_submenu(ui, menu, Some("folder-open"), TEXTS[it.text]).unwrap()
+            } else {
+                let icon = if it.danger { Some("delete") } else { None };
+                let sc = it.shortcut.map(|k| SHORTCUTS[k]);
+                Menu::add_item(ui, menu, icon, TEXTS[it.text], sc).unwrap()
+            };
+            if it.danger {
+                ui.update::<MenuItem, _>(id, |m, _| {
+                    m.set_kind(ItemKind::Destructive);
+                    (Reply::REPAINT, ())
+                })
+                .unwrap();
+            }
+            ui.set_disabled(id, it.off).unwrap();
+            if j == 1 {
+                Menu::add_separator(ui, menu).unwrap();
+            }
+            id
+        })
+        .collect()
+}
+
+/// Ouvre le menu de `m` (et son sous-menu) ; le focus est posé à part.
+fn open_menu(ui: &mut Ui<'_, 'static>, rows: &[(WidgetId, Vec<Live>)], m: &MenuModel) -> MenuLive {
+    let anchor = match m.anchor {
+        MenuAnchor::Point(x, y) => Anchor::Point(Point::new(x, y)),
+        MenuAnchor::Widget(r, k) => Anchor::Widget(rows[r].1[k].0),
+    };
+    let menu = Menu::open(ui, anchor, Placement::Below).unwrap();
+    let items = add_items(ui, menu, &m.items, true);
+    let mut live = MenuLive {
+        layers: vec![(menu, items)],
+    };
+    if let Some(sub) = &m.sub {
+        open_sub(ui, &mut live, sub);
+    }
+    live
+}
+
+fn open_sub(ui: &mut Ui<'_, 'static>, live: &mut MenuLive, sub: &[ItemSpec]) {
+    let parent = live.layers[0].1[0];
+    let mut work = ui.default_work();
+    let m = Menu::open_submenu(ui, parent, &mut work).unwrap();
+    let items = add_items(ui, m, sub, false);
+    live.layers.truncate(1);
+    live.layers.push((m, items));
+}
+
+fn focus_menu(ui: &mut Ui<'_, 'static>, live: &MenuLive, focus: Option<(usize, usize, bool)>) {
+    if let Some((l, j, ring)) = focus {
+        let mut work = ui.default_work();
+        ui.set_focus(Some(live.layers[l].1[j]), ring, &mut work)
+            .unwrap();
+    }
+}
+
+fn random_items(rng: &mut Rng) -> Vec<ItemSpec> {
+    (0..rng.below(3) + 2)
+        .map(|_| ItemSpec {
+            text: rng.below(TEXTS.len() as u64) as usize,
+            shortcut: rng
+                .coin()
+                .then(|| rng.below(SHORTCUTS.len() as u64) as usize),
+            off: rng.below(4) == 0,
+            danger: rng.below(4) == 0,
+        })
+        .collect()
+}
+
+/// Relit l'état des menus après un pas : couches fermées (choix, Échap,
+/// Tab), élément focalisé et son anneau.
+fn read_back(ui: &Ui<'_, '_>, model: &mut Model, live: &mut Option<MenuLive>) {
+    let Some(l) = live else { return };
+    let open: Vec<WidgetId> = ui.layers().collect();
+    l.layers.retain(|(m, _)| open.contains(m));
+    let Some(mm) = &mut model.menu else { return };
+    if l.layers.is_empty() {
+        model.menu = None;
+        *live = None;
+        return;
+    }
+    if l.layers.len() < 2 {
+        mm.sub = None;
+    }
+    mm.focus = ui.focused().and_then(|f| {
+        l.layers.iter().enumerate().find_map(|(k, (_, items))| {
+            let j = items.iter().position(|&i| i == f)?;
+            Some((k, j, ui.state(f)?.focus_visible))
+        })
+    });
 }
 
 const HEIGHT: u32 = 360;
@@ -135,6 +280,7 @@ fn add_spec(ui: &mut Ui<'_, 'static>, row: WidgetId, spec: Spec) -> Live {
             Separator::add(ui, bar).unwrap();
             Toolbar::add_space(ui, bar).unwrap();
             let last = Toolbar::add_tool(ui, bar, "more", "Plus d'actions").unwrap();
+            Toolbar::add_overflow(ui, bar, "Plus d'outils").unwrap();
             let tools = [tools[0], tools[1], last];
             for (k, &id) in tools.iter().enumerate() {
                 if off & (1 << k) != 0 {
@@ -157,6 +303,10 @@ fn build<'e>(env: &'e Env, m: &Model) -> (Ui<'e, 'static>, Vec<(WidgetId, Vec<Li
     }
     if m.rtl {
         ui.set_direction(Dir::Rtl);
+    }
+    if let Some(mm) = &m.menu {
+        let live = open_menu(&mut ui, &rows, mm);
+        focus_menu(&mut ui, &live, mm.focus);
     }
     (ui, rows)
 }
@@ -222,12 +372,12 @@ fn frame_with(ui: &mut Ui<'_, '_>, rd: &mut Renderer, size: Size, rng: &mut Rng)
 }
 
 fn run(seed: u64, steps: usize, env: &Env) {
-    run_checked(seed, steps, 1, env, false);
+    run_checked(seed, steps, 1, env, false, false);
 }
 
 /// [`run`], comparé à une interface neuve à partir du pas `check_from`
 /// seulement (les pas d'avant amènent l'état).
-fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: bool) {
+fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: bool, menus: bool) {
     let mut rng = Rng::new(seed);
     let mut model = Model {
         rows: (0..3)
@@ -236,8 +386,11 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
         width: 320,
         rtl: false,
         tools,
+        menus,
+        menu: None,
     };
     let (mut ui, mut rows) = build(env, &model);
+    let mut live: Option<MenuLive> = None;
     let size = |m: &Model| Size::new(m.width, HEIGHT);
     let mut rd = env.renderer(420, HEIGHT, Theme::Light);
     let mut steps_done = 0;
@@ -250,7 +403,7 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
         } else {
             rng.below(n as u64) as usize
         };
-        match rng.below(8) {
+        match rng.below(if model.menus { 11 } else { 8 }) {
             0 | 1 if n > 0 => {
                 // Texte d'une étiquette, d'un bouton ou d'un champ.
                 let (id, t, _) = rows[r].1[k];
@@ -283,6 +436,23 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
                 rows[r].1.push(live);
             }
             5 if n > 0 => {
+                // Un menu ancré à ce widget se ferme avec lui (une couche
+                // sans ancre garde sa dernière place, qu'une interface
+                // neuve ne connaît pas) ; les ancres suivantes glissent.
+                if let Some(mm) = &mut model.menu
+                    && let MenuAnchor::Widget(ar, ak) = &mut mm.anchor
+                    && *ar == r
+                {
+                    if *ak == k {
+                        let root = live.as_ref().unwrap().layers[0].0;
+                        let mut work = ui.default_work();
+                        ui.close_layer(root, &mut work).unwrap();
+                        model.menu = None;
+                        live = None;
+                    } else if *ak > k {
+                        *ak -= 1;
+                    }
+                }
                 model.rows[r].remove(k);
                 let (id, _, _) = rows[r].1.remove(k);
                 ui.remove(id).unwrap();
@@ -310,9 +480,84 @@ fn run_checked(seed: u64, steps: usize, check_from: usize, env: &Env, tools: boo
                     ui.set_disabled(tools[t], *off & (1 << t) != 0).unwrap();
                 }
             }
+            8 if model.menu.is_none() => {
+                // Menu ouvert contre un widget ou à un point.
+                let anchor = if n > 0 && rng.coin() {
+                    MenuAnchor::Widget(r, k)
+                } else {
+                    MenuAnchor::Point(rng.range_i32(0, 420), rng.range_i32(0, HEIGHT as i32))
+                };
+                let mm = MenuModel {
+                    anchor,
+                    items: random_items(&mut rng),
+                    sub: rng.coin().then(|| random_items(&mut rng)),
+                    focus: None,
+                };
+                let l = open_menu(&mut ui, &rows, &mm);
+                let mut work = ui.default_work();
+                Menu::focus_first(&mut ui, l.layers.last().unwrap().0, rng.coin(), &mut work)
+                    .unwrap();
+                model.menu = Some(mm);
+                live = Some(l);
+            }
+            8 | 9 if model.menu.is_some() => {
+                // Une touche dans le menu.
+                const KEYS: [Key; 9] = [
+                    Key::Down,
+                    Key::Up,
+                    Key::Home,
+                    Key::End,
+                    Key::Escape,
+                    Key::Enter,
+                    Key::Right,
+                    Key::Left,
+                    Key::Tab,
+                ];
+                let key = KEYS[rng.below(KEYS.len() as u64) as usize];
+                let mut work = ui.default_work();
+                ui.dispatch(
+                    Input::KeyDown(key, Mods::NONE),
+                    &mut MemoryClipboard::default(),
+                    &mut work,
+                )
+                .unwrap();
+                ui.drain_actions().for_each(drop);
+            }
+            10 => {
+                // Un élément change : libellé, état, ou le sous-menu s'ouvre.
+                let (Some(mm), Some(l)) = (&mut model.menu, &mut live) else {
+                    continue;
+                };
+                let layer = rng.below(l.layers.len() as u64) as usize;
+                let specs = if layer == 0 {
+                    &mut mm.items
+                } else {
+                    mm.sub.as_mut().unwrap()
+                };
+                let j = rng.below(specs.len() as u64) as usize;
+                let id = l.layers[layer].1[j];
+                match rng.below(3) {
+                    0 => {
+                        specs[j].text = rng.below(TEXTS.len() as u64) as usize;
+                        let t = ui.get::<MenuItem>(id).unwrap().label();
+                        ui.set_text(id, t, TEXTS[specs[j].text].as_bytes()).unwrap();
+                    }
+                    1 => {
+                        specs[j].off = !specs[j].off;
+                        ui.set_disabled(id, specs[j].off).unwrap();
+                    }
+                    _ if mm.sub.is_none() => {
+                        let sub = random_items(&mut rng);
+                        open_sub(&mut ui, l, &sub);
+                        mm.sub = Some(sub);
+                    }
+                    _ => continue,
+                }
+            }
             _ => continue,
         }
         frame_with(&mut ui, &mut rd, size(&model), &mut rng);
+        read_back(&ui, &mut model, &mut live);
         if steps_done < check_from {
             continue;
         }
@@ -354,7 +599,11 @@ fn incremental_render_equals_a_fresh_ui() {
     // Les mêmes nombres de graines avec des barres d'outils tirées aussi
     // (graines à part : les contre-exemples gardés restent reproduits).
     for seed in 0..seeds {
-        run_checked(0x7001_0000 + seed, steps, 1, &env, true);
+        run_checked(0x7001_0000 + seed, steps, 1, &env, true, false);
+    }
+    // Avec des menus, des sous-menus et le clavier dans les couches.
+    for seed in 0..seeds {
+        run_checked(0x3e40_0000 + seed, steps, 1, &env, true, true);
     }
 }
 
@@ -448,6 +697,8 @@ fn an_exhausted_widening_draws_kept_lists_in_their_clip() {
         width: 343,
         rtl: false,
         tools: false,
+        menus: false,
+        menu: None,
     };
     // Sans la correction, tout budget de 61 à 791 pas échoue (256 pixels) :
     // les deux bouts et le milieu, un seul sous Miri.
@@ -476,6 +727,8 @@ fn a_direction_change_redraws_every_text() {
         width: 240,
         rtl: false,
         tools: false,
+        menus: false,
+        menu: None,
     };
     let (mut ui, _) = build(&env, &model);
     let size = Size::new(model.width, SHORT);

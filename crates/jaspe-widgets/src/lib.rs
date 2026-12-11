@@ -12,7 +12,12 @@
 //!   sélection, bidirectionnel, presse-papiers abstrait).
 //! - [`List`] : liste défilante virtualisée, avec sa [`ScrollBar`].
 //! - [`Toolbar`] : barre d'outils, un seul arrêt de tabulation parcouru
-//!   aux flèches ; boutons d'outil, [`Separator`], place extensible.
+//!   aux flèches ; boutons d'outil, [`Separator`], place extensible ;
+//!   trop étroite, ses derniers outils passent dans un menu de
+//!   débordement ([`Overflow`]).
+//! - [`Menu`] : menu et menu contextuel, couche flottante ; éléments
+//!   ([`MenuItem`]) avec icône, raccourci affiché, sous-menu, variante
+//!   destructive ; [`MenuSeparator`] ; groupe clavier vertical qui boucle.
 //!
 //! Navigation complète au clavier : Tab et Maj+Tab (par [`jaspe_ui`]),
 //! Espace et Entrée activent, flèches dans l'interrupteur. Cibles de
@@ -31,6 +36,7 @@ mod field;
 mod label;
 mod list;
 pub mod look;
+mod menu;
 pub mod scroll;
 mod switch;
 mod toolbar;
@@ -40,6 +46,7 @@ pub use checkbox::CheckBox;
 pub use field::{MAX_FIELD_BYTES, TextField};
 pub use label::Label;
 pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES, MAX_ROWS};
+pub use menu::{ItemKind, Menu, MenuItem, MenuSeparator};
 pub use scroll::ScrollBar;
 pub use switch::Switch;
-pub use toolbar::{Separator, Toolbar};
+pub use toolbar::{Overflow, Separator, Toolbar};

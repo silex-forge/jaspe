@@ -263,6 +263,27 @@ pub struct Style {
     /// Pile défilante : ses enfants gardent leur taille intrinsèque le long
     /// de l'axe et peuvent dépasser ; le décalage est [`Tree::set_scroll`].
     pub scroll: bool,
+    /// Replié : le nœud ne prend ni place ni écart, son cadre est vide et
+    /// son sous-arbre n'est pas mis en page ([`Tree::shown`]).
+    pub collapsed: bool,
+    /// Délestage dans une pile horizontale non défilante trop étroite.
+    pub shed: Shed,
+}
+
+/// Délestage d'un enfant de pile horizontale ([`Style::shed`]) : quand les
+/// enfants ne tiennent pas dans la largeur, les enfants [`Shed::Drop`]
+/// sont repliés du dernier vers le premier jusqu'à ce que le reste tienne,
+/// et les enfants [`Shed::Marker`] (le bouton d'un menu de débordement)
+/// n'apparaissent que si au moins un enfant est délesté.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Shed {
+    /// Toujours là.
+    #[default]
+    Keep,
+    /// Replié quand la place manque.
+    Drop,
+    /// Présent seulement quand un enfant est délesté.
+    Marker,
 }
 
 impl Style {
@@ -284,6 +305,8 @@ impl Style {
             align_self: None,
             justify: Justify::Start,
             scroll: false,
+            collapsed: false,
+            shed: Shed::Keep,
         }
     }
 
@@ -396,6 +419,9 @@ struct Node {
     overflow: bool,
     /// Décalage de défilement demandé.
     scroll: Fixed,
+    /// Montré au dernier placement de son parent (ni replié, ni délesté,
+    /// ni marque sans délestage).
+    shown: bool,
 }
 
 /// Arbre de mise en page.
@@ -693,6 +719,7 @@ impl Tree {
             content: (Fixed::ZERO, Fixed::ZERO),
             overflow: false,
             scroll: Fixed::ZERO,
+            shown: true,
         };
         let id = if let Some(k) = self.free.pop() {
             let slot = self
@@ -1002,6 +1029,43 @@ impl Tree {
         Ok(pass.stats)
     }
 
+    /// Met en page l'arbre de `root` à sa taille naturelle, bornée par
+    /// `max_width` × `max_height` (une surface flottante : menu, bulle) :
+    /// largeur intrinsèque, puis hauteur pour cette largeur.
+    ///
+    /// # Errors
+    /// Voir [`Tree::compute_with`].
+    pub fn compute_fit(
+        &mut self,
+        root: NodeId,
+        max_width: Fixed,
+        max_height: Fixed,
+        m: &mut dyn Measure,
+        work: &mut Work,
+    ) -> Result<Stats, LayoutError> {
+        if self
+            .at(root)
+            .ok_or(LayoutError::UnknownNode)?
+            .parent
+            .is_some()
+        {
+            return Err(LayoutError::HasParent);
+        }
+        let mut pass = Pass {
+            m,
+            work,
+            stats: Stats::default(),
+        };
+        let w = self.intrinsic(root, &mut pass)?.min(pos(max_width));
+        let h = self.height_for(root, w, &mut pass)?.min(pos(max_height));
+        let stats = pass.stats;
+        let mut s = self.compute_with(root, w, h, pass.m, pass.work)?;
+        s.intrinsic = s.intrinsic.saturating_add(stats.intrinsic);
+        s.heights = s.heights.saturating_add(stats.heights);
+        s.measured = s.measured.saturating_add(stats.measured);
+        Ok(s)
+    }
+
     fn children_of(&self, id: NodeId, p: &mut Pass<'_>) -> Result<Vec<Child>, LayoutError> {
         let ids = self.at(id).map(|n| n.children.clone()).unwrap_or_default();
         p.spend(ids.len())?;
@@ -1018,6 +1082,72 @@ impl Tree {
             .collect())
     }
 
+    /// Enfants montrés d'un conteneur de largeur intérieure `iw` : sans
+    /// les repliés ; dans une pile horizontale non défilante, délestage
+    /// ([`Shed`]) des derniers enfants [`Shed::Drop`] tant que le reste ne
+    /// tient pas, marques montrées si un enfant est délesté. Chaque enfant
+    /// note s'il est montré ([`Tree::shown`]).
+    fn visible_children(
+        &mut self,
+        id: NodeId,
+        s: &Style,
+        iw: Fixed,
+        p: &mut Pass<'_>,
+    ) -> Result<Vec<Child>, LayoutError> {
+        let mut kids = self.children_of(id, p)?;
+        kids.retain(|c| !c.style.collapsed);
+        let sheds = matches!(s.kind, Kind::Stack(Axis::Horizontal))
+            && !s.scroll
+            && kids.iter().any(|c| c.style.shed != Shed::Keep);
+        let gap = s.gap.px();
+        // Place demandée : somme des largeurs gardées et leurs écarts.
+        let mut keep: Vec<bool> = kids.iter().map(|c| c.style.shed != Shed::Marker).collect();
+        let mut sum = kids
+            .iter()
+            .zip(&keep)
+            .filter(|(_, k)| **k)
+            .fold(Fixed::ZERO, |a, (c, _)| add(a, c.intrinsic));
+        let mut count = keep.iter().filter(|k| **k).count();
+        if sheds && add(sum, gaps(gap, count)) > iw {
+            keep.iter_mut().for_each(|k| *k = true);
+            sum = kids.iter().fold(Fixed::ZERO, |a, c| add(a, c.intrinsic));
+            count = kids.len();
+            // Du dernier vers le premier, un pas par enfant.
+            for (c, k) in kids.iter().zip(keep.iter_mut()).rev() {
+                if add(sum, gaps(gap, count)) <= iw {
+                    break;
+                }
+                if c.style.shed == Shed::Drop {
+                    *k = false;
+                    sum = sub(sum, c.intrinsic);
+                    count = count.saturating_sub(1);
+                }
+            }
+        }
+        // Les enfants (repliés compris) dans l'ordre : `kids` en est une
+        // sous-suite.
+        let all = self.at(id).map(|n| n.children.clone()).unwrap_or_default();
+        let mut j = 0usize;
+        for c in all {
+            let on = match kids.get(j) {
+                Some(k) if k.id == c => {
+                    let on = keep.get(j).copied().unwrap_or(false);
+                    j = j.saturating_add(1);
+                    on
+                }
+                _ => false,
+            };
+            if let Some(n) = self.at_mut(c) {
+                n.shown = on;
+            }
+        }
+        Ok(kids
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(c, k)| k.then_some(c))
+            .collect())
+    }
+
     /// Largeur intrinsèque (boîte entière) : la place que prend le contenu
     /// sans limite. Calculée une fois par nœud sale.
     fn intrinsic(&mut self, id: NodeId, p: &mut Pass<'_>) -> Result<Fixed, LayoutError> {
@@ -1030,8 +1160,18 @@ impl Tree {
         p.spend(1)?;
         p.stats.intrinsic = p.stats.intrinsic.saturating_add(1);
         let s = node.style;
-        let kids: Vec<NodeId> = node.children.clone();
-        p.spend(kids.len())?;
+        // Ni les repliés ni les marques de débordement : la taille
+        // naturelle est celle où rien n'est délesté.
+        let kids: Vec<NodeId> = node
+            .children
+            .iter()
+            .copied()
+            .filter(|&c| {
+                self.at(c)
+                    .is_some_and(|n| !n.style.collapsed && n.style.shed != Shed::Marker)
+            })
+            .collect();
+        p.spend(node.children.len())?;
         let mut widths = Vec::with_capacity(kids.len());
         for &c in &kids {
             widths.push(self.intrinsic(c, p)?);
@@ -1163,7 +1303,7 @@ impl Tree {
         for c in self.at(id).map(|n| n.children.clone()).unwrap_or_default() {
             self.intrinsic(c, p)?;
         }
-        let kids = self.children_of(id, p)?;
+        let kids = self.visible_children(id, s, iw, p)?;
         let widths = Self::child_widths(s, &kids, iw, p)?;
         let gap = s.gap.px();
         let mut heights = Vec::with_capacity(kids.len());
@@ -1215,7 +1355,7 @@ impl Tree {
         for c in node.children.clone() {
             self.intrinsic(c, p)?;
         }
-        let kids = self.children_of(id, p)?;
+        let kids = self.visible_children(id, &s, inner.width, p)?;
         let widths = Self::child_widths(&s, &kids, inner.width, p)?;
         let mut heights = Vec::with_capacity(kids.len());
         for (c, &cw) in kids.iter().zip(&widths) {
@@ -1234,6 +1374,19 @@ impl Tree {
                 n.frame = *f;
             }
             self.arrange(c.id, f.width, f.height, p)?;
+        }
+        // Les enfants cachés ont un cadre vide au début de la boîte.
+        for c in self.at(id).map(|n| n.children.clone()).unwrap_or_default() {
+            if let Some(n) = self.at_mut(c)
+                && !n.shown
+            {
+                n.frame = Frame {
+                    x: inner.x,
+                    y: inner.y,
+                    width: Fixed::ZERO,
+                    height: Fixed::ZERO,
+                };
+            }
         }
         if let Some(n) = self.at_mut(id) {
             n.inner = inner;
@@ -1402,6 +1555,15 @@ impl Tree {
     #[must_use]
     pub fn frame(&self, id: NodeId) -> Option<Frame> {
         self.at(id).map(|n| n.frame)
+    }
+
+    /// Le nœud est-il montré au dernier calcul ? Non s'il est replié
+    /// ([`Style::collapsed`]), délesté, ou marque de débordement sans
+    /// délestage ([`Shed`]) ; un ancêtre caché cache aussi ses descendants,
+    /// ce que cette valeur ne dit pas. Une racine est toujours montrée.
+    #[must_use]
+    pub fn shown(&self, id: NodeId) -> Option<bool> {
+        self.at(id).map(|n| n.parent.is_none() || n.shown)
     }
 
     /// Un enfant du nœud dépasse-t-il sa boîte intérieure (contenu trop

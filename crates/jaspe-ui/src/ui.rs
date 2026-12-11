@@ -13,7 +13,7 @@ use jaspe_raster::{Canvas, Color};
 use jaspe_text::{GlyphCache, Work};
 use jaspe_theme::{AppPalette, Token};
 
-use crate::display::{DisplayList, Item, MAX_CLIP_DEPTH, item_bounds};
+use crate::display::{ClipStack, DisplayList, Item, item_bounds};
 use crate::event::{Action, Button, Clipboard, Event, Input, Key, Mods, Reply};
 use crate::text::{Fonts, TextId, TextStore, TextStyle};
 use crate::widget::{Actions, EventCx, PaintCx, Requests, Role, State, Widget};
@@ -24,10 +24,6 @@ pub const MAX_WIDGETS: usize = jaspe_layout::MAX_NODES;
 /// Pas d'un [`Ui::frame`] par widget, en plus de la mise en page et des
 /// textes : budget par défaut de [`Ui::default_work`].
 pub const WORK_PER_WIDGET: u64 = 1024;
-
-/// Marge horizontale ajoutée à la boîte d'un texte dans les dégâts : les
-/// glyphes peuvent dépasser leur avance (approches négatives).
-pub const TEXT_OVERHANG: i32 = 2;
 
 /// Identifiant stable d'un widget ; périmé quand le widget est retiré
 /// (une case réutilisée ne ressuscite pas l'ancien identifiant).
@@ -102,6 +98,11 @@ struct Slot {
     list: DisplayList,
     /// Pixels touchés par la liste, rognage compris.
     bounds: Rect,
+    /// Rognage avec lequel la liste a été gardée : le rendu dessine la
+    /// liste gardée dans ce rognage, et non dans celui d'une géométrie
+    /// relue depuis (un passage épuisé entre le placement et le dessin
+    /// laisserait sinon peindre hors de `bounds`).
+    list_clip: Rect,
     queued: bool,
 }
 
@@ -131,6 +132,7 @@ impl Slot {
             clip: Rect::EMPTY,
             list: DisplayList::new(),
             bounds: Rect::EMPTY,
+            list_clip: Rect::EMPTY,
             queued: false,
         }
     }
@@ -202,6 +204,8 @@ pub struct Ui<'f, 'a> {
     actions: Actions,
     atlas: Option<Atlas<'a>>,
     growth: u64,
+    /// Textes de listes gardées sans mise en forme dessinée (compteur).
+    missing_texts: u32,
 }
 
 /// Ce que le rendu d'un fil emprunte : palette du thème courant et caches
@@ -277,6 +281,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             actions: Actions::default(),
             atlas: None,
             growth: 0,
+            missing_texts: 0,
         })
     }
 
@@ -516,9 +521,13 @@ impl<'f, 'a> Ui<'f, 'a> {
         }
     }
 
-    /// Atlas d'icônes de l'interface ; toutes les listes sont refaites.
+    /// Atlas d'icônes de l'interface ; toutes les listes sont refaites et
+    /// toute la fenêtre est abîmée (une même liste peut citer une icône
+    /// dont le dessin a changé).
     pub fn set_atlas(&mut self, atlas: Atlas<'a>) {
         self.atlas = Some(atlas);
+        self.damage
+            .add(Rect::from_origin_size(Point::ORIGIN, self.size));
         for i in 0..self.slots.len() {
             if let Ok(i) = u32::try_from(i) {
                 self.enqueue(i);
@@ -755,8 +764,9 @@ impl<'f, 'a> Ui<'f, 'a> {
 
     // ---- Compteurs ----------------------------------------------------
 
-    /// Agrandissements de tampons et mises en forme depuis la création :
-    /// constant en régime établi (aucune allocation par image).
+    /// Agrandissements de tampons, mises en forme et englobants de glyphes
+    /// gardés depuis la création : constant en régime établi (aucune
+    /// allocation par image).
     #[must_use]
     pub fn allocations(&self) -> u64 {
         let lists = self
@@ -767,6 +777,15 @@ impl<'f, 'a> Ui<'f, 'a> {
         self.growth
             .saturating_add(lists)
             .saturating_add(self.texts.shaped())
+            .saturating_add(self.texts.ink_outlines())
+    }
+
+    /// Textes de listes gardées sans mise en forme dessinée depuis la
+    /// création (0 attendu : un texte sans mise en forme ne serait ni
+    /// dessiné ni abîmé).
+    #[must_use]
+    pub const fn missing_texts(&self) -> u32 {
+        self.missing_texts
     }
 
     /// Budget par défaut d'un [`Ui::frame`] ou d'un [`Ui::dispatch`] :
@@ -949,56 +968,53 @@ impl<'f, 'a> Ui<'f, 'a> {
         Ok(placed)
     }
 
-    /// Pixels touchés par une liste (rognages compris).
-    fn list_bounds(texts: &TextStore<'_, '_>, list: &DisplayList, clip: Rect) -> Rect {
-        let mut clips = [Rect::EMPTY; MAX_CLIP_DEPTH];
-        let mut depth = 0usize;
-        let mut current = clip;
-        let mut out = Rect::EMPTY;
-        let size = |t: TextId, width: Option<Fixed>, lines: u8| -> (u32, u32) {
-            texts.cached(t, width, lines).map_or((0, 0), |p| {
-                let w = width.unwrap_or(p.width());
-                (
-                    u32::try_from(w.ceil()).unwrap_or(0),
-                    u32::try_from(p.height().ceil()).unwrap_or(0),
-                )
-            })
+    /// Emprise d'un texte d'une liste gardée : l'encre de sa mise en forme
+    /// dessinée, posée en `origin` (vide si elle manque). Le rendu rogne
+    /// le texte à cette emprise : les dégâts couvrent tout ce qu'il peint.
+    fn text_box(texts: &TextStore<'_, '_>, item: &Item) -> Option<Option<Rect>> {
+        let Item::Text {
+            origin,
+            text,
+            rev,
+            width,
+            lines,
+            dir,
+            ..
+        } = *item
+        else {
+            return None;
         };
+        Some(
+            texts
+                .drawn(text, rev, width, lines, dir)
+                .map(|(_, ink)| ink.translate(origin.x, origin.y)),
+        )
+    }
+
+    /// Pixels touchés par une liste gardée (rognages compris) et nombre de
+    /// ses textes sans mise en forme dessinée (0 attendu).
+    fn list_bounds(texts: &TextStore<'_, '_>, list: &DisplayList, clip: Rect) -> (Rect, u32) {
+        let mut clips = ClipStack::new(clip);
+        let mut out = Rect::EMPTY;
+        let mut missing = 0u32;
         for item in list.items() {
             match *item {
-                Item::PushClip(r) => {
-                    if let Some(slot) = clips.get_mut(depth) {
-                        *slot = current;
-                        depth = depth.saturating_add(1);
-                    }
-                    current = current.intersect(&r);
-                }
-                Item::PopClip => {
-                    if depth > 0 {
-                        depth = depth.saturating_sub(1);
-                        current = clips.get(depth).copied().unwrap_or(clip);
-                    }
-                }
-                Item::Text {
-                    text, width, lines, ..
-                } => {
-                    let b = item_bounds(item, &|t| size(t, width, lines));
-                    let b = Rect::from_ltrb(
-                        b.x0().saturating_sub(TEXT_OVERHANG),
-                        b.y0(),
-                        b.x1().saturating_add(TEXT_OVERHANG),
-                        b.y1(),
-                    );
-                    let _ = text;
-                    out = out.union(&b.intersect(&current));
-                }
+                Item::PushClip(r) => clips.push(r),
+                Item::PopClip => clips.pop(),
                 _ => {
-                    let b = item_bounds(item, &|_| (0, 0));
-                    out = out.union(&b.intersect(&current));
+                    let b = match Self::text_box(texts, item) {
+                        Some(None) => {
+                            missing = missing.saturating_add(1);
+                            Rect::EMPTY
+                        }
+                        Some(Some(b)) => b,
+                        None => item_bounds(item, &|_| (0, 0)),
+                    };
+                    out = out.union(&b.intersect(&clips.current()));
                 }
             }
         }
-        out
+        (out, missing)
     }
 
     /// Refait la liste des widgets salis ; une liste qui change abîme son
@@ -1050,15 +1066,20 @@ impl<'f, 'a> Ui<'f, 'a> {
                 return Err(UiError::Exhausted);
             }
             painted = painted.saturating_add(1);
-            let bounds = Self::list_bounds(&self.texts, &self.scratch, clip);
+            // La liste refaite est gardée : ses textes deviennent ceux que
+            // le rendu dessine.
+            self.texts.commit(&self.scratch);
+            let (bounds, missing) = Self::list_bounds(&self.texts, &self.scratch, clip);
+            self.missing_texts = self.missing_texts.saturating_add(missing);
             let s = self.slots.get_mut(idx).ok_or(UiError::UnknownWidget)?;
-            if s.list.same_items(&self.scratch) && s.bounds == bounds {
+            if s.list.same_items(&self.scratch) && s.bounds == bounds && s.list_clip == clip {
                 continue;
             }
             changed = changed.saturating_add(1);
             self.damage.add(s.bounds);
             self.damage.add(bounds);
             s.bounds = bounds;
+            s.list_clip = clip;
             s.list.assign(&self.scratch);
         }
         self.queue.clear();
@@ -1086,18 +1107,25 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// des bandes disjointes se dessinent sur des fils différents, `&self`
     /// est partagé). Chaque zone reçoit d'abord le fond, puis les listes
     /// des widgets qui la touchent, dans l'ordre de l'arbre. Textes et
-    /// icônes passent par les caches du fil (`res`).
+    /// icônes passent par les caches du fil (`res`). Chaque texte est rogné
+    /// à son emprise (l'encre de sa mise en forme), celle que les dégâts
+    /// couvrent.
+    ///
+    /// Rend le nombre de textes que le rendu n'a pas trouvés (0 attendu ;
+    /// sinon un texte modifié sans que son widget soit redessiné, ou un
+    /// même texte dessiné à deux clés).
     pub fn render(
         &self,
         canvas: &mut Canvas<'_>,
         origin: Point,
         region: &Region,
         res: &mut Resources<'_>,
-    ) {
+    ) -> u32 {
         let palette = res.palette;
         let color = |t: Token| Color::from_argb(palette.get(t).argb());
         let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
         let (dx, dy) = (origin.x.saturating_neg(), origin.y.saturating_neg());
+        let mut missing = 0u32;
         for r in region.rects() {
             let area = r.intersect(&band);
             if area.is_empty() {
@@ -1110,13 +1138,16 @@ impl<'f, 'a> Ui<'f, 'a> {
                 if !s.live || !s.bounds.intersects(&area) {
                     continue;
                 }
-                let base = area.intersect(&s.clip);
-                self.draw_list(canvas, &s.list, base, (dx, dy), &color, res);
+                let base = area.intersect(&s.list_clip);
+                let lost = self.draw_list(canvas, &s.list, base, (dx, dy), &color, res);
+                missing = missing.saturating_add(lost);
             }
         }
         canvas.reset_clip();
+        missing
     }
 
+    /// Dessine une liste ; rend le nombre de textes introuvables.
     fn draw_list(
         &self,
         canvas: &mut Canvas<'_>,
@@ -1125,21 +1156,27 @@ impl<'f, 'a> Ui<'f, 'a> {
         (dx, dy): (i32, i32),
         color: &dyn Fn(Token) -> Color,
         res: &mut Resources<'_>,
-    ) {
-        let mut clips = [Rect::EMPTY; MAX_CLIP_DEPTH];
-        let mut depth = 0usize;
-        let mut current = base;
+    ) -> u32 {
+        let mut clips = ClipStack::new(base);
+        let mut missing = 0u32;
         let set =
             |canvas: &mut Canvas<'_>, c: Rect| canvas.set_clip(PanRect::plain(c.translate(dx, dy)));
-        set(canvas, current);
+        set(canvas, clips.current());
         for item in list.items() {
-            if current.is_empty() && !matches!(item, Item::PopClip) {
-                if let Item::PushClip(_) = item
-                    && let Some(slot) = clips.get_mut(depth)
-                {
-                    *slot = current;
-                    depth = depth.saturating_add(1);
+            match *item {
+                Item::PushClip(r) => {
+                    clips.push(r);
+                    set(canvas, clips.current());
+                    continue;
                 }
+                Item::PopClip => {
+                    clips.pop();
+                    set(canvas, clips.current());
+                    continue;
+                }
+                _ => {}
+            }
+            if clips.current().is_empty() {
                 continue;
             }
             match *item {
@@ -1172,23 +1209,34 @@ impl<'f, 'a> Ui<'f, 'a> {
                 Item::Text {
                     origin,
                     text,
+                    rev,
                     width,
                     lines,
+                    dir,
                     color: c,
-                    ..
                 } => {
-                    if let Some(p) = self.texts.cached(text, width, lines) {
-                        let (fonts, id) = self.texts.fonts_of(text);
-                        let _ = p.draw(
-                            fonts,
-                            res.glyphs,
-                            id,
-                            canvas,
-                            origin.offset(dx, dy),
-                            color(c),
-                            color(Token::TexteDoux),
-                        );
+                    let Some((p, ink)) = self.texts.drawn(text, rev, width, lines, dir) else {
+                        missing = missing.saturating_add(1);
+                        continue;
+                    };
+                    let area = clips
+                        .current()
+                        .intersect(&ink.translate(origin.x, origin.y));
+                    if area.is_empty() {
+                        continue;
                     }
+                    set(canvas, area);
+                    let (fonts, id) = self.texts.fonts_of(text);
+                    let _ = p.draw(
+                        fonts,
+                        res.glyphs,
+                        id,
+                        canvas,
+                        origin.offset(dx, dy),
+                        color(c),
+                        color(Token::TexteDoux),
+                    );
+                    set(canvas, clips.current());
                 }
                 Item::Icon {
                     origin,
@@ -1206,23 +1254,10 @@ impl<'f, 'a> Ui<'f, 'a> {
                         img.draw(canvas, origin.offset(dx, dy));
                     }
                 }
-                Item::PushClip(r) => {
-                    if let Some(slot) = clips.get_mut(depth) {
-                        *slot = current;
-                        depth = depth.saturating_add(1);
-                    }
-                    current = current.intersect(&r);
-                    set(canvas, current);
-                }
-                Item::PopClip => {
-                    if depth > 0 {
-                        depth = depth.saturating_sub(1);
-                        current = clips.get(depth).copied().unwrap_or(base);
-                        set(canvas, current);
-                    }
-                }
+                Item::PushClip(_) | Item::PopClip => {}
             }
         }
+        missing
     }
 
     // ---- Entrées ------------------------------------------------------

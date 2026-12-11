@@ -18,6 +18,10 @@ use crate::text::{TextId, TextStore};
 /// comptées.
 pub const MAX_ACTIONS: usize = 256;
 
+/// Marge verticale du rognage d'un texte qui déborde de sa boîte d'au plus
+/// un pixel : seul le bord horizontal est coupé.
+const OVERFLOW_ROOM: i32 = 1 << 16;
+
 /// État d'interaction d'un widget, tenu par [`crate::Ui`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[allow(clippy::struct_excessive_bools)]
@@ -287,8 +291,10 @@ impl<'f, 'a> PaintCx<'_, 'f, 'a> {
     /// ou `None` si le texte est inconnu ou le budget épuisé (rien n'est
     /// ajouté). Un texte dont la largeur sans limite tient dans `width`
     /// réutilise la mise en forme de la mise en page (aucune nouvelle) et
-    /// est poussé au bout de la boîte s'il se lit de droite à gauche (à
-    /// moins d'un pixel près : le cadre est arrondi au pixel).
+    /// est poussé au bout de la boîte s'il se lit de droite à gauche. À
+    /// moins d'un pixel près (le cadre est arrondi au pixel), un texte un
+    /// peu plus large que `width` n'est pas replié mais rogné à la boîte :
+    /// il ne déborde jamais sur un voisin.
     pub fn text(
         &mut self,
         out: &mut DisplayList,
@@ -299,27 +305,52 @@ impl<'f, 'a> PaintCx<'_, 'f, 'a> {
         color: Token,
     ) -> Option<(i32, i32)> {
         let rev = self.texts.rev(text)?;
-        let fits = match (width, self.texts.natural(text)) {
+        let natural = self.texts.natural(text).map(|(w, _)| w);
+        let fits = match (width, natural) {
             // Moins d'un pixel d'écart : l'arrondi du cadre au pixel.
-            (Some(w), Some((nw, _))) => nw <= w.saturating_add(Fixed::ONE),
+            (Some(w), Some(nw)) => nw <= w.saturating_add(Fixed::ONE),
             _ => false,
         };
         let key = if fits { None } else { width };
-        let p = self.texts.paragraph(text, key, lines, self.work)?.ok()?;
+        let (p, _) = self
+            .texts
+            .paint_paragraph(text, key, lines, self.work)?
+            .ok()?;
         let size = (p.width().ceil(), p.height().ceil());
         let rtl = p.lines().first().is_some_and(|l| l.level % 2 == 1);
-        let origin = match width {
+        let at = match width {
             Some(w) if fits && rtl => origin.offset(w.saturating_sub(p.width()).floor(), 0),
             _ => origin,
         };
+        // Débordement d'au plus un pixel : rogné à la boîte.
+        let overflow = match (width, natural) {
+            (Some(w), Some(nw)) if fits && nw > w => Some(w),
+            _ => None,
+        };
+        if let Some(w) = overflow {
+            let x1 = origin.x.saturating_add(w.floor());
+            out.push(Item::PushClip(Rect::from_ltrb(
+                origin.x,
+                origin.y.saturating_sub(OVERFLOW_ROOM),
+                x1,
+                origin
+                    .y
+                    .saturating_add(size.1)
+                    .saturating_add(OVERFLOW_ROOM),
+            )));
+        }
         out.push(Item::Text {
-            origin,
+            origin: at,
             text,
             rev,
             width: key,
             lines,
+            dir: self.dir,
             color,
         });
+        if overflow.is_some() {
+            out.push(Item::PopClip);
+        }
         Some(size)
     }
 }

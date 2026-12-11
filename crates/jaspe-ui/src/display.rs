@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use jaspe_geom::{Fixed, Point, Rect, Size};
 use jaspe_icons::{IconId, IconSize};
+use jaspe_layout::Dir;
 use jaspe_theme::Token;
 
 use crate::text::TextId;
@@ -69,6 +70,9 @@ pub enum Item {
         width: Option<Fixed>,
         /// Lignes au plus (0 : sans limite) ; la dernière est élidée.
         lines: u8,
+        /// Sens de l'interface à la mise en forme (il change le paragraphe
+        /// d'un libellé : la liste doit changer avec lui).
+        dir: Dir,
         /// Couleur.
         color: Token,
     },
@@ -160,6 +164,55 @@ impl DisplayList {
     /// Même dessin (éléments identiques, dans le même ordre) ?
     pub(crate) fn same_items(&self, other: &Self) -> bool {
         self.items == other.items
+    }
+}
+
+/// Pile des rognages d'une liste, partagée par le calcul de l'emprise et
+/// le rendu : au-delà de [`MAX_CLIP_DEPTH`] rognages emboîtés, rien n'est
+/// dessiné jusqu'au retour à cette profondeur (chaque [`Item::PopClip`]
+/// répond toujours à son [`Item::PushClip`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClipStack {
+    saved: [Rect; MAX_CLIP_DEPTH],
+    /// Profondeur réelle (au-delà de la pile comprise).
+    depth: usize,
+    current: Rect,
+}
+
+impl ClipStack {
+    pub(crate) const fn new(base: Rect) -> Self {
+        Self {
+            saved: [Rect::EMPTY; MAX_CLIP_DEPTH],
+            depth: 0,
+            current: base,
+        }
+    }
+
+    /// Rognage courant (vide au-delà de la profondeur maximale).
+    pub(crate) const fn current(&self) -> Rect {
+        if self.depth > MAX_CLIP_DEPTH {
+            Rect::EMPTY
+        } else {
+            self.current
+        }
+    }
+
+    pub(crate) fn push(&mut self, r: Rect) {
+        if let Some(slot) = self.saved.get_mut(self.depth) {
+            *slot = self.current;
+            self.current = self.current.intersect(&r);
+        }
+        self.depth = self.depth.saturating_add(1);
+    }
+
+    pub(crate) fn pop(&mut self) {
+        if self.depth == 0 {
+            return;
+        }
+        self.depth = self.depth.saturating_sub(1);
+        if let Some(&r) = self.saved.get(self.depth) {
+            self.current = r;
+        }
     }
 }
 

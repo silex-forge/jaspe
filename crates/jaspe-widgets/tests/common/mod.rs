@@ -204,6 +204,21 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Écran neuf de même taille et de même thème.
+    pub fn new_like(other: &Self) -> Self {
+        Self {
+            screen: Surface::new(
+                other.screen.width(),
+                other.screen.height(),
+                Color::from_argb(0xFF00_FF00),
+            )
+            .unwrap(),
+            theme: other.theme,
+            glyphs: GlyphCache::new(1 << 20),
+            icons: IconCache::new(1 << 20),
+        }
+    }
+
     /// Dessine les dégâts en attente.
     pub fn draw(&mut self, ui: &mut Ui<'_, '_>) {
         let d = ui.take_damage();
@@ -212,7 +227,9 @@ impl Renderer {
             glyphs: &mut self.glyphs,
             icons: &mut self.icons,
         };
-        ui.render(&mut self.screen.canvas(), Point::ORIGIN, &d, &mut res);
+        let missing = ui.render(&mut self.screen.canvas(), Point::ORIGIN, &d, &mut res);
+        assert_eq!(missing, 0, "textes introuvables au rendu");
+        assert_eq!(ui.missing_texts(), 0, "textes sans mise en forme dessinée");
     }
 
     /// Dessine tout.
@@ -229,7 +246,47 @@ impl Renderer {
             glyphs: &mut self.glyphs,
             icons: &mut self.icons,
         };
-        ui.render(&mut self.screen.canvas(), Point::ORIGIN, &region, &mut res);
+        let missing = ui.render(&mut self.screen.canvas(), Point::ORIGIN, &region, &mut res);
+        assert_eq!(missing, 0, "textes introuvables au rendu");
+        assert_eq!(ui.missing_texts(), 0, "textes sans mise en forme dessinée");
+    }
+
+    /// Pixels de la fenêtre `size` qui diffèrent de l'écran d'un autre
+    /// rendu (celui d'une interface neuve construite dans le même état).
+    pub fn diff_in(&self, other: &Self, size: Size) -> usize {
+        let mut n = 0;
+        for y in 0..size.height as i32 {
+            for x in 0..size.width as i32 {
+                if self.screen.pixel(x, y) != other.screen.pixel(x, y) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Pixels de la fenêtre `size` où l'écran suivi diffère d'un rendu
+    /// entier de `ui` sur un écran neuf, avec les mêmes caches de glyphes
+    /// et d'icônes (sous Miri, rastériser à nouveau coûte cher).
+    pub fn diff_whole(&mut self, ui: &Ui<'_, '_>, size: Size) -> usize {
+        let blank = Surface::new(
+            self.screen.width(),
+            self.screen.height(),
+            Color::from_argb(0xFF00_FF00),
+        )
+        .unwrap();
+        let kept = core::mem::replace(&mut self.screen, blank);
+        self.draw_all(ui);
+        let whole = core::mem::replace(&mut self.screen, kept);
+        let mut n = 0;
+        for y in 0..size.height as i32 {
+            for x in 0..size.width as i32 {
+                if self.screen.pixel(x, y) != whole.pixel(x, y) {
+                    n += 1;
+                }
+            }
+        }
+        n
     }
 
     /// L'écran suivi est-il identique à un rendu entier neuf ?

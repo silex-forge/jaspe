@@ -14,7 +14,10 @@
 //!   la mise en page du seul widget ; chaque widget garde sa liste
 //!   d'affichage ([`DisplayList`]) ; une liste identique n'abîme rien, une
 //!   liste changée abîme son ancienne et sa nouvelle emprise : les dégâts
-//!   sont minimaux à l'élément près.
+//!   sont minimaux à l'élément près. L'emprise d'un texte est son encre
+//!   (englobants réels de ses glyphes) et le rendu l'y rogne : tout pixel
+//!   peint est couvert par les dégâts. La mise en forme dessinée d'un
+//!   texte est gardée à part de celle que mesure la mise en page.
 //! - **Rendu** ([`Ui::render`]) : par [`jaspe_raster`], couleurs tirées
 //!   des jetons de [`jaspe_theme`] au dessin ; `&self`, si bien que des
 //!   bandes disjointes se dessinent sur plusieurs fils.
@@ -45,9 +48,8 @@ pub use event::{
     Reply,
 };
 pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Space, Style};
-pub use text::{Fonts, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
+pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};
 pub use ui::{
-    FrameStats, Group, MAX_WIDGETS, Resources, TEXT_OVERHANG, Ui, UiError, WORK_PER_WIDGET,
-    WidgetId, click, press,
+    FrameStats, Group, MAX_WIDGETS, Resources, Ui, UiError, WORK_PER_WIDGET, WidgetId, click, press,
 };
 pub use widget::{EventCx, PaintCx, Role, State, Widget};

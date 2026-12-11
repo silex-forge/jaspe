@@ -1,14 +1,22 @@
 //! Textes des widgets : gardés par identifiant, mesurés pour la mise en
 //! page ([`jaspe_layout::Measure`]) et mis en forme une fois par
 //! (révision, largeur, lignes, sens) : redessiner un widget dont le texte
-//! n'a pas changé ne refait aucune mise en forme.
+//! n'a pas changé ne refait aucune mise en forme. La mise en forme que le
+//! rendu dessine est gardée à part de celle que la mise en page mesure :
+//! l'une ne remplace jamais l'autre.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use jaspe_geom::Fixed;
+use jaspe_geom::{Fixed, Rect};
 use jaspe_layout::{Dir, Measure};
-use jaspe_text::{Exhausted, Font, Layout, Paragraph, Work, bidi::Direction};
+use jaspe_text::{
+    Bounds, Exhausted, Font, GlyphId, GlyphKind, Layout, OutlineSink, Paragraph, Work,
+    bidi::Direction,
+};
 use jaspe_theme::font::Type;
+
+use crate::display::{DisplayList, Item};
 
 /// Octets au plus par texte : au-delà, le texte est tronqué à la dernière
 /// frontière de caractère.
@@ -71,8 +79,38 @@ struct Shaped {
     lines: u8,
     dir: Dir,
     para: Paragraph,
+    /// Encre du paragraphe, relative au coin haut gauche de sa boîte
+    /// (calculée seulement pour un paragraphe dessiné).
+    ink: Option<Rect>,
 }
 
+impl Shaped {
+    fn is(&self, rev: u32, width: Option<Fixed>, lines: u8, dir: Dir) -> bool {
+        self.rev == rev && self.width == width && self.lines == lines && self.dir == dir
+    }
+}
+
+/// Clé de cache d'un englobant de glyphe : pile (0 : 400, 1 : 600), rang
+/// de la police dans la pile, glyphe.
+type InkKey = (u8, u8, u16);
+
+/// Englobants de glyphes gardés au plus : au-delà, le cache est vidé
+/// (mémoire bornée, recalcul au besoin).
+pub const MAX_INK_GLYPHS: usize = 4096;
+
+/// Marge, en pixels, ajoutée autour de l'englobant d'un glyphe : la
+/// position du glyphe est arrondie au quart de pixel au dessin (écart d'au
+/// plus 1/8 px que l'arrondi vers l'extérieur couvre déjà) ; ce pixel est
+/// une sûreté, l'emprise reste ainsi juste au-delà de l'encre exacte. Le
+/// rendu rogne de toute façon le texte à l'emprise : rien n'en sort.
+const INK_MARGIN: i32 = 1;
+
+/// Un texte et ses trois mises en forme. Celle de la mise en page
+/// (`layout`) et celle du dessin (`drawn`) ne se remplacent jamais l'une
+/// l'autre : remesurer un texte sans le redessiner ne retire rien à ce que
+/// le rendu dessine. `pending` est celle d'un dessin pas encore validé
+/// (liste refaite mais pas encore gardée, budget épuisé) ; elle devient
+/// `drawn` quand la liste qui la cite est gardée ([`TextStore::commit`]).
 #[derive(Debug)]
 struct Entry {
     generation: u32,
@@ -86,7 +124,58 @@ struct Entry {
     /// Place réservée autour du texte dans sa mesure (icône d'un bouton,
     /// marges qui ne sont pas des jetons).
     extra: (Fixed, Fixed),
-    shaped: Option<Shaped>,
+    layout: Option<Shaped>,
+    pending: Option<Shaped>,
+    drawn: Option<Shaped>,
+}
+
+impl Entry {
+    /// Mise en forme gardée pour exactement cette clé, quelle que soit sa
+    /// place.
+    fn find(&self, width: Option<Fixed>, lines: u8, dir: Dir) -> Option<&Shaped> {
+        [&self.drawn, &self.pending, &self.layout]
+            .into_iter()
+            .flatten()
+            .find(|s| s.is(self.rev, width, lines, dir))
+    }
+}
+
+/// Puits de contour qui ne garde que l'englobant des points (contrôles
+/// compris, qui enferment les courbes) : l'encre réelle, jamais
+/// l'englobant déclaré par la police.
+struct InkSink(Option<Bounds>);
+
+impl InkSink {
+    fn add(&mut self, x: i32, y: i32) {
+        self.0 = Some(match self.0 {
+            None => Bounds {
+                x_min: x,
+                y_min: y,
+                x_max: x,
+                y_max: y,
+            },
+            Some(b) => Bounds {
+                x_min: b.x_min.min(x),
+                y_min: b.y_min.min(y),
+                x_max: b.x_max.max(x),
+                y_max: b.y_max.max(y),
+            },
+        });
+    }
+}
+
+impl OutlineSink for InkSink {
+    fn move_to(&mut self, x: i32, y: i32) {
+        self.add(x, y);
+    }
+    fn line_to(&mut self, x: i32, y: i32) {
+        self.add(x, y);
+    }
+    fn quad_to(&mut self, cx: i32, cy: i32, x: i32, y: i32) {
+        self.add(cx, cy);
+        self.add(x, y);
+    }
+    fn close(&mut self) {}
 }
 
 /// Les deux piles de polices de l'interface (graisses 400 et 600).
@@ -107,6 +196,11 @@ pub struct TextStore<'f, 'a> {
     dir: Dir,
     shaped: u64,
     live: usize,
+    /// Englobants réels des glyphes déjà vus (au plus
+    /// [`MAX_INK_GLYPHS`]).
+    ink: BTreeMap<InkKey, Option<Bounds>>,
+    /// Contours lus pour l'encre depuis la création (compteur).
+    outlines: u64,
 }
 
 /// Coupe `text` à [`MAX_TEXT_BYTES`] sur une frontière de caractère UTF-8.
@@ -132,7 +226,16 @@ impl<'f, 'a> TextStore<'f, 'a> {
             dir: Dir::Ltr,
             shaped: 0,
             live: 0,
+            ink: BTreeMap::new(),
+            outlines: 0,
         }
+    }
+
+    /// Contours de glyphes lus pour mesurer l'encre depuis la création
+    /// (compteur : un glyphe déjà vu n'en coûte aucun).
+    #[must_use]
+    pub const fn ink_outlines(&self) -> u64 {
+        self.outlines
     }
 
     /// Textes vivants.
@@ -181,7 +284,9 @@ impl<'f, 'a> TextStore<'f, 'a> {
             rev: 0,
             natural: None,
             extra: (Fixed::ZERO, Fixed::ZERO),
-            shaped: None,
+            layout: None,
+            pending: None,
+            drawn: None,
         };
         let id = if let Some(index) = self.free.pop() {
             let e = self.entries.get_mut(usize::try_from(index).ok()?)?;
@@ -205,7 +310,9 @@ impl<'f, 'a> TextStore<'f, 'a> {
         if let Some(e) = self.at_mut(id) {
             e.live = false;
             e.text = Vec::new();
-            e.shaped = None;
+            e.layout = None;
+            e.pending = None;
+            e.drawn = None;
             self.free.push(id.index);
             self.live = self.live.saturating_sub(1);
         }
@@ -301,19 +408,63 @@ impl<'f, 'a> TextStore<'f, 'a> {
         Some(size)
     }
 
-    /// Paragraphe gardé pour exactement cette clé (sans mise en forme).
+    /// Paragraphe gardé pour exactement cette clé (révision courante, sens
+    /// de l'interface), sans mise en forme.
     #[must_use]
     pub fn cached(&self, id: TextId, width: Option<Fixed>, lines: u8) -> Option<&Paragraph> {
-        let e = self.at(id)?;
+        self.at(id)?.find(width, lines, self.dir).map(|s| &s.para)
+    }
+
+    /// Met le texte d'index `index` en forme pour la clé donnée (aucune
+    /// place n'est touchée).
+    fn shape(
+        &mut self,
+        index: usize,
+        width: Option<Fixed>,
+        lines: u8,
+        work: &mut Work,
+    ) -> Option<Result<Shaped, Exhausted>> {
         let dir = self.dir;
-        e.shaped
-            .as_ref()
-            .filter(|s| s.rev == e.rev && s.width == width && s.lines == lines && s.dir == dir)
-            .map(|s| &s.para)
+        let e = self.entries.get(index)?;
+        let fonts = if e.style.strong() {
+            self.fonts.strong
+        } else {
+            self.fonts.regular
+        };
+        let layout = Layout {
+            max_width: width,
+            max_lines: (lines > 0).then_some(usize::from(lines)),
+            align: jaspe_text::Align::Start,
+            direction: if e.style.auto_dir {
+                Direction::Auto
+            } else {
+                match dir {
+                    Dir::Ltr => Direction::Ltr,
+                    Dir::Rtl => Direction::Rtl,
+                }
+            },
+            line_height: Fixed::from_int(i32::try_from(e.style.kind.line_height).unwrap_or(0)),
+        };
+        let style = jaspe_text::Style::new(i32::try_from(e.style.kind.size).unwrap_or(0));
+        let para = match Paragraph::with_work(fonts, &e.text, &style, &layout, work) {
+            Ok(p) => p,
+            Err(x) => return Some(Err(x)),
+        };
+        self.shaped = self.shaped.saturating_add(1);
+        Some(Ok(Shaped {
+            rev: e.rev,
+            width,
+            lines,
+            dir,
+            para,
+            ink: None,
+        }))
     }
 
     /// Paragraphe du texte dans `width` sur au plus `lines` lignes (0 :
-    /// sans limite), mis en forme seulement si la clé a changé.
+    /// sans limite), mis en forme seulement si aucune mise en forme gardée
+    /// n'a cette clé. Une nouvelle mise en forme prend la place de la mise
+    /// en page, jamais celle du dessin.
     ///
     /// # Errors
     /// [`Exhausted`] si le budget `work` est dépassé (rien n'est gardé).
@@ -325,45 +476,249 @@ impl<'f, 'a> TextStore<'f, 'a> {
         work: &mut Work,
     ) -> Option<Result<&Paragraph, Exhausted>> {
         let dir = self.dir;
-        let (fonts, _) = self.fonts_of(id);
         let index = usize::try_from(id.index).ok()?;
-        let e = self.at(id)?;
-        let fresh = e.shaped.as_ref().is_some_and(|s| {
-            s.rev == e.rev && s.width == width && s.lines == lines && s.dir == dir
-        });
-        if !fresh {
-            let layout = Layout {
-                max_width: width,
-                max_lines: (lines > 0).then_some(usize::from(lines)),
-                align: jaspe_text::Align::Start,
-                direction: if e.style.auto_dir {
-                    Direction::Auto
-                } else {
-                    match dir {
-                        Dir::Ltr => Direction::Ltr,
-                        Dir::Rtl => Direction::Rtl,
-                    }
-                },
-                line_height: Fixed::from_int(i32::try_from(e.style.kind.line_height).unwrap_or(0)),
-            };
-            let style = jaspe_text::Style::new(i32::try_from(e.style.kind.size).unwrap_or(0));
-            let para = match Paragraph::with_work(fonts, &e.text, &style, &layout, work) {
-                Ok(p) => p,
+        if self.at(id)?.find(width, lines, dir).is_none() {
+            let shaped = match self.shape(index, width, lines, work)? {
+                Ok(s) => s,
                 Err(x) => return Some(Err(x)),
             };
-            let rev = e.rev;
-            self.shaped = self.shaped.saturating_add(1);
-            let e = self.entries.get_mut(index)?;
-            e.shaped = Some(Shaped {
+            self.entries.get_mut(index)?.layout = Some(shaped);
+        }
+        self.entries
+            .get(index)?
+            .find(width, lines, dir)
+            .map(|s| Ok(&s.para))
+    }
+
+    /// Paragraphe à dessiner pour cette clé et son encre (relative au coin
+    /// haut gauche de la boîte) : la mise en forme du dessin si elle a la
+    /// clé, sinon une mise en forme en attente ([`TextStore::commit`] la
+    /// rendra dessinée), reprise de la mise en page si elle a la clé.
+    pub(crate) fn paint_paragraph(
+        &mut self,
+        id: TextId,
+        width: Option<Fixed>,
+        lines: u8,
+        work: &mut Work,
+    ) -> Option<Result<(&Paragraph, Rect), Exhausted>> {
+        let dir = self.dir;
+        let index = usize::try_from(id.index).ok()?;
+        let e = self.at(id)?;
+        let rev = e.rev;
+        let in_drawn = e
+            .drawn
+            .as_ref()
+            .is_some_and(|s| s.is(rev, width, lines, dir));
+        let in_pending = e
+            .pending
+            .as_ref()
+            .is_some_and(|s| s.is(rev, width, lines, dir));
+        if !in_drawn && !in_pending {
+            let from_layout = e
+                .layout
+                .as_ref()
+                .is_some_and(|s| s.is(rev, width, lines, dir));
+            let shaped = if from_layout {
+                self.entries.get_mut(index)?.layout.take()?
+            } else {
+                match self.shape(index, width, lines, work)? {
+                    Ok(s) => s,
+                    Err(x) => return Some(Err(x)),
+                }
+            };
+            self.entries.get_mut(index)?.pending = Some(shaped);
+        }
+        // Encre calculée une fois par mise en forme dessinée.
+        let style = self.at(id)?.style;
+        let slot = |e: &mut Entry| {
+            if in_drawn {
+                e.drawn.take()
+            } else {
+                e.pending.take()
+            }
+        };
+        let mut shaped = slot(self.entries.get_mut(index)?)?;
+        if shaped.ink.is_none() {
+            match self.ink_of(&shaped.para, style, work) {
+                Ok(ink) => shaped.ink = Some(ink),
+                Err(x) => {
+                    let e = self.entries.get_mut(index)?;
+                    if in_drawn {
+                        e.drawn = Some(shaped);
+                    } else {
+                        e.pending = Some(shaped);
+                    }
+                    return Some(Err(x));
+                }
+            }
+        }
+        let e = self.entries.get_mut(index)?;
+        let place = if in_drawn {
+            &mut e.drawn
+        } else {
+            &mut e.pending
+        };
+        let s = place.insert(shaped);
+        Some(Ok((&s.para, s.ink.unwrap_or(Rect::EMPTY))))
+    }
+
+    /// Valide les textes d'une liste gardée : la mise en forme en attente
+    /// qu'un élément cite devient celle du dessin.
+    pub(crate) fn commit(&mut self, list: &DisplayList) {
+        for item in list.items() {
+            let Item::Text {
+                text,
                 rev,
                 width,
                 lines,
                 dir,
-                para,
-            });
+                ..
+            } = *item
+            else {
+                continue;
+            };
+            let Some(e) = self.at_mut(text) else {
+                continue;
+            };
+            if e.drawn
+                .as_ref()
+                .is_some_and(|s| s.is(rev, width, lines, dir))
+            {
+                continue;
+            }
+            if e.pending
+                .as_ref()
+                .is_some_and(|s| s.is(rev, width, lines, dir))
+            {
+                e.drawn = e.pending.take();
+            }
         }
-        let e = self.entries.get(index)?;
-        e.shaped.as_ref().map(|s| Ok(&s.para))
+    }
+
+    /// Paragraphe dessiné par un élément de liste gardée et son encre ;
+    /// `None` si aucune mise en forme dessinée n'a sa clé.
+    pub(crate) fn drawn(
+        &self,
+        id: TextId,
+        rev: u32,
+        width: Option<Fixed>,
+        lines: u8,
+        dir: Dir,
+    ) -> Option<(&Paragraph, Rect)> {
+        let s = self.at(id)?.drawn.as_ref()?;
+        s.is(rev, width, lines, dir)
+            .then(|| (&s.para, s.ink.unwrap_or(Rect::EMPTY)))
+    }
+
+    /// Englobant réel (points du contour, variations comprises) d'un
+    /// glyphe, gardé ; un pas de travail par contour lu.
+    fn glyph_ink(&mut self, strong: bool, font: u8, g: GlyphId, work: &mut Work) -> Option<Bounds> {
+        let key = (u8::from(strong), font, g.0);
+        if let Some(b) = self.ink.get(&key) {
+            return *b;
+        }
+        let stack = if strong {
+            self.fonts.strong
+        } else {
+            self.fonts.regular
+        };
+        let mut sink = InkSink(None);
+        let b = stack
+            .get(usize::from(font))
+            .and_then(|f| f.outline(g, &mut sink).ok())
+            .and(sink.0);
+        work.spend(1);
+        self.outlines = self.outlines.saturating_add(1);
+        if self.ink.len() >= MAX_INK_GLYPHS {
+            self.ink.clear();
+        }
+        self.ink.insert(key, b);
+        b
+    }
+
+    /// Encre d'un paragraphe, relative au coin haut gauche de sa boîte :
+    /// union des englobants réels de ses glyphes posés comme
+    /// [`Paragraph::draw`] les pose, élargis de [`INK_MARGIN`], et des
+    /// cadres des glyphes manquants.
+    ///
+    /// # Errors
+    /// [`Exhausted`] si le budget est dépassé.
+    fn ink_of(
+        &mut self,
+        para: &Paragraph,
+        style: TextStyle,
+        work: &mut Work,
+    ) -> Result<Rect, Exhausted> {
+        let strong = style.strong();
+        let size = i64::from(Fixed::from_int(i32::try_from(style.kind.size).unwrap_or(0)).raw());
+        let mut ink = Rect::EMPTY;
+        for line in para.lines() {
+            let mut pen = i64::from(line.pen.raw());
+            let y = line.baseline.floor();
+            for g in para.glyphs().get(line.glyphs.clone()).unwrap_or_default() {
+                if !work.spend(1) {
+                    return Err(Exhausted {
+                        spent: work.spent(),
+                        limit: work.limit(),
+                    });
+                }
+                let gx = pen.saturating_add(i64::from(g.x_offset.raw()));
+                let gy = i64::from(y.saturating_add(g.y_offset.round()));
+                let px = |raw: i64, up: bool| {
+                    let v = if up {
+                        raw.saturating_add(255).div_euclid(256)
+                    } else {
+                        raw.div_euclid(256)
+                    };
+                    i32::try_from(v).unwrap_or(if v < 0 { i32::MIN } else { i32::MAX })
+                };
+                let r = match g.kind {
+                    GlyphKind::Glyph(id) => {
+                        let Some(b) = self.glyph_ink(strong, g.font, id, work) else {
+                            pen = pen.saturating_add(i64::from(g.advance.raw()));
+                            continue;
+                        };
+                        let upem = self
+                            .fonts_of_style(strong)
+                            .get(usize::from(g.font))
+                            .map_or(1, |f| i64::from(f.units_per_em().max(1)));
+                        let scale = |u: i32| i64::from(u).saturating_mul(size).div_euclid(upem);
+                        Rect::from_ltrb(
+                            px(gx.saturating_add(scale(b.x_min)), false).saturating_sub(INK_MARGIN),
+                            px(gy.saturating_mul(256).saturating_sub(scale(b.y_max)), false)
+                                .saturating_sub(INK_MARGIN),
+                            px(gx.saturating_add(scale(b.x_max)), true).saturating_add(INK_MARGIN),
+                            px(gy.saturating_mul(256).saturating_sub(scale(b.y_min)), true)
+                                .saturating_add(INK_MARGIN),
+                        )
+                    }
+                    GlyphKind::Missing(_) => Rect::from_ltrb(
+                        px(gx, false).saturating_sub(INK_MARGIN),
+                        px(
+                            gy.saturating_mul(256)
+                                .saturating_sub(size.saturating_mul(7) / 10),
+                            false,
+                        )
+                        .saturating_sub(INK_MARGIN),
+                        px(gx.saturating_add(i64::from(g.advance.raw())), true)
+                            .saturating_add(INK_MARGIN),
+                        px(gy.saturating_mul(256), true).saturating_add(INK_MARGIN),
+                    ),
+                    GlyphKind::Blank => Rect::EMPTY,
+                };
+                ink = ink.union(&r);
+                pen = pen.saturating_add(i64::from(g.advance.raw()));
+            }
+        }
+        Ok(ink)
+    }
+
+    const fn fonts_of_style(&self, strong: bool) -> &'f [Font<'a>] {
+        if strong {
+            self.fonts.strong
+        } else {
+            self.fonts.regular
+        }
     }
 }
 

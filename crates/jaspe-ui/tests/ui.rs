@@ -32,6 +32,8 @@ struct Probe {
     label: Option<TextId>,
     eats: Option<Key>,
     focusable: bool,
+    /// Sans fond : seul le libellé est dessiné.
+    bare: bool,
     clicks: u32,
     keys: u32,
     moves: u32,
@@ -90,11 +92,13 @@ impl Widget for Probe {
             Token::Champ
         };
         let r = cx.rect();
-        out.push(Item::Pan {
-            rect: r,
-            pan: 2,
-            color: fill,
-        });
+        if !self.bare {
+            out.push(Item::Pan {
+                rect: r,
+                pan: 2,
+                color: fill,
+            });
+        }
         if s.focus_visible {
             out.push(Item::PanRing {
                 rect: r,
@@ -176,6 +180,24 @@ fn send(ui: &mut Ui<'_, '_>, input: Input) {
         .unwrap();
 }
 
+/// Rendu entier (thème clair) ; aucun texte ne doit manquer.
+fn render_all(ui: &Ui<'_, '_>, s: &mut Surface) {
+    let mut region = Region::new();
+    region.add(Rect::from_ltrb(0, 0, s.width() as i32, s.height() as i32));
+    let mut glyphs = GlyphCache::new(1 << 20);
+    let mut icons = IconCache::new(1 << 16);
+    let mut res = Resources {
+        palette: app_palette(Scheme::DEFAULT, Theme::Light),
+        glyphs: &mut glyphs,
+        icons: &mut icons,
+    };
+    assert_eq!(
+        ui.render(&mut s.canvas(), Point::ORIGIN, &region, &mut res),
+        0
+    );
+    assert_eq!(ui.missing_texts(), 0);
+}
+
 #[test]
 fn ids_are_generational() {
     let f = fonts();
@@ -216,31 +238,161 @@ fn unchanged_frame_paints_nothing() {
     );
 }
 
+/// C1 (relecture 2), à la cause : une mesure à d'autres largeurs (ce que
+/// fait la mise en page d'un texte replié) ne retire pas au rendu la mise
+/// en forme qu'il dessine. Jusqu'à 0.21.1, le magasin n'en gardait
+/// qu'une : le texte disparaissait de l'écran, en silence.
 #[test]
-fn text_bounds_cover_ink_overhang() {
-    // L'encre d'un glyphe peut déborder de sa chasse (italiques, « f »,
-    // marques) : l'emprise d'un texte est élargie de TEXT_OVERHANG.
+fn measuring_a_text_keeps_the_shaping_the_render_draws() {
     let f = fonts();
-    let (mut ui, _) = grid(&f, 1);
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut root = Style::new(Kind::Stack(Axis::Vertical));
+    root.align = jaspe_ui::Align::Start;
+    let mut ui = Ui::new(fonts, root).unwrap();
     let t = ui
-        .add_text(b"Valider", TextStyle::label(font::CORPS), 1)
+        .add_text(b"Ouvrir le dossier", TextStyle::user(font::CORPS), 1)
         .unwrap();
     let root = ui.root();
-    let id = ui
-        .add(
-            root,
-            cell(),
-            Probe {
-                label: Some(t),
-                ..Probe::focusable()
-            },
-        )
-        .unwrap();
-    frame(&mut ui, 200, 200);
-    let r = ui.rect(id).unwrap();
-    let b = ui.bounds(id).unwrap();
-    assert_eq!(jaspe_ui::TEXT_OVERHANG, 2);
-    assert_eq!(b.x0(), r.x0() - 2, "débord de 2 px au début");
+    let mut st = cell();
+    st.width = Dim::Px(px(120));
+    ui.add(
+        root,
+        st,
+        Probe {
+            label: Some(t),
+            bare: true,
+            ..Probe::default()
+        },
+    )
+    .unwrap();
+    frame(&mut ui, 160, 40);
+    let mut s0 = Surface::new(160, 40, jaspe_raster::Color::from_argb(0xFF00_FF00)).unwrap();
+    render_all(&ui, &mut s0);
+    for w in [37, 80, 119, 121, 400] {
+        let mut work = Work::new(1 << 20);
+        let p = ui
+            .texts_mut()
+            .paragraph(t, Some(px(w)), 3, &mut work)
+            .unwrap();
+        assert!(p.is_ok());
+        let mut s = Surface::new(160, 40, jaspe_raster::Color::from_argb(0xFF00_FF00)).unwrap();
+        // render_all exige que tout texte des listes gardées soit trouvé.
+        render_all(&ui, &mut s);
+        assert_eq!(s.data(), s0.data(), "mesuré à {w} px");
+    }
+}
+
+/// Textes dont l'encre sort de la boîte des lignes : marques empilées
+/// au-dessus et au-dessous, approches négatives, glyphe manquant.
+const INKY: [&str; 6] = [
+    "Za\u{302}\u{302}\u{302}\u{302}\u{302}\u{302}",
+    "fjord ffi",
+    "q\u{323}\u{323}\u{323}\u{323}\u{323}y",
+    "Ţ\u{308}\u{308}\u{301}",
+    "x\u{e000}y",
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5b8}\u{5b8}",
+];
+
+#[test]
+fn text_bounds_contain_every_painted_pixel() {
+    // L'encre d'un glyphe peut sortir de sa chasse et de sa ligne
+    // (approches négatives, marques empilées) : l'emprise d'un texte est
+    // son encre réelle, et le rendu, rogné à cette emprise, ne coupe
+    // aucun pixel que le paragraphe peint seul, sans rognage.
+    let f = fonts();
+    // Sous Miri, les marques empilées en corps seulement (chaque texte
+    // rastérise ses glyphes deux fois) ; tout sur l'hôte.
+    let (inky, kinds): (&[&str], &[_]) = if cfg!(miri) {
+        (&INKY[..1], &[font::CORPS])
+    } else {
+        (&INKY, &[font::CORPS, font::TITRE])
+    };
+    for (k, s) in inky.iter().enumerate() {
+        for &kind in kinds {
+            let mut root = Style::new(Kind::Stack(Axis::Vertical));
+            root.padding = jaspe_ui::Edges::all(Space::L);
+            root.align = jaspe_ui::Align::Start;
+            let fonts = Fonts {
+                regular: &f.0,
+                strong: &f.1,
+            };
+            let mut ui = Ui::new(fonts, root).unwrap();
+            let t = ui.add_text(s.as_bytes(), TextStyle::user(kind), 1).unwrap();
+            let root = ui.root();
+            let mut st = cell();
+            st.width = Dim::Px(px(160));
+            let id = ui
+                .add(
+                    root,
+                    st,
+                    Probe {
+                        label: Some(t),
+                        bare: true,
+                        ..Probe::default()
+                    },
+                )
+                .unwrap();
+            frame(&mut ui, 240, 120);
+            let b = ui.bounds(id).unwrap();
+            let Some(&Item::Text {
+                origin,
+                width,
+                lines,
+                ..
+            }) = ui
+                .display_list(id)
+                .unwrap()
+                .items()
+                .iter()
+                .find(|i| matches!(i, Item::Text { .. }))
+            else {
+                panic!("pas de texte");
+            };
+            let pal = app_palette(Scheme::DEFAULT, Theme::Light);
+            let color = |t: Token| jaspe_raster::Color::from_argb(pal.get(t).argb());
+            // Paragraphe seul, sans rognage, sur le fond.
+            let mut alone = Surface::new(240, 120, color(Token::Surface)).unwrap();
+            let bg = alone.pixel(0, 0);
+            let stack = if kind.weight >= 600 { &f.1 } else { &f.0 };
+            let mut glyphs = GlyphCache::new(1 << 20);
+            ui.texts()
+                .cached(t, width, lines)
+                .unwrap()
+                .draw(
+                    stack,
+                    &mut glyphs,
+                    0,
+                    &mut alone.canvas(),
+                    origin,
+                    color(Token::Texte),
+                    color(Token::TexteDoux),
+                )
+                .unwrap();
+            // Le rendu de l'interface (rogné à l'emprise) est le même.
+            let mut rendered = Surface::new(240, 120, color(Token::Surface)).unwrap();
+            render_all(&ui, &mut rendered);
+            assert!(
+                rendered.data() == alone.data(),
+                "texte {k} : le rognage à l'emprise coupe de l'encre"
+            );
+            let mut painted = 0;
+            for y in 0..120 {
+                for x in 0..240 {
+                    if alone.pixel(x, y) != bg {
+                        painted += 1;
+                        assert!(
+                            b.contains(Point::new(x, y)),
+                            "texte {k} : pixel ({x}, {y}) hors de l'emprise {b:?}"
+                        );
+                    }
+                }
+            }
+            assert!(painted > 0, "texte {k} : rien de peint");
+        }
+    }
 }
 
 #[test]
@@ -895,4 +1047,198 @@ fn hostile_inputs_never_panic() {
     }
     let mut work = ui.default_work();
     let _ = press(&mut ui, Key::Tab, &mut clip, &mut work);
+}
+
+/// Widget de rognages emboîtés : `depth` rognages, chacun 2 px plus
+/// étroit, un aplat à chaque profondeur en descendant ; puis retour à la
+/// profondeur 8, un aplat `focus`, et retour à la surface.
+struct Clips {
+    depth: i32,
+}
+
+impl Widget for Clips {
+    fn role(&self) -> Role {
+        Role::Group
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let r = cx.rect();
+        for k in 1..=self.depth {
+            out.push(Item::PushClip(r.inset(2 * k)));
+            out.push(Item::Rect {
+                rect: r,
+                color: if k % 2 == 0 {
+                    Token::Accent
+                } else {
+                    Token::Danger
+                },
+            });
+        }
+        for _ in 8..self.depth {
+            out.push(Item::PopClip);
+        }
+        out.push(Item::Rect {
+            rect: r,
+            color: Token::Focus,
+        });
+        for _ in 0..8 {
+            out.push(Item::PopClip);
+        }
+    }
+}
+
+#[test]
+fn clips_deeper_than_the_stack_stay_paired() {
+    // Au-delà de MAX_CLIP_DEPTH rognages, rien n'est dessiné jusqu'au
+    // retour à cette profondeur ; chaque PopClip répond à son PushClip :
+    // l'aplat posé à la profondeur k est rogné au k-ième rectangle.
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Vertical))).unwrap();
+    let mut st = cell();
+    st.width = Dim::Px(px(100));
+    st.height = Dim::Px(px(100));
+    let root = ui.root();
+    let id = ui.add(root, st, Clips { depth: 11 }).unwrap();
+    frame(&mut ui, 100, 100);
+    let r = ui.rect(id).unwrap();
+    let mut s = Surface::new(100, 100, jaspe_raster::Color::from_argb(0xFF00_0000)).unwrap();
+    render_all(&ui, &mut s);
+    let pal = app_palette(Scheme::DEFAULT, Theme::Light);
+    let accent = pal.get(Token::Accent).argb();
+    let danger = pal.get(Token::Danger).argb();
+    let surface = pal.get(Token::Surface).argb();
+    // Pixel de la bande entre le rectangle k et le k + 1 (rangée du
+    // milieu) : couleur de l'aplat de profondeur k (le dernier posé là),
+    // jusqu'à la 7e ; l'aplat `focus`, posé de retour à la profondeur 8,
+    // couvre la 8e bande et l'intérieur, pas la 7e.
+    let focus = pal.get(Token::Focus).argb();
+    let y = r.y0() + 50;
+    for k in 1..=7 {
+        let x = r.x0() + 2 * k;
+        let want = if k % 2 == 0 { accent } else { danger };
+        assert_eq!(s.pixel(x, y), Some(want), "profondeur {k}");
+    }
+    assert_eq!(s.pixel(r.x0() + 16, y), Some(focus), "profondeur 8");
+    assert_eq!(s.pixel(r.x0() + 30, y), Some(focus), "intérieur");
+    // Rien hors du premier rectangle.
+    assert_eq!(s.pixel(r.x0(), y), Some(surface));
+    assert_eq!(
+        ui.bounds(id).unwrap(),
+        r.inset(2),
+        "emprise : premier rognage"
+    );
+}
+
+/// Widget qui pose son texte dans une boîte plus étroite que sa largeur
+/// naturelle d'une fraction de pixel.
+struct Tight {
+    text: TextId,
+}
+
+impl Widget for Tight {
+    fn role(&self) -> Role {
+        Role::Label
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let nw = cx.texts().natural(self.text).map_or(px(0), |(w, _)| w);
+        let w = px(nw.floor());
+        cx.text(out, self.text, cx.rect().origin(), Some(w), 1, Token::Texte);
+    }
+
+    fn texts(&self, out: &mut Vec<TextId>) {
+        out.push(self.text);
+    }
+}
+
+#[test]
+fn text_a_fraction_wider_than_its_box_is_clipped_to_it() {
+    // Un texte au plus 1 px plus large que sa boîte n'est pas replié
+    // (arrondi du cadre) mais rogné à la boîte : rien sur le voisin.
+    let f = fonts();
+    let mut reached = 0;
+    let samples = [
+        "Valider",
+        "Annuler",
+        "Fichier",
+        "Ouvrir",
+        "Enregistrer",
+        "Wy",
+    ];
+    // Sous Miri, la moitié des libellés.
+    let n = if cfg!(miri) { 3 } else { samples.len() };
+    for s in samples.into_iter().take(n) {
+        let fonts = Fonts {
+            regular: &f.0,
+            strong: &f.1,
+        };
+        let mut root = Style::new(Kind::Stack(Axis::Vertical));
+        root.padding = jaspe_ui::Edges::all(Space::S);
+        root.align = jaspe_ui::Align::Start;
+        let mut ui = Ui::new(fonts, root).unwrap();
+        let t = ui
+            .add_text(s.as_bytes(), TextStyle::label(font::TITRE), 1)
+            .unwrap();
+        let root = ui.root();
+        let id = ui
+            .add(
+                root,
+                Style::new(Kind::Leaf(Content::Measured(t.key()))),
+                Tight { text: t },
+            )
+            .unwrap();
+        frame(&mut ui, 200, 60);
+        let nw = ui.texts().natural(t).unwrap().0;
+        if nw == px(nw.floor()) {
+            continue;
+        }
+        let x1 = ui.rect(id).unwrap().x0() + nw.floor();
+        let pal = app_palette(Scheme::DEFAULT, Theme::Light);
+        let bg = jaspe_raster::Color::from_argb(pal.get(Token::Surface).argb());
+        let mut shown = Surface::new(200, 60, bg).unwrap();
+        render_all(&ui, &mut shown);
+        // Le même paragraphe sans rognage atteint-il la colonne x1 ?
+        let mut alone = Surface::new(200, 60, bg).unwrap();
+        let Some(&Item::Text { origin, width, .. }) = ui
+            .display_list(id)
+            .unwrap()
+            .items()
+            .iter()
+            .find(|i| matches!(i, Item::Text { .. }))
+        else {
+            panic!("pas de texte");
+        };
+        let mut glyphs = GlyphCache::new(1 << 20);
+        ui.texts()
+            .cached(t, width, 1)
+            .unwrap()
+            .draw(
+                &f.1,
+                &mut glyphs,
+                0,
+                &mut alone.canvas(),
+                origin,
+                jaspe_raster::Color::from_argb(pal.get(Token::Texte).argb()),
+                bg,
+            )
+            .unwrap();
+        let col = |surf: &Surface, x: i32| (0..60).any(|y| surf.pixel(x, y) != Some(bg.argb()));
+        if col(&alone, x1) {
+            reached += 1;
+        }
+        for x in x1..200 {
+            assert!(
+                !col(&shown, x),
+                "« {s} » : colonne {x} peinte au-delà de la boîte ({x1})"
+            );
+        }
+    }
+    assert!(
+        reached > 0,
+        "aucun texte n'atteignait la colonne au-delà de sa boîte"
+    );
 }

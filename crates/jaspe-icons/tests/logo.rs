@@ -3,7 +3,11 @@
 //! tailles libres jusqu'à 256 px (lanceur, connexion, « À propos »).
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use jaspe_icons::{IconError, IconSize, MAX_LOGO_SIDE, logo_planes, planes, render_logo};
+use jaspe_geom::Work;
+use jaspe_icons::{
+    IconError, IconSize, MAX_LOGO_SIDE, MAX_RENDER_WORK, logo_planes, logo_planes_within, planes,
+    render_logo,
+};
 use jaspe_raster::Color;
 use jaspe_svg_subset::{parse, parse_literal};
 
@@ -226,5 +230,106 @@ fn every_stone_reads_on_its_well() {
     assert!(
         on_system < 3.0,
         "le puits n'est plus nécessaire : revoir la charte 5.7"
+    );
+}
+
+/// Zigzag de `points` sommets sur toute la vue (relecture 3, I1).
+fn zigzag(points: usize, attrs: &str) -> Vec<u8> {
+    let mut d = String::from("M1 1");
+    for i in 1..points {
+        let x = 1 + (i % 30);
+        let y = if i % 2 == 0 { 1 } else { 30 };
+        d += &format!("L{x} {y}");
+    }
+    svg(&format!(
+        r##"<path d="{d}" fill="none" stroke="#123456" {attrs}/>"##
+    ))
+}
+
+/// I1 : le rendu d'un logo compte son travail (arêtes, rangées et colonnes
+/// traversées, pixels) et s'arrête au budget, sans horloge. Les logos du
+/// dépôt en dépensent moins du tiers à 256 px, en couleurs comme en
+/// trait.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "onze logos à 256 px, deux fois : trop long sous Miri ; sous Miri, a_hostile_logo_is_refused_by_its_work"
+)]
+fn every_stone_logo_costs_a_fraction_of_the_budget() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/logo");
+    let mut worst = (0u64, String::new());
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "svg") {
+            continue;
+        }
+        seen += 1;
+        let icon = parse_literal(&std::fs::read(&path).unwrap()).unwrap();
+        for line in [false, true] {
+            let mut work = Work::new(MAX_RENDER_WORK);
+            logo_planes_within(&icon, MAX_LOGO_SIDE, line, &mut work).unwrap();
+            if work.spent() > worst.0 {
+                worst = (work.spent(), format!("{}", path.display()));
+            }
+        }
+    }
+    assert_eq!(seen, 11, "les onze pierres");
+    println!(
+        "I1 : logo le plus coûteux à 256 px : {} pas ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 > 0, "le travail est compté");
+    assert!(
+        worst.0 * 3 <= MAX_RENDER_WORK,
+        "{} pas : plus du tiers du budget {MAX_RENDER_WORK}",
+        worst.0
+    );
+}
+
+/// I1 : un dessin hostile de la taille admise (8 000 points, trait épais,
+/// jointures rondes : 0,86 s à 256 px avant) est refusé par son travail ;
+/// le même tracé court est rendu, et son coût croît avec lui.
+#[test]
+fn a_hostile_logo_is_refused_by_its_work() {
+    const ROUND: &str = r#"stroke-width="30" stroke-linejoin="round" stroke-linecap="round""#;
+    // Sous Miri, à 32 px (le compte ne dépend pas de l'horloge).
+    let side = if cfg!(miri) { 32 } else { MAX_LOGO_SIDE };
+    let cost = |points: usize| {
+        let icon = parse_literal(&zigzag(points, ROUND)).unwrap();
+        let mut work = Work::new(u64::MAX);
+        logo_planes_within(&icon, side, false, &mut work).unwrap();
+        work.spent()
+    };
+    let (small, double) = (cost(20), cost(40));
+    println!("I1 : zigzag de 20 points : {small} pas ; de 40 : {double} pas");
+    assert!(double > small, "le coût croît avec le tracé");
+    // Refusé avant tout remplissage quand le budget ne suffit pas.
+    let mut work = Work::new(small);
+    let longer = parse_literal(&zigzag(40, ROUND)).unwrap();
+    assert_eq!(
+        logo_planes_within(&longer, side, false, &mut work).err(),
+        Some(IconError::TooComplex)
+    );
+    // Sous Miri, le compte et le refus suffisent : le tracé hostile entier
+    // y coûterait des minutes.
+    if cfg!(miri) {
+        return;
+    }
+    // Le tracé hostile est refusé par le budget par défaut, et de loin.
+    let hostile = parse_literal(&zigzag(8000, ROUND)).unwrap();
+    assert_eq!(
+        logo_planes(&hostile, side, false).err(),
+        Some(IconError::TooComplex)
+    );
+    let mut free = Work::new(u64::MAX);
+    logo_planes_within(&hostile, side, false, &mut free).unwrap();
+    println!(
+        "I1 : zigzag de 8 000 points sans budget : {} pas",
+        free.spent()
+    );
+    assert!(
+        free.spent() / 2 > MAX_RENDER_WORK,
+        "refus net, pas à la marge"
     );
 }

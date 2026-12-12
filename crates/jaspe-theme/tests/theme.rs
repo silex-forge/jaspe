@@ -182,6 +182,40 @@ fn every_charter_pair_meets_wcag_aa_in_every_scheme_and_theme() {
     );
 }
 
+/// Charte 2.6, « Couples interdits » (relecture 3, S2) : le contour des
+/// contrôles ne tient pas 3:1 sur le bureau en thème clair (2,67:1). La
+/// charte interdit donc ce couple ; ce test tient les deux moitiés de la
+/// règle. Le contour tient 3:1 sur chaque fond qui porte un contrôle, dans
+/// les douze palettes ; et l'interdit reste justifié : le jour où le
+/// couple tient partout, il faut le retirer de la charte et d'ici.
+#[test]
+fn forbidden_pairs_stay_forbidden_for_a_reason() {
+    let mut worst_on_desk = f64::MAX;
+    for scheme in Scheme::ALL {
+        for theme in Theme::ALL {
+            let p = app_palette(scheme, theme);
+            let outline = p.get(Token::BordureForte);
+            for carrier in [Token::Surface, Token::Champ, Token::Eleve, Token::Systeme] {
+                let c = contrast(outline, p.get(carrier));
+                assert!(
+                    c >= 3.0,
+                    "{}/{} : bordure_forte sur {carrier:?} = {c:.2}",
+                    scheme.id(),
+                    theme.id()
+                );
+            }
+            worst_on_desk = worst_on_desk.min(contrast(outline, p.get(Token::Bureau)));
+            // Ce que la charte permet sur le bureau tient son seuil.
+            assert!(contrast(p.get(Token::Texte), p.get(Token::Bureau)) >= 4.5);
+            assert!(contrast(p.get(Token::Encre), p.get(Token::Bureau)) >= 3.0);
+        }
+    }
+    assert!(
+        worst_on_desk < 3.0,
+        "bordure_forte tient {worst_on_desk:.2} sur le bureau partout : l'interdit n'a plus lieu d'être"
+    );
+}
+
 #[cfg(feature = "system")]
 #[test]
 fn system_palette_adds_the_system_frame() {

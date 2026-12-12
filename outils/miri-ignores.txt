@@ -29,6 +29,8 @@ jaspe-iconpark --test=derive notice_icons_end_up_trichrome
 jaspe-iconpark --test=derive rule_only_icons_get_plates_and_hearted_icons_are_untouched
 # Ignoré sous Miri seulement — onze logos rastérisés jusqu'à 256 px : trop long sous Miri
 jaspe-icons --test=logo every_stone_logo_renders_up_to_256
+# Ignoré sous Miri seulement — onze logos à 256 px, deux fois : trop long sous Miri ; sous Miri, a_hostile_logo_is_refused_by_its_work
+jaspe-icons --test=logo every_stone_logo_costs_a_fraction_of_the_budget
 # Ignoré sous Miri seulement — onze logos rastérisés : trop long sous Miri
 jaspe-icons --test=logo every_stone_reads_on_its_well
 jaspe-icons --test=planes every_logo_renders_at_every_size
@@ -88,3 +90,13 @@ jaspe-text --test=bench bench_paragraph_8000_chars
 jaspe-widgets --test=bench typical_frame_cost
 # Ignoré sous Miri seulement — contre-exemple réduit entre 125 et 175 s sous Miri selon la charge, au ras du plafond de 150 s ; sur l'hôte ; sous Miri, a_direction_change_redraws_every_text
 jaspe-widgets --test=incremental an_exhausted_widening_draws_kept_lists_in_their_clip
+# Ignoré sous Miri seulement — lit et écrit des fichiers : Miri isole le système de fichiers ; sur l'hôte
+jaspe-testkit --test=lecture_bornee a_file_within_its_bound_is_read_whole
+# Ignoré sous Miri seulement — lit et écrit des fichiers : Miri isole le système de fichiers ; sur l'hôte
+jaspe-testkit --test=lecture_bornee a_file_beyond_its_bound_is_refused_before_it_is_read
+# Ignoré sous Miri seulement — lit et écrit des fichiers : Miri isole le système de fichiers ; sur l'hôte
+jaspe-testkit --test=lecture_bornee only_an_ordinary_utf8_file_is_read
+# Ignoré sous Miri seulement — lit et écrit des fichiers : Miri isole le système de fichiers ; sur l'hôte
+jaspe-testkit --test=lecture_bornee a_directory_beyond_its_bound_is_refused
+# Ignoré sous Miri seulement — lit et écrit des fichiers : Miri isole le système de fichiers ; sur l'hôte
+jaspe-testkit --test=lecture_bornee a_file_longer_than_it_says_is_refused_while_it_is_read

@@ -4,6 +4,9 @@
 
 use jaspe_theme::font::{self, Type};
 
+// Lecture bornée des fichiers sources (`outils/lecture_bornee.rs`).
+include!("../../outils/lecture_bornee.rs");
+
 /// Caractères déclarés : français et anglais complets (ASCII, Latin-1,
 /// `Œ œ Ÿ`, ponctuation typographique, espaces fines), contrôles et
 /// caractères de format invisibles (avance nulle, comme le moteur),
@@ -49,7 +52,9 @@ const FACES: [Type; 3] = [font::CORPS, font::CORPS_FORT, font::TITRE];
 fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
     let path = format!("{dir}/../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
-    let font = std::fs::read(&path).expect("police de la charte");
+    println!("cargo:rerun-if-changed=../../outils/lecture_bornee.rs");
+    // La police de la charte pèse 115 Kio.
+    let font = read_bounded(std::path::Path::new(&path), 8 << 20);
     let faces: Vec<(u16, u16)> = FACES
         .iter()
         .map(|t| {

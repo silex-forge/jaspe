@@ -13,6 +13,12 @@ use std::path::PathBuf;
 
 use jaspe_icons::{Atlas, IconSize, logo_planes, planes};
 
+// Lecture bornée des fichiers sources (`outils/lecture_bornee.rs`).
+include!("../../outils/lecture_bornee.rs");
+
+/// Octets lus au plus d'un fichier source (SVG, retouches).
+const MAX_SOURCE: u64 = 256 << 10;
+
 /// Tables d'un dessin : poids des plans gardés, et pour chacun sa couleur
 /// (littérale `0xRRGGBB`) ou son emplacement (0 à 3).
 fn table(rs: &mut String, name: &str, doc: &str, p: &jaspe_icons::Planes, keep: &[usize]) {
@@ -46,8 +52,14 @@ fn main() {
     println!("cargo:rerun-if-changed={}", root.join("design").display());
     let logo_path = root.join("design/logo/silex.svg");
     let mut sources = Vec::new();
-    let (logo_colors, lp) = match std::fs::read(&logo_path) {
-        Ok(svg) => {
+    println!("cargo:rerun-if-changed=../../outils/lecture_bornee.rs");
+    // Un logo absent laisse son emplacement vide ; présent, il est lu
+    // dans la borne des SVG (256 Kio ; l'analyseur refuse au-delà de 64).
+    let (logo_colors, lp) = match logo_path
+        .exists()
+        .then(|| read_bounded(&logo_path, MAX_SOURCE))
+    {
+        Some(svg) => {
             let logo = jaspe_svg_subset::parse_literal(&svg)
                 .unwrap_or_else(|e| panic!("{} refusé : {e:?}", logo_path.display()));
             sources.extend_from_slice(b"silex.svg\0");
@@ -57,14 +69,14 @@ fn main() {
             let p = logo_planes(&logo, 24, false).expect("logo à 24 px");
             (logo.colors, Some(p))
         }
-        Err(_) => (Vec::new(), None),
+        None => (Vec::new(), None),
     };
     let size = IconSize::S24;
     for rel in [
         "assets/icons/iconpark/Hardware/computer.svg",
         "design/outils/retouches.toml",
     ] {
-        let bytes = std::fs::read(root.join(rel)).unwrap_or_else(|e| panic!("{rel} : {e}"));
+        let bytes = read_bounded(&root.join(rel), MAX_SOURCE);
         sources.extend_from_slice(rel.as_bytes());
         sources.push(0);
         sources.extend_from_slice(&bytes);

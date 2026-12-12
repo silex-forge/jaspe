@@ -63,6 +63,16 @@ if [[ "$MODE" != "--miri-only" ]]; then
     python3 -I outils/aucun_c.py --manifest-path mesures/galet/Cargo.toml
     python3 -I outils/aucun_c.py --manifest-path essais/memoire-boot/Cargo.toml
 
+    # Scripts de construction : toute lecture passe par
+    # `outils/lecture_bornee.rs` (fichier ordinaire, taille bornée avant la
+    # lecture, nombre d'entrées borné) ; aucune lecture directe.
+    step "scripts de construction : lectures bornées"
+    if grep -nE 'fs::(read|read_to_string|read_dir)\(|File::open|read_to_end' \
+        crates/*/build.rs mesures/galet/build.rs; then
+        echo "check.sh : lecture sans borne dans un script de construction" >&2
+        exit 1
+    fi
+
     step "cargo fmt --check"
     cargo fmt --all -- --check
 

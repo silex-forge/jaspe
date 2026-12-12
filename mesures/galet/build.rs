@@ -7,6 +7,9 @@
 use jaspe_geom::Fixed;
 use jaspe_text::{Font, GlyphCache};
 
+// Lecture bornée des fichiers sources (`outils/lecture_bornee.rs`).
+include!("../../outils/lecture_bornee.rs");
+
 fn rle(src: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -37,7 +40,11 @@ fn rle(src: &[u8]) -> Vec<u8> {
 }
 
 fn main() {
-    let ttf = std::fs::read("../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf").unwrap();
+    println!("cargo:rerun-if-changed=../../outils/lecture_bornee.rs");
+    let ttf = read_bounded(
+        std::path::Path::new("../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf"),
+        8 << 20,
+    );
     let face = Font::parse(&ttf).unwrap();
     let chars: Vec<char> = (0x20u32..0x7f)
         .chain(0xa0..0x100)

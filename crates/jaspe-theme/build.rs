@@ -23,6 +23,9 @@ enum Value {
 
 type Table = Vec<(String, Value)>;
 
+// Lecture bornée des fichiers sources (`outils/lecture_bornee.rs`).
+include!("../../outils/lecture_bornee.rs");
+
 /// Retire un commentaire `#` hors des chaînes.
 fn strip_comment(line: &str) -> &str {
     let mut in_str = false;
@@ -233,8 +236,10 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={}", path.display());
     println!("cargo:rerun-if-env-changed=JASPE_TOKENS");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("lecture de {} : {e}", path.display()));
+    println!("cargo:rerun-if-changed=../../outils/lecture_bornee.rs");
+    // Le chemin peut venir de l'environnement : fichier ordinaire, 1 Mio
+    // au plus (le fichier du dépôt pèse 13 Kio).
+    let text = read_text_bounded(&path, 1 << 20);
     let doc = parse(&text);
 
     let meta = table(&doc, "meta");

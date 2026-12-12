@@ -174,6 +174,14 @@ Seuils : 4,5:1 pour le texte (WCAG 2.1, 1.4.3), 3:1 pour les contours de contrô
 | `danger` / `champ` | erreur sous un champ | 4.5:1 | 6.74 | 6.53 |
 | `sur_danger` / `danger` | bouton destructif | 4.5:1 | 6.82 | 6.53 |
 
+#### Couples interdits
+
+Ces couples ne tiennent pas leur seuil dans au moins un thème : ils ne sont employés nulle part. La construction échoue si l'un d'eux se met à le tenir partout (l'interdit est alors retiré), et `forbidden_pairs_stay_forbidden_for_a_reason` (`jaspe-theme`) les revérifie sur les douze palettes.
+
+| Paire | Usage interdit | Seuil | Sombre | Clair | À la place |
+|---|---|---|---|---|---|
+| `bordure_forte` / `bureau` | contour de contrôle posé à nu sur le bureau | 3:1 | 4.35 | 2.67 | un contrôle ne vit pas sur `bureau` : il est porté par `surface`, `champ`, `eleve` ou `systeme`, où son contour tient 3:1 ; sur le bureau, seuls `texte`, `encre` et `cadre_systeme` sont permis |
+
 #### Schémas (sombre / clair)
 
 | Schéma | `sur_accent`/`accent` (4,5) | `encre`/`surface` (4,5) | `encre`/`systeme` (4,5) | `encre`/`bureau` (3) | `texte`/`selection` (4,5) | `encre`/`selection` (3) |

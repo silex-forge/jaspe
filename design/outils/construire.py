@@ -3,8 +3,9 @@
 
 Couleurs : `design/outils/sources.toml` (teintes, chromas, clartés des
 neutres, états, terminal, schémas), dérivées par la règle 2.3 de la charte,
-puis vérifiées sur les 26 couples de contraste de la construction (pour
-chaque schéma et chaque thème) et sur le terminal. Géométrie, typographie,
+puis vérifiées sur les 32 couples de contraste de la construction (pour
+chaque schéma et chaque thème), sur les couples interdits (qui doivent
+rester justifiés) et sur le terminal. Géométrie, typographie,
 mouvement et effets : `design/outils/dimensions.toml`, recopié tel quel.
 
 Usage, depuis la racine du dépôt :
@@ -70,6 +71,22 @@ COUPLES = [
     ("focus", "champ", 3.0), ("focus", "systeme", 3.0),
     ("bordure_forte", "champ", 3.0), ("bordure_forte", "eleve", 3.0),
     ("cadre_systeme", "eleve", 3.0), ("cadre_systeme", "bureau", 3.0),
+    # Couples que la charte affiche (2.6) sans que les maquettes les
+    # emploient : vérifiés aussi, pour qu'un tableau ne puisse pas montrer
+    # un contraste que la construction laisse tomber (relecture 3).
+    ("texte", "bureau", 4.5), ("texte_doux", "survol", 4.5),
+    ("bordure_forte", "surface", 3.0), ("bordure_forte", "systeme", 3.0),
+    ("danger", "surface", 4.5), ("encre", "bureau", 3.0),
+]
+# Couples interdits : (devant, fond, seuil qu'ils ne tiennent pas, usage
+# interdit, quoi faire). La charte les nomme (2.6) ; la construction échoue
+# le jour où l'un d'eux tient son seuil partout, pour que l'interdit soit
+# retiré plutôt que gardé sans raison (relecture 3, S2).
+INTERDITS = [
+    ("bordure_forte", "bureau", 3.0, "contour de contrôle posé à nu sur le bureau",
+     "un contrôle ne vit pas sur `bureau` : il est porté par `surface`, `champ`, `eleve` "
+     "ou `systeme`, où son contour tient 3:1 ; sur le bureau, seuls `texte`, `encre` et "
+     "`cadre_systeme` sont permis"),
 ]
 COUPLES_TERMINAL = ["texte", "rouge", "vert", "jaune", "bleu", "magenta", "cyan", "noir_vif"]
 
@@ -166,6 +183,12 @@ def verifier(src, neu, etat, term, sch):
             mesures.append((a, b, seuil, t, min(vals), max(vals)))
             if min(vals) < seuil:
                 defauts.append(f"{a}/{b} {t} : {min(vals):.2f} < {seuil}")
+    for a, b, seuil, usage, _ in INTERDITS:
+        pire = min(contraste(p[a], p[b]) for t in neu for n in sch
+                   for p in [{**neu[t], **etat[t], **sch[n][t]}])
+        if pire >= seuil:
+            defauts.append(f"interdit {a}/{b} ({usage}) : tient {pire:.2f} ≥ {seuil} partout, "
+                           "le retirer des couples interdits")
     for t in neu:
         for nom in COUPLES_TERMINAL:
             r = contraste(term[t][nom], term[t]["fond"])
@@ -253,6 +276,16 @@ def tableaux(src, neu, etat, term, sch):
     for a, b, usage, seuil in BASE:
         so, cl = (contraste(base[t][a], base[t][b]) for t in ("sombre", "clair"))
         o.append(f"| `{a}` / `{b}` | {usage} | {seuil} | {f(so)} | {f(cl)} |")
+    o += ["", "#### Couples interdits", "",
+          "Ces couples ne tiennent pas leur seuil dans au moins un thème : ils ne sont employés "
+          "nulle part. La construction échoue si l'un d'eux se met à le tenir partout (l'interdit "
+          "est alors retiré), et `forbidden_pairs_stay_forbidden_for_a_reason` (`jaspe-theme`) "
+          "les revérifie sur les douze palettes.", "",
+          "| Paire | Usage interdit | Seuil | Sombre | Clair | À la place |",
+          "|---|---|---|---|---|---|"]
+    for a, b, seuil, usage, place in INTERDITS:
+        so, cl = (contraste(base[t][a], base[t][b]) for t in ("sombre", "clair"))
+        o.append(f"| `{a}` / `{b}` | {usage} | {seuil:g}:1 | {f(so)} | {f(cl)} | {place} |")
     o += ["", "#### Schémas (sombre / clair)", "",
           "| Schéma | `sur_accent`/`accent` (4,5) | `encre`/`surface` (4,5) | "
           "`encre`/`systeme` (4,5) | `encre`/`bureau` (3) | `texte`/`selection` (4,5) | "

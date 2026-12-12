@@ -24,8 +24,8 @@ mod render;
 pub use cache::{DEFAULT_CACHE_BYTES, IconCache};
 pub use format::{Atlas, IconId, MAX_ICONS, encode, name_hash};
 pub use render::{
-    IconImage, IconSize, MAX_LOGO_SIDE, Paint, Planes, draw_planes, logo_planes, planes, render,
-    render_logo,
+    IconImage, IconSize, MAX_LOGO_SIDE, MAX_RENDER_WORK, Paint, Planes, draw_planes, logo_planes,
+    logo_planes_within, planes, render, render_logo,
 };
 
 /// Erreur des icônes.
@@ -49,4 +49,6 @@ pub enum IconError {
     BadScale,
     /// Forme multicolore demandée sous 24 px (charte 5.2).
     ColorTooSmall,
+    /// Dessin trop coûteux à rendre (budget de travail dépassé).
+    TooComplex,
 }

@@ -15,11 +15,18 @@ mod derive;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+// Lecture bornée des fichiers sources (`outils/lecture_bornee.rs`).
+include!("../../outils/lecture_bornee.rs");
+
+/// Octets lus au plus d'un fichier source (SVG, retouches).
+const MAX_SOURCE: u64 = 256 << 10;
+/// Entrées lues au plus d'un dossier d'icônes.
+const MAX_ENTRIES: usize = 4096;
+
 /// (« Catégorie/nom », nom, chemin) de chaque SVG, triés.
 fn svg_files(root: &Path) -> Vec<(String, String, PathBuf)> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
-        .unwrap_or_else(|e| panic!("lecture de {} : {e}", root.display()))
-        .map(|e| e.expect("entrée de répertoire").path())
+    let mut dirs: Vec<PathBuf> = read_dir_bounded(root, MAX_ENTRIES)
+        .into_iter()
         .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
@@ -30,9 +37,8 @@ fn svg_files(root: &Path) -> Vec<(String, String, PathBuf)> {
             .and_then(|s| s.to_str())
             .expect("nom de catégorie UTF-8")
             .to_string();
-        let mut svgs: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("lecture de {} : {e}", dir.display()))
-            .map(|e| e.expect("entrée de répertoire").path())
+        let mut svgs: Vec<PathBuf> = read_dir_bounded(&dir, MAX_ENTRIES)
+            .into_iter()
             .filter(|p| p.extension().is_some_and(|x| x == "svg"))
             .collect();
         svgs.sort();
@@ -56,8 +62,8 @@ fn main() {
     println!("cargo:rerun-if-changed={}", retouches_path.display());
     println!("cargo:rerun-if-changed=derive.rs");
 
-    let retouches_text = std::fs::read_to_string(&retouches_path)
-        .unwrap_or_else(|e| panic!("lecture de {} : {e}", retouches_path.display()));
+    println!("cargo:rerun-if-changed=../../outils/lecture_bornee.rs");
+    let retouches_text = read_text_bounded(&retouches_path, MAX_SOURCE);
     let retouches = derive::parse_retouches(&retouches_text)
         .unwrap_or_else(|e| panic!("{} : {e}", retouches_path.display()));
 
@@ -72,8 +78,7 @@ fn main() {
     let mut accepted = Vec::new();
     for (key, name, path) in files {
         println!("cargo:rerun-if-changed={}", path.display());
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("lecture de {} : {e}", path.display()));
+        let text = read_text_bounded(&path, MAX_SOURCE);
         let r = retouches.iter().find(|(k, _)| *k == key).map(|(_, r)| r);
         let drawing =
             derive::derive(&text, r).unwrap_or_else(|e| panic!("{} : {e}", path.display()));

@@ -5,7 +5,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use jaspe_geom::{Fixed, Point, PointF, Rect};
+use jaspe_geom::{Fixed, Point, PointF, Rect, Work};
 use jaspe_raster::{Canvas, Color, FillRule, Mask, Pixels, Rasterizer, StrokeStyle};
 use jaspe_svg_subset::{Icon, LayerKind, MAX_COLORS, Slot};
 use jaspe_theme::AppPalette;
@@ -213,7 +213,8 @@ pub fn render(
 /// # Errors
 /// [`IconError::BadScale`] si `scale` n'est pas 1 ou 2,
 /// [`IconError::ColorTooSmall`] pour la forme multicolore d'une icône à
-/// gabarits sous 24 px.
+/// gabarits sous 24 px, [`IconError::TooComplex`] si le rendu dépasse
+/// [`MAX_RENDER_WORK`].
 pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Planes, IconError> {
     if !(1..=2).contains(&scale) {
         return Err(IconError::BadScale);
@@ -226,8 +227,19 @@ pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Pla
         size.px() * scale,
         line,
         Fit::Icon(size.stroke_factor()),
+        &mut Work::new(MAX_RENDER_WORK),
     )
 }
+
+/// Budget de travail d'un rendu d'icône ou de logo ([`planes`],
+/// [`logo_planes`]) : arêtes, rangées et colonnes traversées,
+/// pixels des masques. Compté, jamais chronométré. Le plus coûteux des
+/// logos du dépôt en dépense 1,12 million à 256 px, moins du tiers ; un
+/// dessin hostile de la taille admise (un zigzag de 8 000 points au trait
+/// épais à jointures rondes, 42 Kio, 12,4 millions) est refusé au
+/// lieu d'occuper le processeur près d'une seconde. Un appelant qui veut
+/// une autre borne donne la sienne à [`logo_planes_within`].
+pub const MAX_RENDER_WORK: u64 = 1 << 22;
 
 /// Côté au plus d'un logo rendu par [`logo_planes`] ou [`render_logo`]
 /// (lanceur d'applications, écran de connexion, « À propos ») : 256 px,
@@ -247,15 +259,31 @@ pub const MAX_LOGO_SIDE: u32 = 256;
 ///
 /// # Errors
 /// [`IconError::BadScale`] si `side` est nul ou dépasse [`MAX_LOGO_SIDE`],
-/// [`IconError::BadIcon`] pour un dessin à gabarits (une icône).
+/// [`IconError::BadIcon`] pour un dessin à gabarits (une icône),
+/// [`IconError::TooComplex`] si le rendu dépasse [`MAX_RENDER_WORK`].
 pub fn logo_planes(icon: &Icon, side: u32, line: bool) -> Result<Planes, IconError> {
+    logo_planes_within(icon, side, line, &mut Work::new(MAX_RENDER_WORK))
+}
+
+/// [`logo_planes`] avec le budget de l'appelant (`work.spent()` dit ce que
+/// le rendu a coûté).
+///
+/// # Errors
+/// Celles de [`logo_planes`] ; [`IconError::TooComplex`] si `work` est
+/// dépassé.
+pub fn logo_planes_within(
+    icon: &Icon,
+    side: u32,
+    line: bool,
+    work: &mut Work,
+) -> Result<Planes, IconError> {
     if !(1..=MAX_LOGO_SIDE).contains(&side) {
         return Err(IconError::BadScale);
     }
     if !is_literal(icon) {
         return Err(IconError::BadIcon);
     }
-    rasterize(icon, side, line, Fit::Logo)
+    rasterize(icon, side, line, Fit::Logo, work)
 }
 
 /// Rend un logo à `side` pixels (voir [`logo_planes`]) dans ses propres
@@ -295,7 +323,13 @@ enum Fit {
 const MIN_LOGO_STROKE: i64 = 128;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-fn rasterize(icon: &Icon, px: u32, line: bool, fit: Fit) -> Result<Planes, IconError> {
+fn rasterize(
+    icon: &Icon,
+    px: u32,
+    line: bool,
+    fit: Fit,
+    work: &mut Work,
+) -> Result<Planes, IconError> {
     let literal = is_literal(icon);
     let n = (px * px) as usize;
     let p = i64::from(px);
@@ -378,6 +412,12 @@ fn rasterize(icon: &Icon, px: u32, line: bool, fit: Fit) -> Result<Planes, IconE
                 Some(st) => ras.stroke_polyline(&pts, c.closed, &st),
                 None => ras.polygon(&pts),
             }
+        }
+        // Le remplissage de la couche est payé avant d'être fait : arêtes,
+        // rangées et colonnes traversées, puis les pixels du masque.
+        let fill = ras.cost(Rect::from_ltrb(0, 0, p as i32, p as i32));
+        if !work.spend(usize::try_from(fill).unwrap_or(usize::MAX)) || !work.spend(n) {
+            return Err(IconError::TooComplex);
         }
         mask.data_mut().fill(0);
         mask.fill_path(&mut ras, rule);

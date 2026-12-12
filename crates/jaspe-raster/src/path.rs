@@ -233,6 +233,30 @@ impl Rasterizer {
         self.start = None;
     }
 
+    /// Travail du remplissage du chemin en cours dans `clip`, à une
+    /// constante près : un pas par arête, par rangée de pixels qu'elle
+    /// traverse dans `clip` et par colonne qu'elle y balaie. Aucune
+    /// horloge : un appelant le compare à un budget avant de remplir.
+    #[must_use]
+    pub fn cost(&self, clip: Rect) -> u64 {
+        let top = i64::from(clip.y0()).saturating_mul(ONE);
+        let bottom = i64::from(clip.y1()).saturating_mul(ONE);
+        let width = u64::from(clip.width());
+        self.edges.iter().fold(0u64, |sum, e| {
+            let y0 = i64::from(e.y0).clamp(top, bottom);
+            let y1 = i64::from(e.y1).clamp(top, bottom);
+            let rows = u64::try_from(y1.saturating_sub(y0) / 256).unwrap_or(0);
+            let cols = if y1 > y0 {
+                (u64::from(e.x0.abs_diff(e.x1)) / 256).min(width)
+            } else {
+                0
+            };
+            sum.saturating_add(1)
+                .saturating_add(rows)
+                .saturating_add(cols)
+        })
+    }
+
     fn push_edge(&mut self, from: (i32, i32), to: (i32, i32)) {
         if from.1 == to.1 {
             return; // horizontale : aucune hauteur, aucune couverture

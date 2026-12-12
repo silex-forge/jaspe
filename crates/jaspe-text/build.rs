@@ -10,6 +10,9 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+// Lecture bornée des fichiers sources (`outils/lecture_bornee.rs`).
+include!("../../outils/lecture_bornee.rs");
+
 /// Dernier point de code plus un.
 const END: u32 = 0x11_0000;
 
@@ -21,7 +24,9 @@ fn ucd_dir() -> PathBuf {
 fn read(name: &str) -> String {
     let path = ucd_dir().join(name);
     println!("cargo:rerun-if-changed={}", path.display());
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    println!("cargo:rerun-if-changed=../../outils/lecture_bornee.rs");
+    // Le plus gros fichier de la base Unicode employé pèse 282 Kio.
+    read_text_bounded(&path, 4 << 20)
 }
 
 fn hex(s: &str, line: &str) -> u32 {

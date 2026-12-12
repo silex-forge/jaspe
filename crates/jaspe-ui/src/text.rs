@@ -129,18 +129,25 @@ pub struct TextStore<'f, 'a> {
     /// Mise en forme, encre et dessin de la source (moteur ou atlas) et
     /// leurs caches.
     shaper: Shaper,
+    /// Octets mis en forme au plus par texte ([`TextStore::cap`]).
+    cap: usize,
 }
 
-/// Coupe `text` à [`MAX_TEXT_BYTES`] sur une frontière de caractère UTF-8.
-fn clamp_len(text: &[u8]) -> &[u8] {
-    if text.len() <= MAX_TEXT_BYTES {
+/// Coupe `text` à `max` octets sur une frontière de caractère UTF-8.
+fn clamp_to(text: &[u8], max: usize) -> &[u8] {
+    if text.len() <= max {
         return text;
     }
-    let mut end = MAX_TEXT_BYTES;
+    let mut end = max;
     while end > 0 && text.get(end).is_some_and(|b| b & 0xC0 == 0x80) {
         end = end.saturating_sub(1);
     }
     text.get(..end).unwrap_or_default()
+}
+
+/// Coupe `text` à [`MAX_TEXT_BYTES`] sur une frontière de caractère UTF-8.
+fn clamp_len(text: &[u8]) -> &[u8] {
+    clamp_to(text, MAX_TEXT_BYTES)
 }
 
 impl<'f, 'a> TextStore<'f, 'a> {
@@ -156,7 +163,64 @@ impl<'f, 'a> TextStore<'f, 'a> {
             rewrapped: 0,
             live: 0,
             shaper: Shaper::new(),
+            cap: MAX_TEXT_BYTES,
         }
+    }
+
+    /// Somme des octets des textes vivants : ce que [`Ui::default_work`]
+    /// compte pour le texte.
+    ///
+    /// [`Ui::default_work`]: crate::Ui::default_work
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.entries.iter().filter(|e| e.live).fold(0u64, |a, e| {
+            a.saturating_add(u64::try_from(e.text.len()).unwrap_or(u64::MAX))
+        })
+    }
+
+    /// Octets mis en forme au plus par texte : [`MAX_TEXT_BYTES`] en temps
+    /// normal ; moins quand des images se sont épuisées (dégradation de
+    /// [`Ui::frame`]). Un texte plus long est mis en forme et dessiné
+    /// tronqué à cette borne, sur une frontière de caractère ; son contenu
+    /// ([`TextStore::get`]) n'est pas touché.
+    ///
+    /// [`Ui::frame`]: crate::Ui::frame
+    #[must_use]
+    pub const fn cap(&self) -> usize {
+        self.cap
+    }
+
+    /// Textes vivants plus longs que [`TextStore::cap`] : ceux qui sont
+    /// mis en forme tronqués (0 en temps normal).
+    #[must_use]
+    pub fn truncated(&self) -> usize {
+        if self.cap >= MAX_TEXT_BYTES {
+            return 0;
+        }
+        self.entries
+            .iter()
+            .filter(|e| e.live && e.text.len() > self.cap)
+            .count()
+    }
+
+    /// Change la borne ; `true` si la mise en forme d'un texte au moins en
+    /// dépend (sa révision change : mise en page et dessin à refaire).
+    pub(crate) fn set_cap(&mut self, cap: usize) -> bool {
+        let cap = cap.min(MAX_TEXT_BYTES);
+        if cap == self.cap {
+            return false;
+        }
+        let low = cap.min(self.cap);
+        self.cap = cap;
+        let mut changed = false;
+        for e in &mut self.entries {
+            if e.live && e.text.len() > low {
+                e.rev = e.rev.wrapping_add(1);
+                e.natural = None;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Contours de glyphes lus pour mesurer l'encre depuis la création
@@ -392,6 +456,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
         work: &mut Work,
     ) -> Option<Result<Shaped, Exhausted>> {
         let dir = self.dir;
+        let cap = self.cap;
         let e = self.entries.get(index)?;
         // La mise en forme ne dépend pas de la largeur : une mise en forme
         // gardée du même texte est remise en page plutôt que refaite.
@@ -404,7 +469,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
             .shaper
             .shape(
                 &self.fonts,
-                &e.text,
+                clamp_to(&e.text, cap),
                 e.style,
                 width,
                 lines,

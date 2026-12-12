@@ -63,6 +63,10 @@ jaspe-widgets --test=review2 c1_wrapped_label_survives_a_relayout_without_repain
 jaspe-widgets --test=review2 c1_sibling_text_change_keeps_the_paragraph
 # Ignoré sous Miri seulement — 1 255 fenêtres mises en page et dessinées : trop lent sous Miri ; sous Miri, exhausted_at_another_size_then_back_leaves_no_stale_frame et incremental_equals_full_under_random_mutations (jaspe-layout), où est la correction
 jaspe-widgets --test=review3 n1_exhausted_frame_at_another_size_then_back_equals_a_fresh_ui
+# Ignoré sous Miri seulement — textes de 64 Kio mis en forme : trop lent sous Miri ; sous Miri, n2_a_short_budget_truncates_long_texts_and_draws_the_rest, qui passe par le même budget
+jaspe-widgets --test=review3 n2_default_work_covers_every_bounded_text
+# Ignoré sous Miri seulement — vingt images d'un champ de 400 octets : trop lent sous Miri ; sous Miri, n2_a_short_budget_truncates_long_texts_and_draws_the_rest pour l'échelle et la troncature
+jaspe-widgets --test=review3 n2_a_field_survives_its_truncated_text
 # Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri ; dessin des membres par tool_states_follow_the_charter
 jaspe-widgets --test=toolbar toolbar_sheets_match_their_digest
 # Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri, couvert par les autres tests

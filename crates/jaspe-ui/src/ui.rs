@@ -33,6 +33,10 @@ pub const MAX_FOCUS_ROUNDS: usize = 4;
 /// textes : budget par défaut de [`Ui::default_work`].
 pub const WORK_PER_WIDGET: u64 = 1024;
 
+/// Images épuisées de suite au bout desquelles plus aucun octet de texte
+/// n'est mis en forme (64 Kio divisés par quatre, neuf fois).
+const MAX_STARVED: u8 = 9;
+
 /// Couches flottantes ouvertes au plus ([`Ui::open_layer`]) : un menu et
 /// ses sous-menus.
 pub const MAX_LAYERS: usize = 8;
@@ -384,6 +388,12 @@ pub struct Ui<'f, 'a> {
     growth: u64,
     /// Textes de listes gardées sans mise en forme dessinée (compteur).
     missing_texts: u32,
+    /// Images épuisées de suite ([`Ui::frame`]) : chacune divise par
+    /// quatre la longueur des textes mis en forme.
+    starved: u8,
+    /// Budget de la dernière image épuisée : un budget plus grand efface
+    /// la dégradation.
+    starved_at: u64,
 }
 
 /// Ce que le rendu d'un fil emprunte : palette du thème courant et caches
@@ -468,6 +478,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             close_request: None,
             growth: 0,
             missing_texts: 0,
+            starved: 0,
+            starved_at: 0,
         })
     }
 
@@ -1121,6 +1133,18 @@ impl<'f, 'a> Ui<'f, 'a> {
         self.redo_all();
     }
 
+    /// Toute la mise en page et toutes les listes à refaire (la mise en
+    /// forme de textes a changé sans que leur contenu change).
+    fn relayout_all(&mut self) {
+        for s in &self.slots {
+            if let Some(n) = s.node.filter(|_| s.live) {
+                let _ = self.tree.mark_dirty(n);
+            }
+        }
+        self.layout_dirty = true;
+        self.redo_all();
+    }
+
     /// Toute la fenêtre abîmée, toutes les listes à refaire.
     fn redo_all(&mut self) {
         self.damage
@@ -1469,15 +1493,28 @@ impl<'f, 'a> Ui<'f, 'a> {
 
     /// Budget par défaut d'un [`Ui::frame`] ou d'un [`Ui::dispatch`] :
     /// celui de la mise en page, plus [`WORK_PER_WIDGET`] pas par widget
-    /// et 256 par octet de texte.
+    /// et [`Work::PER_BYTE`] (256) par octet de texte vivant
+    /// ([`TextStore::bytes`]). Un texte courant en coûte une trentaine par
+    /// octet pour une image entière : ce budget couvre tout contenu borné
+    /// (un texte de [`MAX_TEXT_BYTES`] compris) avec une marge de huit.
+    ///
+    /// [`MAX_TEXT_BYTES`]: crate::text::MAX_TEXT_BYTES
     #[must_use]
     pub fn default_work(&self) -> Work {
         let widgets = u64::try_from(self.live).unwrap_or(u64::MAX);
         Work::new(
             self.tree
                 .default_work()
-                .saturating_add(widgets.saturating_mul(WORK_PER_WIDGET)),
+                .saturating_add(widgets.saturating_mul(WORK_PER_WIDGET))
+                .saturating_add(self.texts.bytes().saturating_mul(Work::PER_BYTE)),
         )
+    }
+
+    /// Textes mis en forme tronqués parce que des images se sont épuisées
+    /// ([`Ui::frame`]) ; 0 en temps normal.
+    #[must_use]
+    pub fn truncated_texts(&self) -> usize {
+        self.texts.truncated()
     }
 
     // ---- Invalidation -------------------------------------------------
@@ -1526,10 +1563,44 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// les seuls widgets salis ; les pixels à refaire s'accumulent dans la
     /// région de [`Ui::take_damage`].
     ///
+    /// **Budget épuisé : dégradation sûre.** L'image qui s'épuise n'est
+    /// pas faite (les listes gardées, donc l'image d'avant, restent). Pour
+    /// que la fenêtre ne reste jamais vide indéfiniment, chaque image
+    /// épuisée de suite divise par quatre la longueur des textes mis en
+    /// forme ([`TextStore::cap`] : 64 Kio, 16 Kio, 4 Kio… puis 0, à la
+    /// neuvième) : les textes plus longs sont mis en forme et dessinés
+    /// tronqués, le reste de l'interface en entier. C'est déterministe (la
+    /// même suite de budgets donne la même suite de bornes) et signalé :
+    /// [`Ui::truncated_texts`] compte les textes tronqués. Un budget plus
+    /// grand que celui de la dernière image épuisée efface la dégradation,
+    /// et tout est remis en forme en entier. Avec [`Ui::default_work`],
+    /// rien de cela n'arrive à un contenu borné.
+    ///
     /// # Errors
-    /// [`UiError::Exhausted`] si `work` est dépassé : ce qui n'est pas fait
-    /// le sera au passage suivant ; [`UiError::Layout`].
+    /// [`UiError::Exhausted`] si `work` est dépassé : l'appelant rappelle
+    /// `frame` (image suivante), qui coupe davantage. Un budget sous ce
+    /// que demande l'interface sans aucun texte échoue toujours ;
+    /// [`UiError::Layout`].
     pub fn frame(&mut self, size: Size, work: &mut Work) -> Result<FrameStats, UiError> {
+        let left = work.limit().saturating_sub(work.spent());
+        if left > self.starved_at {
+            self.starved = 0;
+        }
+        let cap = crate::text::MAX_TEXT_BYTES
+            .checked_shr(u32::from(self.starved).saturating_mul(2))
+            .unwrap_or(0);
+        if self.texts.set_cap(cap) {
+            self.relayout_all();
+        }
+        let result = self.frame_within(size, work);
+        if matches!(result, Err(UiError::Exhausted)) {
+            self.starved = self.starved.saturating_add(1).min(MAX_STARVED);
+            self.starved_at = left;
+        }
+        result
+    }
+
+    fn frame_within(&mut self, size: Size, work: &mut Work) -> Result<FrameStats, UiError> {
         let mut stats = FrameStats::default();
         if self.pending_cancel.is_some() || self.pending_focus_out.is_some() {
             let clipboard = &mut crate::event::NoClipboard;

@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.41.3 — 2026-12-12 · « Une fenêtre ne reste jamais vide »
+
+Relecture 3, constat N2 (critique), et la part de D1 qui le concerne.
+
+- **Le budget par défaut compte le texte.** `Ui::default_work` annonçait « 256 pas par octet de texte » et n'ajoutait rien : au-delà de 2 Kio environ dans une étiquette, chaque image s'épuisait au même endroit et la fenêtre ne s'affichait jamais (4 082 octets : 128 214 pas nécessaires pour 68 096 permis). Il ajoute maintenant `Work::PER_BYTE` (256) pas par octet de texte vivant (`TextStore::bytes`, nouveau). Mesuré sur trois écritures (français, marques empilées, hébreu et arabe mêlés) de 256 octets à 64 Kio, la borne d'un texte : l'image se fait du premier coup et prend au pire 12 % du budget.
+- **Budget épuisé : dégradation sûre, plus de fenêtre vide indéfiniment.** Une image épuisée garde les listes d'avant (l'image d'avant reste) ; chaque image épuisée de suite divise par quatre la longueur des textes mis en forme (`TextStore::cap`, nouveau : 64 Kio, 16 Kio, 4 Kio… 0 à la neuvième). Les textes plus longs que la borne sont mis en forme et dessinés tronqués sur une frontière de caractère, leur contenu intact ; tout le reste de l'interface est dessiné. C'est déterministe (même suite de budgets, même suite de bornes, mêmes pixels) et signalé : `Ui::truncated_texts` (nouveau) compte les textes tronqués. Un budget plus grand que celui de la dernière image épuisée efface la dégradation et tout le texte revient, au pixel près comme sur une interface neuve. Limite dite dans la documentation de `Ui::frame` : un budget sous ce que demande l'interface sans aucun texte échoue toujours.
+- Exemple mesuré : une étiquette de 64 Kio et un bouton, 100 000 pas par image (il en faudrait deux millions) : trois images épuisées, la quatrième se fait avec le texte coupé à 1 Kio et le bouton entier.
+- Tests (`crates/jaspe-widgets/tests/review3.rs`), rouges avant : `n2_default_work_covers_every_bounded_text`, `n2_a_short_budget_truncates_long_texts_and_draws_the_rest`, `n2_a_field_survives_its_truncated_text` (un champ de saisie au texte tronqué reste utilisable : curseur, sélection, saisie, effacement). Cinq mutants tués (budget sans le texte, échelle retirée, coupe retirée, retour au texte entier retiré).
+- Documentation : `Ui::default_work` et `Ui::frame` disent ce que fait le code ; architecture, § 10.2.
+- Touche Galet : `jaspe-ui` grossit un peu ; profil de démarrage UEFI à 174 592 o (plafond 176 640), nu à 171 208 o (plafond 173 080). Un menu de démarrage (libellés de 128 octets) n'atteint jamais la dégradation.
+
 ## 0.41.2 — 2026-12-12 · « Un calcul épuisé ne laisse rien derrière lui »
 
 Relecture 3, constats N1, T1 et S1.

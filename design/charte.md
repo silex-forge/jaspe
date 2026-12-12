@@ -518,7 +518,7 @@ Tous les états sont visibles dans `mockups/composants.html` (captures `composan
 ### 6.2 Panneau
 
 Rail vertical de 56 px, côté début de l'écran (gauche en LTR), fond `systeme`, filet `bordure` côté fin. De haut en bas :
-- la marque Silex (bouton du lanceur, raccourci Super) ;
+- le **bouton-logo** : le logo de Jaspe (`design/logo/jaspe.svg`, jamais redessiné) à 32 px sur un puits `champ` de 40 px à pans de 4 (widget `LogoButton`, 0.44.0). Un clic, Espace ou Entrée demande le lanceur (6.3), comme la **touche Silex** (Super appuyée puis relâchée seule). L'état se lit au contour, le fond reste le puits pour que la pierre garde son contraste : survol, filet `bordure_forte` ; appui, filet `texte_doux` ; lanceur ouvert, la marque de 3 × 24 px en `encre` côté début, celle des applications au premier plan (et l'arbre sémantique le dit) ; focus au clavier, anneau `focus`. Nom accessible : « Applications » ;
 - les lanceurs en 32 px multicolores ; une application ouverte porte une marque de 3 × 8 px côté début, en `texte_doux` ; celle au premier plan, une marque de 3 × 24 px en `encre` ;
 - un espace ;
 - le groupe « en cours d'utilisation » (`pn-usage`) : puces 32 × 32 des ressources sensibles utilisées (micro, caméra, capture d'écran — et position, quand une source de position existera : aucune n'est prévue aux étapes 3 à 7 — : pleines `accent` ; réseau, fichiers : au trait). Une demande en attente ajoute une puce au cadre `cadre_systeme` ;
@@ -542,6 +542,22 @@ Demande de l'utilisateur (2026-12-11) : « un menu des applications comme dans m
 **Bornes.** 4 096 applications lues au plus ; 96 octets lus par nom ou libellé (un nom hostile d'un mégaoctet coûte ce que coûtent ses 96 premiers octets) ; 28 tuiles dessinées ; recherche en temps linéaire. La liste vient d'un trait de l'appelant (`AppList` ; Géode le fournira) : le widget ne lit aucun fichier. Les icônes sont celles de l'atlas ou des images pré-rendues à l'installation, dessinées par le crochet de l'appelant (`Ui::set_icon_draw`).
 
 **Effets : déclarés, jamais joués par le rendu sur processeur.** Le rendu livré est opaque, sans animation, immédiat. Pour le futur rendu sur carte graphique, le lanceur **déclare** (`Launcher::appear`, `disappear`, `hover_tilt`, et un `Item::Effect` de matériau en tête de sa liste) : fond en verre givré (`effets.flou_rayon_panneau`), chaque tuile qui surgit du fond en `effets.lanceur_duree` (160 ms), de l'échelle 0,92 à 1, inclinée de 8° vers le fond, reculée de 48 px, en fondu, décalée de 3 ms par tuile (28 tuiles : 241 ms en tout), courbe « sortie » ; au survol, une inclinaison d'au plus 3°. « Réduire les animations » : aucune transition déclarée. « Réduire la transparence » : aucun matériau déclaré. La maquette montre les deux versions, légendées « livré » et « avec carte graphique, version future ».
+
+### 6.3 ter Raccourcis globaux
+
+Deux raccourcis appartiennent au bureau, jamais aux applications. Jaspe en expose l'automate (`GlobalKeys`, `jaspe-ui`, 0.44.0) ; le compositeur, qui seul voit les touches brutes, le nourrit et câble les actions.
+
+| Geste | Action déclarée | Livré à l'application |
+|---|---|---|
+| Touche Silex appuyée puis relâchée **seule** | `ToggleLauncher` (ouvre le lanceur, le ferme s'il est ouvert) | jamais, ni l'appui ni le relâchement |
+| Touche Silex tenue avec une autre touche ou un clic | aucune (accord réservé au système) | jamais |
+| Alt tenu, Tab | `SwitcherOpen`, puis `SwitcherNext` à chaque Tab | Alt oui (c'est une touche ordinaire jusqu'au Tab), le Tab jamais |
+| Alt tenu, Maj+Tab | `SwitcherOpen { backward }`, puis `SwitcherPrevious` | non |
+| Alt relâché, sélecteur ouvert | `SwitcherCommit` (la fenêtre choisie passe devant) | non |
+| Échap, sélecteur ouvert | `SwitcherCancel` | non |
+| Toute touche, sélecteur ouvert | aucune | non |
+
+La touche que les claviers marquent d'un logo s'appelle ici la **touche Silex**. Elle n'agit qu'au relâchement, pour qu'un accord reste possible. Perdre le clavier (verrouillage, changement de session) relâche tout et annule un sélecteur ouvert (`GlobalKeys::reset`). Quand une application reprend le clavier, le compositeur lui redonne l'état des modificateurs.
 
 ### 6.3 bis Sélecteur d'applications (Alt-Tab)
 

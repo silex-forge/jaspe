@@ -47,6 +47,7 @@ extern crate alloc;
 /// Liste d'affichage (crate `jaspe-display`).
 pub use jaspe_display as display;
 pub mod event;
+mod global;
 pub mod source;
 pub mod text;
 mod ui;
@@ -57,6 +58,7 @@ pub use event::{
     Action, ActionKind, Button, Clipboard, ClipboardError, Event, Input, Key, MemoryClipboard,
     Mods, NoClipboard, Reply,
 };
+pub use global::{GlobalAction, GlobalKeys, RawKey, Verdict};
 pub use jaspe_layout::{Align, Axis, Content, Dim, Dir, Edges, Justify, Kind, Shed, Space, Style};
 pub use source::{GlyphCache, Paragraph};
 pub use text::{Fonts, MAX_INK_GLYPHS, MAX_TEXT_BYTES, TextId, TextStore, TextStyle};

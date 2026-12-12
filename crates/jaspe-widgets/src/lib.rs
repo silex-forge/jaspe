@@ -41,6 +41,7 @@ mod field;
 mod label;
 mod launcher;
 mod list;
+mod logo;
 pub mod look;
 mod menu;
 pub mod scroll;
@@ -59,6 +60,7 @@ pub use launcher::{
     MAX_PAGE_ROWS, MAX_QUERY_BYTES, MAX_TILES, TILE_HEIGHT, TILE_WIDTH, WELL,
 };
 pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES, MAX_ROWS};
+pub use logo::{LOGO_BUTTON, LogoButton};
 pub use menu::{ItemKind, Menu, MenuItem, MenuSeparator};
 pub use scroll::ScrollBar;
 pub use switch::Switch;

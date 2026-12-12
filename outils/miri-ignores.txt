@@ -146,3 +146,9 @@ jaspe-widgets --test=switcher effects_are_declared_and_never_change_a_pixel
 jaspe-widgets --test=switcher partial_renders_equal_full_renders
 # Ignoré sous Miri seulement — non mesuré sous Miri (mesure interrompue), cinquante images rendues ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
 jaspe-widgets --test=switcher a_steady_switcher_does_not_allocate
+# Ignoré sous Miri seulement — rastérise le logo de Jaspe et rend l'écran, non mesuré sous Miri ; sur l'hôte ; sous Miri, states_read_on_the_outline_and_in_the_tree (44 s) et click_space_and_enter_ask_for_the_launcher
+jaspe-widgets --test=logo the_button_shows_the_logo_on_a_well_and_never_redraws_it
+# Ignoré sous Miri seulement — rastérise le logo de Jaspe et rend sept écrans, non mesuré sous Miri ; sur l'hôte ; sous Miri, states_read_on_the_outline_and_in_the_tree (44 s) et click_space_and_enter_ask_for_the_launcher
+jaspe-widgets --test=logo partial_renders_equal_full_renders
+# Ignoré sous Miri seulement — planches : rastérise le logo de Jaspe et rend dix écrans, non mesuré sous Miri ; sur l'hôte ; sous Miri, states_read_on_the_outline_and_in_the_tree (44 s) et click_space_and_enter_ask_for_the_launcher
+jaspe-widgets --test=logo logo_button_sheets_match_their_digest

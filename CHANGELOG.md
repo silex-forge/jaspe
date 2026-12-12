@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.44.0 — 2026-12-12 · « Le bouton-logo et la touche Silex »
+
+Demande de l'utilisateur : « Le menu peut-être appelé avec la touche windows (pourquoi c'est pas une touche) où en cliquant sur le svg jaspe dans la barre ».
+
+- **`LogoButton`** (`jaspe-widgets`, charte 6.2) : le logo de Jaspe, tel que `design/logo/jaspe.svg` le dessine, à 32 px sur un puits `champ` de 40 px. Le bouton ne porte aucun tracé à lui : il pose un `Item::Icon` à l'identifiant donné, rendu par l'atlas ou par le crochet d'icônes pré-rendues. Clic, Espace ou Entrée émettent `ActionKind::Activated` ; l'appelant ouvre ou ferme le lanceur et le dit au bouton (`set_open`), qui le montre (marque de 3 × 24 px en `encre` côté début, celle des applications au premier plan) et le dit à l'arbre sémantique. Le fond reste le puits dans tous les états : la pierre garde son contraste.
+- **`GlobalKeys`** (`jaspe-ui`, charte 6.3 ter) : automate des raccourcis globaux, **déclarés**. La **touche Silex** (Super) appuyée puis relâchée seule rend `ToggleLauncher` ; tenue avec une autre touche ou un clic, rien. Alt tenu et Tab rendent `SwitcherOpen` puis `SwitcherNext`, Maj+Tab `SwitcherPrevious`, le relâchement d'Alt `SwitcherCommit`, Échap `SwitcherCancel`. Chaque verdict dit si la touche peut être livrée à l'application au premier plan : **un raccourci global ne l'est jamais** (ni la touche Silex, ni le Tab d'un Alt-Tab, ni rien tant que le sélecteur est ouvert) ; propriété vérifiée sur 200 000 touches aléatoires. Aucune horloge, aucune allocation. Jaspe expose les états et les événements ; le compositeur les câblera.
+- Charte : 6.2 (le bouton du lanceur porte le logo de Jaspe, plus « la marque Silex »), 6.3 ter (table des raccourcis globaux, nom « touche Silex »). Planches `design/captures/widgets/bouton-logo-clair.png` et `bouton-logo-sombre.png`, regardées.
+- Quatorze tests (huit pour l'automate, six pour le bouton) ; douze mutants, douze tués après deux tests ajoutés pour deux survivants (Silex+Alt+Tab ouvrait le sélecteur une fois muté ; la répétition automatique de Silex après un accord la rendait « seule »). Sous Miri, onze tournent ; trois tests du bouton qui rastérisent le logo y sont ignorés, comptés à part et inscrits.
+
 ## 0.43.0 — 2026-12-12 · « Le sélecteur Alt-Tab »
 
 Demande de l'utilisateur : « Il faut un alt-tab magnifique pour switcher d'une appli à l'autre ! », avec la même règle : aucun effet sur processeur.

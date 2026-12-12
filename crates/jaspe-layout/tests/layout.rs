@@ -837,25 +837,22 @@ fn rebuild(t: &Tree, root: NodeId) -> (Tree, Vec<NodeId>) {
 #[test]
 fn incremental_equals_full_under_random_mutations() {
     let mut rng = Rng::from_env(0x14C2_E3E7);
+    // Calculs à court de budget tentés, et ceux qui se sont épuisés.
+    let (mut attempts, mut exhausted) = (0u32, 0u32);
     for _ in 0..cases(150) {
         let flexible = rng.coin();
         // Sous Miri, des arbres plus petits : mêmes mutations, même
         // comparaison, moins de nœuds à interpréter.
         let size = if cfg!(miri) { 16 } else { 50 };
         let (mut t, root, mut m) = random_tree(&mut rng, size, flexible);
-        let (w, h) = (px(rng.range_i32(50, 400)), px(rng.range_i32(50, 400)));
+        // Trois tailles par cas : on y revient souvent, comme une fenêtre
+        // agrandie puis restaurée (relecture 3, N1).
+        let sizes: [(Fixed, Fixed); 3] =
+            core::array::from_fn(|_| (px(rng.range_i32(50, 400)), px(rng.range_i32(50, 400))));
+        let (w, h) = sizes[0];
         t.set_direction(if rng.coin() { Dir::Ltr } else { Dir::Rtl });
         t.compute(root, w, h, &mut m).unwrap();
         for _ in 0..8 {
-            // Parfois un calcul à court de budget avant la mutation : il
-            // laisse des caches sur des nœuds restés sales.
-            if rng.below(3) == 0 {
-                let mut small = Work::new(rng.below(t.default_work() / 16) + 1);
-                match t.compute_with(root, w, h, &mut m, &mut small) {
-                    Ok(_) | Err(LayoutError::Exhausted) => {}
-                    Err(e) => panic!("{e:?}"),
-                }
-            }
             let all = nodes(&t, root);
             let n = all[rng.below(all.len() as u64) as usize];
             match rng.below(6) {
@@ -906,11 +903,23 @@ fn incremental_equals_full_under_random_mutations() {
                 }
                 _ => {}
             }
-            let (w, h) = if rng.below(4) == 0 {
-                (px(rng.range_i32(50, 400)), px(rng.range_i32(50, 400)))
-            } else {
-                (w, h)
-            };
+            // L'arbre est sale : des calculs à court de budget, à l'une des
+            // tailles du cas. Le budget est tiré sous le nombre de nœuds,
+            // pour qu'au moins la moitié s'épuise (compté plus bas) : un
+            // calcul épuisé ne doit rien laisser de partiel, à aucune
+            // taille.
+            for _ in 0..rng.below(4) {
+                let (aw, ah) = sizes[rng.below(3) as usize];
+                let count = nodes(&t, root).len() as u64;
+                let mut small = Work::new(rng.below(count * 5) + 1);
+                attempts += 1;
+                match t.compute_with(root, aw, ah, &mut m, &mut small) {
+                    Ok(_) => {}
+                    Err(LayoutError::Exhausted) => exhausted += 1,
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+            let (w, h) = sizes[rng.below(3) as usize];
             t.compute(root, w, h, &mut m).unwrap();
             let (mut full, order) = rebuild(&t, root);
             for (&old, &new) in nodes(&t, root).iter().zip(&order) {
@@ -962,6 +971,120 @@ fn incremental_equals_full_under_random_mutations() {
             assert_eq!(got, want);
         }
     }
+    println!("calculs à court de budget : {exhausted} épuisés sur {attempts}");
+    assert!(
+        cfg!(miri) || (attempts >= 1000 && exhausted * 2 >= attempts),
+        "la propriété doit s'épuiser souvent : {exhausted} sur {attempts}"
+    );
+}
+
+/// Relecture 3, N1 : un nœud propre placé à une taille, replacé à une autre
+/// par un calcul qui s'épuise après avoir écrit les cadres de ses enfants,
+/// puis remis à la première taille, gardait les cadres de l'autre. À tous
+/// les budgets : le calcul complet qui suit donne l'arbre neuf.
+#[test]
+fn exhausted_at_another_size_then_back_leaves_no_stale_frame() {
+    let build = || {
+        let mut t = Tree::new();
+        let mut root = Style::new(Kind::Overlay);
+        root.align = Align::End;
+        root.max_width = px(116);
+        root.min_height = px(45);
+        root.padding = Edges {
+            start: Space::Xl,
+            end: Space::S,
+            top: Space::M,
+            bottom: Space::M,
+        };
+        let r = t.add(root).unwrap();
+        let mut row = stack(Axis::Horizontal);
+        row.height = Dim::Px(px(21));
+        row.min_width = px(11);
+        row.justify = Justify::SpaceBetween;
+        row.gap = Space::Xs;
+        row.padding = Edges {
+            start: Space::Xs,
+            end: Space::S,
+            top: Space::Xs,
+            bottom: Space::S,
+        };
+        let mut fill = leaf(96, 55);
+        fill.height = Dim::Fill(3);
+        fill.max_width = px(96);
+        fill.max_height = px(172);
+        fill.align_self = Some(Align::Stretch);
+        let kids = build(&mut t, r, &[row, fill]);
+        (t, r, kids)
+    };
+    let mut m = Sizes::default();
+    let (mut fresh, fr, fkids) = build();
+    compute(&mut fresh, fr, 300, 200, &mut m);
+    let want: Vec<Frame> = fkids.iter().map(|&k| fresh.absolute(k).unwrap()).collect();
+    let mut exhausted = 0;
+    // Sous Miri, les douze premiers budgets : ceux qui s'épuisent.
+    for budget in 1..=if cfg!(miri) { 12u64 } else { 64 } {
+        let (mut t, r, kids) = build();
+        compute(&mut t, r, 300, 200, &mut m);
+        let mut small = Work::new(budget);
+        match t.compute_with(r, px(98), px(297), &mut m, &mut small) {
+            Ok(_) => {}
+            Err(LayoutError::Exhausted) => exhausted += 1,
+            Err(e) => panic!("{e:?}"),
+        }
+        compute(&mut t, r, 300, 200, &mut m);
+        let got: Vec<Frame> = kids.iter().map(|&k| t.absolute(k).unwrap()).collect();
+        assert_eq!(got, want, "budget {budget}");
+    }
+    assert!(exhausted >= 2, "{exhausted} budgets épuisés seulement");
+}
+
+/// Relecture 3, S1 : le même défaut sans changer la taille de la fenêtre.
+/// Un voisin mesuré grandit (le conteneur d'à côté rétrécit), un calcul
+/// s'épuise après avoir écrit des cadres dans ce conteneur, puis le voisin
+/// reprend sa valeur : le conteneur retrouve une taille déjà placée. À
+/// tous les budgets, le calcul complet qui suit donne l'arbre neuf.
+#[test]
+fn exhausted_inside_the_tree_then_back_leaves_no_stale_frame() {
+    let build = || {
+        let mut t = Tree::new();
+        t.set_direction(Dir::Rtl);
+        let r = t.add(stack(Axis::Horizontal)).unwrap();
+        let neighbour = Style::new(Kind::Leaf(Content::Measured(1)));
+        let mut c = stack(Axis::Horizontal);
+        c.width = Dim::Fill(1);
+        let top = build(&mut t, r, &[neighbour, c]);
+        let mut d = stack(Axis::Horizontal);
+        d.width = Dim::Fill(1);
+        let inner = build(&mut t, top[1], &[leaf(20, 10), d]);
+        let last = build(&mut t, inner[1], &[leaf(5, 5)]);
+        (t, r, vec![top[0], top[1], inner[0], inner[1], last[0]])
+    };
+    let mut m = Sizes::default();
+    m.fixed.insert(1, (50, 10));
+    let (mut fresh, fr, fids) = build();
+    compute(&mut fresh, fr, 300, 200, &mut m);
+    let want: Vec<Frame> = fids.iter().map(|&k| fresh.absolute(k).unwrap()).collect();
+    let mut exhausted = 0;
+    // Sous Miri, les douze premiers budgets : ceux qui s'épuisent.
+    for budget in 1..=if cfg!(miri) { 12u64 } else { 64 } {
+        let (mut t, r, ids) = build();
+        m.fixed.insert(1, (50, 10));
+        compute(&mut t, r, 300, 200, &mut m);
+        m.fixed.insert(1, (120, 10));
+        t.mark_dirty(ids[0]).unwrap();
+        let mut small = Work::new(budget);
+        match t.compute_with(r, px(300), px(200), &mut m, &mut small) {
+            Ok(_) => {}
+            Err(LayoutError::Exhausted) => exhausted += 1,
+            Err(e) => panic!("{e:?}"),
+        }
+        m.fixed.insert(1, (50, 10));
+        t.mark_dirty(ids[0]).unwrap();
+        compute(&mut t, r, 300, 200, &mut m);
+        let got: Vec<Frame> = ids.iter().map(|&k| t.absolute(k).unwrap()).collect();
+        assert_eq!(got, want, "budget {budget}");
+    }
+    assert!(exhausted >= 2, "{exhausted} budgets épuisés seulement");
 }
 
 /// Une colonne de `rows` rangées de `cols` feuilles (10 001 nœuds pour

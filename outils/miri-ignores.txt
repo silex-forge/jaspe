@@ -61,6 +61,8 @@ jaspe-widgets --test=menu menu_sheets_match_their_digest
 # Ignoré sous Miri seulement — étiquettes repliées : sur l'hôte ; sous Miri, la cause par measuring_a_text_keeps_the_shaping_the_render_draws (jaspe-ui)
 jaspe-widgets --test=review2 c1_wrapped_label_survives_a_relayout_without_repaint
 jaspe-widgets --test=review2 c1_sibling_text_change_keeps_the_paragraph
+# Ignoré sous Miri seulement — 1 255 fenêtres mises en page et dessinées : trop lent sous Miri ; sous Miri, exhausted_at_another_size_then_back_leaves_no_stale_frame et incremental_equals_full_under_random_mutations (jaspe-layout), où est la correction
+jaspe-widgets --test=review3 n1_exhausted_frame_at_another_size_then_back_equals_a_fresh_ui
 # Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri ; dessin des membres par tool_states_follow_the_charter
 jaspe-widgets --test=toolbar toolbar_sheets_match_their_digest
 # Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri, couvert par les autres tests

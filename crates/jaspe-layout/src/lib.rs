@@ -981,10 +981,13 @@ impl Tree {
     /// # Errors
     /// [`LayoutError::UnknownNode`] ; [`LayoutError::HasParent`] si `root`
     /// n'est pas une racine ; [`LayoutError::Exhausted`] si le budget est
-    /// dépassé. Rien de partiel n'est gardé : une valeur n'entre dans un
-    /// cache qu'une fois calculée entièrement, et un nœud n'est propre
-    /// qu'une fois tout son sous-arbre placé ; le calcul suivant reprend
-    /// les nœuds restés sales.
+    /// dépassé. Un calcul épuisé ne laisse aucun état partiel en cache :
+    /// une valeur n'entre dans un cache qu'une fois calculée entièrement,
+    /// un nœud n'est propre qu'une fois tout son sous-arbre placé, et un
+    /// nœud dont le placement a commencé oublie la taille à laquelle il
+    /// était placé. Les cadres, eux, peuvent être ceux d'un calcul
+    /// interrompu jusqu'au prochain calcul réussi, qui reprend tout nœud
+    /// sale ou non placé et donne exactement le calcul complet.
     pub fn compute_with(
         &mut self,
         root: NodeId,
@@ -1341,8 +1344,16 @@ impl Tree {
         p.spend(1)?;
         p.stats.arranged = p.stats.arranged.saturating_add(1);
         let s = node.style;
+        let children = node.children.clone();
+        // Tout ou rien : dès ici les cadres des enfants vont être réécrits.
+        // Si le budget s'épuise en route, le nœud ne doit plus passer pour
+        // « déjà placé » à son ancienne taille (il y garderait les cadres
+        // de celle-ci) : sa taille placée n'est reposée qu'à la fin.
+        if let Some(n) = self.at_mut(id) {
+            n.laid = None;
+        }
         let inner = inner_box(&s, w, h);
-        for c in node.children.clone() {
+        for c in children {
             self.intrinsic(c, p)?;
         }
         let kids = self.visible_children(id, &s, inner.width, p)?;

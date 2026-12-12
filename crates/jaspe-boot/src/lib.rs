@@ -35,7 +35,6 @@ mod icons;
 pub use icons::{BootIcon, ICON_SOURCES_FNV};
 
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use jaspe_geom::{Fixed, Point, Rect, Size};
@@ -141,6 +140,10 @@ pub enum BootError {
     Size,
     /// Tampon d'image trop court pour sa taille et son pas.
     Buffer,
+    /// Mémoire refusée pour le tampon arrière (`largeur × hauteur × 4`
+    /// octets, jusqu'à 16 Mio) : rien n'est construit, l'appelant se
+    /// replie sur son menu en texte.
+    Memory,
     /// Refus du cœur d'interface.
     Ui(UiError),
 }
@@ -274,8 +277,9 @@ impl<'f, 'a> BootMenu<'f, 'a> {
     /// écran de `size` en `palette`.
     ///
     /// # Errors
-    /// [`BootError::Size`] pour un écran vide ou trop grand ; celles du
-    /// cœur d'interface.
+    /// [`BootError::Size`] pour un écran vide ou trop grand ;
+    /// [`BootError::Memory`] si le tampon arrière ne peut pas être
+    /// alloué ; celles du cœur d'interface.
     pub fn new(
         fonts: Fonts<'f, 'a>,
         entries: &[&str],
@@ -312,6 +316,15 @@ impl<'f, 'a> BootMenu<'f, 'a> {
         let pixels = usize::try_from(size.width)
             .unwrap_or(0)
             .saturating_mul(usize::try_from(size.height).unwrap_or(0));
+        // La seule allocation dont la taille vient de l'écran, faite avant
+        // tout le reste et faillible : si l'allocateur refuse, une erreur
+        // et non l'arrêt du chargeur (`panic = "abort"`). Les autres
+        // allocations sont petites et bornées (32 libellés de 128 octets,
+        // une interface de quelques widgets).
+        let mut back: Vec<u32> = Vec::new();
+        back.try_reserve_exact(pixels)
+            .map_err(|_| BootError::Memory)?;
+        back.resize(pixels, 0);
         let mut root = Style::new(Kind::Stack(Axis::Vertical));
         root.align = Align::Center;
         root.justify = Justify::Center;
@@ -382,7 +395,7 @@ impl<'f, 'a> BootMenu<'f, 'a> {
             countdown,
             palette,
             size,
-            back: vec![0; pixels],
+            back,
             glyphs: GlyphCache::new(1 << 16),
             icons: IconCache::new(0),
             buf,

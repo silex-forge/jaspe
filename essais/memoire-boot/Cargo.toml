@@ -1,0 +1,21 @@
+# Essai hors de l'espace de travail de Jaspe (son propre `[workspace]`) :
+# un allocateur qui refuse demande `unsafe`, interdit dans l'espace de
+# travail. Rien d'ici n'est embarqué. Lancé par `check.sh` :
+#   cargo test --manifest-path essais/memoire-boot/Cargo.toml
+# Il prouve que `jaspe_boot::BootMenu::new` rend `BootError::Memory` quand
+# le tampon arrière ne peut pas être alloué, au lieu d'arrêter le chargeur
+# (relecture 3, N3 ; `docs/design/galet.md`, « Repli en texte »).
+[package]
+name = "essai-memoire-boot"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+jaspe-boot = { path = "../../crates/jaspe-boot", default-features = false, features = ["atlas"] }
+jaspe-atlas = { path = "../../crates/jaspe-atlas" }
+jaspe-ui = { path = "../../crates/jaspe-ui", default-features = false, features = ["atlas"] }
+jaspe-geom = { path = "../../crates/jaspe-geom" }
+jaspe-theme = { path = "../../crates/jaspe-theme" }

@@ -56,11 +56,12 @@ if [[ "$MODE" != "--miri-only" ]]; then
     outils/essais-porte.sh
 
     # Rust seul : aucune crate du C, aucun script de construction qui en
-    # compile, pour l'hôte et pour la cible UEFI (espace de travail et banc
-    # de mesure du profil de démarrage).
+    # compile, pour l'hôte et pour la cible UEFI (espace de travail, banc de
+    # mesure du profil de démarrage et essai de l'allocation refusée).
     step "outils/aucun_c.py"
     python3 -I outils/aucun_c.py
     python3 -I outils/aucun_c.py --manifest-path mesures/galet/Cargo.toml
+    python3 -I outils/aucun_c.py --manifest-path essais/memoire-boot/Cargo.toml
 
     step "cargo fmt --check"
     cargo fmt --all -- --check
@@ -93,6 +94,14 @@ if [[ "$MODE" != "--miri-only" ]]; then
     # images hors du texte que le moteur, encre à 0,5 % (docs/design/galet.md).
     step "cargo test (source atlas)"
     cargo test "${ATLAS[@]}"
+
+    # Allocation refusée : le menu de démarrage rend `BootError::Memory`
+    # au lieu d'arrêter le chargeur. Essai à part, hors de l'espace de
+    # travail : il lui faut son propre allocateur global (du code `unsafe`,
+    # interdit ici).
+    step "cargo test (essais/memoire-boot : allocateur qui refuse)"
+    cargo test --manifest-path essais/memoire-boot/Cargo.toml \
+        --target-dir target/essai-memoire-boot
 
     # Galet (chargeur UEFI) et les cibles nues : le sous-ensemble qu'un
     # chargeur embarquerait se construit sans `std`, avec `alloc` seul

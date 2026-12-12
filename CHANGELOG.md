@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.41.5 — 2026-12-12 · « Le menu de démarrage ne s'arrête pas faute de mémoire »
+
+Relecture 3, constats N3 (important) et G1, et la part de D1 qui les concerne. **Touche Galet.**
+
+- **`BootMenu::new` rend `BootError::Memory`** (nouveau) quand le tampon arrière ne peut pas être alloué, au lieu d'arrêter le chargeur (`vec![0; pixels]` appelait le gestionnaire d'erreur d'allocation : « memory allocation of 8294400 bytes failed », code 134, sans repli possible sous `panic = "abort"`). Le tampon est réservé en premier, par `try_reserve_exact`, avant toute autre construction ; les autres allocations du menu sont petites et bornées (32 libellés de 128 octets, quelques widgets).
+- Essai `essais/memoire-boot/` (hors de l'espace de travail : un allocateur global demande `unsafe`, interdit ici ; rien n'en est embarqué), lancé par `check.sh` et contrôlé par `aucun_c.py` : un allocateur qui refuse toute demande d'au moins 1 Mio ; 320 × 200 se construit, 1 920 × 1 080 rend `BootError::Memory` avec une seule demande refusée, et se construit quand la mémoire revient. Le refus est subi par un second processus : un arrêt devient un test en échec, avec son code. Rouge avant ; deux mutants tués (réservation de zéro élément, erreur avalée).
+- **Ce que Galet doit changer** (`docs/design/galet.md`, « Repli en texte » et § 7) : traiter `BootError::Memory` comme `BootError::Size`, par le menu en texte ; faire rendre un pointeur nul à son allocateur global quand sa région est épuisée (un allocateur qui arrête de lui-même rend cette correction sans effet) ; et, G1, choisir un mode GOP d'au plus 2 048 × 2 048 (`MAX_SIDE`), sans quoi un écran de 2 560 × 1 440 ou de 3 840 × 2 160 donne `BootError::Size`, donc le menu en texte.
+- `docs/design/galet.md` ne dit plus que le repli a lieu « si l'allocation échoue » sans que le code le fasse.
+
 ## 0.41.4 — 2026-12-12 · « Un texte, un widget »
 
 Relecture 3, constats N4 (important), S3 et T2, et la part de D1 qui concerne `missing_texts`.

@@ -1,0 +1,78 @@
+# Tests ignorés sous Miri, relus un par un : « paquet cible nom », tels que
+# check.sh les nomme, précédés de la raison écrite dans le code. Un test
+# ignoré n'est PAS vérifié par Miri : check.sh le compte à part, jamais comme
+# vert, le nomme, et échoue s'il n'est pas inscrit ici. Chaque raison dit
+# quel test plus léger parcourt les mêmes chemins sous Miri, ou pourquoi il
+# n'y en a pas besoin (mesure chronométrée, planche relue à l'œil).
+# Ignoré sous Miri seulement — écrans entiers rastérisés par le moteur : trop long sous Miri
+jaspe-boot --test=boot entries_and_labels_are_bounded
+jaspe-boot --test=boot render_copies_only_the_damage_into_the_gop_buffer
+jaspe-boot --test=boot incremental_renders_equal_a_whole_render
+jaspe-boot --test=boot a_steady_menu_does_not_allocate_and_a_move_costs_one_paragraph
+# Ignoré sous Miri seulement — deux écrans entiers par thème : trop long sous Miri
+jaspe-boot --test=boot boot_menu_images_in_both_themes_and_both_sources
+jaspe-boot --test=icons the_silex_logo_is_drawn
+# Ignoré sous Miri seulement — trois écrans entiers par thème : trop long sous Miri
+jaspe-boot --test=icons without_any_icon_the_menu_is_the_plain_one
+# Ignoré sous Miri seulement — écran entier et cases de texte : trop long sous Miri
+jaspe-boot --test=icons icons_lead_the_labels_and_keep_them_aligned
+# Ignoré sous Miri seulement — écrans entiers rastérisés par le moteur : trop long sous Miri
+jaspe-boot --test=icons incremental_renders_with_icons_equal_a_whole_render
+jaspe-boot --test=icons a_steady_menu_with_icons_does_not_allocate
+# Ignoré sous Miri seulement — deux écrans entiers par thème : trop long sous Miri
+jaspe-boot --test=icons icon_menu_images_in_both_themes
+# Ignoré sous Miri seulement — planche entière : trop lente sous Miri, rendu couvert par jaspe-icons
+jaspe-iconpark --test=atlas planches_match_their_digest
+# Ignoré sous Miri seulement — les 73 dessins : lent sous Miri ; build.rs les dérive tous à chaque construction
+jaspe-iconpark --test=derive every_icon_round_trips_through_the_subset
+jaspe-iconpark --test=derive notice_icons_end_up_trichrome
+jaspe-iconpark --test=derive rule_only_icons_get_plates_and_hearted_icons_are_untouched
+# Ignoré sous Miri seulement — onze logos rastérisés jusqu'à 256 px : trop long sous Miri
+jaspe-icons --test=logo every_stone_logo_renders_up_to_256
+# Ignoré sous Miri seulement — onze logos rastérisés : trop long sous Miri
+jaspe-icons --test=logo every_stone_reads_on_its_well
+jaspe-icons --test=planes every_logo_renders_at_every_size
+# Ignoré sous Miri seulement — 65 536 ajouts : 142 s sous Miri ; sous Miri, a_node_quota_caps_the_tree (même contrôle)
+jaspe-layout --test=layout node_count_is_capped
+# Ignoré sous Miri seulement — seize motifs sur deux vraies polices : trop lent sous Miri
+jaspe-text --test=bounds real_font_ligatures_and_marks_are_linear
+# Ignoré sous Miri seulement — 70 000 composants : trop lent sous Miri, logique couverte sur l'hôte
+jaspe-text --test=hostile exploding_composites_are_cut
+# Ignoré sous Miri seulement — planche de 30 rangées : le dessin est déjà vu par paragraph_matches_reference
+jaspe-text --test=paragraph visual_caret_walk_matches_reference
+# Ignoré sous Miri seulement — deux polices entières : trop lent sous Miri ; sous Miri, sampled_glyphs_at_600_match_the_checked_instance
+jaspe-text --test=variation charter_fonts_at_600_match_a_static_instance
+# Ignoré sous Miri seulement — six lignes dont quatre à 600 : trop lent sous Miri ; dessin couvert par text_lines, variation par weight_600_is_wider_and_darker
+jaspe-text --test=variation charter_scale_matches_reference
+# Ignoré sous Miri seulement — 9 000 paires : trop lent sous Miri ; sous Miri, sampled_kerning_at_600_matches_the_checked_instance
+jaspe-text --test=variation charter_kerning_at_600_matches_a_static_instance
+# Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri ; dessin de la zone par les autres tests
+jaspe-widgets --test=area scroll_area_sheets_match_their_digest
+# Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri, couvert par les autres tests
+jaspe-widgets --test=field field_sheets_match_their_digest
+# Ignoré sous Miri seulement — rendus entiers à chaque pas : sur l'hôte ; sous Miri, les mêmes chemins par review2 et les tests de jaspe-ui
+jaspe-widgets --test=incremental incremental_render_equals_a_fresh_ui
+# Ignoré sous Miri seulement — plus de 15 min sous Miri ; sous Miri, a_direction_change_redraws_every_text et an_exhausted_widening_draws_kept_lists_in_their_clip
+jaspe-widgets --test=incremental incremental_counterexamples_stay_fixed
+# Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri, couvert par les autres tests
+jaspe-widgets --test=list list_sheets_match_their_digest
+# Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri ; dessin des éléments par the_menu_follows_the_mockup_measures
+jaspe-widgets --test=menu menu_sheets_match_their_digest
+# Ignoré sous Miri seulement — étiquettes repliées : sur l'hôte ; sous Miri, la cause par measuring_a_text_keeps_the_shaping_the_render_draws (jaspe-ui)
+jaspe-widgets --test=review2 c1_wrapped_label_survives_a_relayout_without_repaint
+jaspe-widgets --test=review2 c1_sibling_text_change_keeps_the_paragraph
+# Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri ; dessin des membres par tool_states_follow_the_charter
+jaspe-widgets --test=toolbar toolbar_sheets_match_their_digest
+# Ignoré sous Miri seulement — planches : rendu entier trop lent sous Miri, couvert par les autres tests
+jaspe-widgets --test=widgets planches_match_their_digest
+# Ignoré partout (mesure à lancer à la main) — mesure, à lancer en --release
+jaspe-icons --test=bench bench_icons
+jaspe-layout --test=bench bench_ten_thousand_nodes
+jaspe-layout --test=bench bench_text_column
+jaspe-raster --test=bench bench_raster
+jaspe-text --test=bench bench_font
+jaspe-text --test=bench bench_8000_glyphs
+jaspe-text --test=bench bench_nominal_french
+jaspe-text --test=bench bench_paragraph_8000_chars
+# Ignoré partout (mesure à lancer à la main) — mesure chronométrée : à lancer en --release
+jaspe-widgets --test=bench typical_frame_cost

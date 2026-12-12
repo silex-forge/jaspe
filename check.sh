@@ -7,6 +7,8 @@
 # Compilation bornée à 8 tâches par défaut (CARGO_BUILD_JOBS pour changer) ;
 # Miri, 8 tests à la fois (MIRI_JOBS pour changer), plafond de 150 s de
 # processeur par test (MIRI_MAX_SECS), tranche k sur n (MIRI_SHARD=k/n).
+# Un test ignoré sous Miri est compté à part, jamais comme vert, et doit être
+# inscrit dans outils/miri-ignores.txt.
 set -Eeuo pipefail
 # Toute commande en échec arrête la porte, et le dit (une étape tronquée ou
 # une écriture refusée, disque plein, ne doit jamais finir en « vert »).
@@ -47,6 +49,18 @@ if [[ "$MODE" != "--miri-only" ]]; then
     # manquant (26 couples × 2 thèmes × chaque schéma) font échouer.
     step "design/outils/construire.py --verifier"
     python3 -I design/outils/construire.py --verifier
+
+    # La porte se contrôle elle-même : chaque garde échoue sur un essai fait
+    # pour elle (dépendance au C, test Miri ignoré, mutant qui ne compile pas).
+    step "outils/essais-porte.sh"
+    outils/essais-porte.sh
+
+    # Rust seul : aucune crate du C, aucun script de construction qui en
+    # compile, pour l'hôte et pour la cible UEFI (espace de travail et banc
+    # de mesure du profil de démarrage).
+    step "outils/aucun_c.py"
+    python3 -I outils/aucun_c.py
+    python3 -I outils/aucun_c.py --manifest-path mesures/galet/Cargo.toml
 
     step "cargo fmt --check"
     cargo fmt --all -- --check
@@ -118,7 +132,7 @@ miri() {
     fi
     # Journaux sous target/ (et non sous /tmp) : ils restent lisibles après
     # la fin, jusqu'au passage suivant, même après un redémarrage.
-    local work="target/miri-check"
+    local work="${MIRI_WORK:-target/miri-check}" ignores="${MIRI_IGNORES:-outils/miri-ignores.txt}"
     rm -rf "$work"
     mkdir -p "$work"
     : >"$work/times"
@@ -159,7 +173,27 @@ miri() {
             echo "$1 $2 $3" >>"$work/failed"
             return
         fi
-        bounded "$log.cpu" || return 1
+        bounded "$log" "$log.cpu" || return 1
+        # Vert seulement si le test a tourné et réussi : un test ignoré est
+        # inscrit à part, un test que le filtre n'a pas trouvé est un échec.
+        if [[ -n "$3" ]]; then
+            local verdict
+            verdict="$(sed -n 's/^test result: ok\. \([0-9]*\) passed; 0 failed; \([0-9]*\) ignored;.*/\1 \2/p' "$log" | tail -n 1)"
+            case "$verdict" in
+                "1 0") ;;
+                "0 1")
+                    echo "$1 $2 $3" >>"$work/ignored"
+                    return
+                    ;;
+                *)
+                    echo "$1 $2 $3" >>"$work/failed"
+                    return
+                    ;;
+            esac
+        elif ! grep -q '^test result: ok\.' "$log"; then
+            echo "$1 $2 $3" >>"$work/failed"
+            return
+        fi
         cpu="$(tail -n 1 "$log.cpu")"
         spent="$(awk '{ printf "%d", $1 + $2 + 0.5 }' <<<"$cpu")"
         echo "$spent s  $1 $2 $3" >>"$work/times"
@@ -186,21 +220,43 @@ miri() {
     # résultat (durée ou échec). Une écriture perdue (disque plein, journal
     # tronqué) ou un test qui n'a pas tourné fait échouer le passage, au
     # lieu d'un « vert » sur une partie seulement des tests.
-    local expected got
+    local expected got green ignored=0 failed=0 f
     bounded "$work/list" "$work/times"
-    [[ -e "$work/failed" ]] && bounded "$work/failed"
-    [[ -e "$work/slow" ]] && bounded "$work/slow"
+    for f in failed slow ignored; do
+        if [[ -e "$work/$f" ]]; then bounded "$work/$f"; fi
+    done
     expected="$(wc -l <"$work/list")"
-    got=$(($(wc -l <"$work/times") + $( [[ -f "$work/failed" ]] && wc -l <"$work/failed" || echo 0)))
+    green="$(wc -l <"$work/times")"
+    if [[ -f "$work/failed" ]]; then failed="$(wc -l <"$work/failed")"; fi
+    if [[ -f "$work/ignored" ]]; then ignored="$(wc -l <"$work/ignored")"; fi
+    got=$((green + failed + ignored))
     if ((expected == 0 || got != expected)); then
         echo "Miri : $got résultats sur $expected tests attendus (écriture perdue ou test non lancé)" >&2
         return 1
     fi
+    echo "Miri : $green verts, $ignored ignorés (comptés à part, jamais verts), $failed en échec, sur $expected"
     echo "Les plus lents :"
     # sed lit toute l'entrée : avec head, sort peut mourir de SIGPIPE et
     # pipefail ferait échouer le script alors que tout est vert.
     sort -rn "$work/times" | sed -n 1,8p
     local status=0
+    if ((green == 0)); then
+        echo "Miri : aucun test vert" >&2
+        status=1
+    fi
+    # Un test ignoré n'a rien prouvé : il est nommé, et il doit avoir été
+    # inscrit (avec sa raison) dans la liste relue des tests ignorés.
+    if ((ignored > 0)); then
+        bounded "$ignores"
+        echo "Ignorés sous Miri (non vérifiés par Miri) :"
+        while IFS= read -r f; do
+            echo "  $f"
+            if ! grep -qxF -- "$f" "$ignores"; then
+                echo "Miri : test ignoré sans être inscrit dans $ignores : $f" >&2
+                status=1
+            fi
+        done <"$work/ignored"
+    fi
     if [[ -s "$work/failed" ]]; then
         echo "Échecs sous Miri :" >&2
         while IFS= read -r f; do

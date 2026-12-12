@@ -85,11 +85,12 @@ La mise en forme du texte est maison et avance par paliers : latin, grec et cyri
 | `tests/ref/` | Les images de référence (PGM/PPM en texte), relues à l'œil, et les empreintes FNV-1a des grandes planches (`.fnv`, l'image va dans `target/raster-diff/` sous `JASPE_BLESS=1`). |
 | `third_party/unicode/` | Données de la base Unicode 18.0.0 lues par `jaspe-text/build.rs` (catégories, classes bidirectionnelles, miroirs, crochets). Les fichiers de conformité du bidirectionnel (15 Mo) ne sont pas versés : `recuperer-tests-bidi.sh` les met dans `tests/` (ignoré par Git) et vérifie leurs sommes ; `check.sh` le lance. |
 | `docs/` | Architecture, plans, questions ouvertes. |
+| `outils/` | La porte de qualité hors de `check.sh` : `aucun_c.py` (Rust seul), `miri-ignores.txt` (tests ignorés sous Miri, relus), `muter.sh` et `bilan-mutations.sh` (campagnes de mutations), `essais-porte.sh` (la porte mise devant les défauts qu'elle doit arrêter). |
 
 ## Vérifier
 
 ```sh
-./check.sh             # fmt --check, clippy -D warnings, tests (dont jaspe-theme --features system), Miri
+./check.sh             # essais de la porte, aucun C, fmt --check, clippy -D warnings, tests (dont jaspe-theme --features system), Miri
 ./check.sh --no-miri   # sans Miri, pour itérer
 ./check.sh --miri-only # Miri seul
 ```
@@ -101,6 +102,14 @@ rustup toolchain install nightly-2026-12-06 --component miri rust-src
 ```
 
 Le script borne la compilation à 8 tâches (`CARGO_BUILD_JOBS`). Il lance Miri avec `-Zmiri-disable-isolation`, parce que les tests d'images lisent `tests/ref/`. Miri n'interprète que sur un fil : après une compilation commune, chaque test passe dans son propre processus, 8 à la fois (`MIRI_JOBS`), et les plus lents sont affichés. Chaque test est chronométré en temps de processeur (indépendant de la charge de la machine) : au-delà de 150 s (`MIRI_MAX_SECS`), le passage échoue même si tout est vert, pour que la dérive se voie avant de pousser ; un test lourd s'allège alors sous `cfg(miri)` sans perdre de chemin (moins de cas, des bandes d'image de référence au lieu de l'image entière). `MIRI_SHARD=k/n` ne lance que la k-ième tranche sur n (tests distribués tour à tour). L'intégration continue (`.github/workflows/ci.yml`) lance les mêmes étapes, Miri en six tranches parallèles de 20 minutes au plus, plafond de 300 s par test (les exécuteurs vont environ deux fois moins vite).
+
+**Rust seul.** `outils/aucun_c.py` (lancé par `check.sh`, pour l'hôte et pour `x86_64-unknown-uefi`, sur l'espace de travail et sur le banc `mesures/galet/`) échoue si `cargo tree` contient une crate `*-sys`, `cc`, `cmake`, `bindgen` ou `pkg-config` (dépendances normales, de construction et de test), si un paquet déclare `links`, si un script de construction lance un processus ou demande une liaison native, si une crate locale contient une source C, C++ ou assembleur, et aussi si `cargo tree` échoue ou ne rend rien : un contrôle qui n'a rien regardé n'est pas vert.
+
+**Miri : vert veut dire « a tourné et réussi ».** Chaque test laisse un résultat dans l'une de trois classes : vert (un test passé), ignoré, en échec (un test que le filtre ne trouve pas en fait partie). Le bilan les donne à part (« 545 verts, 44 ignorés (comptés à part, jamais verts), 0 en échec, sur 589 »), nomme les ignorés, et échoue si l'un d'eux n'est pas inscrit, avec sa raison, dans `outils/miri-ignores.txt`.
+
+**Mutations.** `outils/muter.sh <nom> <fichier> <expression perl> <arguments de cargo test>` construit le mutant (`cargo test --no-run`) puis lance les tests, en deux étapes : `TUÉE` seulement si un test nommé échoue sur un mutant construit ; `NE COMPILE PAS`, `NON APPLIQUÉE` et `INDÉTERMINÉE` (délai, mémoire, disque, sortie sans bilan) sont des verdicts à part. `outils/bilan-mutations.sh <journal>` compte chaque classe et ne rend 0 que si tous les mutants sont tués.
+
+**La porte se contrôle.** `outils/essais-porte.sh` (lancé en tête de `check.sh`, quelques secondes) met chaque garde devant le défaut qu'elle doit arrêter : sept espaces de travail jetables pour « aucun C » (crate `-sys`, `cc` en dépendance de construction, `cmake` pour la seule cible UEFI, `build.rs` qui lance `cc` sans la crate, source `.c`, `links`, `cargo tree` en échec ou muet), un faux `cargo` pour Miri (test ignoré inscrit ou non, test introuvable) et pour les mutations (les cinq verdicts, le bilan).
 
 Images de référence : `JASPE_BLESS=1 cargo test` les régénère. Une différence écrit l'image obtenue dans `target/raster-diff/`. Il faut les relire avant de les verser.
 

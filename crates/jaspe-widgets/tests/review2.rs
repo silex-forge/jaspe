@@ -29,9 +29,20 @@ fn row<'e>(env: &'e Env, short: &str) -> (Ui<'e, 'static>, [jaspe_ui::WidgetId; 
     (ui, [a, b, c])
 }
 
+/// Largeur fixe à une fraction de pixel près (24.8).
+fn fixed(raw: i32) -> Style {
+    Style::new(Kind::Leaf(Content::Fixed {
+        width: Fixed::from_raw(raw),
+        height: Fixed::from_int(20),
+    }))
+}
+
 /// C1 : une étiquette repliée remesurée par la mise en page sans être
-/// redessinée (style sans effet visible, rectangle arrondi inchangé)
-/// garde son texte : l'écran est celui d'une interface neuve.
+/// redessinée garde son texte : l'écran est celui d'une interface neuve.
+/// La voisine change de largeur d'une fraction de pixel : l'étiquette est
+/// remesurée à une largeur que son dessin n'a jamais eue, et son cadre,
+/// arrondi au pixel, ne bouge pas. (Avec une seule place de mise en
+/// forme, la mesure y prenait celle du dessin.)
 #[test]
 #[cfg_attr(
     miri,
@@ -39,34 +50,38 @@ fn row<'e>(env: &'e Env, short: &str) -> (Ui<'e, 'static>, [jaspe_ui::WidgetId; 
 )]
 fn c1_wrapped_label_survives_a_relayout_without_repaint() {
     let env = Env::new();
-    let (mut ui, [a, ..]) = row(&env, "court");
-    let t = ui.get::<Label>(a).unwrap().text();
+    let (mut ui, [a, _, c]) = row(&env, "court");
     const H: u32 = 200;
     // Un seul jeu de caches de glyphes pour tous les rendus.
     let mut rd = env.renderer(420, H, Theme::Light);
-    for w in 300..420 {
+    // Images où l'étiquette a été remesurée sans changer de frame_rect.
+    let mut unmoved = 0;
+    for w in (300..420).step_by(5) {
         let size = Size::new(w, H);
-        frame(&mut ui, w, H);
-        rd.draw(&mut ui);
-        let mut st = Style::new(Kind::Leaf(Content::Measured(t.key())));
-        st.max_height = Fixed::from_int(10_000 + w as i32);
-        ui.set_style(a, st).unwrap();
-        frame(&mut ui, w, H);
-        rd.draw(&mut ui);
-        assert_eq!(rd.diff_whole(&ui, size), 0, "largeur {w} : rendu entier");
-        let (mut fresh, _) = row(&env, "court");
-        frame(&mut fresh, w, H);
-        assert_eq!(
-            rd.diff_whole(&fresh, size),
-            0,
-            "largeur {w} : interface neuve"
-        );
+        for k in 0..4 {
+            let raw = 40 * 256 + (w as i32 * 3 + k * 37) % 256;
+            ui.set_style(c, fixed(raw)).unwrap();
+            let before = ui.rect(a);
+            let stats = frame(&mut ui, w, H);
+            rd.draw(&mut ui);
+            unmoved += usize::from(k > 0 && stats.laid_out && ui.rect(a) == before);
+            assert_eq!(rd.diff_whole(&ui, size), 0, "largeur {w} : rendu entier");
+            let (mut fresh, [.., fc]) = row(&env, "court");
+            fresh.set_style(fc, fixed(raw)).unwrap();
+            frame(&mut fresh, w, H);
+            assert_eq!(
+                rd.diff_whole(&fresh, size),
+                0,
+                "largeur {w}, voisine à {raw}/256 px : interface neuve"
+            );
+        }
     }
+    assert!(unmoved >= 48, "le cas visé arrive : {unmoved} fois");
 }
 
-/// C1 bis : le texte d'une voisine change, la largeur de l'étiquette longue
-/// bouge d'une fraction de pixel, son rectangle reste le même : rien ne
-/// se perd.
+/// C1 bis : le texte d'une voisine change, la largeur laissée à
+/// l'étiquette longue bouge d'une fraction de pixel, son cadre reste le
+/// même : rien ne se perd.
 #[test]
 #[cfg_attr(
     miri,
@@ -74,7 +89,7 @@ fn c1_wrapped_label_survives_a_relayout_without_repaint() {
 )]
 fn c1_sibling_text_change_keeps_the_paragraph() {
     let env = Env::new();
-    let (mut ui, [_, _, c]) = row(&env, "i");
+    let (mut ui, [a, _, c]) = row(&env, "i");
     let tc = ui.get::<Label>(c).unwrap().text();
     frame(&mut ui, 360, 200);
     let mut rd = env.renderer(360, 200, Theme::Light);
@@ -82,28 +97,42 @@ fn c1_sibling_text_change_keeps_the_paragraph() {
     let samples = [
         "i", "il", "ii", "l", "il.", "i.", "ì", "î", "!", "!!", "i!", ".", ":",
     ];
+    let mut unmoved = 0;
     for k in 0..60 {
         let s = samples[k % samples.len()].repeat(1 + k / samples.len() % 3);
+        let before = ui.rect(a);
         ui.set_text(c, tc, s.as_bytes()).unwrap();
-        frame(&mut ui, 360, 200);
+        let stats = frame(&mut ui, 360, 200);
         rd.draw(&mut ui);
+        unmoved += usize::from(stats.laid_out && ui.rect(a) == before);
+        // L'écran suivi garde les pixels d'un texte perdu tant que rien
+        // ne les abîme : le rendu entier, lui, le dit.
+        assert_eq!(
+            rd.diff_whole(&ui, Size::new(360, 200)),
+            0,
+            "voisine « {s} » : rendu entier"
+        );
         let (mut fresh, _) = row(&env, &s);
         frame(&mut fresh, 360, 200);
         let mut rf = env.renderer(360, 200, Theme::Light);
         rf.draw_all(&fresh);
         assert_eq!(rd.diff_in(&rf, Size::new(360, 200)), 0, "voisine « {s} »");
     }
+    println!("C1 bis : étiquette remesurée sans changer de cadre {unmoved} fois sur 60");
+    assert!(unmoved >= 1, "le cas visé arrive");
 }
 
 /// I2 : l'encre d'un texte hors de sa boîte de lignes (marques empilées)
-/// est couverte par les dégâts : aucun pixel périmé quand il change.
+/// est couverte par les dégâts : aucun pixel périmé quand il change. Et
+/// le cas visé arrive : l'emprise du texte déborde de son cadre, et des
+/// pixels peints hors du cadre changent avec lui (une emprise ramenée à
+/// la boîte de lignes les rognerait au lieu de les laisser périmés).
 #[test]
 fn i2_ink_outside_the_line_box_is_damaged() {
     let env = Env::new();
     let cases = [
         (format!("Za{}", "\u{0302}".repeat(6)), "Za"),
-        (format!("qy{}", "\u{0323}".repeat(6)), "qy"),
-        ("fjord".to_owned(), "o"),
+        (format!("Ae{}", "\u{0301}".repeat(5)), "Ae"),
     ];
     // Sous Miri, le premier cas (marques au-dessus).
     let n = if cfg!(miri) { 1 } else { cases.len() };
@@ -117,6 +146,17 @@ fn i2_ink_outside_the_line_box_is_damaged() {
         frame(&mut ui, 200, 120);
         let mut rd = env.renderer(200, 120, Theme::Light);
         rd.draw(&mut ui);
+        let (frame_rect, bounds) = (ui.rect(a).unwrap(), ui.bounds(a).unwrap());
+        assert!(
+            bounds.y0() < frame_rect.y0() || bounds.y1() > frame_rect.y1(),
+            "{stacked:?} : emprise {bounds:?} dans le cadre {frame_rect:?}"
+        );
+        // Sous Miri, l'emprise suffit (un écran de plus y coûte une minute).
+        let pixels = !cfg!(miri);
+        let mut before = env.renderer(200, 120, Theme::Light);
+        if pixels {
+            before.draw_all(&ui);
+        }
         ui.set_text(a, t, after.as_bytes()).unwrap();
         frame(&mut ui, 200, 120);
         rd.draw(&mut ui);
@@ -126,6 +166,18 @@ fn i2_ink_outside_the_line_box_is_damaged() {
             rd.diff_in(&fresh, Size::new(200, 120)),
             0,
             "{stacked:?} : pixels périmés"
+        );
+        // Pixels hors du cadre que le changement de texte a touchés.
+        let mut outside = 0;
+        let rows = if pixels { 0..120 } else { 0..0 };
+        for y in rows.filter(|y| *y < frame_rect.y0() || *y >= frame_rect.y1()) {
+            for x in 0..200 {
+                outside += usize::from(before.screen.pixel(x, y) != fresh.screen.pixel(x, y));
+            }
+        }
+        assert!(
+            !pixels || outside > 0,
+            "{stacked:?} : aucune encre hors du cadre"
         );
     }
 }

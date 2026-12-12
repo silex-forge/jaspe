@@ -1549,3 +1549,133 @@ fn pre_rendered_icons_are_drawn_by_the_hook_only() {
     );
     assert_eq!(at(&with, x + 26, y + 5), at(&without, x + 26, y + 5));
 }
+
+/// Widget qui dessine un texte du magasin à des largeurs fixes.
+struct Widths {
+    text: TextId,
+    widths: &'static [i32],
+    declares: bool,
+}
+
+impl Widget for Widths {
+    fn role(&self) -> Role {
+        Role::Label
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        for &w in self.widths {
+            cx.text(
+                out,
+                self.text,
+                cx.rect().origin(),
+                Some(px(w)),
+                0,
+                Token::Texte,
+            );
+        }
+    }
+
+    fn texts(&self, out: &mut Vec<TextId>) {
+        if self.declares {
+            out.push(self.text);
+        }
+    }
+}
+
+/// Largeurs des éléments de texte de la liste gardée d'un widget.
+fn text_widths(ui: &Ui<'_, '_>, id: WidgetId) -> Vec<Option<Fixed>> {
+    let items = ui.display_list(id).unwrap().items();
+    items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { width, .. } => Some(*width),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_text_belongs_to_the_first_widget_that_draws_it() {
+    // Un texte n'a qu'une mise en forme dessinée : deux widgets qui le
+    // dessinent à deux largeurs se la prendraient tour à tour (relecture
+    // 3, N4). Le premier à le dessiner le possède ; le dessin d'un autre
+    // est refusé (rien dans sa liste) et compté, quel que soit le widget
+    // repeint en dernier.
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Vertical))).unwrap();
+    let t = ui
+        .add_text(b"un texte, deux widgets", TextStyle::label(font::CORPS), 0)
+        .unwrap();
+    let root = ui.root();
+    let add = |ui: &mut Ui<'_, '_>, widths, declares| {
+        let view = Widths {
+            text: t,
+            widths,
+            declares,
+        };
+        ui.add(root, cell(), view).unwrap()
+    };
+    let a = add(&mut ui, &[60], false);
+    let b = add(&mut ui, &[90], true);
+    frame(&mut ui, 200, 200);
+    assert_eq!(text_widths(&ui, a), [Some(px(60))]);
+    assert_eq!(text_widths(&ui, b), []);
+    assert_eq!(ui.missing_texts(), 1);
+    for (round, id) in [b, a, b].into_iter().enumerate() {
+        ui.repaint(id).unwrap();
+        frame(&mut ui, 200, 200);
+        assert_eq!(text_widths(&ui, a), [Some(px(60))], "tour {round}");
+        assert_eq!(text_widths(&ui, b), [], "tour {round}");
+    }
+    assert_eq!(ui.missing_texts(), 3, "un refus par dessin de l'autre");
+    // L'autre déclare le texte sans le posséder : le retirer ne le rend
+    // pas.
+    ui.remove(b).unwrap();
+    assert!(ui.texts().get(t).is_some());
+    // Le propriétaire (qui ne le déclare pas) retiré, le texte est à qui
+    // le dessinera.
+    ui.remove(a).unwrap();
+    assert!(ui.texts().get(t).is_some());
+    let c = add(&mut ui, &[90], true);
+    frame(&mut ui, 200, 200);
+    assert_eq!(text_widths(&ui, c), [Some(px(90))]);
+    assert_eq!(ui.missing_texts(), 3);
+    ui.remove(c).unwrap();
+    assert!(ui.texts().get(t).is_none(), "déclaré et possédé : rendu");
+}
+
+#[test]
+fn the_last_width_painted_is_the_one_drawn() {
+    // Un même widget qui dessine un texte à deux largeurs dans la même
+    // liste : la dernière demandée est la seule mise en forme dessinée,
+    // à la première image comme après chaque nouveau dessin (avant, elles
+    // alternaient), et l'élément sans paragraphe est compté.
+    let f = fonts();
+    let fonts = Fonts {
+        regular: &f.0,
+        strong: &f.1,
+    };
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Vertical))).unwrap();
+    let t = ui
+        .add_text(b"un texte, deux largeurs", TextStyle::label(font::CORPS), 0)
+        .unwrap();
+    let root = ui.root();
+    let view = Widths {
+        text: t,
+        widths: &[60, 90],
+        declares: true,
+    };
+    let a = ui.add(root, cell(), view).unwrap();
+    for round in 1..=4 {
+        ui.repaint(a).unwrap();
+        frame(&mut ui, 200, 200);
+        assert_eq!(text_widths(&ui, a), [Some(px(60)), Some(px(90))]);
+        let cached = |w| ui.texts().cached(t, Some(px(w)), 0).is_some();
+        assert_eq!((cached(60), cached(90)), (false, true), "tour {round}");
+        assert_eq!(ui.missing_texts(), round, "tour {round}");
+    }
+}

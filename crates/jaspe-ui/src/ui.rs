@@ -642,6 +642,10 @@ impl<'f, 'a> Ui<'f, 'a> {
             let bounds = s.bounds;
             let children = core::mem::take(&mut s.children);
             let widget = s.widget.take();
+            let gone = WidgetId {
+                index: k,
+                generation: s.generation,
+            };
             let generation = s.generation.wrapping_add(1);
             // La liste (vidée, capacité gardée) passe au prochain widget de
             // la case : `add_boxed` la reprend.
@@ -657,7 +661,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 self.owned.clear();
                 w.texts(&mut self.owned);
                 for t in &self.owned {
-                    self.texts.remove(*t);
+                    self.texts.remove_owned(*t, gone);
                 }
             }
             for held in [&mut self.hover, &mut self.focus, &mut self.capture] {
@@ -680,8 +684,15 @@ impl<'f, 'a> Ui<'f, 'a> {
             push_counted(&mut self.free, k, &mut self.growth);
             self.live = self.live.saturating_sub(1);
         }
-        // Une couche dont la racine est retirée est fermée.
+        // Une couche dont la racine est retirée est fermée ; un texte non
+        // déclaré que dessinait un widget retiré est à qui le dessinera.
         let slots = &self.slots;
+        self.texts.disown(|w| {
+            usize::try_from(w.index)
+                .ok()
+                .and_then(|i| slots.get(i))
+                .is_some_and(|s| s.live && s.generation == w.generation)
+        });
         self.layers.retain(|l| {
             usize::try_from(l.root)
                 .ok()
@@ -1483,9 +1494,14 @@ impl<'f, 'a> Ui<'f, 'a> {
             .saturating_add(self.texts.ink_outlines())
     }
 
-    /// Textes de listes gardées sans mise en forme dessinée depuis la
-    /// création (0 attendu : un texte sans mise en forme ne serait ni
-    /// dessiné ni abîmé).
+    /// Textes qu'un widget a voulu dessiner et que le rendu ne dessinera
+    /// pas, comptés à chaque dessin de widget depuis la création ; 0
+    /// attendu. Deux causes, toutes deux des fautes du widget : le texte
+    /// appartient à un autre (un texte du magasin est au premier widget
+    /// qui le dessine ; le dessin est refusé, rien n'entre dans la liste),
+    /// ou le même widget l'a dessiné à deux largeurs dans la même liste
+    /// (un texte n'a qu'une mise en forme dessinée : la dernière demandée
+    /// l'emporte, l'élément de l'autre reste sans paragraphe).
     #[must_use]
     pub const fn missing_texts(&self) -> u32 {
         self.missing_texts
@@ -1859,6 +1875,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 scroll: s.scroll,
             };
             widget.paint(&mut cx, &mut self.scratch);
+            self.missing_texts = self.missing_texts.saturating_add(self.texts.take_refused());
             let items = self.scratch.items().len();
             let s = self.slots.get_mut(idx).ok_or(UiError::UnknownWidget)?;
             s.widget = Some(widget);

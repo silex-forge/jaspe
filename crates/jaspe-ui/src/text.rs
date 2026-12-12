@@ -17,6 +17,7 @@ use crate::source::{GlyphCache, Paragraph, Shaper};
 
 pub use jaspe_display::TextId;
 
+use crate::WidgetId;
 use crate::display::{DisplayList, Item};
 
 /// Octets au plus par texte : au-delà, le texte est tronqué à la dernière
@@ -80,7 +81,9 @@ impl Shaped {
 /// (mémoire bornée, recalcul au besoin).
 pub const MAX_INK_GLYPHS: usize = 4096;
 
-/// Un texte et ses trois mises en forme. Celle de la mise en page
+/// Un texte et ses trois mises en forme. Un texte appartient à un seul
+/// widget (`owner`, le premier qui le dessine) : il n'a qu'une mise en
+/// forme dessinée, que deux widgets se disputeraient. Celle de la mise en page
 /// (`layout`) et celle du dessin (`drawn`) ne se remplacent jamais l'une
 /// l'autre : remesurer un texte sans le redessiner ne retire rien à ce que
 /// le rendu dessine. `pending` est celle d'un dessin pas encore validé
@@ -102,9 +105,23 @@ struct Entry {
     layout: Option<Shaped>,
     pending: Option<Shaped>,
     drawn: Option<Shaped>,
+    owner: Option<WidgetId>,
 }
 
 impl Entry {
+    /// Le texte a changé : révision suivante. Quand le compteur boucle,
+    /// plus aucune mise en forme n'est gardée (une vieille révision ne
+    /// passe jamais pour la nouvelle).
+    fn bump(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
+        self.natural = None;
+        if self.rev == 0 {
+            self.layout = None;
+            self.pending = None;
+            self.drawn = None;
+        }
+    }
+
     /// Mise en forme gardée pour exactement cette clé, quelle que soit sa
     /// place.
     fn find(&self, width: Option<Fixed>, lines: u8, dir: Dir) -> Option<&Shaped> {
@@ -131,6 +148,8 @@ pub struct TextStore<'f, 'a> {
     shaper: Shaper,
     /// Octets mis en forme au plus par texte ([`TextStore::cap`]).
     cap: usize,
+    /// Dessins refusés depuis la dernière lecture (texte d'un autre widget).
+    refused: u32,
 }
 
 /// Coupe `text` à `max` octets sur une frontière de caractère UTF-8.
@@ -164,6 +183,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
             live: 0,
             shaper: Shaper::new(),
             cap: MAX_TEXT_BYTES,
+            refused: 0,
         }
     }
 
@@ -215,8 +235,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
         let mut changed = false;
         for e in &mut self.entries {
             if e.live && e.text.len() > low {
-                e.rev = e.rev.wrapping_add(1);
-                e.natural = None;
+                e.bump();
                 changed = true;
             }
         }
@@ -302,6 +321,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
             layout: None,
             pending: None,
             drawn: None,
+            owner: None,
         };
         let id = if let Some(index) = self.free.pop() {
             let e = self.entries.get_mut(usize::try_from(index).ok()?)?;
@@ -315,6 +335,30 @@ impl<'f, 'a> TextStore<'f, 'a> {
         };
         self.live = self.live.saturating_add(1);
         Some(id)
+    }
+
+    /// Rend un texte que `by` déclare, sauf s'il appartient à un autre
+    /// widget.
+    pub(crate) fn remove_owned(&mut self, id: TextId, by: WidgetId) {
+        if self.at(id).is_some_and(|e| e.owner.is_none_or(|o| o == by)) {
+            self.remove(id);
+        }
+    }
+
+    /// Les textes dont le propriétaire n'est plus (`alive` faux) sont à
+    /// qui les dessinera.
+    pub(crate) fn disown(&mut self, alive: impl Fn(WidgetId) -> bool) {
+        for e in &mut self.entries {
+            if e.owner.is_some_and(|w| !alive(w)) {
+                e.owner = None;
+            }
+        }
+    }
+
+    /// Rend et remet à zéro le nombre de dessins refusés (texte d'un
+    /// autre widget).
+    pub(crate) fn take_refused(&mut self) -> u32 {
+        core::mem::take(&mut self.refused)
     }
 
     /// Rend un texte ; son identifiant est périmé.
@@ -341,8 +385,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
         }
         e.text.clear();
         e.text.extend_from_slice(text);
-        e.rev = e.rev.wrapping_add(1);
-        e.natural = None;
+        e.bump();
         true
     }
 
@@ -365,8 +408,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
                 let keep = clamp_len(&e.text).len();
                 e.text.truncate(keep);
             }
-            e.rev = e.rev.wrapping_add(1);
-            e.natural = None;
+            e.bump();
         }
     }
 
@@ -531,8 +573,13 @@ impl<'f, 'a> TextStore<'f, 'a> {
     /// haut gauche de la boîte) : la mise en forme du dessin si elle a la
     /// clé, sinon une mise en forme en attente ([`TextStore::commit`] la
     /// rendra dessinée), reprise de la mise en page si elle a la clé.
+    ///
+    /// Le texte appartient au premier widget qui le dessine : `None` pour
+    /// un autre (`by`), et le refus est compté. Dans un même dessin, la
+    /// dernière clé demandée est la seule gardée.
     pub(crate) fn paint_paragraph(
         &mut self,
+        by: WidgetId,
         id: TextId,
         width: Option<Fixed>,
         lines: u8,
@@ -540,7 +587,11 @@ impl<'f, 'a> TextStore<'f, 'a> {
     ) -> Option<Result<(&Paragraph, Rect), Exhausted>> {
         let dir = self.dir;
         let index = usize::try_from(id.key()).ok()?;
-        let e = self.at(id)?;
+        let e = self.at_mut(id)?;
+        if *e.owner.get_or_insert(by) != by {
+            self.refused = self.refused.saturating_add(1);
+            return None;
+        }
         let rev = e.rev;
         let in_drawn = e
             .drawn
@@ -564,6 +615,10 @@ impl<'f, 'a> TextStore<'f, 'a> {
                 }
             };
             self.entries.get_mut(index)?.pending = Some(shaped);
+        } else if in_drawn {
+            // Une autre clé demandée plus tôt dans ce dessin ne prendra
+            // pas la place de celle-ci à la validation.
+            self.entries.get_mut(index)?.pending = None;
         }
         // Encre calculée une fois par mise en forme dessinée.
         let style = self.at(id)?.style;
@@ -709,5 +764,42 @@ impl TextStore<'_, '_> {
             };
         }
         size
+    }
+}
+
+// Polices du moteur : sans police, un paragraphe vide suffit au test.
+#[cfg(all(test, feature = "engine"))]
+mod tests {
+    use super::*;
+
+    /// S3 : quand la révision boucle (2³² modifications), une mise en
+    /// forme gardée d'une vieille révision ne passe pas pour la nouvelle.
+    #[test]
+    fn a_wrapped_revision_keeps_no_old_shaping() {
+        let fonts = Fonts {
+            regular: &[],
+            strong: &[],
+        };
+        let mut store = TextStore::new(fonts);
+        let style = TextStyle::label(jaspe_theme::font::CORPS);
+        let id = store.add(b"ancien", style, 0).unwrap();
+        let mut work = Work::new(1 << 20);
+        // Une mise en forme gardée à la révision 0.
+        assert!(store.paragraph(id, None, 0, &mut work).unwrap().is_ok());
+        assert!(store.cached(id, None, 0).is_some());
+        // 2³² − 1 modifications plus tard, sans nouvelle mise en forme.
+        store.entries[0].rev = u32::MAX;
+        assert!(store.cached(id, None, 0).is_none());
+        assert!(
+            store.entries[0].layout.is_some(),
+            "avant la boucle, elle reste"
+        );
+        // La suivante ramène la révision à 0.
+        assert!(store.set(id, b"nouveau"));
+        assert_eq!(store.rev(id), Some(0));
+        assert!(
+            store.cached(id, None, 0).is_none(),
+            "la mise en forme de l'ancienne révision 0 passe pour la nouvelle"
+        );
     }
 }

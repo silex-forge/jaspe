@@ -413,7 +413,7 @@ impl<'f, 'a> PaintCx<'_, 'f, 'a> {
         let key = if fits { None } else { width };
         let (p, _) = self
             .texts
-            .paint_paragraph(text, key, lines, self.work)?
+            .paint_paragraph(self.id, text, key, lines, self.work)?
             .ok()?;
         let size = (p.width().ceil(), p.height().ceil());
         let rtl = is_rtl(p);

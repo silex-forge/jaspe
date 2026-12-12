@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.41.4 — 2026-12-12 · « Un texte, un widget »
+
+Relecture 3, constats N4 (important), S3 et T2, et la part de D1 qui concerne `missing_texts`.
+
+- **Un texte du magasin appartient à un seul widget** : le premier qui le dessine. Avant, deux widgets qui dessinaient le même `TextId` à deux largeurs se prenaient tour à tour son unique mise en forme dessinée : l'un des deux n'était pas rendu, lequel dépendait du dernier repeint (5 303 pixels d'écart avec une interface neuve dans la preuve du relecteur), et `Ui::missing_texts` restait à 0. Maintenant `PaintCx::text` refuse le dessin d'un autre widget (`None`, rien dans sa liste) et le refus est compté ; l'écran tenu à jour est celui d'une interface neuve quel que soit le widget repeint en dernier. Choix : interdire le partage plutôt que garder une mise en forme par largeur, parce que `Ui::set_text` et `Ui::remove` supposent déjà un seul propriétaire ; pour le même contenu à deux endroits, deux textes.
+- `Ui::remove` ne rend que les textes que le widget retiré déclare **et** possède (un widget refusé qui déclarait le texte d'un autre ne le lui retire plus) ; un texte non déclaré dont le propriétaire est retiré est à qui le dessinera.
+- Dans un même widget, un texte dessiné à deux largeurs dans la même liste : la dernière demandée est la seule dessinée, à la première image comme aux suivantes (avant, elles alternaient à chaque repeint), et l'élément sans paragraphe est compté.
+- `Ui::missing_texts` : documentation refaite (ce qu'il compte, quand, et pourquoi 0 est attendu) ; architecture, « Un texte, un widget ».
+- **S3** : la révision d'un texte (`u32`) qui boucle après 2³² modifications ne laisse plus aucune mise en forme gardée (une vieille révision 0 ne passe pas pour la nouvelle). Test `a_wrapped_revision_keeps_no_old_shaping`.
+- **T2** : les tests de preuve `c1_*` et `i2_*` de `review2.rs` restaient verts sous la mutation de leur cause. Refaits : `c1_wrapped_label_survives_a_relayout_without_repaint` remesure l'étiquette à une fraction de pixel près sans que son cadre bouge (cas compté : au moins 48 fois) ; `c1_sibling_text_change_keeps_the_paragraph` compare aussi le rendu entier (l'écran suivi gardait les pixels d'un texte perdu) ; `i2_ink_outside_the_line_box_is_damaged` vérifie que l'emprise déborde du cadre et que des pixels changent hors du cadre. Les mutations du relecteur (« une seule place », « emprise ramenée à la boîte de lignes ») sont tuées par chacun.
+- Tests, rouges avant : `a_text_belongs_to_the_first_widget_that_draws_it`, `the_last_width_painted_is_the_one_drawn` (jaspe-ui), `n4_a_text_drawn_by_two_widgets_belongs_to_the_first`, `n4_one_widget_two_widths_keeps_the_last_whatever_the_history` (jaspe-widgets, au pixel près). Onze mutants essayés, onze tués.
+- Touche les widgets d'application qui partageaient un `TextId` (aucun widget de `jaspe-widgets` ne le fait). Profil de démarrage toujours sous ses plafonds (mesuré par la porte).
+- `an_exhausted_widening_draws_kept_lists_in_their_clip` (contre-exemple de la relecture 2) est ignoré sous Miri et inscrit : il y prend entre 125 et 175 s selon la charge de la machine, au ras du plafond de 150 s, et la porte de cette version a échoué une fois pour cela ; il reste vérifié sur l'hôte.
+
 ## 0.41.3 — 2026-12-12 · « Une fenêtre ne reste jamais vide »
 
 Relecture 3, constat N2 (critique), et la part de D1 qui le concerne.

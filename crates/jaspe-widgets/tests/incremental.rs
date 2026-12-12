@@ -829,6 +829,10 @@ fn widened(env: &Env, model: &Model, from: u32, budget: u64) -> usize {
 /// 343 px par un passage épuisé, l'écran est dessiné entre-temps ; la
 /// liste gardée se dessine dans le rognage avec lequel elle l'a été.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "contre-exemple réduit entre 125 et 175 s sous Miri selon la charge, au ras du plafond de 150 s ; sur l'hôte ; sous Miri, a_direction_change_redraws_every_text"
+)]
 fn an_exhausted_widening_draws_kept_lists_in_their_clip() {
     let env = Env::new();
     let model = Model {

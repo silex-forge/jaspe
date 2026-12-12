@@ -12,14 +12,14 @@
 mod common;
 
 use common::{Env, frame, send};
-use jaspe_geom::{Point, Rect, Region, Size, Work};
+use jaspe_geom::{Fixed, Point, Rect, Region, Size, Work};
 use jaspe_icons::IconCache;
 use jaspe_raster::{Color, Surface};
 use jaspe_text::GlyphCache;
 use jaspe_theme::{Scheme, Theme, Token, app_palette, font};
 use jaspe_ui::{
-    Axis, Group, Input, Item, Justify, Key, Kind, MAX_TEXT_BYTES, Mods, Resources, Space, Style,
-    Ui, UiError, WidgetId,
+    Axis, Content, DisplayList, Group, Input, Item, Justify, Key, Kind, MAX_TEXT_BYTES, Mods,
+    PaintCx, Resources, Role, Space, Style, TextId, TextStyle, Ui, UiError, Widget, WidgetId,
 };
 use jaspe_widgets::{Button, ButtonKind, Label, TextField};
 
@@ -319,4 +319,147 @@ fn n2_a_field_survives_its_truncated_text() {
     assert_eq!(ui.truncated_texts(), 0);
     assert_eq!(ui.missing_texts(), 0);
     assert_eq!(whole(&ui, w, h).1, 0);
+}
+
+/// Widget d'application : dessine un texte du magasin à des largeurs
+/// fixes, l'une sous l'autre.
+struct Shared {
+    text: TextId,
+    widths: &'static [i32],
+    declares: bool,
+}
+
+impl Widget for Shared {
+    fn role(&self) -> Role {
+        Role::Label
+    }
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let mut at = cx.rect().origin();
+        for &w in self.widths {
+            let width = Some(Fixed::from_int(w));
+            if let Some((_, h)) = cx.text(out, self.text, at, width, 0, Token::Texte) {
+                at = at.offset(0, h);
+            }
+        }
+    }
+    fn texts(&self, out: &mut Vec<TextId>) {
+        if self.declares {
+            out.push(self.text);
+        }
+    }
+}
+
+/// Deux widgets (`first`, `second`) autour d'un même texte du magasin.
+fn two_views<'e>(
+    env: &'e Env,
+    first: &'static [i32],
+    second: &'static [i32],
+    declares: bool,
+) -> (Ui<'e, 'static>, [WidgetId; 2], TextId) {
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let t = ui
+        .add_text(LONG.as_bytes(), TextStyle::label(font::CORPS), 0)
+        .unwrap();
+    let leaf = |w: i32, h: i32| {
+        Style::new(Kind::Leaf(Content::Fixed {
+            width: Fixed::from_int(w),
+            height: Fixed::from_int(h),
+        }))
+    };
+    let mut add = |widths, w, h| {
+        let view = Shared {
+            text: t,
+            widths,
+            declares,
+        };
+        ui.add(root, leaf(w, h), view).unwrap()
+    };
+    let ids = [add(first, 120, 130), add(second, 260, 60)];
+    (ui, ids, t)
+}
+
+/// Éléments de texte de la liste gardée d'un widget.
+fn text_items(ui: &Ui<'_, '_>, id: WidgetId) -> usize {
+    let items = ui.display_list(id).unwrap().items();
+    items
+        .iter()
+        .filter(|i| matches!(i, Item::Text { .. }))
+        .count()
+}
+
+/// N4 : un texte du magasin appartient à un seul widget — le premier qui
+/// le déclare (`Widget::texts`), sinon le premier qui le dessine. Un autre
+/// widget qui le dessine est refusé et compté par `missing_texts` ; qui
+/// est refusé ne dépend pas de l'histoire : l'écran tenu à jour est celui
+/// d'une interface neuve, quel que soit le widget repeint en dernier.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend six écrans de texte replié : sur l'hôte ; sous Miri, la cause par a_text_belongs_to_the_first_widget_that_draws_it (jaspe-ui)"
+)]
+fn n4_a_text_drawn_by_two_widgets_belongs_to_the_first() {
+    let env = Env::new();
+    let (w, h) = (300, 230);
+    for declares in [true, false] {
+        let build = || two_views(&env, &[120], &[260], declares);
+        let (mut fresh, [fa, fb], _) = build();
+        frame(&mut fresh, w, h);
+        assert_eq!((text_items(&fresh, fa), text_items(&fresh, fb)), (1, 0));
+        assert_eq!(fresh.missing_texts(), 1, "le refus est compté");
+        let (want, missing) = whole(&fresh, w, h);
+        assert_eq!(missing, 0, "aucune liste gardée ne cite un texte absent");
+        for last in 0..2 {
+            let (mut ui, ids, _) = build();
+            frame(&mut ui, w, h);
+            // Le second repeint seul, puis `last` : le propriétaire reste
+            // le premier.
+            for k in [1, last] {
+                ui.repaint(ids[k]).unwrap();
+                frame(&mut ui, w, h);
+            }
+            assert_eq!((text_items(&ui, ids[0]), text_items(&ui, ids[1])), (1, 0));
+            assert!(ui.missing_texts() > 1, "chaque refus est compté");
+            let (got, missing) = whole(&ui, w, h);
+            assert_eq!(missing, 0);
+            assert_eq!(diff(&got, &want), 0, "repeint en dernier : {last}");
+        }
+    }
+    // Retirer le widget refusé ne retire pas le texte de son propriétaire.
+    let (mut ui, [a, b], t) = two_views(&env, &[120], &[260], true);
+    frame(&mut ui, w, h);
+    ui.remove(b).unwrap();
+    ui.repaint(a).unwrap();
+    frame(&mut ui, w, h);
+    assert!(ui.texts().get(t).is_some());
+    assert_eq!(text_items(&ui, a), 1);
+    assert_eq!(whole(&ui, w, h).1, 0);
+}
+
+/// N4, dans un seul widget : un texte a une seule mise en forme dessinée.
+/// Dessiné à deux largeurs par le même widget, la dernière l'emporte,
+/// toujours, et l'autre est comptée par `missing_texts` : l'écran tenu à
+/// jour reste celui d'une interface neuve.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de texte replié : sur l'hôte ; sous Miri, la cause par the_last_width_painted_is_the_one_drawn (jaspe-ui)"
+)]
+fn n4_one_widget_two_widths_keeps_the_last_whatever_the_history() {
+    let env = Env::new();
+    let (w, h) = (300, 230);
+    let build = || two_views(&env, &[120, 260], &[], true);
+    let (mut fresh, ..) = build();
+    frame(&mut fresh, w, h);
+    assert_eq!(fresh.missing_texts(), 1, "la première largeur est comptée");
+    let (want, missing) = whole(&fresh, w, h);
+    assert_eq!(missing, 1);
+    let (mut ui, [a, _], _) = build();
+    frame(&mut ui, w, h);
+    for round in 0..3 {
+        ui.repaint(a).unwrap();
+        frame(&mut ui, w, h);
+        let (got, missing) = whole(&ui, w, h);
+        assert_eq!((missing, diff(&got, &want)), (1, 0), "tour {round}");
+    }
 }

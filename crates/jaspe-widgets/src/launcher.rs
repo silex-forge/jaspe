@@ -292,7 +292,7 @@ impl core::fmt::Debug for Launcher {
 
 /// Début de `s` d'au plus `max` octets, coupé sur une frontière de
 /// caractère : coût indépendant de la longueur de `s`.
-fn clip(s: &str, max: usize) -> &str {
+pub(crate) fn clip(s: &str, max: usize) -> &str {
     let mut end = s.len().min(max);
     // Au plus trois octets de continuation à reculer.
     while end > 0 && !s.is_char_boundary(end) {
@@ -387,7 +387,7 @@ impl Needle {
 
 /// Recopie `template` dans `out` (vidé), chaque `{}` remplacé par
 /// l'argument suivant.
-fn fill(template: &[u8], args: &[&[u8]], out: &mut Vec<u8>) {
+pub(crate) fn fill(template: &[u8], args: &[&[u8]], out: &mut Vec<u8>) {
     out.clear();
     let mut args = args.iter();
     let mut rest = template;
@@ -400,7 +400,7 @@ fn fill(template: &[u8], args: &[&[u8]], out: &mut Vec<u8>) {
 }
 
 /// Écrit `n` en chiffres dans `out` (vidé).
-fn digits(mut n: usize, out: &mut Vec<u8>) {
+pub(crate) fn digits(mut n: usize, out: &mut Vec<u8>) {
     out.clear();
     loop {
         out.push(b'0'.saturating_add(u8::try_from(n.checked_rem(10).unwrap_or(0)).unwrap_or(0)));
@@ -439,7 +439,7 @@ fn load(slot: &mut Slot, texts: &mut TextStore<'_, '_>, model: &dyn AppList, app
     );
 }
 
-fn kept(s: &str) -> Vec<u8> {
+pub(crate) fn kept(s: &str) -> Vec<u8> {
     clip(s, MAX_LABEL_BYTES).as_bytes().to_vec()
 }
 
@@ -1011,7 +1011,7 @@ fn measure(cx: &mut PaintCx<'_, '_, '_>, text: TextId, width: i32) -> Option<i32
 }
 
 /// Pose `text` sur une ligne, centré dans `area`, élidé à sa largeur.
-fn centered(
+pub(crate) fn centered(
     cx: &mut PaintCx<'_, '_, '_>,
     out: &mut DisplayList,
     text: TextId,

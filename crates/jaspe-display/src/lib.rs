@@ -68,6 +68,12 @@ pub const MAX_ITEMS: usize = 256;
 /// Profondeur maximale des rognages emboîtés d'une liste.
 pub const MAX_CLIP_DEPTH: usize = 8;
 
+/// Image fixe que l'appelant sait dessiner (il en garde les pixels, déjà à
+/// la taille voulue) : un identifiant opaque, jamais des pixels dans la
+/// liste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ImageId(pub u64);
+
 /// Élément d'une liste d'affichage, en pixels physiques de la fenêtre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -137,6 +143,14 @@ pub enum Item {
         /// Forme « trait » dans cette couleur ; `None` : multicolore (couleurs
         /// d'icône de la palette).
         line: Option<Token>,
+    },
+    /// Image fixe de l'appelant (aperçu d'une fenêtre dans le sélecteur),
+    /// posée dans `rect` par [`Painter::draw_image`] et rognée à `rect`.
+    Image {
+        /// Zone.
+        rect: Rect,
+        /// Image.
+        image: ImageId,
     },
     /// Rognage jusqu'au [`Item::PopClip`] correspondant.
     PushClip(Rect),
@@ -320,6 +334,7 @@ pub fn shape_bounds(item: &Item) -> Rect {
         Item::Icon { origin, size, .. } => {
             Rect::from_origin_size(origin, Size::new(size.px(), size.px()))
         }
+        Item::Image { rect, .. } => rect,
         Item::Text { .. } | Item::PushClip(_) | Item::PopClip | Item::Effect { .. } => Rect::EMPTY,
     }
 }
@@ -396,6 +411,10 @@ pub trait Painter {
         line: Option<Color>,
         palette: &AppPalette,
     );
+
+    /// Dessine l'image fixe `image` dans `rect` du canevas (rognage déjà
+    /// posé) ; rien par défaut.
+    fn draw_image(&mut self, _canvas: &mut Canvas<'_>, _image: ImageId, _rect: Rect) {}
 }
 
 /// Pixels touchés par `items` (rognages compris, dans `clip`) et nombre de
@@ -526,6 +545,14 @@ pub fn draw(
                 line.map(color),
                 palette,
             ),
+            Item::Image { rect, image } => {
+                let area = clips.current().intersect(&rect);
+                if !area.is_empty() {
+                    set(canvas, area);
+                    painter.draw_image(canvas, image, rect.translate(dx, dy));
+                    set(canvas, clips.current());
+                }
+            }
             // Repli opaque : les effets réservés ne dessinent rien.
             Item::PushClip(_) | Item::PopClip | Item::Effect { .. } => {}
         }

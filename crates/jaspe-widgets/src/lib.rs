@@ -45,6 +45,7 @@ pub mod look;
 mod menu;
 pub mod scroll;
 mod switch;
+mod switcher;
 mod toolbar;
 
 pub use area::{STEP, ScrollArea, VirtualContent};
@@ -61,4 +62,8 @@ pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES, MAX_ROWS};
 pub use menu::{ItemKind, Menu, MenuItem, MenuSeparator};
 pub use scroll::ScrollBar;
 pub use switch::Switch;
+pub use switcher::{
+    CASE_HEIGHT, CASE_WIDTH, MAX_CASES, MAX_TITLE_BYTES, MAX_WINDOWS, PREVIEW, Switcher,
+    SwitcherTexts, WindowList,
+};
 pub use toolbar::{Overflow, Separator, Toolbar};

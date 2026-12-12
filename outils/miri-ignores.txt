@@ -118,3 +118,31 @@ jaspe-widgets --test=launcher the_display_list_never_overflows
 jaspe-widgets --test=launcher a_hostile_megabyte_name_costs_a_fixed_budget
 # Ignoré sous Miri seulement — 530 s sous Miri même réduit à six pas ; sur l'hôte, 400 pas ; sous Miri, effects_are_declared_and_never_change_a_pixel
 jaspe-widgets --test=launcher partial_renders_equal_full_renders
+# Ignoré sous Miri seulement — planches : quatre écrans entiers par thème, trop lent sous Miri ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher switcher_sheets_match_their_digest
+# Ignoré sous Miri seulement — 103 s sous Miri, trop près du plafond ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher the_band_follows_the_mockup_measures
+# Ignoré sous Miri seulement — 118 s sous Miri ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher the_band_mirrors_in_right_to_left
+# Ignoré sous Miri seulement — 126 s sous Miri ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher tab_cycles_in_recent_order_and_wraps
+# Ignoré sous Miri seulement — 106 s sous Miri (trois interfaces) ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher no_window_and_a_single_window_are_said_plainly
+# Ignoré sous Miri seulement — 118 s sous Miri ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher a_new_list_starts_again_from_the_previous_window
+# Ignoré sous Miri seulement — non mesuré sous Miri (mesure interrompue pour laisser la porte seule), plus lourd que les tests voisins à plus de 100 s ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher a_long_row_follows_the_cursor_and_says_what_remains
+# Ignoré sous Miri seulement — non mesuré sous Miri (mesure interrompue), tests voisins à plus de 100 s ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher the_accessible_name_is_the_chosen_window_title
+# Ignoré sous Miri seulement — noms et titres de 1 Mio, écrans entiers : le test jumeau du lanceur prend 580 s sous Miri ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher hostile_megabyte_names_and_titles_cost_a_fixed_budget
+# Ignoré sous Miri seulement — non mesuré sous Miri (mesure interrompue), 564 fenêtres ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher windows_beyond_the_cap_are_not_taken
+# Ignoré sous Miri seulement — non mesuré sous Miri (mesure interrompue), cinq rendus entiers ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher a_preview_cannot_draw_outside_its_well
+# Ignoré sous Miri seulement — non mesuré sous Miri (mesure interrompue), deux rendus entiers ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher effects_are_declared_and_never_change_a_pixel
+# Ignoré sous Miri seulement — le test jumeau du lanceur prend 530 s sous Miri même réduit à six pas ; sur l'hôte, 400 pas ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher partial_renders_equal_full_renders
+# Ignoré sous Miri seulement — non mesuré sous Miri (mesure interrompue), cinquante images rendues ; sur l'hôte ; sous Miri, enter_validates_and_escape_cancels et a_click_validates_a_case_and_dismisses_outside_the_band
+jaspe-widgets --test=switcher a_steady_switcher_does_not_allocate

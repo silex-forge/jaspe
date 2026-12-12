@@ -12,7 +12,7 @@ use jaspe_layout::{Axis, Dir, Frame, Kind, LayoutError, NodeId, Style, Tree};
 use jaspe_raster::{Canvas, Color};
 use jaspe_theme::{AppPalette, Token};
 
-use crate::display::{DisplayList, Item, Material, Painter, TextRef};
+use crate::display::{DisplayList, ImageId, Item, Material, Painter, TextRef};
 use crate::event::{Action, Button, Clipboard, Event, Input, Key, Mods, Reply};
 use crate::source::GlyphCache;
 use crate::text::{Fonts, TextId, TextStore, TextStyle};
@@ -380,6 +380,7 @@ pub struct Ui<'f, 'a> {
     /// Dessin d'icônes pré-rendues, posé par [`Ui::set_icon_draw`] : sans
     /// atlas ni rastériseur (profil de démarrage).
     icon_draw: Option<IconDraw>,
+    image_draw: Option<ImageDraw>,
     /// Couches flottantes, de la plus basse à la plus haute.
     layers: Vec<Layer>,
     /// Fermeture demandée par un widget pendant l'entrée : son widget et
@@ -474,6 +475,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             atlas: None,
             icon_fn: None,
             icon_draw: None,
+            image_draw: None,
             layers: Vec::new(),
             close_request: None,
             growth: 0,
@@ -1143,6 +1145,15 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// est abîmée.
     pub fn set_icon_draw(&mut self, draw: IconDraw) {
         self.icon_draw = Some(draw);
+        self.redo_all();
+    }
+
+    /// Dessin des images fixes ([`Item::Image`] : aperçus de fenêtres du
+    /// sélecteur) par `draw`, qui en garde les pixels ; sans lui, une image
+    /// ne dessine rien. Toutes les listes sont refaites et toute la fenêtre
+    /// est abîmée.
+    pub fn set_image_draw(&mut self, draw: ImageDraw) {
+        self.image_draw = Some(draw);
         self.redo_all();
     }
 
@@ -1899,6 +1910,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                     atlas: None,
                     icon_fn: None,
                     icon_draw: None,
+                    image_draw: None,
                     caches: None,
                 },
             );
@@ -1960,6 +1972,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             atlas: self.atlas.as_ref(),
             icon_fn: self.icon_fn,
             icon_draw: self.icon_draw,
+            image_draw: self.image_draw,
             caches: Some((&mut *res.glyphs, &mut *res.icons)),
         };
         let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
@@ -2745,6 +2758,7 @@ struct ListPainter<'u, 'f, 'a, 'r> {
     atlas: Option<&'u Atlas<'a>>,
     icon_fn: Option<IconFn>,
     icon_draw: Option<IconDraw>,
+    image_draw: Option<ImageDraw>,
     caches: Option<(&'r mut GlyphCache, &'r mut IconCache)>,
 }
 
@@ -2796,7 +2810,18 @@ impl Painter for ListPainter<'_, '_, '_, '_> {
             f(canvas, icon, size, origin, line, palette);
         }
     }
+
+    fn draw_image(&mut self, canvas: &mut Canvas<'_>, image: ImageId, rect: Rect) {
+        if let Some(f) = self.image_draw
+            && self.caches.is_some()
+        {
+            f(canvas, image, rect);
+        }
+    }
 }
+
+/// Dessin d'une image fixe ([`Ui::set_image_draw`]) : canevas, image, zone.
+pub type ImageDraw = for<'x> fn(&mut Canvas<'x>, ImageId, Rect);
 
 /// Dessin d'une icône pré-rendue ([`Ui::set_icon_draw`]) : canevas, icône,
 /// taille, coin haut gauche, forme « trait » dans cette couleur (sinon

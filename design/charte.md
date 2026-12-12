@@ -543,6 +543,22 @@ Demande de l'utilisateur (2026-12-11) : « un menu des applications comme dans m
 
 **Effets : déclarés, jamais joués par le rendu sur processeur.** Le rendu livré est opaque, sans animation, immédiat. Pour le futur rendu sur carte graphique, le lanceur **déclare** (`Launcher::appear`, `disappear`, `hover_tilt`, et un `Item::Effect` de matériau en tête de sa liste) : fond en verre givré (`effets.flou_rayon_panneau`), chaque tuile qui surgit du fond en `effets.lanceur_duree` (160 ms), de l'échelle 0,92 à 1, inclinée de 8° vers le fond, reculée de 48 px, en fondu, décalée de 3 ms par tuile (28 tuiles : 241 ms en tout), courbe « sortie » ; au survol, une inclinaison d'au plus 3°. « Réduire les animations » : aucune transition déclarée. « Réduire la transparence » : aucun matériau déclaré. La maquette montre les deux versions, légendées « livré » et « avec carte graphique, version future ».
 
+### 6.3 bis Sélecteur d'applications (Alt-Tab)
+
+Demande de l'utilisateur (2026-12-11) : « Il faut un alt-tab magnifique pour switcher d'une appli à l'autre ! ». Widget `Switcher` de `jaspe-widgets` (0.43.0), maquette `design/maquettes/alt-tab.html`, planches `design/captures/widgets/selecteur-*.png`.
+
+**Bandeau centré.** Surface `eleve` à pans de 4, filet `bordure_forte` de 1 px, strate de 2 px, marges de 16 px (12 en pied). Une rangée de cases de **176 × 160 px**, une par fenêtre, dans l'ordre d'usage récent que donne le compositeur (la fenêtre au premier plan d'abord). Une case : un aperçu de **160 × 100 px** sur un puits `champ` cerné d'un filet `bordure` (en clair, `champ` et `eleve` sont le même blanc), puis le nom de l'application en `corps`, centré, élidé. L'aperçu est une **image fixe** que le compositeur garde et dessine lui-même (`Item::Image`, `Ui::set_image_draw`), rognée à son puits ; l'icône de l'application s'y pose en pastille de 32 px sur un carré `champ` de 40 px, au coin bas du début. Sans aperçu, l'icône de **64 px** au centre du puits ; sans icône, l'initiale du nom en `entete` `texte_doux`. Sous la rangée, le titre de la fenêtre choisie en `titre`, élidé.
+
+**États.** Case choisie : fond `selection`, nom en `corps_fort`, anneau `focus` de 2 px (toujours : le sélecteur ne vit qu'au clavier). À l'ouverture, le curseur est sur la **deuxième** fenêtre, celle d'avant. Plus de fenêtres que l'écran n'en porte (huit cases au plus) : la rangée ne glisse que pour garder le curseur en vue, et « 6 autres » en `legende` `texte_doux` dit ce qui reste. Aucune fenêtre : le bandeau se réduit à « Aucune fenêtre ouverte ».
+
+**Clavier.** Alt tenu : Tab avance, Maj+Tab recule, en boucle ; flèches (inversées en droite-à-gauche), Début, Fin ; Entrée valide (`ActionKind::Selected(rang)`), Échap annule (`ActionKind::Dismissed`). Le **relâchement d'Alt valide** : aucun widget ne voit un modificateur seul, c'est le compositeur qui le voit, lit `Switcher::chosen()` et ferme ; il pilote aussi par `Switcher::next()` et `previous()`. Pointeur : clic sur une case (valide), clic hors du bandeau (annule).
+
+**Accessibilité.** Rôle `list` ; nom accessible : le titre de la fenêtre choisie, « Fenêtres » sans fenêtre. Contrastes vérifiés par test dans les six schémas et les deux thèmes (`switcher_contrasts_hold_in_every_palette`) : noms et titre à 4,5:1 sur `eleve` et `selection`, « 6 autres » et l'initiale à 4,5:1, anneau `focus` et filet du bandeau à 3:1.
+
+**Bornes.** 64 fenêtres lues au plus, 96 octets par nom, 256 par titre (un nom et un titre hostiles d'un mégaoctet coûtent ce que coûtent leurs débuts), 8 cases dessinées. La liste vient d'un trait de l'appelant (`WindowList`) ; le widget ne garde ni ne lit aucun pixel d'aperçu.
+
+**Effets : déclarés, jamais joués par le rendu sur processeur.** Le rendu livré est opaque, sans animation, immédiat : le curseur saute d'une case à l'autre. Pour le futur rendu sur carte graphique, le sélecteur **déclare** (`Switcher::appear`, `Switcher::glide`, et un `Item::Effect` en tête de sa liste) : le bureau flouté sous le bandeau (verre givré), une ombre douce (`effets.elevation_max`), la pose du bandeau en fondu de 0,98 à 1 en `effets.ouverture`, et le glissement du curseur dans la même durée. « Réduire les animations » : ni pose ni glissement. « Réduire la transparence » : aucun matériau.
+
 ### 6.4 Bouton
 
 32 px de haut (24 en compact), pans de 2, contour 1 px `bordure_forte`, fond `champ`, texte `corps`, icône facultative de 16 au début.

@@ -85,15 +85,21 @@ fn a_requested_scale_is_kept_within_what_the_desktop_can_draw() {
     );
     assert_eq!(at(MIN_SCREEN.width * 2 - 1, 4000, 3), scale(1));
     assert_eq!(at(800, 600, 3), scale(1));
+    assert_eq!(at(0, 0, 3), scale(1));
     assert_eq!(at(1920, 1200, 3), scale(3));
     assert_eq!(at(1920, 1200, 2), scale(2));
+    // L'échelle choisie par la plateforme est prise telle quelle, bornée
+    // à la plus grande ; l'échelle déduite passe par `fit_scale`.
     let env = Env::new();
-    let d = env.desktop(Size::new(800, 600), scaled(Theme::Light, 3));
-    assert_eq!((d.scale(), d.screen()), (scale(1), Size::new(800, 600)));
-    let d = env.desktop(Size::new(2880, 1800), look(Theme::Light, Dir::Ltr));
-    assert_eq!((d.scale(), d.screen()), (scale(2), Size::new(1440, 900)));
-    let d = env.desktop(Size::new(2880, 1800), scaled(Theme::Light, 3));
-    assert_eq!((d.scale(), d.screen()), (scale(3), Size::new(960, 600)));
+    let d = env.desktop(Size::new(300, 200), scaled(Theme::Light, 3));
+    assert_eq!((d.scale(), d.screen()), (scale(3), Size::new(100, 66)));
+    let d = env.desktop(Size::new(300, 200), scaled(Theme::Light, 8));
+    assert_eq!(
+        (d.scale(), d.screen()),
+        (scale(MAX_SCALE), Size::new(100, 66))
+    );
+    let d = env.desktop(Size::new(200, 1500), look(Theme::Light, Dir::Ltr));
+    assert_eq!((d.scale(), d.screen()), (scale(1), Size::new(200, 1500)));
 }
 
 /// Part des pixels de `big` qui valent celui de `small` dont ils seraient
@@ -202,9 +208,9 @@ impl Screen for Recorder {
 #[test]
 fn damage_is_presented_in_pixels_of_the_screen() {
     let env = Env::new();
-    let moves = [Point::new(300, 200), Point::new(310, 420)];
+    let moves = [Point::new(30, 20), Point::new(31, 42)];
     let run = |k: u8| -> Vec<Rect> {
-        let device = scale(k).size(Size::new(800, 600));
+        let device = scale(k).size(Size::new(120, 80));
         let mut d = env.desktop(device, scaled(Theme::Dark, k));
         d.set_cursor(true);
         let mut out = Recorder {
@@ -224,7 +230,9 @@ fn damage_is_presented_in_pixels_of_the_screen() {
     };
     let plain = run(1);
     assert!(!plain.is_empty());
-    for k in [2u8, 3] {
+    // Sous Miri, une seule échelle : l'interprète est lent.
+    let scales: &[u8] = if cfg!(miri) { &[2] } else { &[2, 3] };
+    for &k in scales {
         let want: Vec<Rect> = plain.iter().map(|r| scale(k).rect(r)).collect();
         assert_eq!(run(k), want, "échelle {k}");
     }
@@ -236,21 +244,21 @@ fn damage_is_presented_in_pixels_of_the_screen() {
 #[test]
 fn the_band_left_by_the_scale_is_painted_and_presented() {
     let env = Env::new();
-    let device = Size::new(1283, 803);
+    let device = Size::new(243, 163);
     let l = scaled(Theme::Dark, 2);
     let mut d = env.desktop(device, l);
-    assert_eq!((d.scale(), d.screen()), (scale(2), Size::new(641, 401)));
+    assert_eq!((d.scale(), d.screen()), (scale(2), Size::new(121, 81)));
     let mut out = screen(device);
     let stats = d.render(&mut out).unwrap();
-    assert_eq!(stats.pixels, 1283 * 803);
+    assert_eq!(stats.pixels, 243 * 163);
     assert!(
         out.data().iter().all(|p| *p != 0xFF00_FF00),
         "tout est peint"
     );
     let band = [
-        Point::new(1282, 10),
-        Point::new(10, 802),
-        Point::new(1282, 802),
+        Point::new(242, 10),
+        Point::new(10, 162),
+        Point::new(242, 162),
     ];
     for p in band {
         assert_eq!(out.pixel(p.x, p.y), Some(token(l, Token::Bureau)), "{p:?}");
@@ -273,16 +281,15 @@ fn the_band_left_by_the_scale_is_painted_and_presented() {
         frames: Vec::new(),
     };
     d.set_cursor(true);
-    d.handle(RawInput::PointerMove(Point::new(100, 100)))
-        .unwrap();
+    d.handle(RawInput::PointerMove(Point::new(70, 20))).unwrap();
     d.render(&mut rec).unwrap();
-    assert_eq!(rec.rects, [Rect::from_ltrb(200, 200, 224, 238)]);
-    d.handle(RawInput::PointerMove(Point::new(640, 400)))
+    assert_eq!(rec.rects, [Rect::from_ltrb(140, 40, 164, 78)]);
+    d.handle(RawInput::PointerMove(Point::new(120, 80)))
         .unwrap();
     d.render(&mut rec).unwrap();
     assert_eq!(
         rec.rects.last(),
-        Some(&Rect::from_ltrb(1280, 800, 1283, 803)),
+        Some(&Rect::from_ltrb(240, 160, 243, 163)),
         "le curseur au coin : jusqu'au bord de l'écran"
     );
 }
@@ -326,6 +333,10 @@ impl Shell for Probes {
 /// aux applications ; leur tampon porte l'échelle. Quand elle change,
 /// chaque application reçoit un tampon neuf et le redessine.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "session sur un écran de 2560 × 1440, polices et atlas entiers ; sur l'hôte ; sous Miri, the_band_left_by_the_scale_is_painted_and_presented compose un bureau à l'échelle et damage_is_presented_in_pixels_of_the_screen suit ses zones"
+)]
 fn a_session_speaks_interface_units_and_hands_scaled_buffers() {
     let env = Env::new();
     let log: Log = Rc::default();

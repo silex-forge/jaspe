@@ -186,3 +186,45 @@ jaspe-bureau --test=bureau the_whole_desktop_runs_from_raw_events_to_the_screen
 jaspe-bureau --test=bureau run_returns_when_the_drivers_stop
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, pixels_can_be_read_row_by_row (jaspe-raster) lit les mêmes rangées
 jaspe-bureau --test=bureau a_scanout_driver_needs_only_the_public_interface
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, les tests de jaspe-ui et de jaspe-widgets mettent en page les mêmes widgets
+jaspe-bureau --lib apps::tests::each_application_shows_all_its_content_at_its_own_size
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=bureau the_desktop_starts_with_applications_open
+# Ignoré sous Miri seulement — bureau complet, polices et atlas entiers ; sur l'hôte ; sous Miri, tests/stack.rs de jaspe-desktop couvre la fenêtre ramenée devant
+jaspe-bureau --test=bureau about_opens_once_and_notes_as_often_as_asked
+# Ignoré sous Miri seulement — bureau complet sur des écrans jusqu'à 1920 × 1080, polices et atlas entiers ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=ecrans the_desktop_fits_every_screen
+# Ignoré sous Miri seulement — bureau complet jusqu'à 2880 × 1800, polices et atlas entiers ; sur l'hôte ; sous Miri, the_band_left_by_the_scale_is_painted_and_presented (jaspe-desktop) compose un bureau à l'échelle
+jaspe-bureau --test=ecrans the_desktop_scales_on_dense_screens
+# Ignoré sous Miri seulement — scène entière rendue trois fois, jusqu'à 3840 × 2160 ; sur l'hôte ; sous Miri, the_band_left_by_the_scale_is_painted_and_presented compose un bureau à l'échelle
+jaspe-desktop --test=echelle a_scaled_desktop_keeps_its_geometry_and_multiplies_its_pixels
+# Ignoré sous Miri seulement — session sur un écran de 2560 × 1440, polices et atlas entiers ; sur l'hôte ; sous Miri, the_band_left_by_the_scale_is_painted_and_presented compose un bureau à l'échelle et damage_is_presented_in_pixels_of_the_screen suit ses zones
+jaspe-desktop --test=echelle a_session_speaks_interface_units_and_hands_scaled_buffers
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=ecrans a_loaded_desktop_fits_a_small_screen
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=ecrans the_panel_never_overflows
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=panneau the_panel_shows_the_clock_the_missing_devices_and_the_power_button
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=panneau the_clock_redraws_only_itself
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=panneau a_missing_pointer_is_said_and_its_cursor_is_not_drawn
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=panneau the_power_button_asks_to_power_off
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=panneau the_footer_takes_its_room_from_the_window_buttons
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session applications_open_at_startup
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session an_application_is_launched_from_outside
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session wait_gets_the_deadline_of_the_next_minute
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session the_power_button_reaches_the_platform
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session the_drivers_announce_missing_devices
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_held_key_repeats_after_a_delay (tests/input.rs) parcourt le même automate
+jaspe-desktop --test=session a_held_key_repeats_through_the_loop
+# Ignoré sous Miri seulement — session entière avec lanceur, polices et atlas entiers ; sur l'hôte ; sous Miri, tests/stack.rs couvre la fenêtre ramenée devant (focus)
+jaspe-desktop --test=session a_single_instance_application_comes_back_instead_of_opening_twice

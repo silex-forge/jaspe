@@ -317,7 +317,7 @@ Règles :
 
 Unité de base : **4 px**. Toute dimension de mise en page (marges, écarts, hauteurs, largeurs) est un multiple de 4 ; les détails (traits de 1, 2 ou 3 px, pans de 2, 4 ou 6 px, poignées) en sont dispensés. Espacements nommés : `xs` 4, `s` 8, `m` 12, `l` 16, `xl` 24, `xxl` 32, `xxxl` 48.
 
-Aux échelles 2× et 3×, tout est multiplié par 2 ou par 3, y compris les traits, les pans et la strate ; textes et icônes sont rendus à la taille multipliée, jamais agrandis après coup (seul le curseur, dessiné point par point, est agrandi tel quel). Il n'y a pas d'échelle fractionnaire. L'échelle est choisie par la plateforme ou, à défaut, déduite de la hauteur de l'écran : un cran par 720 px (×1 sous 1 440 px, ×2 de 1 440 à 2 159, ×3 au-delà), jamais au point de laisser un bureau de moins de 640 × 400 unités.
+Aux échelles 2× et 3×, tout est multiplié par 2 ou par 3, y compris les traits, les pans et la strate ; textes et icônes sont rendus à la taille multipliée, jamais agrandis après coup (seul le curseur, dessiné point par point, est agrandi tel quel). Il n'y a pas d'échelle fractionnaire. L'échelle est choisie par la plateforme ou, à défaut, déduite de la hauteur de l'écran : un cran par 720 px (×1 sous 1 440 px, ×2 de 1 440 à 2 159, ×3 au-delà), une échelle déduite ne laissant jamais un bureau de moins de 640 × 400 unités.
 
 ### 4.2 Les pans (au lieu des rayons)
 

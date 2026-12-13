@@ -89,10 +89,7 @@ impl Bench {
     pub fn dense(screen: Size, scale: Option<Scale>) -> Self {
         let k = u32::from(
             scale
-                .map_or_else(
-                    || jaspe_bureau::scale_for(screen),
-                    |s| jaspe_bureau::fit_scale(s.factor(), screen),
-                )
+                .unwrap_or_else(|| jaspe_bureau::scale_for(screen))
                 .factor(),
         );
         let desk = Size::new(screen.width / k, screen.height / k);

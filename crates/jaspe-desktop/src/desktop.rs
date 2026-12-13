@@ -125,10 +125,10 @@ pub struct Look {
     pub theme: Theme,
     /// Sens de l'interface.
     pub dir: Dir,
-    /// Échelle entière de l'interface, choisie par la plateforme ; `None` :
-    /// déduite de la hauteur de l'écran ([`scale_for`]). Dans les deux cas
-    /// le bureau la borne ([`fit_scale`]) ; celle qu'il applique se lit par
-    /// [`Desktop::scale`].
+    /// Échelle entière de l'interface, choisie par la plateforme (bornée à
+    /// [`MAX_SCALE`], rien d'autre : qui choisit sait) ; `None` : déduite
+    /// de la taille de l'écran ([`scale_for`]). Celle que le bureau
+    /// applique se lit par [`Desktop::scale`].
     pub scale: Option<Scale>,
 }
 
@@ -151,8 +151,8 @@ pub const MAX_SCALE: u8 = 3;
 /// 1 440 à 2 159, ×3 au-delà.
 pub const SCALE_STEP: u32 = 720;
 
-/// Plus petit bureau, en unités de l'interface : une échelle qui laisserait
-/// moins est réduite.
+/// Plus petit bureau, en unités de l'interface, que laisse une échelle
+/// déduite ([`scale_for`]).
 pub const MIN_SCREEN: Size = Size::new(640, 400);
 
 /// Échelle déduite de la taille de l'écran, en pixels : un cran par
@@ -167,9 +167,10 @@ pub fn scale_for(screen: Size) -> Scale {
     fit_scale(u8::try_from(steps).unwrap_or(MAX_SCALE), screen)
 }
 
-/// L'échelle que le bureau applique quand `factor` est demandée pour un
-/// écran de `screen` pixels : entre 1 et [`MAX_SCALE`], et réduite tant
-/// qu'elle laisserait moins que [`MIN_SCREEN`].
+/// La plus grande échelle, au plus `factor`, qui convient à un écran de
+/// `screen` pixels : entre 1 et [`MAX_SCALE`], et réduite tant qu'elle
+/// laisserait moins que [`MIN_SCREEN`]. Pour la plateforme qui part d'une
+/// envie (« ×3 si ça tient ») plutôt que d'une décision.
 #[must_use]
 pub fn fit_scale(factor: u8, screen: Size) -> Scale {
     let mut factor = factor.clamp(1, MAX_SCALE);
@@ -184,8 +185,10 @@ pub fn fit_scale(factor: u8, screen: Size) -> Scale {
 
 /// Échelle d'une apparence sur un écran.
 fn resolve(look: Look, screen: Size) -> Scale {
-    look.scale
-        .map_or_else(|| scale_for(screen), |s| fit_scale(s.factor(), screen))
+    look.scale.map_or_else(
+        || scale_for(screen),
+        |s| Scale::new(s.factor().min(MAX_SCALE)).unwrap_or(Scale::ONE),
+    )
 }
 
 /// `size` pixels en unités de l'interface à l'échelle `scale`, arrondi vers

@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.55.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.55.1. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -40,7 +40,7 @@ pub struct Look {
 ```
 
 - **Rien à appeler pour l'obtenir** : avec `Look::default()` (`scale: None`), le bureau déduit l'échelle de `Setup::screen` par `jaspe_bureau::scale_for(screen)` : un cran par 720 px de hauteur, de 1 à 3 — 600, 768, 1 080 et 1 200 → ×1 ; 1 440, 1 600 et **1 800 → ×2** ; 2 160 et plus → ×3. Le bureau garde ainsi entre 720 et 1 439 unités de haut.
-- **La plateforme qui sait mieux choisit** (taille physique lue dans l'EDID, réglage de l'utilisateur) : `look: Look { scale: Scale::new(2), ..Look::default() }` (`Scale::new` rend déjà une `Option`). L'échelle demandée est bornée à 3 et réduite tant qu'elle laisserait un bureau de moins de 640 × 400 unités (`jaspe_bureau::fit_scale`) ; celle qui est appliquée se lit par `Session::desktop().scale()`. Sans la taille physique, la déduction est une estimation : un écran de 1 920 × 1 200 de 14 pouces mérite ×2, que seule la plateforme peut décider.
+- **La plateforme qui sait mieux choisit** (taille physique lue dans l'EDID, réglage de l'utilisateur) : `look: Look { scale: Scale::new(2), ..Look::default() }` (`Scale::new` rend déjà une `Option`). L'échelle choisie est bornée à 3, rien d'autre : qui choisit sait. `jaspe_bureau::fit_scale(3, screen)` rend la plus grande échelle, au plus celle demandée, qui laisse un bureau d'au moins 640 × 400 unités — pour partir d'une envie plutôt que d'une décision. Celle qui est appliquée se lit par `Session::desktop().scale()`. Sans la taille physique, la déduction est une estimation : un écran de 1 920 × 1 200 de 14 pouces mérite ×2, que seule la plateforme peut décider.
 - **Ce qui reste en pixels** : `Setup::screen`, `Screen::size`, l'image et les zones données à `Screen::present` (2.1). **Ce qui passe en unités de l'interface** (pixels divisés par l'échelle) : le pointeur — un `Motion { dx: 1 }` le déplace d'une unité, soit `échelle` pixels, si bien qu'il traverse un écran dense dans le même geste qu'un écran ordinaire — et tout ce que les applications voient (taille de leur fenêtre, position du pointeur). `Position` (pointeur absolu) est ramené au bureau comme avant.
 - Un écran qui n'est pas un multiple de l'échelle garde, à droite et en bas, une bande de moins d'une unité : le bureau la peint de la couleur du fond et la présente avec ce qui la touche.
 - En cours de route : `Session::set_look(look)` ou `Session::resize(screen)` ; si l'échelle change, chaque application reçoit un tampon neuf et redessine.

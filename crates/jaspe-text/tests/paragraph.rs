@@ -1066,9 +1066,15 @@ fn drawn_at_scale(text: &str, body: i32, at: Point, scale: u8) -> Surface {
 #[test]
 fn a_scaled_canvas_draws_text_at_the_multiplied_body() {
     let back = Color::rgb(0, 0, 0);
-    for k in [2u8, 3] {
+    // Sous Miri, une échelle et une lettre : l'interprète est lent.
+    let (scales, texts): (&[u8], &[&str]) = if cfg!(miri) {
+        (&[2], &["H"])
+    } else {
+        (&[2, 3], &["H", "Silex, bureau"])
+    };
+    for &k in scales {
         let n = i32::from(k);
-        for text in ["H", "Silex, bureau"] {
+        for &text in texts {
             let scaled = drawn_at_scale(text, 1, Point::new(3, 5), k);
             let native = {
                 let big = drawn_at_scale(text, n, Point::new(3 * n, 5 * n), 1);

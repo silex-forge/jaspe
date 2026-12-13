@@ -14,7 +14,7 @@ use std::rc::Rc;
 use common::{Env, SCREEN, look, screen, stones};
 use jaspe_desktop::{
     Client, ClientEvent, DesktopTexts, DeviceEvent, Launched, Layout, Look, Mode, Platform, Screen,
-    Session, Setup, Shell,
+    Session, Setup, Shell, Time,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_raster::{Color, Surface};
@@ -70,6 +70,10 @@ impl Shell for Probes {
 }
 
 fn session<'e>(env: &'e Env, log: &Log) -> Session<'e, 'static> {
+    session_with(env, log, &[])
+}
+
+fn session_with<'e>(env: &'e Env, log: &Log, autostart: &'static [usize]) -> Session<'e, 'static> {
     Session::new(
         env.fonts(),
         env.atlas.clone(),
@@ -77,6 +81,7 @@ fn session<'e>(env: &'e Env, log: &Log) -> Session<'e, 'static> {
             screen: SCREEN,
             look: look(Theme::Light, Dir::Ltr),
             layout: Layout::Us,
+            autostart,
         },
         Box::new(stones()),
         Box::new(Probes {
@@ -243,6 +248,25 @@ struct Bench {
     events: Vec<DeviceEvent>,
     display: Surface,
     waits: u32,
+    /// Ce que l'horloge des pilotes dit à chaque tour.
+    time: Time,
+    /// Échéances reçues par `wait`.
+    deadlines: Vec<Option<u64>>,
+    /// Tours avant l'arrêt.
+    turns: u32,
+}
+
+impl Bench {
+    fn new(events: Vec<DeviceEvent>) -> Self {
+        Self {
+            events,
+            display: screen(SCREEN),
+            waits: 0,
+            time: Time::default(),
+            deadlines: Vec::new(),
+            turns: 1,
+        }
+    }
 }
 
 impl Platform for Bench {
@@ -252,9 +276,19 @@ impl Platform for Bench {
     fn screen(&mut self) -> &mut dyn Screen {
         &mut self.display
     }
-    fn wait(&mut self) -> bool {
+    fn time(&mut self) -> Time {
+        self.time
+    }
+    fn wait(&mut self, deadline: Option<u64>) -> bool {
         self.waits += 1;
-        false
+        self.deadlines.push(deadline);
+        // Le temps passe jusqu'à l'échéance.
+        if let (Some(at), Some(day)) = (deadline, self.time.day) {
+            let waited = at - self.time.now;
+            self.time.now = at;
+            self.time.day = Some((day + (waited / 1000) as u32) % 86_400);
+        }
+        self.waits < self.turns
     }
 }
 
@@ -268,22 +302,113 @@ fn the_loop_drains_the_drivers_renders_once_and_waits() {
     let log = Log::default();
     let mut s = session(&env, &log);
     let key = |usage, pressed| DeviceEvent::Key { usage, pressed };
-    let mut bench = Bench {
-        events: vec![
-            key(0xE3, true),
-            key(0xE3, false),
-            key(0x28, true),
-            key(0x28, false),
-            DeviceEvent::Motion { dx: 30, dy: 40 },
-        ],
-        display: screen(SCREEN),
-        waits: 0,
-    };
+    let mut bench = Bench::new(vec![
+        key(0xE3, true),
+        key(0xE3, false),
+        key(0x28, true),
+        key(0x28, false),
+        DeviceEvent::Motion { dx: 30, dy: 40 },
+    ]);
     // `wait` rend `false` : les pilotes s'arrêtent, la boucle rend la main.
     s.run(&mut bench).unwrap();
     assert_eq!(bench.waits, 1);
+    // Sans heure connue, le bureau n'a aucune échéance.
+    assert_eq!(bench.deadlines, [None]);
     assert!(bench.events.is_empty());
     assert_eq!(s.windows(), 1);
     assert_eq!(s.pointer(), Point::new(670, 400));
     assert!(full(&mut s).data() == bench.display.data());
+}
+
+/// J-3 : des applications ouvertes dès le démarrage, dans l'ordre demandé ;
+/// la dernière est devant et reçoit le clavier. Un lancement refusé
+/// n'ouvre rien et n'arrête pas le bureau.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn applications_open_at_startup() {
+    let env = Env::new();
+    let log = Log::default();
+    // Le rang 1 est refusé par le lanceur d'essai.
+    let mut s = session_with(&env, &log, &[2, 1, 0]);
+    assert_eq!(s.windows(), 2);
+    assert_eq!(s.desktop().seat().mode(), Mode::Normal);
+    let first: Vec<usize> = log
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e.1, ClientEvent::Resized(_)))
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(first, [2, 0]);
+    tap(&mut s, 0x04);
+    assert!(
+        log.borrow()
+            .contains(&(0, ClientEvent::Input(Input::Text('a'))))
+    );
+    // La première image les montre déjà.
+    let mut bench = Bench::new(Vec::new());
+    s.run(&mut bench).unwrap();
+    assert!(full(&mut s).data() == bench.display.data());
+}
+
+/// J-3 : une application se lance aussi de l'extérieur, sans le lanceur.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn an_application_is_launched_from_outside() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let id = s.launch(3).unwrap().expect("lancée");
+    assert_eq!(s.windows(), 1);
+    assert_eq!(s.desktop().seat().stack().focused(), Some(id));
+    assert_eq!(log.borrow()[0].0, 3);
+    // Refusée par le lanceur : rien ne s'ouvre, ce n'est pas une erreur.
+    assert_eq!(s.launch(1).unwrap(), None);
+    assert_eq!(s.windows(), 1);
+    // Lancée pendant que le lanceur est ouvert : il se ferme.
+    tap(&mut s, 0xE3);
+    assert_eq!(s.desktop().seat().mode(), Mode::Launcher);
+    s.launch(0).unwrap().expect("lancée");
+    assert_eq!(s.desktop().seat().mode(), Mode::Normal);
+    assert_eq!(s.windows(), 2);
+}
+
+/// J-1 : `wait` reçoit l'échéance du bureau — la prochaine minute de
+/// l'horloge quand les pilotes connaissent l'heure.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn wait_gets_the_deadline_of_the_next_minute() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut bench = Bench::new(Vec::new());
+    // 12 h 34 min 50 s, à l'instant 1 000 ms.
+    bench.time = Time {
+        now: 1_000,
+        day: Some(12 * 3600 + 34 * 60 + 50),
+    };
+    bench.turns = 3;
+    s.run(&mut bench).unwrap();
+    // Dix secondes jusqu'à 12 h 35, puis une minute entière à chaque fois.
+    assert_eq!(bench.deadlines, [Some(11_000), Some(71_000), Some(131_000)]);
+    assert_eq!(s.clock(), Some((12, 36)));
+    // Une heure aberrante (au-delà de minuit) est ramenée dans la journée.
+    assert_eq!(
+        s.tick(Time {
+            now: u64::MAX - 5,
+            day: Some(u32::MAX),
+        }),
+        Some(u64::MAX)
+    );
+    // Sans heure : ni horloge ni échéance.
+    assert_eq!(s.tick(Time { now: 5, day: None }), None);
+    assert_eq!(s.clock(), None);
 }

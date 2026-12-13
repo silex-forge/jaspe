@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use jaspe_bureau::{DeviceEvent, Layout, Look, Platform, Screen, Setup};
+use jaspe_bureau::{DeviceEvent, Layout, Look, Platform, Screen, Setup, Time};
 use jaspe_desktop::{Devices, RawInput};
 use jaspe_geom::{Point, Size};
 use jaspe_raster::{Color, Surface};
@@ -30,6 +30,7 @@ pub fn setup(theme: Theme) -> Setup {
             dir: Dir::Ltr,
         },
         layout: Layout::Fr,
+        autostart: &[],
     }
 }
 
@@ -49,7 +50,10 @@ impl Platform for Bench {
     fn screen(&mut self) -> &mut dyn Screen {
         &mut self.display
     }
-    fn wait(&mut self) -> bool {
+    fn time(&mut self) -> Time {
+        Time::default()
+    }
+    fn wait(&mut self, _deadline: Option<u64>) -> bool {
         self.waits += 1;
         false
     }

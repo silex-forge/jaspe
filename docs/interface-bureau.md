@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.49.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.50.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -13,10 +13,16 @@ pub struct Setup {
     pub screen: Size,     // taille de l'écran en pixels (jaspe_geom::Size { width, height })
     pub look: Look,       // schéma, thème clair ou sombre, sens d'écriture ; Look::default() convient
     pub layout: Layout,   // disposition du clavier : Layout::Us ou Layout::Fr
+    pub autostart: &'static [usize], // applications ouvertes au démarrage ; &[] : bureau vide
 }
 ```
 
-`run` ne rend la main que si `Platform::wait` rend `false` (arrêt demandé) ou sur une erreur (`BureauError`). À chaque tour : il vide `next_event`, recompose une fois, présente les zones abîmées, puis appelle `wait`.
+`run` ne rend la main que si `Platform::wait` rend `false` (arrêt demandé) ou sur une erreur (`BureauError`). À chaque tour : il vide `next_event`, lit l'heure (`time`), recompose une fois, présente les zones abîmées, puis appelle `wait` avec son échéance.
+
+### 1.1 Ouvrir une application sans le lanceur
+
+- **Au démarrage** : `Setup::autostart` porte les rangs des applications dans la liste du lanceur, dans l'ordre d'ouverture (la dernière est devant et reçoit le clavier). Les rangs des applications intégrées sont des constantes : `jaspe_bureau::NOTES` et `jaspe_bureau::ABOUT`. La première image présentée montre déjà ces fenêtres. Un rang inconnu n'ouvre rien et n'est pas une erreur.
+- **En cours de route** : qui conduit la session lui-même (`jaspe_bureau::session(setup)` puis `Session::feed`, `tick`, `render`) appelle `Session::launch(app) -> Result<Option<WindowId>, DesktopError>`. `Ok(None)` : lancement refusé ou trop de fenêtres. Le lanceur ou le sélecteur ouvert se ferme, comme si l'utilisateur avait choisi l'application.
 
 ## 2. Le trait à implémenter
 
@@ -26,8 +32,15 @@ pub trait Platform {
     fn next_event(&mut self) -> Option<DeviceEvent>;
     /// L'écran.
     fn screen(&mut self) -> &mut dyn Screen;
-    /// Attend le prochain événement. `false` : arrêt.
-    fn wait(&mut self) -> bool;
+    /// L'heure, lue une fois par tour.
+    fn time(&mut self) -> Time;
+    /// Attend le prochain événement, au plus tard jusqu'à `deadline`. `false` : arrêt.
+    fn wait(&mut self, deadline: Option<u64>) -> bool;
+}
+
+pub struct Time {
+    pub now: u64,          // horloge monotone, en millisecondes, origine quelconque
+    pub day: Option<u32>,  // heure locale, en secondes depuis minuit ; None : inconnue
 }
 
 pub trait Screen {
@@ -76,7 +89,17 @@ Correspondances avec Quartz (0.8.0) :
 
 ### 2.3 Attente : `Platform::wait`
 
-Bloque jusqu'à ce qu'un pilote ait un événement (l'appel `wait` de Basalte sur les notifications des pilotes), puis rend `true`. Le bureau n'a aujourd'hui **aucune échéance** (ni animation, ni horloge) : une attente sans délai convient. Quand l'horloge du panneau existera, `wait` recevra une échéance — ce sera un ajout à ce trait.
+Bloque jusqu'à ce qu'un pilote ait un événement (l'appel `wait` de Basalte sur les notifications des pilotes) **ou jusqu'à l'échéance**, puis rend `true`.
+
+- `deadline` est un instant de la même horloge monotone que `Time::now`, en millisecondes : attendre au plus `deadline - now` (zéro si l'échéance est passée). `None` : attendre sans limite.
+- Revenir à l'échéance sans événement est normal ; revenir plus tôt aussi (le bureau refait un tour, sans rien présenter si rien n'a changé).
+- L'échéance du bureau est aujourd'hui le prochain changement de minute de l'horloge du panneau : au plus un réveil par minute, et aucun si `Time::day` vaut `None`.
+
+### 2.4 Heure : `Platform::time`
+
+- `now` : n'importe quelle horloge qui ne recule pas (le compteur du noyau). Elle ne sert qu'aux échéances.
+- `day` : l'heure locale en secondes depuis minuit (0 à 86 399), fuseau compris — le bureau n'en connaît aucun. Une valeur plus grande est ramenée dans la journée. Sans horloge murale (pas de RTC lue), rendre `None` : le panneau ne montre pas l'heure et le bureau n'a pas d'échéance.
+- Une plateforme sans aucune horloge rend `Time::default()` et ignore `deadline`.
 
 ## 3. Ce que le processus hôte fournit
 
@@ -94,7 +117,7 @@ static HEAP: /* allocateur du runtime de Silex */;
 pub extern "C" fn _start() -> ! {
     let mut pilotes = Pilotes::new(/* capacités du manifeste : tampon d'écran, clavier, souris */);
     let screen = pilotes.screen().size();
-    let code = match jaspe_bureau::run(&mut pilotes, Setup { screen, look: Look::default(), layout: Layout::Fr }) {
+    let code = match jaspe_bureau::run(&mut pilotes, Setup { screen, look: Look::default(), layout: Layout::Fr, autostart: &[] }) {
         Ok(()) => 0,
         Err(_) => 0xB0_0001,
     };
@@ -112,4 +135,4 @@ Besoins du processus :
 ## 4. Ce qui n'est pas encore dans l'interface
 
 - **Applications dans d'autres processus** : aujourd'hui les applications (`Notes`, `À propos`) sont des `Client` du processus du bureau. Le protocole d'affichage fournira un `Client` qui parle à un autre processus par mémoire partagée ; `Shell::launch` sera alors rendu par Géode. Ni `Platform` ni `Screen` ne changeront.
-- Horloge et échéances, curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers, glisser-déposer, touches mortes et répétition des touches.
+- Curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers, glisser-déposer, touches mortes et répétition des touches.

@@ -14,7 +14,12 @@
 //! ```ignore
 //! let mut pilotes = MesPilotes::new(/* capacités du manifeste */);
 //! let taille = pilotes.screen().size();
-//! jaspe_bureau::run(&mut pilotes, Setup { screen: taille, look: Look::default(), layout: Layout::Fr })
+//! jaspe_bureau::run(&mut pilotes, Setup {
+//!     screen: taille,
+//!     look: Look::default(),
+//!     layout: Layout::Fr,
+//!     autostart: &[jaspe_bureau::ABOUT],
+//! })
 //! ```
 //!
 //! L'interface exacte attendue des pilotes est décrite dans
@@ -40,8 +45,14 @@ use jaspe_theme::AppPalette;
 use jaspe_ui::Fonts;
 
 pub use jaspe_desktop::{
-    DesktopError, DesktopTexts, DeviceEvent, Layout, Look, Platform, Screen, Session, Setup,
+    DesktopError, DesktopTexts, DeviceEvent, Layout, Look, Platform, Screen, Session, Setup, Time,
 };
+
+/// Rang de « Notes » dans le lanceur, pour [`Setup::autostart`] et
+/// [`Session::launch`].
+pub const NOTES: usize = apps::NOTES;
+/// Rang de « À propos de Silex » dans le lanceur.
+pub const ABOUT: usize = apps::ABOUT;
 
 /// Police de l'interface (Atkinson Hyperlegible Next, graisses 400 et 600).
 static FONT: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");

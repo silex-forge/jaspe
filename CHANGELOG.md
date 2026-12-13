@@ -2,6 +2,13 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.50.0 — 2026-12-13 · « Ouvrir sans le lanceur, attendre avec une échéance »
+
+- **Ouvrir une application sans le lanceur** (manque J-3 de l'assemblage de Silex). `Setup::autostart` : les rangs, dans la liste du lanceur, des applications ouvertes au démarrage, dans l'ordre (la dernière est devant et reçoit le clavier) ; la première image les montre. `Session::launch(app)` : la même chose en cours de route, pour qui conduit la session lui-même ; le lanceur ou le sélecteur ouvert se ferme (`Desktop::close_overlay`). Un lancement refusé, un rang inconnu ou trop de fenêtres rendent `Ok(None)` et n'arrêtent pas le bureau. `jaspe_bureau::NOTES` et `jaspe_bureau::ABOUT` nomment les rangs des applications intégrées.
+- **`Platform::wait` reçoit une échéance** (manque J-1) et **`Platform::time`** donne l'heure : `Time { now, day }` — horloge monotone en millisecondes, heure locale en secondes depuis minuit (ou `None`). `Session::tick(time)` met l'horloge à l'heure (`Session::clock`) et rend l'échéance : le prochain changement de minute, soit au plus un réveil par minute ; aucune échéance sans heure connue. L'horloge n'est pas encore dessinée dans le panneau.
+- **Rupture d'interface** pour qui implémente `Platform` (une méthode de plus, `wait` change de signature) et pour qui construit un `Setup` (un champ de plus) : `docs/interface-bureau.md` décrit l'interface à jour (sections 1.1, 2.3 et 2.4).
+- Tests : applications ouvertes au démarrage et lancées de l'extérieur (même image que par le lanceur au clavier), échéances reçues par `wait` sur trois tours d'une horloge d'essai, heure aberrante ramenée dans la journée.
+
 ## 0.49.0 — 2026-12-13 · « Le bureau, prêt à tourner »
 
 - Nouvelle crate **`jaspe-bureau`** : le bureau de Silex comme une bibliothèque `no_std` + `alloc`, sans `unsafe`, qu'un processus n'a plus qu'à appeler. `run(platform, setup)` assemble la session, la police de l'interface, l'atlas d'icônes et les logos de Jaspe et de Silex, pré-rendus à la construction depuis `design/logo/*.svg` (le binaire n'embarque ni lecteur SVG ni rastériseur de logos) ; `session(setup)` rend la session pour qui veut la conduire pas à pas.

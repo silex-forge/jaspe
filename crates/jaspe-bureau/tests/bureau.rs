@@ -99,7 +99,10 @@ impl Platform for Wired {
     fn screen(&mut self) -> &mut dyn Screen {
         &mut self.scanout
     }
-    fn wait(&mut self) -> bool {
+    fn time(&mut self) -> jaspe_bureau::Time {
+        jaspe_bureau::Time::default()
+    }
+    fn wait(&mut self, _deadline: Option<u64>) -> bool {
         false
     }
 }
@@ -139,4 +142,34 @@ fn a_scanout_driver_needs_only_the_public_interface() {
         assert!(image == want, "rangée {y}");
         assert!(margin.iter().all(|p| *p == 0xDEAD_BEEF), "marge {y}");
     }
+}
+
+/// J-3 : « À propos » ouvert dès la première image, sans passer par le
+/// lanceur ; « Notes » lancé ensuite de l'extérieur.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition"
+)]
+fn the_desktop_starts_with_applications_open() {
+    let mut start = setup(Theme::Light);
+    start.autostart = &[jaspe_bureau::ABOUT];
+    let mut session = jaspe_bureau::session(start).unwrap();
+    assert_eq!(session.windows(), 1);
+    assert!(session.launch(jaspe_bureau::NOTES).unwrap().is_some());
+    assert_eq!(session.windows(), 2);
+    assert_eq!(session.launch(99).unwrap(), None);
+    // Le même bureau que par le lanceur, au clavier.
+    let mut typed = Bench::new();
+    typed.tap(0xE3);
+    typed.type_text("pro");
+    typed.tap(0x28);
+    typed.tap(0xE3);
+    typed.type_text("notes");
+    typed.tap(0x28);
+    let mut by_hand = jaspe_bureau::session(setup(Theme::Light)).unwrap();
+    by_hand.run(&mut typed).unwrap();
+    let mut direct = Bench::new();
+    session.run(&mut direct).unwrap();
+    assert!(direct.display.data() == typed.display.data());
 }

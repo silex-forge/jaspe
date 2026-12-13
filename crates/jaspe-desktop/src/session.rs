@@ -76,10 +76,28 @@ pub trait Platform {
     fn next_event(&mut self) -> Option<DeviceEvent>;
     /// L'écran.
     fn screen(&mut self) -> &mut dyn Screen;
-    /// Attend le prochain événement (le bureau n'a plus rien à faire).
+    /// L'heure, lue une fois par tour de la boucle.
+    fn time(&mut self) -> Time;
+    /// Attend le prochain événement (le bureau n'a plus rien à faire), au
+    /// plus tard jusqu'à l'instant `deadline` de l'horloge monotone
+    /// ([`Time::now`]) ; `None` : sans limite. Revenir à l'échéance sans
+    /// événement est normal, revenir plus tôt aussi.
     /// `false` : les pilotes s'arrêtent, [`Session::run`] rend la main.
-    fn wait(&mut self) -> bool;
+    fn wait(&mut self, deadline: Option<u64>) -> bool;
 }
+
+/// L'heure, vue des pilotes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Time {
+    /// Horloge monotone, en millisecondes depuis une origine quelconque.
+    pub now: u64,
+    /// Heure locale, en secondes depuis minuit ; `None` : inconnue (pas
+    /// d'horloge murale), le panneau ne montre alors pas l'heure.
+    pub day: Option<u32>,
+}
+
+/// Secondes d'une journée.
+const DAY: u32 = 86_400;
 
 /// Réglages d'une session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +108,10 @@ pub struct Setup {
     pub look: Look,
     /// Disposition du clavier.
     pub layout: Layout,
+    /// Applications ouvertes au démarrage, par leur rang dans la liste du
+    /// lanceur, dans l'ordre : la dernière est devant. Un rang inconnu ou
+    /// un lancement refusé n'ouvre rien.
+    pub autostart: &'static [usize],
 }
 
 /// La session du bureau.
@@ -98,6 +120,8 @@ pub struct Session<'f, 'a> {
     devices: Devices,
     shell: Box<dyn Shell>,
     clients: Vec<(WindowId, Box<dyn Client>)>,
+    /// Heure montrée (heures, minutes).
+    clock: Option<(u8, u8)>,
 }
 
 impl core::fmt::Debug for Session<'_, '_> {
@@ -110,11 +134,12 @@ impl core::fmt::Debug for Session<'_, '_> {
 }
 
 impl<'f, 'a> Session<'f, 'a> {
-    /// Session d'un bureau vide : lanceur sur `apps`, lancements confiés à
-    /// `shell`, pointeur au milieu de l'écran.
+    /// Session d'un bureau : lanceur sur `apps`, lancements confiés à
+    /// `shell`, pointeur au milieu de l'écran, applications de
+    /// [`Setup::autostart`] ouvertes.
     ///
     /// # Errors
-    /// Celles de [`Desktop::new`].
+    /// Celles de [`Desktop::new`] et de [`Session::launch`].
     pub fn new(
         fonts: Fonts<'f, 'a>,
         atlas: Atlas<'a>,
@@ -127,12 +152,58 @@ impl<'f, 'a> Session<'f, 'a> {
         let devices = Devices::new(setup.screen, setup.layout);
         desktop.set_cursor(true);
         desktop.handle(RawInput::PointerMove(devices.pointer()))?;
-        Ok(Self {
+        let mut session = Self {
             desktop,
             devices,
             shell,
             clients: Vec::new(),
-        })
+            clock: None,
+        };
+        for app in setup.autostart {
+            session.launch(*app)?;
+        }
+        Ok(session)
+    }
+
+    /// Lance l'application de rang `app` dans la liste du lanceur, comme
+    /// si l'utilisateur l'y avait choisie : sa fenêtre passe devant, le
+    /// lanceur ou le sélecteur ouvert se ferme. `None` : lancement refusé
+    /// par le [`Shell`] ou trop de fenêtres, rien ne s'ouvre.
+    ///
+    /// # Errors
+    /// Celles de [`Session::open`], sauf
+    /// [`DesktopError::TooManyWindows`].
+    pub fn launch(&mut self, app: usize) -> Result<Option<WindowId>, DesktopError> {
+        let Some(launched) = self.shell.launch(app) else {
+            return Ok(None);
+        };
+        self.desktop.close_overlay()?;
+        match self.open(launched) {
+            Ok(id) => Ok(Some(id)),
+            Err(DesktopError::TooManyWindows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Heure montrée par le panneau (heures, minutes).
+    #[must_use]
+    pub const fn clock(&self) -> Option<(u8, u8)> {
+        self.clock
+    }
+
+    /// Le temps a passé : met l'horloge à l'heure et rend l'échéance du
+    /// bureau — l'instant monotone du prochain changement de minute —, à
+    /// donner à [`Platform::wait`]. `None` : aucune échéance.
+    pub fn tick(&mut self, time: Time) -> Option<u64> {
+        let Some(day) = time.day else {
+            self.clock = None;
+            return None;
+        };
+        let day = day.checked_rem(DAY).unwrap_or(0);
+        let (hour, minute, second) = (day / 3600, day / 60 % 60, day % 60);
+        self.clock = u8::try_from(hour).ok().zip(u8::try_from(minute).ok());
+        let left = u64::from(60_u32.saturating_sub(second)).saturating_mul(1000);
+        Some(time.now.saturating_add(left))
     }
 
     /// Le bureau.
@@ -205,8 +276,9 @@ impl<'f, 'a> Session<'f, 'a> {
         self.desktop.render(screen)
     }
 
-    /// La boucle du bureau : vide les événements des pilotes, recompose
-    /// une fois, attend ; jusqu'à ce que [`Platform::wait`] rende `false`.
+    /// La boucle du bureau : vide les événements des pilotes, lit l'heure,
+    /// recompose une fois, attend jusqu'à son échéance ; jusqu'à ce que
+    /// [`Platform::wait`] rende `false`.
     ///
     /// # Errors
     /// Celles de [`Session::feed`] et de [`Session::render`].
@@ -215,8 +287,9 @@ impl<'f, 'a> Session<'f, 'a> {
             while let Some(event) = platform.next_event() {
                 self.feed(event)?;
             }
+            let deadline = self.tick(platform.time());
             self.render(platform.screen())?;
-            if !platform.wait() {
+            if !platform.wait(deadline) {
                 return Ok(());
             }
         }

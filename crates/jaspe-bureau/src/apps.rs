@@ -25,7 +25,12 @@ const CACHE: usize = 256 << 10;
 /// Notes gardées au plus.
 const MAX_NOTES: usize = 64;
 
-/// Applications du lanceur : nom, rôle, icône.
+/// Rang de « Notes » dans le [`Catalog`].
+pub(crate) const NOTES: usize = 0;
+/// Rang de « À propos » dans le [`Catalog`].
+pub(crate) const ABOUT: usize = 1;
+
+/// Applications du lanceur : nom, rôle, icône, dans l'ordre des rangs.
 pub(crate) struct Catalog {
     rows: [(&'static str, &'static str, Option<IconId>); 2],
 }
@@ -127,8 +132,8 @@ impl BuiltIn {
 impl Shell for BuiltIn {
     fn launch(&mut self, app: usize) -> Option<Launched> {
         match app {
-            0 => self.notes().ok(),
-            1 => self.about().ok(),
+            NOTES => self.notes().ok(),
+            ABOUT => self.about().ok(),
             _ => None,
         }
     }

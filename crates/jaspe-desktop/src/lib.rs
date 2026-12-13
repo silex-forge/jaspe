@@ -35,7 +35,7 @@ pub use desktop::{
 };
 pub use input::{DeviceEvent, Devices, Inputs, Layout};
 pub use seat::{Chrome, ClientEvent, Event, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat};
-pub use session::{Client, Launched, Platform, Session, Setup, Shell};
+pub use session::{Client, Launched, Platform, Session, Setup, Shell, Time};
 pub use stack::{
     CASCADE, CORNER, FRAME_BUTTON, FrameButton, GRIP, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE,
     STRATE, Stack, TITLE_BAR, WINDOW_PAN, WindowId, Zone,

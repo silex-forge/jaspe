@@ -648,6 +648,15 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.pump()
     }
 
+    /// Ferme le lanceur ou le sélecteur ouvert, sans rien choisir.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`].
+    pub fn close_overlay(&mut self) -> Result<(), DesktopError> {
+        self.seat.set_mode(Mode::Normal);
+        self.pump()
+    }
+
     /// Remplace le titre du document d'une fenêtre.
     ///
     /// # Errors

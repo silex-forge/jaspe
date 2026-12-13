@@ -62,6 +62,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
     python3 -I outils/aucun_c.py
     python3 -I outils/aucun_c.py --manifest-path mesures/galet/Cargo.toml
     python3 -I outils/aucun_c.py --manifest-path essais/memoire-boot/Cargo.toml
+    python3 -I outils/aucun_c.py --manifest-path essais/memoire-bureau/Cargo.toml
 
     # Scripts de construction : toute lecture passe par
     # `outils/lecture_bornee.rs` (fichier ordinaire, taille bornée avant la
@@ -112,6 +113,11 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "cargo test (essais/memoire-boot : allocateur qui refuse)"
     cargo test --manifest-path essais/memoire-boot/Cargo.toml \
         --target-dir target/essai-memoire-boot
+    # De même pour le bureau : `jaspe_bureau::session` rend
+    # `CanvasError::Memory` quand l'image de l'écran est refusée.
+    step "cargo test (essais/memoire-bureau : allocateur qui refuse)"
+    cargo test --manifest-path essais/memoire-bureau/Cargo.toml \
+        --target-dir target/essai-memoire-bureau
 
     # Galet (chargeur UEFI) et les cibles nues : le sous-ensemble qu'un
     # chargeur embarquerait se construit sans `std`, avec `alloc` seul

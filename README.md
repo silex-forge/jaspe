@@ -6,7 +6,7 @@ Silex est un système d'exploitation écrit en Rust. Il est découpé en huit pr
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le bureau lui-même — pile de fenêtres, décorations, panneau, lanceur, sélecteur Alt-Tab — est composé par la bibliothèque `jaspe-desktop`, vers un écran abstrait. Le binaire du compositeur (protocole d'affichage, pilotes), la session et les applications restent dans Silex et s'appuient sur ces crates.
 
-**État : 0.53.0, boîte à outils et bureau en bibliothèques, testés sur l'hôte ; le bureau tourne dans Silex sous QEMU (assemblage du dépôt `os`), pas encore sur matériel réel.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.53.1, boîte à outils et bureau en bibliothèques, testés sur l'hôte ; le bureau tourne dans Silex sous QEMU (assemblage du dépôt `os`), pas encore sur matériel réel.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## Aperçu
 
@@ -97,7 +97,7 @@ La mise en forme du texte est maison et avance par paliers : latin, grec et cyri
 | `tests/ref/` | Les images de référence (PGM/PPM en texte), relues à l'œil, et les empreintes FNV-1a des grandes planches (`.fnv`, l'image va dans `target/raster-diff/` sous `JASPE_BLESS=1`). |
 | `third_party/unicode/` | Données de la base Unicode 18.0.0 lues par `jaspe-text/build.rs` (catégories, classes bidirectionnelles, miroirs, crochets). Les fichiers de conformité du bidirectionnel (15 Mo) ne sont pas versés : `recuperer-tests-bidi.sh` les met dans `tests/` (ignoré par Git) et vérifie leurs sommes ; `check.sh` le lance. |
 | `docs/` | Architecture, plans, questions ouvertes. |
-| `essais/` | Essais qui ne peuvent pas vivre dans l'espace de travail, lancés par `check.sh`. `memoire-boot/` : un allocateur global qui refuse (du code `unsafe`, interdit dans l'espace de travail) prouve que `BootMenu::new` rend `BootError::Memory` au lieu d'arrêter le chargeur (0.41.5). Rien n'en est embarqué. |
+| `essais/` | Essais qui ne peuvent pas vivre dans l'espace de travail, lancés par `check.sh`. `memoire-boot/` : un allocateur global qui refuse (du code `unsafe`, interdit dans l'espace de travail) prouve que `BootMenu::new` rend `BootError::Memory` au lieu d'arrêter le chargeur (0.41.5). `memoire-bureau/` : de même pour le bureau, `jaspe_bureau::session` rend `CanvasError::Memory` quand l'image de l'écran est refusée (0.53.1). `commun/stingy.rs` : l'allocateur partagé. Rien n'en est embarqué. |
 | `outils/` | La porte de qualité hors de `check.sh` : `aucun_c.py` (Rust seul), `miri-ignores.txt` (tests ignorés sous Miri, relus), `muter.sh` et `bilan-mutations.sh` (campagnes de mutations), `essais-porte.sh` (la porte mise devant les défauts qu'elle doit arrêter), `lecture_bornee.rs` (la seule façon de lire un fichier ou un dossier dans un script de construction : fichier ordinaire, taille bornée avant la lecture ; `check.sh` refuse toute lecture directe, 0.41.6). |
 
 ## Vérifier

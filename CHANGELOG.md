@@ -2,6 +2,13 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.53.1 — 2026-12-13 · « L'image refusée n'arrête plus le bureau »
+
+- **Une image refusée par l'allocateur est une erreur, plus l'arrêt du processus** (manque J-6 de l'assemblage de Silex). `Surface::new` et `Mask::new` (`jaspe-raster`) réservent leur tampon par `try_reserve_exact` et rendent **`CanvasError::Memory`** (nouvelle variante). Le bureau la transmet : `jaspe_bureau::session` et `run` rendent `BureauError::Desktop(DesktopError::Canvas(CanvasError::Memory))` quand l'image de l'écran ne tient pas dans le tas ; l'hôte peut alors réduire l'écran et réessayer. De même à l'ouverture ou au redimensionnement d'une fenêtre (`Session::launch`, `Session::open`).
+- Essai : `essais/memoire-bureau`, hors de l'espace de travail, avec l'allocateur qui refuse (rouge : SIGABRT sur 48 Mo demandés ; vert : l'erreur, puis le même écran se construit la mémoire revenue). L'allocateur des deux essais est partagé (`essais/commun/stingy.rs`). `check.sh` lance l'essai et le contrôle « aucun C » sur son graphe.
+- `docs/interface-bureau.md`, section 3 : les erreurs de `run`.
+- Limite : les autres allocations du bureau (caches de glyphes et d'icônes, arbres des widgets) restent infaillibles ; elles sont bornées et ne dépendent pas de la taille de l'écran.
+
 ## 0.53.0 — 2026-12-13 · « Le bureau sans souris »
 
 - **Le bureau sans souris** : la touche Silex tenue, les flèches déplacent la fenêtre qui a le clavier de 32 px (`KEY_STEP`), Maj + flèches la redimensionnent par son coin bas droit, Entrée l'agrandit ou la restaure, R la réduit, Q demande sa fermeture à l'application ; **Silex + Maj + Q demande l'arrêt** (`Event::PowerOff` du poste, puis `Request::PowerOff`). Mêmes bornes qu'à la souris ; rien n'arrive à l'application ; rien quand le lanceur ou le sélecteur est ouvert ; la touche Silex relâchée ensuite n'ouvre pas le lanceur. Charte 6.3 ter.

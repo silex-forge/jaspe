@@ -1,12 +1,24 @@
 //! Tampons possédés : surface de pixels et masque de couverture.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use jaspe_geom::Rect;
 
 use crate::canvas::{Canvas, CanvasError, Pixels, check_dims};
 use crate::color::Color;
+
+/// Tampon de `len` éléments valant `value`, alloué sans arrêter le
+/// processus : la taille vient de l'écran ou d'une fenêtre, et un
+/// allocateur à court (tas borné d'un processus de Silex) doit donner une
+/// erreur.
+fn filled<T: Clone>(len: usize, value: T) -> Result<Vec<T>, CanvasError> {
+    let mut buffer = Vec::new();
+    buffer
+        .try_reserve_exact(len)
+        .map_err(|_| CanvasError::Memory)?;
+    buffer.resize(len, value);
+    Ok(buffer)
+}
 
 /// Surface de pixels possédée, sans remplissage de rangée.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,11 +32,15 @@ impl Surface {
     /// Surface `width × height` remplie de `fill`.
     ///
     /// # Errors
-    /// [`CanvasError::TooLarge`] au-delà de [`Canvas::MAX_DIM`].
+    /// [`CanvasError::TooLarge`] au-delà de [`Canvas::MAX_DIM`] ;
+    /// [`CanvasError::Memory`] si l'allocateur refuse le tampon.
     pub fn new(width: u32, height: u32, fill: Color) -> Result<Self, CanvasError> {
         check_dims(usize::MAX, width, height, width as usize)?;
         Ok(Self {
-            px: vec![fill.argb(); (width as usize).saturating_mul(height as usize)],
+            px: filled(
+                (width as usize).saturating_mul(height as usize),
+                fill.argb(),
+            )?,
             width,
             height,
         })
@@ -96,11 +112,12 @@ impl Mask {
     /// Masque `width × height` nul.
     ///
     /// # Errors
-    /// [`CanvasError::TooLarge`] au-delà de [`Canvas::MAX_DIM`].
+    /// [`CanvasError::TooLarge`] au-delà de [`Canvas::MAX_DIM`] ;
+    /// [`CanvasError::Memory`] si l'allocateur refuse le tampon.
     pub fn new(width: u32, height: u32) -> Result<Self, CanvasError> {
         check_dims(usize::MAX, width, height, width as usize)?;
         Ok(Self {
-            data: vec![0; (width as usize).saturating_mul(height as usize)],
+            data: filled((width as usize).saturating_mul(height as usize), 0)?,
             width,
             height,
         })

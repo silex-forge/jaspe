@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.53.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.53.1. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -139,6 +139,12 @@ pub extern "C" fn _start() -> ! {
     process_exit(code)
 }
 ```
+
+Erreurs de `run` et de `session` (`BureauError`) :
+
+- `Desktop(DesktopError::Canvas(CanvasError::Memory))` : **l'image de l'écran ne tient pas dans le tas** (0.53.1 ; avant, le processus s'arrêtait à l'allocation). Rien n'a été présenté. L'hôte peut réessayer avec un écran plus petit (son `Screen` centre alors l'image, ou la rogne), ou dire son échec. Une image coûte `largeur × hauteur × 4` octets d'un seul tenant, plus autant par fenêtre agrandie.
+- `Desktop(DesktopError::Canvas(CanvasError::TooLarge))` : un côté de l'écran dépasse 16 384 px.
+- `Font`, `Icons` : binaire abîmé.
 
 Besoins du processus :
 

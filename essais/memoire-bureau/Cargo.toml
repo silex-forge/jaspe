@@ -1,0 +1,22 @@
+# Essai hors de l'espace de travail de Jaspe (son propre `[workspace]`),
+# comme `essais/memoire-boot` et pour la même raison : un allocateur qui
+# refuse demande `unsafe`. À part de lui, parce que `jaspe-bureau` et
+# `jaspe-boot` ne prennent pas `jaspe-ui` avec les mêmes fonctionnalités.
+# Lancé par `check.sh` :
+#   cargo test --manifest-path essais/memoire-bureau/Cargo.toml
+# Il prouve que `jaspe_bureau::session` rend `CanvasError::Memory` quand
+# l'image de l'écran ne peut pas être allouée, au lieu d'arrêter le
+# processus du bureau (manque J-6 de l'assemblage de Silex).
+[package]
+name = "essai-memoire-bureau"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+jaspe-bureau = { path = "../../crates/jaspe-bureau" }
+jaspe-desktop = { path = "../../crates/jaspe-desktop" }
+jaspe-geom = { path = "../../crates/jaspe-geom" }
+jaspe-raster = { path = "../../crates/jaspe-raster" }

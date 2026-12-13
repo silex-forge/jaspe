@@ -4,62 +4,15 @@
 //! « memory allocation of 8294400 bytes failed », code 134).
 #![cfg(test)]
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use jaspe_boot::{BootError, BootMenu};
 use jaspe_geom::Size;
 use jaspe_theme::{Scheme, Theme, app_palette};
 
-/// Refuse (pointeur nul) les demandes d'au moins [`LIMIT`] octets quand
-/// [`ARMED`] ; compte les refus.
-struct Stingy;
-
-const LIMIT: usize = 1 << 20;
-static ARMED: AtomicBool = AtomicBool::new(false);
-static REFUSED: AtomicUsize = AtomicUsize::new(0);
-
-fn refuses(layout: Layout) -> bool {
-    if ARMED.load(Ordering::Relaxed) && layout.size() >= LIMIT {
-        REFUSED.fetch_add(1, Ordering::Relaxed);
-        return true;
-    }
-    false
-}
-
-// SAFETY: délègue à `System`, ou refuse par un pointeur nul, ce que le
-// contrat de `GlobalAlloc` permet.
-unsafe impl GlobalAlloc for Stingy {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if refuses(layout) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: même contrat que l'appelant.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if refuses(layout) {
-            return std::ptr::null_mut();
-        }
-        // SAFETY: même contrat que l'appelant.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) && new_size >= LIMIT {
-            REFUSED.fetch_add(1, Ordering::Relaxed);
-            return std::ptr::null_mut();
-        }
-        // SAFETY: `ptr` vient de `System` avec ce `layout`.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` vient de `System` avec ce `layout`.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
+#[path = "../../commun/stingy.rs"]
+mod stingy;
+use stingy::{ARMED, REFUSED, Stingy};
 
 #[global_allocator]
 static ALLOCATOR: Stingy = Stingy;
@@ -105,7 +58,10 @@ fn a_refused_back_buffer_is_an_error_not_an_abort() {
     assert!(small.is_ok(), "un petit écran ne demande rien de refusé");
     assert_eq!(refused_small, 0);
     assert!(matches!(large.err(), Some(BootError::Memory)));
-    assert_eq!(refused_large, 1, "une seule demande refusée : le tampon arrière");
+    assert_eq!(
+        refused_large, 1,
+        "une seule demande refusée : le tampon arrière"
+    );
     // La mémoire revenue, le même écran se construit.
     assert!(BootMenu::new(fonts(), &entries, 0, 5, Size::new(1920, 1080), palette).is_ok());
 }

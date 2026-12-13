@@ -21,6 +21,10 @@ pub enum CanvasError {
     BufferTooSmall,
     /// Largeur ou hauteur au-delà de [`Canvas::MAX_DIM`].
     TooLarge,
+    /// L'allocateur refuse le tampon d'une [`Surface`](crate::Surface) ou
+    /// d'un [`Mask`](crate::Mask) : à l'appelant de réduire ou de
+    /// renoncer, le processus n'est pas arrêté.
+    Memory,
 }
 
 /// Vérifie les dimensions d'un tampon de `len` éléments.

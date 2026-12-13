@@ -12,6 +12,14 @@ Rendues par Jaspe lui-même (`jaspe-desktop`, rastérisation sur le processeur),
 
 Le lanceur couvre les fenêtres (charte 6.3) : une seule image ne peut pas montrer à la fois les deux fenêtres et le lanceur ouvert, d'où deux captures.
 
+## Petits écrans (0.51.0)
+
+`ecran-800x600-{bureau,lanceur,apropos}-clair.png` : le bureau de `jaspe-bureau`, ses deux applications ouvertes au démarrage, sur le plus petit mode rencontré sur une machine d'essai. `ecran-800x600-charge-clair.png` : quatorze fenêtres agrandies de force, le panneau en montre onze et compte les autres (« +3 »). Les mêmes scènes en 1024 × 768 et 1920 × 1080, en clair et en sombre, sont des images de référence (`tests/ref/ecran_*.fnv`), toutes regardées.
+
+```sh
+cargo run --release -p jaspe-bureau --example bureau-complet -- ecran.ppm --taille 800x600 --vue lanceur [--sombre]
+```
+
 ## Refaire les captures
 
 ```sh

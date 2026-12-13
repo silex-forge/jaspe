@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.51.0 — 2026-12-13 · « Petits écrans »
+
+- **Le bureau tient sur un petit écran.** Le plus petit mode obtenu sur une machine d'essai est 800 × 600 : le bureau, le lanceur et les deux applications y sont vérifiés, ainsi qu'en 1024 × 768 et 1920 × 1080, en clair et en sombre — dix-huit images de référence (`tests/ref/ecran_<taille>_{bureau,lanceur,apropos}_{clair,sombre}.fnv`), toutes regardées. À chaque taille, chaque fenêtre est entière dans la zone des fenêtres, à la taille que son application demande.
+- **Le panneau ne déborde plus** : au-delà de ce que sa hauteur porte (douze boutons de fenêtre en 600 px), il montre les boutons qui tiennent, dans l'ordre d'ouverture, et compte les autres (« +N », `Desktop::panel_hidden`). Avant, le treizième bouton était coupé par le bord de l'écran. Les fenêtres comptées restent atteintes par Alt-Tab ; la fenêtre active peut être parmi elles (sa marque n'est alors pas montrée).
+- Bureau chargé en 800 × 600 (quatorze fenêtres qui demandent 1000 × 800 et refusent moins de 900 × 700) : chaque fenêtre est ramenée dans la zone des fenêtres ; le sélecteur montre trois aperçus et « 11 autres », le lanceur pagine ses onze applications (`tests/ref/petit_*.fnv`, six images regardées).
+- `jaspe-bureau` : à la taille qu'elle demande, chaque application montre tout son contenu (aucun widget hors de la fenêtre, aucune phrase d'« À propos » repliée) — test de mise en page.
+- Exemple `bureau-complet` : `--taille LxH` et `--vue bureau|lanceur|selecteur|apropos`. Captures `design/captures/bureau/ecran-800x600-*.png`.
+- Limite connue : « Notes » ne défile pas, ses notes au-delà de la hauteur de la fenêtre sont rognées.
+
 ## 0.50.0 — 2026-12-13 · « Ouvrir sans le lanceur, attendre avec une échéance »
 
 - **Ouvrir une application sans le lanceur** (manque J-3 de l'assemblage de Silex). `Setup::autostart` : les rangs, dans la liste du lanceur, des applications ouvertes au démarrage, dans l'ordre (la dernière est devant et reçoit le clavier) ; la première image les montre. `Session::launch(app)` : la même chose en cours de route, pour qui conduit la session lui-même ; le lanceur ou le sélecteur ouvert se ferme (`Desktop::close_overlay`). Un lancement refusé, un rang inconnu ou trop de fenêtres rendent `Ok(None)` et n'arrêtent pas le bureau. `jaspe_bureau::NOTES` et `jaspe_bureau::ABOUT` nomment les rangs des applications intégrées.

@@ -529,6 +529,8 @@ Rail vertical de 56 px, côté début de l'écran (gauche en LTR), fond `systeme
 - les états (réseau filaire, serveur SSH) en trait de 16 ;
 - l'horloge (heures et minutes sur deux lignes, `corps_fort`, chiffres tabulaires) et la date courte en `legende`.
 
+**Petits écrans** (0.51.0). Le panneau ne déborde jamais : quand les boutons des fenêtres ne tiennent pas tous dans sa hauteur (au-delà de douze fenêtres sur un écran de 600 px de haut), il montre ceux qui tiennent, dans l'ordre d'ouverture, puis le compteur « +N » en `legende` `texte_doux` ; les fenêtres comptées restent atteintes par le sélecteur (Alt-Tab). Le bureau est vérifié en 800 × 600, 1024 × 768 et 1920 × 1080, en clair et en sombre (`tests/ref/ecran_*.fnv`, `tests/ref/petit_*.fnv`).
+
 Chaque élément a une infobulle qui dit ce qu'il est et son état en mots. Un clic sur le groupe en cours ouvre la bulle « En cours d'utilisation » (7.3).
 
 ### 6.3 Lanceur

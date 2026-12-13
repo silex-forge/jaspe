@@ -22,8 +22,13 @@ pub const SCREEN: Size = Size::new(1280, 720);
 
 /// Réglages de la scène : clavier français.
 pub fn setup(theme: Theme) -> Setup {
+    setup_for(SCREEN, theme)
+}
+
+/// Réglages d'un bureau sur un écran de taille `screen`.
+pub fn setup_for(screen: Size, theme: Theme) -> Setup {
     Setup {
-        screen: SCREEN,
+        screen,
         look: Look {
             scheme: Scheme::DEFAULT,
             theme,
@@ -61,12 +66,17 @@ impl Platform for Bench {
 
 impl Bench {
     pub fn new() -> Self {
+        Self::sized(SCREEN)
+    }
+
+    /// Pilotes d'un écran de taille `screen`.
+    pub fn sized(screen: Size) -> Self {
         Self {
             events: VecDeque::new(),
-            display: Surface::new(SCREEN.width, SCREEN.height, Color::from_argb(0xFF00_FF00))
+            display: Surface::new(screen.width, screen.height, Color::from_argb(0xFF00_FF00))
                 .unwrap(),
             waits: 0,
-            pointer: Point::new(640, 360),
+            pointer: Point::new((screen.width / 2) as i32, (screen.height / 2) as i32),
         }
     }
 
@@ -138,6 +148,63 @@ impl Bench {
         self.type_text(" et 2 kg de café");
         self.tap(0x28);
         self.point_at(Point::new(700, 260));
+    }
+}
+
+/// Réglages de la scène des écrans de toutes tailles : les deux
+/// applications ouvertes au démarrage.
+pub fn small_setup(screen: Size, theme: Theme) -> Setup {
+    Setup {
+        autostart: &[jaspe_bureau::ABOUT, jaspe_bureau::NOTES],
+        ..setup_for(screen, theme)
+    }
+}
+
+/// Ce que montre la scène des écrans de toutes tailles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// « Notes » devant « À propos ».
+    Desktop,
+    /// Le lanceur ouvert.
+    Launcher,
+    /// Le sélecteur Alt-Tab ouvert.
+    Switcher,
+    /// « À propos » devant « Notes ».
+    About,
+}
+
+impl View {
+    /// Les vues et leur nom dans les images de référence.
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Desktop, "bureau"),
+        (Self::Launcher, "lanceur"),
+        (Self::Switcher, "selecteur"),
+        (Self::About, "apropos"),
+    ];
+}
+
+impl Bench {
+    /// La scène des écrans de toutes tailles (après [`small_setup`]) : une
+    /// note écrite dans « Notes », puis la vue demandée.
+    pub fn small_scene(&mut self, view: View) {
+        self.type_text("Acheter du pain");
+        self.tap(0x28);
+        let key = |usage, pressed| DeviceEvent::Key { usage, pressed };
+        match view {
+            View::Desktop => {}
+            View::Launcher => self.tap(0xE3),
+            // Alt tenu, Tab : le sélecteur reste ouvert.
+            View::Switcher => {
+                self.events.push_back(key(0xE2, true));
+                self.tap(0x2B);
+            }
+            // Alt-Tab : « À propos » passe devant.
+            View::About => {
+                self.events.push_back(key(0xE2, true));
+                self.tap(0x2B);
+                self.events.push_back(key(0xE2, false));
+            }
+        }
     }
 }
 

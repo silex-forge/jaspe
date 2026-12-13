@@ -15,17 +15,18 @@ use alloc::vec::Vec;
 use jaspe_geom::{PanRect, Point, Rect, Region, Size};
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::{Canvas, CanvasError, Color, Pixels, Surface};
-use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette};
+use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette, font};
 use jaspe_ui::display::ImageId;
 use jaspe_ui::{
-    ActionKind, Align, Axis, Dir, Edges, Fonts, GlobalAction, GlyphCache, IconDraw, Images, Input,
-    Kind, NoClipboard, Reply, Resources, Space, Style, Ui, UiError, WidgetId,
+    ActionKind, Align, Axis, Dim, Dir, Edges, Fonts, GlobalAction, GlyphCache, Group, IconDraw,
+    Images, Input, Kind, NoClipboard, Reply, Resources, Space, Style, Ui, UiError, WidgetId,
 };
 use jaspe_widgets::{
-    AppList, Launcher, LauncherTexts, LogoButton, PREVIEW, Switcher, SwitcherTexts, WindowList,
+    AppList, Label, Launcher, LauncherTexts, LogoButton, PREVIEW, Switcher, SwitcherTexts,
+    WindowList,
 };
 
-use crate::chrome::{PanelApp, TitleBar, clip};
+use crate::chrome::{PANEL_BUTTON, PanelApp, TitleBar, clip};
 use crate::seat::{ClientEvent, Event, MAX_EVENTS, Mode, RawInput, Seat};
 use crate::stack::{MAX_WINDOWS, STRATE, TITLE_BAR, WINDOW_PAN, WindowId};
 
@@ -33,6 +34,11 @@ use crate::stack::{MAX_WINDOWS, STRATE, TITLE_BAR, WINDOW_PAN, WindowId};
 const CACHE: usize = 1 << 20;
 /// Tours au plus pour vider les conséquences d'une entrée.
 const MAX_ROUNDS: usize = 8;
+/// Panneau (charte 6.2) : marge en haut et en bas, écart entre boutons.
+const PANEL_PAD: i32 = 8;
+const PANEL_GAP: i32 = 4;
+/// Hauteur du compteur « +N » des boutons cachés (une ligne de `legende`).
+const PANEL_MORE: i32 = 16;
 /// Anneaux du fond (cassure conchoïdale, charte 8.1) : écart du centre et
 /// rayon (px), d'après `design/mockups/src/_motif.html`.
 const RINGS: [(i32, i32, i32); 8] = [
@@ -297,6 +303,12 @@ pub struct Desktop<'f, 'a> {
     frames: Vec<Option<Frame<'f, 'a>>>,
     panel: Ui<'f, 'a>,
     logo: WidgetId,
+    /// Boîte des boutons des fenêtres, sous le bouton-logo.
+    panel_apps: WidgetId,
+    /// Compteur « +N » des boutons qui ne tiennent pas dans le panneau.
+    panel_more: WidgetId,
+    /// Boutons cachés faute de place.
+    panel_hidden: usize,
     launcher: Ui<'f, 'a>,
     launcher_id: WidgetId,
     switcher: Ui<'f, 'a>,
@@ -399,6 +411,18 @@ impl<'f, 'a> Desktop<'f, 'a> {
         panel.set_background(Token::Systeme);
         let root = panel.root();
         let logo = LogoButton::add(&mut panel, root, IconId::of("jaspe"), texts.applications)?;
+        let panel_apps = panel.add(
+            root,
+            Style {
+                width: Dim::Fill(1),
+                gap: Space::Xs,
+                align: Align::Center,
+                ..column()
+            },
+            Group::default(),
+        )?;
+        let panel_more = Label::add(&mut panel, root, "+0", font::LEGENDE, Token::TexteDoux)?;
+        panel.set_hidden(panel_more, true)?;
         let mut launcher = new_ui(fonts, &atlas, look.dir, column())?;
         launcher.set_background(Token::Systeme);
         let root = launcher.root();
@@ -423,6 +447,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
             frames: Vec::new(),
             panel,
             logo,
+            panel_apps,
+            panel_more,
+            panel_hidden: 0,
             launcher,
             launcher_id,
             switcher,
@@ -605,9 +632,14 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let root = ui.root();
         let mut work = ui.default_work();
         let bar = TitleBar::add(&mut ui, root, spec.app, spec.title, spec.icon, &mut work)?;
-        let root = self.panel.root();
         let mut work = self.panel.default_work();
-        let button = PanelApp::add(&mut self.panel, root, spec.app, spec.icon, &mut work)?;
+        let button = PanelApp::add(
+            &mut self.panel,
+            self.panel_apps,
+            spec.app,
+            spec.icon,
+            &mut work,
+        )?;
         Ok(Frame {
             id,
             ui,
@@ -963,9 +995,58 @@ impl<'f, 'a> Desktop<'f, 'a> {
         Ok(())
     }
 
+    /// Boutons de fenêtres cachés parce que le panneau est trop court pour
+    /// tous : le panneau les compte (« +N »), le sélecteur les atteint.
+    #[must_use]
+    pub const fn panel_hidden(&self) -> usize {
+        self.panel_hidden
+    }
+
+    /// Le panneau ne déborde pas : il montre les boutons des fenêtres qui
+    /// tiennent dans sa hauteur, dans l'ordre d'ouverture, et compte les
+    /// autres.
+    fn fit_panel(&mut self) -> Result<(), DesktopError> {
+        let buttons: Vec<WidgetId> = self.panel.children(self.panel_apps).collect();
+        let step = PANEL_BUTTON.saturating_add(PANEL_GAP);
+        // Sous le bouton-logo, entre les marges.
+        let room = px(self.seat.panel_rect().height())
+            .saturating_sub(PANEL_PAD.saturating_mul(2))
+            .saturating_sub(step);
+        let count = i32::try_from(buttons.len()).unwrap_or(i32::MAX);
+        let all = count.saturating_mul(step).saturating_sub(PANEL_GAP);
+        let shown = if all <= room {
+            buttons.len()
+        } else {
+            // Chaque bouton montré, son écart, puis le compteur.
+            let fit = room
+                .saturating_sub(PANEL_MORE)
+                .max(0)
+                .checked_div(step)
+                .unwrap_or(0);
+            usize::try_from(fit).unwrap_or(0).min(buttons.len())
+        };
+        for (i, b) in buttons.iter().enumerate() {
+            self.panel.set_hidden(*b, i >= shown)?;
+        }
+        let hidden = buttons.len().saturating_sub(shown);
+        if hidden != self.panel_hidden {
+            self.panel_hidden = hidden;
+            if let Some(text) = self.panel.get::<Label>(self.panel_more).map(Label::text) {
+                self.panel.set_text(
+                    self.panel_more,
+                    text,
+                    alloc::format!("+{hidden}").as_bytes(),
+                )?;
+            }
+            self.panel.set_hidden(self.panel_more, hidden == 0)?;
+        }
+        Ok(())
+    }
+
     /// Met en page ce qui est montré : les entrées suivantes sont routées
     /// sur cette géométrie.
     fn layout(&mut self) -> Result<(), DesktopError> {
+        self.fit_panel()?;
         frame_ui(&mut self.panel, self.seat.panel_rect().size())?;
         match self.shown {
             Mode::Normal => {}

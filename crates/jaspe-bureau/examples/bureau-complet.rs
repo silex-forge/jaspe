@@ -7,6 +7,11 @@
 //! cargo run --release -p jaspe-bureau --example bureau-complet -- bureau.ppm --sombre
 //! ```
 //!
+//! Avec `--taille LxH` (par exemple `800x600`), la scène des petits écrans :
+//! les deux applications ouvertes au démarrage, une note écrite ; `--vue`
+//! choisit ce qui est montré ensuite : `bureau` (par défaut), `lanceur`,
+//! `selecteur` (Alt-Tab tenu) ou `apropos` (« À propos » devant).
+//!
 //! La scène : « À propos » lancé par la touche Silex et rangé à la souris,
 //! « Notes » lancé, deux notes écrites. C'est celle du test
 //! `the_whole_desktop_runs_from_raw_events_to_the_screen`.
@@ -20,25 +25,66 @@ use jaspe_theme::Theme;
 fn main() {
     let mut out = None;
     let mut theme = Theme::Light;
-    for arg in std::env::args().skip(1) {
+    let mut size = None;
+    let mut view = common::View::Desktop;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--sombre" => theme = Theme::Dark,
+            "--vue" => {
+                let name = args.next();
+                match common::View::ALL
+                    .iter()
+                    .find(|v| Some(v.1) == name.as_deref())
+                {
+                    Some(v) => view = v.0,
+                    None => {
+                        out = None;
+                        break;
+                    }
+                }
+            }
+            "--taille" => {
+                size = args.next().and_then(|v| {
+                    let (w, h) = v.split_once('x')?;
+                    Some(jaspe_geom::Size::new(w.parse().ok()?, h.parse().ok()?))
+                });
+                if size.is_none() {
+                    out = None;
+                    break;
+                }
+            }
             _ => out = Some(arg),
         }
     }
     let Some(out) = out else {
-        eprintln!("usage : bureau-complet <image.ppm> [--sombre]");
+        eprintln!(
+            "usage : bureau-complet <image.ppm> [--sombre] [--taille LxH [--vue bureau|lanceur|selecteur|apropos]]"
+        );
         std::process::exit(2);
     };
-    let mut bench = Bench::new();
-    bench.scene();
-    let events = bench.events.len();
     let start = std::time::Instant::now();
-    let mut session = jaspe_bureau::session(setup(theme)).expect("session du bureau");
-    session.run(&mut bench).expect("boucle du bureau");
+    let (bench, windows, events) = match size {
+        None => {
+            let mut bench = Bench::new();
+            bench.scene();
+            let events = bench.events.len();
+            let mut session = jaspe_bureau::session(setup(theme)).expect("session du bureau");
+            session.run(&mut bench).expect("boucle du bureau");
+            (bench, session.windows(), events)
+        }
+        Some(size) => {
+            let mut bench = Bench::sized(size);
+            bench.small_scene(view);
+            let events = bench.events.len();
+            let mut session =
+                jaspe_bureau::session(common::small_setup(size, theme)).expect("session du bureau");
+            session.run(&mut bench).expect("boucle du bureau");
+            (bench, session.windows(), events)
+        }
+    };
     println!(
-        "{events} événements, {} fenêtres, {:?}",
-        session.windows(),
+        "{events} événements, {windows} fenêtres, {:?}",
         start.elapsed()
     );
     std::fs::write(&out, pnm(&bench.display).to_binary()).expect("écriture de l'image");

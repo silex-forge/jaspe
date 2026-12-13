@@ -30,6 +30,12 @@ pub(crate) const NOTES: usize = 0;
 /// Rang de « À propos » dans le [`Catalog`].
 pub(crate) const ABOUT: usize = 1;
 
+/// Zone cliente que « Notes » demande : elle tient, décorée, dans la zone
+/// des fenêtres d'un écran de 800 × 600 (744 × 600).
+const NOTES_SIZE: Size = Size::new(420, 360);
+/// Zone cliente qu'« À propos » demande.
+const ABOUT_SIZE: Size = Size::new(400, 200);
+
 /// Applications du lanceur : nom, rôle, icône, dans l'ordre des rangs.
 pub(crate) struct Catalog {
     rows: [(&'static str, &'static str, Option<IconId>); 2],
@@ -82,7 +88,8 @@ impl BuiltIn {
         Ok(ui)
     }
 
-    fn notes(&self) -> Result<Launched, UiError> {
+    /// Interface de « Notes », son champ et son bouton.
+    fn notes_ui(&self) -> Result<(Ui<'static, 'static>, WidgetId, WidgetId), UiError> {
         let mut ui = self.ui()?;
         let root = ui.root();
         Label::add(&mut ui, root, "Notes", font::TITRE, Token::Texte)?;
@@ -90,11 +97,16 @@ impl BuiltIn {
         let add = Button::add(&mut ui, root, "Ajouter", ButtonKind::Primary, false)?;
         let mut work = ui.default_work();
         ui.set_focus(Some(field), false, &mut work)?;
+        Ok((ui, field, add))
+    }
+
+    fn notes(&self) -> Result<Launched, UiError> {
+        let (ui, field, add) = self.notes_ui()?;
         Ok(Launched {
             app: String::from("Notes"),
             title: String::from("Sans titre"),
             icon: self.assets.atlas.id("file-text"),
-            size: Size::new(420, 360),
+            size: NOTES_SIZE,
             min: Size::new(240, 160),
             client: Box::new(UiClient::new(
                 ui,
@@ -107,7 +119,8 @@ impl BuiltIn {
         })
     }
 
-    fn about(&self) -> Result<Launched, UiError> {
+    /// Interface d'« À propos ».
+    fn about_ui(&self) -> Result<Ui<'static, 'static>, UiError> {
         let mut ui = self.ui()?;
         let root = ui.root();
         Label::add(&mut ui, root, "Silex", font::TITRE, Token::Texte)?;
@@ -118,11 +131,16 @@ impl BuiltIn {
         ] {
             Label::add(&mut ui, root, line, font::CORPS, Token::TexteDoux)?;
         }
+        Ok(ui)
+    }
+
+    fn about(&self) -> Result<Launched, UiError> {
+        let ui = self.about_ui()?;
         Ok(Launched {
             app: String::from("À propos"),
             title: String::new(),
             icon: Some(IconId::of("silex")),
-            size: Size::new(400, 200),
+            size: ABOUT_SIZE,
             min: Size::new(240, 120),
             client: Box::new(UiClient::new(ui, Still)),
         })
@@ -237,5 +255,54 @@ impl<A: App> Client for UiClient<A> {
             .ui
             .render(&mut buffer.canvas(), Point::ORIGIN, &region, &mut res);
         region.bounds()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::{ABOUT, NOTES};
+    use jaspe_text::Font;
+    use jaspe_ui::Fonts;
+    use std::vec;
+
+    /// À la taille qu'elle demande, chaque application montre tout son
+    /// contenu — aucun widget ne sort de la fenêtre, aucune ligne
+    /// d'« À propos » n'est repliée.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les tests de jaspe-ui et de jaspe-widgets mettent en page les mêmes widgets"
+    )]
+    fn each_application_shows_all_its_content_at_its_own_size() {
+        let font = Font::parse(crate::FONT).unwrap();
+        let (regular, strong) = (vec![font.with_weight(400)], vec![font.with_weight(600)]);
+        let fonts: Fonts<'static, 'static> = Fonts {
+            regular: Box::leak(regular.into_boxed_slice()),
+            strong: Box::leak(strong.into_boxed_slice()),
+        };
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        let built_in = BuiltIn::new(Assets { fonts, atlas });
+        for (app, lines) in [(NOTES, None), (ABOUT, Some(20))] {
+            let (mut ui, size) = match app {
+                NOTES => (built_in.notes_ui().unwrap().0, NOTES_SIZE),
+                _ => (built_in.about_ui().unwrap(), ABOUT_SIZE),
+            };
+            let mut work = ui.default_work();
+            ui.frame(size, &mut work).unwrap();
+            let whole = Rect::from_origin_size(Point::ORIGIN, size);
+            let children: Vec<WidgetId> = ui.children(ui.root()).collect();
+            assert!(children.len() >= 3);
+            for (i, child) in children.iter().enumerate() {
+                let rect = ui.rect(*child).unwrap();
+                assert!(whole.contains_rect(&rect), "{rect:?} hors de {whole:?}");
+                // Sous le titre, chaque phrase tient sur une ligne.
+                if let (Some(line), true) = (lines, i > 0) {
+                    assert_eq!(rect.height(), line, "ligne {i} repliée");
+                }
+            }
+        }
     }
 }

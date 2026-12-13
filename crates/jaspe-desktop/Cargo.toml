@@ -1,0 +1,19 @@
+[package]
+name = "jaspe-desktop"
+description = "Compositeur du bureau de Jaspe, en bibliothèque : pile de fenêtres, focus, déplacement et redimensionnement, routage du clavier et du pointeur, raccourcis globaux jamais livrés aux applications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-ui = { path = "../jaspe-ui" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

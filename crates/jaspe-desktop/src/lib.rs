@@ -1,0 +1,32 @@
+//! Compositeur du bureau de Jaspe, en bibliothèque testable sur l'hôte.
+//!
+//! - [`Stack`] : la pile des fenêtres — rectangles, ordre d'empilement,
+//!   ordre d'usage récent, focus, cascade, déplacement et
+//!   redimensionnement bornés, zones d'une fenêtre sous un point, région
+//!   abîmée.
+//! - [`Seat`] : le poste — il reçoit les entrées brutes du clavier et du
+//!   pointeur ([`RawInput`]), manœuvre la pile (clic qui passe devant,
+//!   barre de titre, bords, boutons) et décide de ce que reçoivent les
+//!   applications, le panneau et la surface ouverte par-dessus le bureau
+//!   ([`Event`]). Les raccourcis globaux (touche Silex, Alt-Tab) passent
+//!   par l'automate [`jaspe_ui::GlobalKeys`] : ce qu'il avale n'est jamais
+//!   livré à une application.
+//!
+//! Rien ici ne dépend d'un écran, d'un pilote ni d'une horloge : le
+//! compositeur de Silex nourrit le poste et dessine ce qu'il décide.
+//!
+//! `no_std` + `alloc`, sans `unsafe`, arithmétique vérifiée.
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
+
+mod seat;
+mod stack;
+
+pub use seat::{Chrome, ClientEvent, Event, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat};
+pub use stack::{
+    CASCADE, CORNER, FRAME_BUTTON, FrameButton, GRIP, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE,
+    STRATE, Stack, TITLE_BAR, WINDOW_PAN, WindowId, Zone,
+};

@@ -1,0 +1,735 @@
+//! Le poste : routage du clavier et du pointeur, manœuvre des fenêtres,
+//! raccourcis globaux jamais livrés aux applications, surfaces modales.
+#![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+
+use jaspe_desktop::{
+    Chrome, ClientEvent, Event, FrameButton, KeyEvent, MAX_EVENTS, Mode, RawInput, Seat, WindowId,
+};
+use jaspe_geom::{Point, Rect, Size};
+use jaspe_testkit::Rng;
+use jaspe_ui::{Button, Dir, GlobalAction, GlobalKeys, Input, Key, Mods, RawKey};
+
+const SCREEN: Size = Size::new(1280, 720);
+
+fn seat() -> Seat {
+    Seat::new(SCREEN, Dir::Ltr)
+}
+
+fn open(s: &mut Seat, x: i32, y: i32, w: u32, h: u32) -> WindowId {
+    let id = s.open(Size::new(w, h), Size::new(0, 0)).unwrap();
+    // Placée par une saisie de la barre de titre, comme le ferait la main.
+    let r = s.stack().rect(id).unwrap();
+    let from = Point::new(r.x0() + 40, r.y0() + 10);
+    s.handle(RawInput::PointerDown(from, Button::Primary));
+    s.handle(RawInput::PointerMove(Point::new(x + 40, y + 10)));
+    s.handle(RawInput::PointerUp(
+        Point::new(x + 40, y + 10),
+        Button::Primary,
+    ));
+    assert_eq!(s.stack().rect(id).unwrap().origin(), Point::new(x, y));
+    let _ = events(s);
+    id
+}
+
+fn events(s: &mut Seat) -> Vec<Event> {
+    s.drain().collect()
+}
+
+fn to(window: WindowId, input: Input) -> Event {
+    Event::Client {
+        window,
+        event: ClientEvent::Input(input),
+    }
+}
+
+fn key(raw: RawKey, key: Option<Key>, pressed: bool) -> RawInput {
+    RawInput::Key(KeyEvent {
+        raw,
+        key,
+        pressed,
+        mods: Mods::NONE,
+    })
+}
+
+fn tap(s: &mut Seat, raw: RawKey, k: Option<Key>) {
+    s.handle(key(raw, k, true));
+    s.handle(key(raw, k, false));
+}
+
+fn click(s: &mut Seat, p: Point) {
+    s.handle(RawInput::PointerDown(p, Button::Primary));
+    s.handle(RawInput::PointerUp(p, Button::Primary));
+}
+
+#[test]
+fn a_new_window_takes_the_keyboard_and_says_so() {
+    let mut s = seat();
+    assert_eq!(s.panel_rect(), Rect::from_ltrb(0, 0, 56, 720));
+    assert_eq!(s.stack().area(), Rect::from_ltrb(56, 0, 1280, 720));
+    let a = s.open(Size::new(400, 300), Size::new(0, 0)).unwrap();
+    assert_eq!(
+        events(&mut s),
+        [Event::Client {
+            window: a,
+            event: ClientEvent::Focused
+        }]
+    );
+    let b = s.open(Size::new(400, 300), Size::new(0, 0)).unwrap();
+    assert_eq!(
+        events(&mut s),
+        [
+            to(a, Input::Blur),
+            Event::Client {
+                window: b,
+                event: ClientEvent::Focused
+            }
+        ]
+    );
+    assert!(s.chrome(b).unwrap().active && !s.chrome(a).unwrap().active);
+    // Fermer l'active rend le clavier à l'autre, sans rien dire à la morte.
+    assert!(s.close(b));
+    assert_eq!(
+        events(&mut s),
+        [Event::Client {
+            window: a,
+            event: ClientEvent::Focused
+        }]
+    );
+    assert_eq!(s.chrome(b), None);
+    // Droite-à-gauche : le panneau passe à droite.
+    s.set_screen(Size::new(1920, 1080), Dir::Rtl);
+    assert_eq!(s.panel_rect(), Rect::from_ltrb(1864, 0, 1920, 1080));
+    assert_eq!(s.stack().area(), Rect::from_ltrb(0, 0, 1864, 1080));
+}
+
+#[test]
+fn a_click_raises_the_window_and_reaches_the_client_in_its_own_pixels() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    let b = open(&mut s, 300, 200, 400, 300);
+    assert_eq!(s.stack().focused(), Some(b));
+    // Clic dans la zone cliente de `a` (visible à gauche de `b`).
+    let p = Point::new(150, 250);
+    s.handle(RawInput::PointerDown(p, Button::Primary));
+    let local = Point::new(150 - 101, 250 - 136);
+    assert_eq!(
+        events(&mut s),
+        [
+            to(a, Input::PointerMove(local)),
+            to(a, Input::PointerDown(local, Button::Primary)),
+            to(b, Input::Blur),
+            Event::Client {
+                window: a,
+                event: ClientEvent::Focused
+            },
+        ]
+    );
+    assert_eq!(s.stack().order().last(), Some(&a));
+    // Saisie : la fenêtre suit le pointeur jusqu'au relâchement, même hors
+    // d'elle et au-dessus d'une autre ou du panneau.
+    s.handle(RawInput::PointerMove(Point::new(20, 700)));
+    s.handle(RawInput::PointerUp(Point::new(20, 700), Button::Primary));
+    let out = Point::new(20 - 101, 700 - 136);
+    assert_eq!(
+        events(&mut s),
+        [
+            to(a, Input::PointerMove(out)),
+            to(a, Input::PointerUp(out, Button::Primary)),
+            // Relâché au-dessus du panneau : la fenêtre est quittée.
+            to(a, Input::PointerLeave),
+            Event::Panel(Input::PointerMove(Point::new(20, 700))),
+        ]
+    );
+    // Survol sans appui : la fenêtre sous le pointeur, active ou non.
+    s.handle(RawInput::PointerMove(Point::new(650, 450)));
+    assert_eq!(
+        events(&mut s),
+        [
+            Event::Panel(Input::PointerLeave),
+            to(b, Input::PointerMove(Point::new(650 - 301, 450 - 236)))
+        ]
+    );
+    assert_eq!(
+        s.stack().focused(),
+        Some(a),
+        "survoler ne donne pas le clavier"
+    );
+    // Molette : à la fenêtre survolée.
+    s.handle(RawInput::Wheel {
+        at: Point::new(650, 450),
+        dx: 0,
+        dy: 48,
+    });
+    assert_eq!(
+        events(&mut s),
+        [to(
+            b,
+            Input::Wheel {
+                at: Point::new(349, 214),
+                dx: 0,
+                dy: 48
+            }
+        )]
+    );
+    // Le fond du bureau : rien, et le clavier ne bouge pas.
+    click(&mut s, Point::new(1200, 700));
+    assert_eq!(events(&mut s), [to(b, Input::PointerLeave)]);
+    assert_eq!(s.stack().focused(), Some(a));
+}
+
+#[test]
+fn the_title_bar_moves_and_the_edges_resize() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    // Barre de titre : la fenêtre suit, l'application ne voit rien.
+    s.handle(RawInput::PointerDown(Point::new(200, 110), Button::Primary));
+    s.handle(RawInput::PointerMove(Point::new(260, 150)));
+    assert_eq!(
+        s.stack().rect(a).unwrap(),
+        Rect::from_ltrb(160, 140, 560, 440)
+    );
+    s.handle(RawInput::PointerMove(Point::new(260, -400)));
+    assert_eq!(s.stack().rect(a).unwrap().y0(), 0, "ramenée à portée");
+    assert!(
+        events(&mut s).is_empty(),
+        "une manœuvre n'est pas une entrée"
+    );
+    s.handle(RawInput::PointerUp(Point::new(260, 150), Button::Primary));
+    // Relâchée : elle ne suit plus.
+    s.handle(RawInput::PointerMove(Point::new(900, 600)));
+    assert_eq!(s.stack().rect(a).unwrap().origin(), Point::new(160, 0));
+    let _ = events(&mut s);
+    // Coin bas-droit : la zone cliente change, l'application l'apprend.
+    let r = s.stack().rect(a).unwrap();
+    let corner = Point::new(r.x1() - 2, r.y1() - 2);
+    s.handle(RawInput::PointerDown(corner, Button::Primary));
+    s.handle(RawInput::PointerMove(corner.offset(100, 50)));
+    assert_eq!(s.stack().rect(a).unwrap().size(), Size::new(500, 350));
+    assert_eq!(
+        events(&mut s),
+        [Event::Client {
+            window: a,
+            event: ClientEvent::Resized(Size::new(498, 350 - 37))
+        }]
+    );
+    s.handle(RawInput::PointerMove(corner.offset(100, 50)));
+    assert!(events(&mut s).is_empty(), "même taille : rien à dire");
+    s.handle(RawInput::PointerUp(corner.offset(100, 50), Button::Primary));
+    // Le bouton secondaire ne déplace rien.
+    let before = s.stack().rect(a).unwrap();
+    s.handle(RawInput::PointerDown(
+        Point::new(300, 10),
+        Button::Secondary,
+    ));
+    s.handle(RawInput::PointerMove(Point::new(400, 200)));
+    s.handle(RawInput::PointerUp(Point::new(400, 200), Button::Secondary));
+    assert_eq!(s.stack().rect(a).unwrap(), before);
+}
+
+#[test]
+fn the_three_buttons_minimize_maximize_and_ask_to_close() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    let b = open(&mut s, 600, 100, 400, 300);
+    let at = |s: &Seat, id, button| {
+        let r = s.stack().button_rect(id, button).unwrap();
+        Point::new(r.x0() + 16, r.y0() + 14)
+    };
+    // Survol, appui, sortie du bouton, retour.
+    let p = at(&s, b, FrameButton::Close);
+    s.handle(RawInput::PointerMove(p));
+    let chrome = |s: &Seat| s.chrome(b).unwrap();
+    assert_eq!(
+        chrome(&s),
+        Chrome {
+            active: true,
+            maximized: false,
+            hover: Some(FrameButton::Close),
+            pressed: None
+        }
+    );
+    s.handle(RawInput::PointerDown(p, Button::Primary));
+    assert_eq!(chrome(&s).pressed, Some(FrameButton::Close));
+    s.handle(RawInput::PointerMove(Point::new(p.x, p.y + 100)));
+    assert_eq!(chrome(&s).pressed, None, "le bouton se relève hors de lui");
+    // Relâché hors du bouton : rien.
+    s.handle(RawInput::PointerUp(
+        Point::new(p.x, p.y + 100),
+        Button::Primary,
+    ));
+    let _ = events(&mut s);
+    assert!(s.stack().contains(b));
+    // Fermer : le compositeur demande, l'application décide.
+    click(&mut s, p);
+    assert_eq!(
+        events(&mut s),
+        [
+            // Le pointeur revient de la zone cliente sur le bouton.
+            to(b, Input::PointerLeave),
+            Event::Client {
+                window: b,
+                event: ClientEvent::CloseRequested
+            }
+        ]
+    );
+    assert!(s.stack().contains(b));
+    // Agrandir : toute la zone des fenêtres ; l'application est prévenue.
+    let _ = s.take_damage();
+    let p = at(&s, b, FrameButton::Maximize);
+    click(&mut s, p);
+    assert_eq!(
+        s.stack().rect(b).unwrap(),
+        Rect::from_ltrb(56, 0, 1280, 720)
+    );
+    assert!(chrome(&s).maximized);
+    assert_eq!(
+        events(&mut s),
+        [
+            Event::Client {
+                window: b,
+                event: ClientEvent::Resized(Size::new(1222, 720 - 37))
+            },
+            // La fenêtre a grandi sous le pointeur immobile : il la survole.
+            to(b, Input::PointerMove(Point::new(p.x - 57, p.y - 36))),
+        ]
+    );
+    assert!(!s.take_damage().is_empty());
+    let p = at(&s, b, FrameButton::Maximize);
+    click(&mut s, p);
+    assert_eq!(s.stack().rect(b).unwrap().origin(), Point::new(600, 100));
+    let _ = events(&mut s);
+    // Réduire : la fenêtre disparaît, le clavier va à l'autre.
+    let p = at(&s, b, FrameButton::Minimize);
+    click(&mut s, p);
+    assert!(s.stack().is_minimized(b));
+    assert_eq!(
+        events(&mut s),
+        [
+            to(b, Input::Blur),
+            Event::Client {
+                window: a,
+                event: ClientEvent::Focused
+            }
+        ]
+    );
+    // Un clic sur le bouton d'une fenêtre inactive la passe aussi devant.
+    s.focus(b);
+    let _ = events(&mut s);
+    s.handle(RawInput::PointerDown(
+        at(&s, a, FrameButton::Maximize),
+        Button::Primary,
+    ));
+    assert_eq!(s.stack().focused(), Some(a));
+}
+
+#[test]
+fn keys_go_to_the_focused_window_only() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    let b = open(&mut s, 600, 100, 400, 300);
+    s.handle(key(RawKey::Other, Some(Key::Char('a')), true));
+    s.handle(RawInput::Text('a'));
+    s.handle(key(RawKey::Other, Some(Key::Char('a')), false));
+    assert_eq!(
+        events(&mut s),
+        [
+            to(b, Input::KeyDown(Key::Char('a'), Mods::NONE)),
+            to(b, Input::Text('a'))
+        ],
+        "le relâchement n'est pas livré"
+    );
+    // Un modificateur seul n'est pas une touche pour un widget ; tenu, il
+    // accompagne la touche suivante.
+    s.handle(key(RawKey::Shift, None, true));
+    s.handle(RawInput::Key(KeyEvent {
+        raw: RawKey::Tab,
+        key: Some(Key::Tab),
+        pressed: true,
+        mods: Mods::SHIFT,
+    }));
+    assert_eq!(
+        events(&mut s),
+        [to(b, Input::KeyDown(Key::Tab, Mods::SHIFT))]
+    );
+    s.handle(key(RawKey::Shift, None, false));
+    // Échap hors du sélecteur est une touche ordinaire.
+    tap(&mut s, RawKey::Escape, Some(Key::Escape));
+    assert_eq!(
+        events(&mut s),
+        [to(b, Input::KeyDown(Key::Escape, Mods::NONE))]
+    );
+    s.focus(a);
+    let _ = events(&mut s);
+    s.handle(RawInput::Text('é'));
+    assert_eq!(events(&mut s), [to(a, Input::Text('é'))]);
+    // Sans fenêtre, les touches ne vont nulle part.
+    s.close(a);
+    s.close(b);
+    let _ = events(&mut s);
+    s.handle(key(RawKey::Other, Some(Key::Enter), true));
+    s.handle(RawInput::Text('x'));
+    assert!(events(&mut s).is_empty());
+}
+
+#[test]
+fn the_silex_key_opens_a_modal_launcher_and_reaches_no_application() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    s.handle(RawInput::PointerMove(Point::new(300, 300)));
+    let _ = events(&mut s);
+    s.handle(key(RawKey::Silex, None, true));
+    assert!(events(&mut s).is_empty(), "rien à l'appui");
+    s.handle(key(RawKey::Silex, None, false));
+    assert_eq!(s.mode(), Mode::Launcher);
+    assert_eq!(
+        events(&mut s),
+        [
+            // Le pointeur quitte la fenêtre, qui perd le clavier.
+            to(a, Input::PointerLeave),
+            Event::Overlay(Input::PointerMove(Point::new(300, 300))),
+            to(a, Input::Blur),
+            Event::Global(GlobalAction::ToggleLauncher),
+        ]
+    );
+    assert!(!s.chrome(a).unwrap().active);
+    // Tout va au lanceur : touches, texte, pointeur, molette — même sur le
+    // panneau ou sur une fenêtre.
+    s.handle(key(RawKey::Other, Some(Key::Char('t')), true));
+    s.handle(RawInput::Text('t'));
+    s.handle(RawInput::PointerDown(Point::new(20, 20), Button::Primary));
+    s.handle(RawInput::PointerUp(Point::new(300, 300), Button::Primary));
+    s.handle(RawInput::Wheel {
+        at: Point::new(300, 300),
+        dx: 0,
+        dy: 48,
+    });
+    assert_eq!(
+        events(&mut s),
+        [
+            Event::Overlay(Input::KeyDown(Key::Char('t'), Mods::NONE)),
+            Event::Overlay(Input::Text('t')),
+            Event::Overlay(Input::PointerMove(Point::new(20, 20))),
+            Event::Overlay(Input::PointerDown(Point::new(20, 20), Button::Primary)),
+            Event::Overlay(Input::PointerUp(Point::new(300, 300), Button::Primary)),
+            Event::Overlay(Input::PointerMove(Point::new(300, 300))),
+            Event::Overlay(Input::Wheel {
+                at: Point::new(300, 300),
+                dx: 0,
+                dy: 48
+            }),
+        ]
+    );
+    assert_eq!(s.stack().rect(a).unwrap().origin(), Point::new(100, 100));
+    // La touche Silex le referme ; la fenêtre retrouve pointeur et clavier.
+    tap(&mut s, RawKey::Silex, None);
+    assert_eq!(s.mode(), Mode::Normal);
+    assert_eq!(
+        events(&mut s),
+        [
+            Event::Overlay(Input::PointerLeave),
+            to(a, Input::PointerMove(Point::new(300 - 101, 300 - 136))),
+            Event::Client {
+                window: a,
+                event: ClientEvent::Focused
+            },
+            Event::Global(GlobalAction::ToggleLauncher),
+        ]
+    );
+    // Silex tenue avec une autre touche : un accord du système, ni lanceur
+    // ni livraison.
+    s.handle(key(RawKey::Silex, None, true));
+    s.handle(key(RawKey::Other, Some(Key::Char('e')), true));
+    s.handle(RawInput::Text('e'));
+    s.handle(key(RawKey::Other, Some(Key::Char('e')), false));
+    s.handle(key(RawKey::Silex, None, false));
+    assert!(events(&mut s).is_empty());
+    assert_eq!(s.mode(), Mode::Normal);
+    // Silex puis un clic : pas de lanceur non plus.
+    s.handle(key(RawKey::Silex, None, true));
+    s.handle(RawInput::PointerDown(
+        Point::new(1200, 700),
+        Button::Primary,
+    ));
+    s.handle(RawInput::PointerUp(Point::new(1200, 700), Button::Primary));
+    s.handle(key(RawKey::Silex, None, false));
+    assert_eq!(s.mode(), Mode::Normal);
+    // Le lanceur congédié par lui-même (Échap, clic à côté).
+    tap(&mut s, RawKey::Silex, None);
+    s.set_mode(Mode::Normal);
+    assert_eq!(s.mode(), Mode::Normal);
+    let _ = events(&mut s);
+    s.handle(key(RawKey::Other, Some(Key::Char('z')), true));
+    assert_eq!(
+        events(&mut s),
+        [to(a, Input::KeyDown(Key::Char('z'), Mods::NONE))]
+    );
+}
+
+#[test]
+fn alt_tab_drives_the_switcher_and_its_keys_reach_no_application() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    let b = open(&mut s, 600, 100, 400, 300);
+    let alt = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    let tab = |pressed| {
+        RawInput::Key(KeyEvent {
+            raw: RawKey::Tab,
+            key: Some(Key::Tab),
+            pressed,
+            mods: alt,
+        })
+    };
+    s.handle(key(RawKey::Alt, None, true));
+    assert!(events(&mut s).is_empty(), "Alt seul : rien encore");
+    s.handle(tab(true));
+    assert_eq!(s.mode(), Mode::Switcher);
+    assert_eq!(
+        events(&mut s),
+        [
+            // Le pointeur, resté sur une barre de titre, passe au sélecteur.
+            Event::Overlay(Input::PointerMove(Point::new(640, 110))),
+            to(b, Input::Blur),
+            Event::Global(GlobalAction::SwitcherOpen { backward: false })
+        ]
+    );
+    s.handle(tab(false));
+    s.handle(tab(true));
+    s.handle(tab(false));
+    // Tant que le sélecteur est ouvert, aucune touche ne va ailleurs.
+    s.handle(key(RawKey::Other, Some(Key::Char('q')), true));
+    s.handle(RawInput::Text('q'));
+    assert_eq!(events(&mut s), [Event::Global(GlobalAction::SwitcherNext)]);
+    // Le relâchement d'Alt valide : l'appelant lit le sélecteur et choisit.
+    s.handle(key(RawKey::Alt, None, false));
+    assert_eq!(s.mode(), Mode::Normal);
+    assert_eq!(
+        events(&mut s),
+        [
+            Event::Overlay(Input::PointerLeave),
+            Event::Client {
+                window: b,
+                event: ClientEvent::Focused
+            },
+            Event::Global(GlobalAction::SwitcherCommit)
+        ]
+    );
+    assert!(s.focus(a));
+    assert_eq!(s.stack().recent(), [a, b]);
+    let _ = events(&mut s);
+    // Échap annule ; le clavier perdu aussi.
+    s.handle(key(RawKey::Alt, None, true));
+    s.handle(tab(true));
+    s.handle(key(RawKey::Escape, Some(Key::Escape), true));
+    assert_eq!(s.mode(), Mode::Normal);
+    assert_eq!(
+        events(&mut s).last(),
+        Some(&Event::Global(GlobalAction::SwitcherCancel))
+    );
+    s.handle(key(RawKey::Alt, None, false));
+    s.handle(key(RawKey::Alt, None, true));
+    s.handle(tab(true));
+    assert_eq!(s.mode(), Mode::Switcher);
+    s.handle(RawInput::KeyboardLost);
+    assert_eq!(s.mode(), Mode::Normal);
+    assert_eq!(
+        events(&mut s).last(),
+        Some(&Event::Global(GlobalAction::SwitcherCancel))
+    );
+}
+
+#[test]
+fn the_panel_gets_its_pointer_in_its_own_pixels() {
+    let mut s = Seat::new(SCREEN, Dir::Rtl);
+    assert_eq!(s.panel_rect(), Rect::from_ltrb(1224, 0, 1280, 720));
+    let a = s.open(Size::new(400, 300), Size::new(0, 0)).unwrap();
+    let _ = events(&mut s);
+    let p = Point::new(1250, 30);
+    click(&mut s, p);
+    let local = Point::new(26, 30);
+    assert_eq!(
+        events(&mut s),
+        [
+            Event::Panel(Input::PointerMove(local)),
+            Event::Panel(Input::PointerDown(local, Button::Primary)),
+            Event::Panel(Input::PointerUp(local, Button::Primary)),
+            Event::Panel(Input::PointerMove(local)),
+        ]
+    );
+    assert_eq!(
+        s.stack().focused(),
+        Some(a),
+        "le panneau ne prend pas le clavier"
+    );
+    s.handle(RawInput::Wheel {
+        at: p,
+        dx: 0,
+        dy: 16,
+    });
+    s.handle(RawInput::PointerMove(Point::new(600, 600)));
+    assert_eq!(
+        events(&mut s),
+        [
+            Event::Panel(Input::Wheel {
+                at: local,
+                dx: 0,
+                dy: 16
+            }),
+            Event::Panel(Input::PointerLeave)
+        ]
+    );
+}
+
+#[test]
+fn the_event_queue_is_bounded() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    for i in 0..(MAX_EVENTS as i32 + 40) {
+        s.handle(RawInput::PointerMove(Point::new(150 + i % 200, 300)));
+    }
+    assert_eq!(s.lost_events(), 40);
+    let got = events(&mut s);
+    assert_eq!(got.len(), MAX_EVENTS);
+    assert!(
+        got.iter()
+            .all(|e| matches!(e, Event::Client { window, .. } if *window == a))
+    );
+}
+
+/// Tirage d'une entrée quelconque.
+fn random_input(rng: &mut Rng) -> RawInput {
+    let p = Point::new(rng.range_i32(-20, 1300), rng.range_i32(-20, 740));
+    let button = [Button::Primary, Button::Secondary, Button::Middle][rng.below(3) as usize];
+    match rng.below(10) {
+        0 | 1 => RawInput::PointerMove(p),
+        2 => RawInput::PointerDown(p, button),
+        3 => RawInput::PointerUp(p, button),
+        4 => RawInput::Wheel {
+            at: p,
+            dx: 0,
+            dy: rng.range_i32(-96, 96),
+        },
+        5 => RawInput::Text(['a', 'é', '\t', ' '][rng.below(4) as usize]),
+        6 if rng.below(50) == 0 => RawInput::KeyboardLost,
+        _ => {
+            let (raw, k) = [
+                (RawKey::Silex, None),
+                (RawKey::Alt, None),
+                (RawKey::Shift, None),
+                (RawKey::Tab, Some(Key::Tab)),
+                (RawKey::Escape, Some(Key::Escape)),
+                (RawKey::Other, Some(Key::Char('a'))),
+                (RawKey::Other, Some(Key::Enter)),
+            ][rng.below(7) as usize];
+            RawInput::Key(KeyEvent {
+                raw,
+                key: k,
+                pressed: rng.coin(),
+                // Modificateurs quelconques, touche système comprise : un
+                // pilote menteur ne doit rien obtenir.
+                mods: Mods {
+                    shift: rng.coin(),
+                    ctrl: rng.coin(),
+                    alt: rng.coin(),
+                    logo: rng.coin(),
+                },
+            })
+        }
+    }
+}
+
+#[test]
+fn global_shortcuts_are_never_delivered_whatever_the_input() {
+    let mut rng = Rng::from_env(0x00a1_7ab5);
+    let mut s = seat();
+    // Automate témoin, nourri des mêmes touches : il dit ce qui peut être
+    // livré.
+    let mut oracle = GlobalKeys::new();
+    let mut ids: Vec<WindowId> = Vec::new();
+    let rounds = if cfg!(miri) { 400 } else { 200_000 };
+    let (mut keys, mut swallowed, mut globals) = (0u32, 0u32, 0u32);
+    for _ in 0..rounds {
+        // De temps en temps, le bureau change sous les entrées.
+        match rng.below(40) {
+            0 if ids.len() < 6 => {
+                let size = Size::new(200 + rng.below(600) as u32, 150 + rng.below(400) as u32);
+                ids.extend(s.open(size, Size::new(0, 0)));
+            }
+            1 if !ids.is_empty() => {
+                let w = ids.swap_remove(rng.below(ids.len() as u64) as usize);
+                s.close(w);
+            }
+            2 => s.set_mode(Mode::Normal),
+            _ => {}
+        }
+        let _ = events(&mut s);
+        let input = random_input(&mut rng);
+        let mode = s.mode();
+        let focused = s.stack().focused();
+        let deliverable = match input {
+            RawInput::Key(k) => {
+                let v = oracle.key(k.raw, k.pressed);
+                Some(v.deliver && k.pressed && k.key.is_some())
+            }
+            RawInput::Text(_) => Some(!oracle.switching() && !oracle.silex_held()),
+            RawInput::KeyboardLost => {
+                oracle.reset();
+                None
+            }
+            RawInput::PointerDown(..) => {
+                oracle.pointer();
+                None
+            }
+            _ => None,
+        };
+        s.handle(input);
+        assert_eq!(*s.keys(), oracle, "le poste nourrit l'automate de tout");
+        for e in events(&mut s) {
+            match e {
+                Event::Global(_) => globals += 1,
+                Event::Client { window, event } => {
+                    assert!(s.stack().contains(window), "livré à une fenêtre morte");
+                    if let ClientEvent::Input(Input::KeyDown(_, m)) = event {
+                        assert_eq!(deliverable, Some(true), "{input:?} livrée");
+                        assert!(
+                            !m.logo,
+                            "la touche système n'est jamais un modificateur livré"
+                        );
+                        assert_eq!((mode, focused), (Mode::Normal, Some(window)));
+                        keys += 1;
+                    }
+                    if let ClientEvent::Input(Input::Text(_)) = event {
+                        assert_eq!(deliverable, Some(true), "{input:?} livré");
+                        assert_eq!((mode, focused), (Mode::Normal, Some(window)));
+                    }
+                    if let ClientEvent::Input(
+                        Input::PointerDown(..) | Input::PointerMove(_) | Input::Wheel { .. },
+                    ) = event
+                    {
+                        assert_eq!(s.mode(), Mode::Normal, "surface modale traversée");
+                    }
+                }
+                Event::Overlay(Input::KeyDown(_, m)) => {
+                    assert_eq!(deliverable, Some(true));
+                    assert!(!m.logo);
+                }
+                Event::Overlay(_) | Event::Panel(_) => {}
+            }
+        }
+        if deliverable == Some(false) {
+            swallowed += 1;
+        }
+        // La pile reste saine sous les saisies.
+        if let Some(f) = s.stack().focused() {
+            assert_eq!(s.stack().order().last(), Some(&f));
+        }
+    }
+    if !cfg!(miri) {
+        assert!(
+            keys > 1000 && swallowed > 1000 && globals > 1000,
+            "{keys} {swallowed} {globals}"
+        );
+    }
+}

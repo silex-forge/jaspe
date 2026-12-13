@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.53.0 — 2026-12-13 · « Le bureau sans souris »
+
+- **Le bureau sans souris** : la touche Silex tenue, les flèches déplacent la fenêtre qui a le clavier de 32 px (`KEY_STEP`), Maj + flèches la redimensionnent par son coin bas droit, Entrée l'agrandit ou la restaure, R la réduit, Q demande sa fermeture à l'application ; **Silex + Maj + Q demande l'arrêt** (`Event::PowerOff` du poste, puis `Request::PowerOff`). Mêmes bornes qu'à la souris ; rien n'arrive à l'application ; rien quand le lanceur ou le sélecteur est ouvert ; la touche Silex relâchée ensuite n'ouvre pas le lanceur. Charte 6.3 ter.
+- **Répétition des touches** : une touche tenue répète après 500 ms, puis toutes les 40 ms (`REPEAT_DELAY_MS`, `REPEAT_INTERVAL_MS`), avec les modificateurs du moment. `Devices::tick(now)` et `Devices::deadline()` ; `Session::tick` répète et rend la plus proche des deux échéances (répétition, minute de l'horloge), que la boucle donne à `Platform::wait`. Ni modificateur ni touche morte ne répètent. Un clavier qui répète lui-même (appui d'une touche déjà tenue) est reconnu : le bureau cesse de répéter pour lui.
+- **Touches mortes** de l'AZERTY : « ^ » et « ¨ » attendent leur lettre (ê, ï, Ô, Ü, ÿ…) ; suivies d'Espace ou d'elles-mêmes, elles tapent l'accent seul ; suivies d'une lettre sans accent, l'accent puis la lettre ; Échap et la perte du clavier annulent. La touche d'un raccourci reste « ^ » ou « ¨ ».
+- Essais : accords de la touche Silex (déplacement, bornes, redimensionnement, agrandissement, fermeture, réduction, arrêt), touches mortes, répétition (délai, intervalle, retard, changement de touche, débordement de l'horloge), répétition par la boucle ; les deux essais à entrées hostiles couvrent les accords et le temps quelconque.
+- `docs/interface-bureau.md`, sections 2.2, 2.3 et 2.4 : la répétition demande une plateforme qui respecte l'échéance de `wait`.
+- Limites : pas de touche morte en AltGr (« ~ », « ` ») ; le redimensionnement au clavier ne tient que le coin bas droit ; le bouton d'arrêt du panneau lui-même ne prend pas le focus (l'accord le remplace).
+
 ## 0.52.0 — 2026-12-13 · « Le bas du panneau »
 
 - **Le bas du panneau** : contre le bord bas du rail, l'état des périphériques d'entrée, l'horloge et un bouton d'arrêt (widgets système `PanelText` et `PanelPower`, charte 6.2).

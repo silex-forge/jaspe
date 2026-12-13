@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.52.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.53.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -79,7 +79,7 @@ pub enum DeviceEvent {
 }
 ```
 
-- **Clavier** : `usage` est l'**usage HID de la page 0x07** — exactement `quartz_hid::Key::usage()`. Le pilote ne traduit rien : ni disposition, ni caractère, ni état des modificateurs. Les modificateurs sont des touches comme les autres (0xE0 à 0xE7 ; 0xE3 et 0xE7 sont la touche Silex). Un événement par transition ; **pas de répétition** à envoyer (une répétition du matériel peut être envoyée comme un nouvel appui, elle sera traitée comme telle).
+- **Clavier** : `usage` est l'**usage HID de la page 0x07** — exactement `quartz_hid::Key::usage()`. Le pilote ne traduit rien : ni disposition, ni caractère, ni état des modificateurs. Les modificateurs sont des touches comme les autres (0xE0 à 0xE7 ; 0xE3 et 0xE7 sont la touche Silex). Un événement par transition ; **pas de répétition** à envoyer : le bureau répète lui-même une touche tenue (500 ms, puis toutes les 40 ms), par l'échéance de `wait` (2.3). Un pilote qui laisse passer la répétition du matériel (l'appui d'une touche déjà tenue, sans relâchement entre les deux) n'a rien à filtrer : chaque appui est livré, et le bureau cesse de répéter pour ce clavier dès le premier — au pire un caractère en double, une fois. Les **touches mortes** (« ^ » et « ¨ » de l'AZERTY) sont composées par le bureau : le pilote n'en sait rien.
 - **Souris** : `Motion` en pixels, positif vers la droite et vers le bas, tel que le périphérique le donne (pas d'accélération attendue). **Tablette** (virtio-input absolu) : `Position` avec les bornes du périphérique (`AbsRange`), le bureau ramène à l'écran.
 - **Boutons** : gauche = `Primary`, droit = `Secondary`, milieu = `Middle`. Les boutons 4 et 5 sont ignorés pour l'instant (ne pas les envoyer).
 - **Molette** : en crans ; `dy` positif = vers le bas.
@@ -101,13 +101,13 @@ Bloque jusqu'à ce qu'un pilote ait un événement (l'appel `wait` de Basalte su
 
 - `deadline` est un instant de la même horloge monotone que `Time::now`, en millisecondes : attendre au plus `deadline - now` (zéro si l'échéance est passée). `None` : attendre sans limite.
 - Revenir à l'échéance sans événement est normal ; revenir plus tôt aussi (le bureau refait un tour, sans rien présenter si rien n'a changé).
-- L'échéance du bureau est aujourd'hui le prochain changement de minute de l'horloge du panneau : au plus un réveil par minute, et aucun si `Time::day` vaut `None`.
+- L'échéance du bureau est la plus proche de deux : le prochain changement de minute de l'horloge du panneau (au plus un réveil par minute, aucun si `Time::day` vaut `None`), et la prochaine répétition d'une touche tenue (un réveil toutes les 40 ms tant qu'elle l'est, aucun sinon). **Une plateforme qui ignore l'échéance n'a ni horloge à l'heure ni répétition des touches** — sauf si son clavier répète lui-même.
 
 ### 2.4 Demandes : `Platform::request`
 
 Le bureau ne fait rien au système lui-même : il demande. `request` est appelé dans la boucle, avant la recomposition, une fois par demande.
 
-- `Request::PowerOff` : l'utilisateur a actionné le bouton d'arrêt, en bas du panneau. À la plateforme d'arrêter la machine — puis de faire rendre `false` à `wait` —, de demander confirmation ou de refuser ; le bureau, lui, continue tant que `wait` rend `true`. Une plateforme qui ne sait pas encore arrêter la machine peut ne rien faire : le bouton reste sans effet.
+- `Request::PowerOff` : l'utilisateur a actionné le bouton d'arrêt, en bas du panneau, ou fait Silex + Maj + Q. À la plateforme d'arrêter la machine — puis de faire rendre `false` à `wait` —, de demander confirmation ou de refuser ; le bureau, lui, continue tant que `wait` rend `true`. Une plateforme qui ne sait pas encore arrêter la machine peut ne rien faire : le bouton reste sans effet.
 - Qui conduit la session lui-même lit les demandes par `Session::take_requests()`.
 
 ### 2.5 Heure : `Platform::time`
@@ -147,7 +147,11 @@ Besoins du processus :
 - **Capacités du manifeste** : le tampon d'écran (écriture), les notifications ou canaux des pilotes d'entrée, l'attente. Rien d'autre : ni fichiers, ni réseau.
 - **Pas de flottants requis au-delà de ce que `core` fait en logiciel** : la cible `x86_64-unknown-none` (sans SSE) suffit, c'est celle de la vérification.
 
+## 3 bis. Sans souris
+
+Rien à faire côté plateforme, sinon annoncer la souris absente (`Presence`, 2.2) et respecter l'échéance de `wait` (répétition des touches). Le bureau se conduit alors entièrement au clavier : touche Silex (lanceur), Alt-Tab (fenêtres), et, la touche Silex tenue, flèches (déplacer), Maj + flèches (redimensionner), Entrée (agrandir), R (réduire), Q (fermer), Maj + Q (arrêt). Table complète : charte 6.3 ter.
+
 ## 4. Ce qui n'est pas encore dans l'interface
 
 - **Applications dans d'autres processus** : aujourd'hui les applications (`Notes`, `À propos`) sont des `Client` du processus du bureau. Le protocole d'affichage fournira un `Client` qui parle à un autre processus par mémoire partagée ; `Shell::launch` sera alors rendu par Géode. Ni `Platform` ni `Screen` ne changeront.
-- Curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers, glisser-déposer, touches mortes et répétition des touches.
+- Curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers, glisser-déposer. Touches mortes : seuls l'accent circonflexe et le tréma de l'AZERTY (ni « ~ » ni « ` » en AltGr, qui tapent leur caractère).

@@ -2,7 +2,9 @@
 //! absolus) aux entrées du poste.
 #![allow(clippy::cast_possible_truncation)]
 
-use jaspe_desktop::{DeviceEvent, Devices, KeyEvent, Layout, RawInput};
+use jaspe_desktop::{
+    DeviceEvent, Devices, KeyEvent, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, RawInput,
+};
 use jaspe_geom::{Point, Size};
 use jaspe_testkit::Rng;
 use jaspe_ui::{Button, Key, Mods, RawKey};
@@ -273,8 +275,207 @@ fn any_event_gives_bounded_sane_inputs() {
             },
             _ => DeviceEvent::KeyboardLost,
         };
-        assert!(d.feed(e).count() <= 2);
+        // Au plus : la touche, l'accent d'une touche morte restée seule,
+        // le caractère.
+        assert!(d.feed(e).count() <= 3);
+        // Le temps passe n'importe comment : une répétition au plus, qui
+        // n'est jamais qu'un appui.
+        if rng.below(4) == 0 {
+            let repeated: Vec<RawInput> = d.tick(rng.next_u64()).collect();
+            assert!(repeated.len() <= 3);
+            assert!(repeated.iter().all(|i| match i {
+                RawInput::Key(k) => k.pressed,
+                RawInput::Text(_) => true,
+                _ => false,
+            }));
+        }
         let p = d.pointer();
         assert!((0..800).contains(&p.x) && (0..600).contains(&p.y), "{p:?}");
     }
+}
+
+/// Caractères tapés par `inputs`.
+fn text(inputs: &[RawInput]) -> Vec<char> {
+    inputs
+        .iter()
+        .filter_map(|i| match i {
+            RawInput::Text(c) => Some(*c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Appui puis relâchement ; rend ce que l'appui a tapé.
+fn tap_text(d: &mut Devices, usage: u8) -> Vec<char> {
+    let typed = text(&press(d, usage));
+    release(d, usage);
+    typed
+}
+
+#[test]
+fn dead_keys_compose_accented_letters() {
+    let mut fr = Devices::new(SCREEN, Layout::Fr);
+    // « ^ » ne tape rien : il attend la lettre. La touche du raccourci
+    // reste « ^ ».
+    assert_eq!(
+        press(&mut fr, 0x2F),
+        [key(RawKey::Other, Some(Key::Char('^')), true, Mods::NONE)]
+    );
+    release(&mut fr, 0x2F);
+    // « e » (usage 0x08) : « ê », un seul caractère.
+    assert_eq!(
+        press(&mut fr, 0x08),
+        [
+            key(RawKey::Other, Some(Key::Char('e')), true, Mods::NONE),
+            RawInput::Text('ê')
+        ]
+    );
+    release(&mut fr, 0x08);
+    // L'accent est consommé.
+    assert_eq!(tap_text(&mut fr, 0x08), ['e']);
+    // Chaque voyelle, en minuscule.
+    for (usage, composed) in [(0x14, 'â'), (0x0C, 'î'), (0x12, 'ô'), (0x18, 'û')] {
+        assert_eq!(tap_text(&mut fr, 0x2F), []);
+        assert_eq!(tap_text(&mut fr, usage), [composed]);
+    }
+    // Maj + « ^ » : le tréma ; Maj relâchée puis « i » : « ï ».
+    press(&mut fr, 0xE1);
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    release(&mut fr, 0xE1);
+    assert_eq!(tap_text(&mut fr, 0x0C), ['ï']);
+    // « ^ » puis Maj + « e » : « Ê » (un modificateur n'annule rien).
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    press(&mut fr, 0xE1);
+    assert_eq!(tap_text(&mut fr, 0x08), ['Ê']);
+    // Tréma puis Maj + « u » : « Ü ».
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    assert_eq!(tap_text(&mut fr, 0x18), ['Ü']);
+    release(&mut fr, 0xE1);
+    // « ^ » puis Espace : l'accent seul.
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    assert_eq!(tap_text(&mut fr, 0x2C), ['^']);
+    // « ^ » deux fois : l'accent seul, une fois.
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    assert_eq!(tap_text(&mut fr, 0x2F), ['^']);
+    assert_eq!(tap_text(&mut fr, 0x08), ['e']);
+    // « ^ » puis une lettre sans accent circonflexe : l'accent, puis la
+    // lettre — rien n'est perdu.
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    assert_eq!(tap_text(&mut fr, 0x0E), ['^', 'k']);
+    // Une touche qui ne tape rien (flèche) laisse l'accent en attente ;
+    // Échap l'annule ; la perte du clavier aussi.
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    assert_eq!(tap_text(&mut fr, 0x4F), []);
+    assert_eq!(tap_text(&mut fr, 0x08), ['ê']);
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    assert_eq!(tap_text(&mut fr, 0x29), []);
+    assert_eq!(tap_text(&mut fr, 0x08), ['e']);
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    fr.feed(DeviceEvent::KeyboardLost).for_each(drop);
+    assert_eq!(tap_text(&mut fr, 0x08), ['e']);
+    // Ctrl + « ^ » n'arme rien (c'est un raccourci, pas une frappe).
+    press(&mut fr, 0xE0);
+    assert_eq!(tap_text(&mut fr, 0x2F), []);
+    release(&mut fr, 0xE0);
+    assert_eq!(tap_text(&mut fr, 0x08), ['e']);
+    // Clavier américain : la même touche tape « [ », aucune touche morte.
+    let mut us = Devices::new(SCREEN, Layout::Us);
+    assert_eq!(tap_text(&mut us, 0x2F), ['[']);
+    assert_eq!(tap_text(&mut us, 0x08), ['e']);
+}
+
+#[test]
+fn a_held_key_repeats_after_a_delay() {
+    let a = [
+        key(RawKey::Other, Some(Key::Char('a')), true, Mods::NONE),
+        RawInput::Text('a'),
+    ];
+    let mut d = Devices::new(SCREEN, Layout::Us);
+    assert_eq!(d.deadline(), None);
+    assert_eq!(d.tick(0).count(), 0);
+    assert_eq!(press(&mut d, 0x04), a);
+    // Le premier passage du temps après l'appui date l'appui.
+    assert_eq!(d.tick(1_000).count(), 0);
+    assert_eq!(d.deadline(), Some(1_000 + REPEAT_DELAY_MS));
+    assert_eq!(d.tick(1_000 + REPEAT_DELAY_MS - 1).count(), 0);
+    let first = 1_000 + REPEAT_DELAY_MS;
+    assert_eq!(d.tick(first).collect::<Vec<_>>(), a);
+    assert_eq!(d.deadline(), Some(first + REPEAT_INTERVAL_MS));
+    assert_eq!(d.tick(first + 1).count(), 0);
+    assert_eq!(d.tick(first + REPEAT_INTERVAL_MS).collect::<Vec<_>>(), a);
+    // En retard : une seule répétition, la suivante comptée d'ici.
+    assert_eq!(d.tick(9_000).collect::<Vec<_>>(), a);
+    assert_eq!(d.deadline(), Some(9_000 + REPEAT_INTERVAL_MS));
+    // Maj enfoncée en route : la répétition suit (« A »), Maj ne répète pas.
+    press(&mut d, 0xE1);
+    assert_eq!(text(&d.tick(10_000).collect::<Vec<_>>()), ['A']);
+    release(&mut d, 0xE1);
+    // Une autre touche : c'est elle qui répète, après un nouveau délai.
+    press(&mut d, 0x05);
+    assert_eq!(d.tick(11_000).count(), 0);
+    assert_eq!(d.deadline(), Some(11_000 + REPEAT_DELAY_MS));
+    assert_eq!(
+        text(&d.tick(11_000 + REPEAT_DELAY_MS).collect::<Vec<_>>()),
+        ['b']
+    );
+    // Relâcher l'ancienne ne l'arrête pas ; relâcher celle qui répète, si.
+    release(&mut d, 0x04);
+    assert_eq!(text(&d.tick(20_000).collect::<Vec<_>>()), ['b']);
+    release(&mut d, 0x05);
+    assert_eq!(d.deadline(), None);
+    assert_eq!(d.tick(30_000).count(), 0);
+    // Un modificateur seul ne répète pas.
+    press(&mut d, 0xE0);
+    assert_eq!(d.tick(31_000).count(), 0);
+    assert_eq!(d.deadline(), None);
+    release(&mut d, 0xE0);
+    // Une flèche répète (sans texte).
+    press(&mut d, 0x4F);
+    d.tick(40_000).for_each(drop);
+    assert_eq!(
+        d.tick(40_000 + REPEAT_DELAY_MS).collect::<Vec<_>>(),
+        [key(RawKey::Other, Some(Key::Right), true, Mods::NONE)]
+    );
+    // La perte du clavier arrête tout.
+    d.feed(DeviceEvent::KeyboardLost).for_each(drop);
+    assert_eq!(d.deadline(), None);
+    assert_eq!(d.tick(50_000).count(), 0);
+    // Le temps qui recule ou déborde ne fait rien de travers.
+    press(&mut d, 0x04);
+    d.tick(u64::MAX - 1).for_each(drop);
+    assert_eq!(d.deadline(), Some(u64::MAX));
+    assert_eq!(d.tick(0).count(), 0);
+    assert_eq!(d.tick(u64::MAX).count(), 2);
+}
+
+/// Un clavier qui répète lui-même (PS/2) envoie un nouvel appui d'une
+/// touche déjà tenue : il est livré, et le bureau ne répète pas en plus.
+#[test]
+fn a_keyboard_that_repeats_by_itself_is_not_repeated_twice() {
+    let mut d = Devices::new(SCREEN, Layout::Us);
+    press(&mut d, 0x04);
+    d.tick(0).for_each(drop);
+    assert_eq!(d.deadline(), Some(REPEAT_DELAY_MS));
+    // Répétition du matériel, avant celle du bureau.
+    assert_eq!(text(&press(&mut d, 0x04)), ['a']);
+    assert_eq!(d.deadline(), None);
+    assert_eq!(d.tick(10_000).count(), 0);
+    assert_eq!(text(&press(&mut d, 0x04)), ['a']);
+    // Ce clavier répète : le bureau ne répète plus aucune de ses touches.
+    release(&mut d, 0x04);
+    press(&mut d, 0x05);
+    d.tick(20_000).for_each(drop);
+    assert_eq!(d.deadline(), None);
+    assert_eq!(d.tick(30_000).count(), 0);
+    release(&mut d, 0x05);
+    // Un autre clavier (le premier est perdu) : tout recommence.
+    d.feed(DeviceEvent::KeyboardLost).for_each(drop);
+    press(&mut d, 0x04);
+    d.tick(40_000).for_each(drop);
+    assert_eq!(d.deadline(), Some(40_000 + REPEAT_DELAY_MS));
+    // Une touche morte ne répète pas.
+    let mut fr = Devices::new(SCREEN, Layout::Fr);
+    press(&mut fr, 0x2F);
+    fr.tick(0).for_each(drop);
+    assert_eq!(fr.deadline(), None);
 }

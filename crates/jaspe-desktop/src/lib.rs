@@ -33,8 +33,12 @@ pub use chrome::{MAX_TITLE_BYTES, PANEL_BUTTON, PanelApp, PanelPower, PanelText,
 pub use desktop::{
     Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, RenderStats, Screen, WindowSpec,
 };
-pub use input::{Device, DeviceEvent, Devices, Inputs, Layout};
-pub use seat::{Chrome, ClientEvent, Event, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat};
+pub use input::{
+    Device, DeviceEvent, Devices, Inputs, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS,
+};
+pub use seat::{
+    Chrome, ClientEvent, Event, KEY_STEP, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat,
+};
 pub use session::{Client, Launched, Platform, Request, Session, Setup, Shell, Time};
 pub use stack::{
     CASCADE, CORNER, FRAME_BUTTON, FrameButton, GRIP, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE,

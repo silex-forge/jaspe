@@ -24,6 +24,9 @@ use crate::stack::{FrameButton, Grip, Stack, WindowId, Zone};
 pub const MAX_EVENTS: usize = 256;
 /// Largeur du panneau (px), charte 6.2.
 pub const PANEL: u32 = 56;
+/// Pas d'un déplacement ou d'un redimensionnement au clavier (px) : celui
+/// de la cascade des fenêtres.
+pub const KEY_STEP: i32 = 32;
 
 /// Touche, telle que le pilote du clavier la donne au compositeur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +99,8 @@ pub enum Event {
     Overlay(Input),
     /// Raccourci global reconnu (le mode du poste a déjà changé).
     Global(GlobalAction),
+    /// L'arrêt de la machine est demandé au clavier (Silex + Maj + Q).
+    PowerOff,
 }
 
 /// Ce qui est ouvert par-dessus le bureau.
@@ -413,6 +418,15 @@ impl Seat {
         if let Some(a) = verdict.action {
             self.global(a);
         }
+        // Touche Silex tenue : les fenêtres se manœuvrent au clavier.
+        if k.pressed
+            && k.raw != RawKey::Silex
+            && self.keys.silex_held()
+            && self.mode == Mode::Normal
+            && let Some(key) = k.key
+        {
+            self.manage(key, k.mods.shift);
+        }
         // Un raccourci global n'est jamais livré ; un relâchement non plus
         // (les widgets ne connaissent que l'appui).
         if !verdict.deliver || !k.pressed {
@@ -424,6 +438,46 @@ impl Seat {
                 ..k.mods
             };
             self.typed(Input::KeyDown(key, mods));
+        }
+    }
+
+    /// Manœuvre au clavier, la touche Silex tenue (jamais livrée à une
+    /// application) : les flèches déplacent la fenêtre qui a le clavier de
+    /// [`KEY_STEP`] px, Maj + flèches déplacent son coin bas droit, Entrée
+    /// l'agrandit ou la restaure, R la réduit, Q demande sa fermeture ;
+    /// Maj + Q demande l'arrêt de la machine.
+    fn manage(&mut self, key: Key, shift: bool) {
+        if (key, shift) == (Key::Char('q'), true) {
+            self.push(Event::PowerOff);
+            return;
+        }
+        let Some(id) = self.stack.focused() else {
+            return;
+        };
+        let step = match key {
+            Key::Left => Some((KEY_STEP.saturating_neg(), 0)),
+            Key::Right => Some((KEY_STEP, 0)),
+            Key::Up => Some((0, KEY_STEP.saturating_neg())),
+            Key::Down => Some((0, KEY_STEP)),
+            _ => None,
+        };
+        match (key, step, shift) {
+            (_, Some((dx, dy)), false) => {
+                if let Some(r) = self.stack.rect(id) {
+                    self.stack.move_to(id, r.origin().offset(dx, dy));
+                }
+            }
+            (_, Some((dx, dy)), true) => {
+                if let Some(r) = self.stack.rect(id) {
+                    let sizes = self.client_sizes();
+                    self.stack.resize(id, r, Grip { dx: 1, dy: 1 }, dx, dy);
+                    self.tell_resized(&sizes);
+                }
+            }
+            (Key::Enter, _, _) => self.press(id, FrameButton::Maximize),
+            (Key::Char('r'), _, false) => self.press(id, FrameButton::Minimize),
+            (Key::Char('q'), _, false) => self.press(id, FrameButton::Close),
+            _ => {}
         }
     }
 

@@ -3,7 +3,8 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 use jaspe_desktop::{
-    Chrome, ClientEvent, Event, FrameButton, KeyEvent, MAX_EVENTS, Mode, RawInput, Seat, WindowId,
+    Chrome, ClientEvent, Event, FrameButton, KEEP, KEY_STEP, KeyEvent, MAX_EVENTS, MIN_SIZE, Mode,
+    RawInput, Seat, WindowId,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_testkit::Rng;
@@ -622,7 +623,11 @@ fn random_input(rng: &mut Rng) -> RawInput {
                 (RawKey::Escape, Some(Key::Escape)),
                 (RawKey::Other, Some(Key::Char('a'))),
                 (RawKey::Other, Some(Key::Enter)),
-            ][rng.below(7) as usize];
+                (RawKey::Other, Some(Key::Char('q'))),
+                (RawKey::Other, Some(Key::Char('r'))),
+                (RawKey::Other, Some(Key::Right)),
+                (RawKey::Other, Some(Key::Up)),
+            ][rng.below(11) as usize];
             RawInput::Key(KeyEvent {
                 raw,
                 key: k,
@@ -649,7 +654,7 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
     let mut oracle = GlobalKeys::new();
     let mut ids: Vec<WindowId> = Vec::new();
     let rounds = if cfg!(miri) { 400 } else { 200_000 };
-    let (mut keys, mut swallowed, mut globals) = (0u32, 0u32, 0u32);
+    let (mut keys, mut swallowed, mut globals, mut powers) = (0u32, 0u32, 0u32, 0u32);
     for _ in 0..rounds {
         // De temps en temps, le bureau change sous les entrées.
         match rng.below(40) {
@@ -668,6 +673,11 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
         let input = random_input(&mut rng);
         let mode = s.mode();
         let focused = s.stack().focused();
+        // Une manœuvre au clavier ne vient que d'une touche appuyée, la
+        // touche Silex tenue selon l'automate (pas selon le pilote).
+        let managing = matches!(input, RawInput::Key(k) if k.pressed && k.raw == RawKey::Other)
+            && oracle.silex_held()
+            && mode == Mode::Normal;
         let deliverable = match input {
             RawInput::Key(k) => {
                 let v = oracle.key(k.raw, k.pressed);
@@ -689,8 +699,17 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
         for e in events(&mut s) {
             match e {
                 Event::Global(_) => globals += 1,
+                Event::PowerOff => {
+                    assert!(managing, "{input:?} demande l'arrêt");
+                    powers += 1;
+                }
                 Event::Client { window, event } => {
                     assert!(s.stack().contains(window), "livré à une fenêtre morte");
+                    if event == ClientEvent::CloseRequested
+                        && !matches!(input, RawInput::PointerUp(..))
+                    {
+                        assert!(managing, "{input:?} demande une fermeture");
+                    }
                     if let ClientEvent::Input(Input::KeyDown(_, m)) = event {
                         assert_eq!(deliverable, Some(true), "{input:?} livrée");
                         assert!(
@@ -728,8 +747,148 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
     }
     if !cfg!(miri) {
         assert!(
-            keys > 1000 && swallowed > 1000 && globals > 1000,
-            "{keys} {swallowed} {globals}"
+            keys > 1000 && swallowed > 1000 && globals > 1000 && powers > 10,
+            "{keys} {swallowed} {globals} {powers}"
         );
     }
+}
+
+/// Touche appuyée, la touche Silex tenue (et Maj, si `shift`).
+fn with_silex(k: Key, shift: bool) -> RawInput {
+    RawInput::Key(KeyEvent {
+        raw: RawKey::Other,
+        key: Some(k),
+        pressed: true,
+        mods: Mods {
+            logo: true,
+            shift,
+            ..Mods::NONE
+        },
+    })
+}
+
+/// Tout le bureau sans souris : la touche Silex tenue, les flèches
+/// déplacent la fenêtre qui a le clavier, Maj + flèches la redimensionnent,
+/// Entrée l'agrandit, R la réduit, Q demande sa fermeture, Maj + Q demande
+/// l'arrêt. Rien de tout cela n'arrive à l'application.
+#[test]
+fn the_keyboard_alone_moves_resizes_and_closes_the_focused_window() {
+    let mut s = seat();
+    let back = open(&mut s, 700, 300, 300, 200);
+    let a = open(&mut s, 200, 100, 400, 300);
+    let rect = |s: &Seat, id| s.stack().rect(id).unwrap();
+    s.handle(key(RawKey::Silex, None, true));
+    // Déplacer.
+    s.handle(with_silex(Key::Right, false));
+    assert_eq!(rect(&s, a).origin(), Point::new(200 + KEY_STEP, 100));
+    s.handle(with_silex(Key::Down, false));
+    assert_eq!(
+        rect(&s, a).origin(),
+        Point::new(200 + KEY_STEP, 100 + KEY_STEP)
+    );
+    s.handle(with_silex(Key::Left, false));
+    s.handle(with_silex(Key::Up, false));
+    assert_eq!(rect(&s, a), Rect::from_ltrb(200, 100, 600, 400));
+    assert_eq!(rect(&s, back).origin(), Point::new(700, 300), "elle seule");
+    assert_eq!(events(&mut s), [], "rien à l'application");
+    // Jamais hors de portée : la barre de titre reste saisissable.
+    for _ in 0..200 {
+        s.handle(with_silex(Key::Left, false));
+        s.handle(with_silex(Key::Up, false));
+    }
+    let r = rect(&s, a);
+    let area = s.stack().area();
+    assert!(r.x1() >= area.x0() + KEEP && r.y0() >= area.y0(), "{r:?}");
+    for _ in 0..200 {
+        s.handle(with_silex(Key::Right, false));
+        s.handle(with_silex(Key::Down, false));
+    }
+    let r = rect(&s, a);
+    assert!(r.x0() <= area.x1() - KEEP && r.y0() < area.y1(), "{r:?}");
+    s.handle(key(RawKey::Silex, None, false));
+    assert_eq!(s.mode(), Mode::Normal, "pas de lanceur après un raccourci");
+    let _ = events(&mut s);
+    // Redimensionner : le coin bas côté fin suit les flèches.
+    let a = open(&mut s, 200, 100, 400, 300);
+    s.handle(key(RawKey::Silex, None, true));
+    s.handle(key(RawKey::Shift, None, true));
+    s.handle(with_silex(Key::Right, true));
+    s.handle(with_silex(Key::Down, true));
+    assert_eq!(
+        rect(&s, a),
+        Rect::from_ltrb(200, 100, 600 + KEY_STEP, 400 + KEY_STEP)
+    );
+    // L'application apprend sa nouvelle taille, et rien d'autre.
+    let told = events(&mut s);
+    assert!(!told.is_empty());
+    assert!(told.iter().all(|e| matches!(
+        e,
+        Event::Client {
+            window,
+            event: ClientEvent::Resized(_)
+        } if *window == a
+    )));
+    for _ in 0..200 {
+        s.handle(with_silex(Key::Left, true));
+        s.handle(with_silex(Key::Up, true));
+    }
+    let r = rect(&s, a);
+    assert_eq!(
+        r.origin(),
+        Point::new(200, 100),
+        "le coin haut ne bouge pas"
+    );
+    assert_eq!((r.width(), r.height()), MIN_SIZE);
+    s.handle(key(RawKey::Shift, None, false));
+    let _ = events(&mut s);
+    // Entrée : agrandir, puis restaurer.
+    s.handle(with_silex(Key::Enter, false));
+    assert!(s.stack().is_maximized(a));
+    assert_eq!(rect(&s, a), area);
+    // Agrandie, elle ne se déplace pas.
+    s.handle(with_silex(Key::Right, false));
+    assert_eq!(rect(&s, a), area);
+    s.handle(with_silex(Key::Enter, false));
+    assert!(!s.stack().is_maximized(a));
+    assert_eq!(rect(&s, a), r);
+    let _ = events(&mut s);
+    // Q : la fermeture est demandée à l'application, pas imposée.
+    s.handle(with_silex(Key::Char('q'), false));
+    assert_eq!(
+        events(&mut s),
+        [Event::Client {
+            window: a,
+            event: ClientEvent::CloseRequested
+        }]
+    );
+    assert!(s.stack().contains(a));
+    // R : réduire ; le clavier passe à la fenêtre suivante.
+    s.handle(with_silex(Key::Char('r'), false));
+    assert!(s.stack().is_minimized(a));
+    assert_ne!(s.stack().focused(), Some(a));
+    let _ = events(&mut s);
+    // Maj + Q : la demande d'arrêt, même sans fenêtre.
+    s.handle(with_silex(Key::Char('q'), true));
+    assert_eq!(events(&mut s), [Event::PowerOff]);
+    // Une autre lettre : rien.
+    s.handle(with_silex(Key::Char('x'), false));
+    assert_eq!(events(&mut s), []);
+    // La touche Silex relâchée après un raccourci n'ouvre pas le lanceur.
+    s.handle(key(RawKey::Silex, None, false));
+    assert_eq!(s.mode(), Mode::Normal);
+    // Sans la touche Silex, les mêmes touches vont à l'application.
+    let front = s.stack().focused().unwrap();
+    let _ = events(&mut s);
+    tap(&mut s, RawKey::Other, Some(Key::Right));
+    assert_eq!(
+        events(&mut s),
+        [to(front, Input::KeyDown(Key::Right, Mods::NONE))]
+    );
+    // Lanceur ouvert : les raccourcis de fenêtre ne font rien.
+    tap(&mut s, RawKey::Silex, None);
+    assert_eq!(s.mode(), Mode::Launcher);
+    let before = rect(&s, front);
+    s.handle(key(RawKey::Silex, None, true));
+    s.handle(with_silex(Key::Right, false));
+    assert_eq!(rect(&s, front), before);
 }

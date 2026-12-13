@@ -14,7 +14,7 @@ use std::rc::Rc;
 use common::{Env, SCREEN, look, screen, stones};
 use jaspe_desktop::{
     Client, ClientEvent, DesktopTexts, Device, DeviceEvent, Launched, Layout, Look, Mode, Platform,
-    Request, Screen, Session, Setup, Shell, Time,
+    REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, Request, Screen, Session, Setup, Shell, Time,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_raster::{Color, Surface};
@@ -289,10 +289,12 @@ impl Platform for Bench {
         self.waits += 1;
         self.deadlines.push(deadline);
         // Le temps passe jusqu'à l'échéance.
-        if let (Some(at), Some(day)) = (deadline, self.time.day) {
+        if let Some(at) = deadline {
             let waited = at - self.time.now;
             self.time.now = at;
-            self.time.day = Some((day + (waited / 1000) as u32) % 86_400);
+            if let Some(day) = self.time.day {
+                self.time.day = Some((day + (waited / 1000) as u32) % 86_400);
+            }
         }
         self.waits < self.turns
     }
@@ -500,4 +502,65 @@ fn the_drivers_announce_missing_devices() {
     .unwrap();
     assert_eq!(s.clock(), Some((7, 8)));
     assert_eq!(s.desktop().clock(), Some((7, 8)));
+}
+
+/// Une touche tenue répète : `wait` reçoit l'échéance de la répétition, et
+/// chaque réveil tape le caractère une fois de plus.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_held_key_repeats_after_a_delay (tests/input.rs) parcourt le même automate"
+)]
+fn a_held_key_repeats_through_the_loop() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_with(&env, &log, &[0]);
+    let mut bench = Bench::new(vec![DeviceEvent::Key {
+        usage: 0x04,
+        pressed: true,
+    }]);
+    bench.time.now = 100;
+    bench.turns = 4;
+    s.run(&mut bench).unwrap();
+    assert_eq!(
+        bench.deadlines,
+        [
+            Some(100 + REPEAT_DELAY_MS),
+            Some(100 + REPEAT_DELAY_MS + REPEAT_INTERVAL_MS),
+            Some(100 + REPEAT_DELAY_MS + 2 * REPEAT_INTERVAL_MS),
+            Some(100 + REPEAT_DELAY_MS + 3 * REPEAT_INTERVAL_MS),
+        ]
+    );
+    let typed = |log: &Log| {
+        log.borrow()
+            .iter()
+            .filter(|e| e.1 == ClientEvent::Input(Input::Text('a')))
+            .count()
+    };
+    // L'appui, puis une répétition à chacun des trois réveils suivants.
+    assert_eq!(typed(&log), 4);
+    // Avec l'heure : la plus proche des deux échéances.
+    bench.time.day = Some(12 * 3600 + 59);
+    bench.waits = 0;
+    bench.turns = 1;
+    bench.deadlines.clear();
+    s.run(&mut bench).unwrap();
+    assert_eq!(
+        bench.deadlines,
+        [Some(100 + REPEAT_DELAY_MS + 4 * REPEAT_INTERVAL_MS)]
+    );
+    // La touche relâchée : seule reste la minute.
+    bench.events.push(DeviceEvent::Key {
+        usage: 0x04,
+        pressed: false,
+    });
+    bench.waits = 0;
+    bench.deadlines.clear();
+    let before = bench.time.now;
+    s.run(&mut bench).unwrap();
+    assert_eq!(
+        bench.time.now,
+        before + 1_000,
+        "12 h 00 min 59 s : une seconde"
+    );
 }

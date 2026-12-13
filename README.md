@@ -6,7 +6,7 @@ Silex est un système d'exploitation écrit en Rust. Il est découpé en huit pr
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le bureau lui-même — pile de fenêtres, décorations, panneau, lanceur, sélecteur Alt-Tab — est composé par la bibliothèque `jaspe-desktop`, vers un écran abstrait. Le binaire du compositeur (protocole d'affichage, pilotes), la session et les applications restent dans Silex et s'appuient sur ces crates.
 
-**État : 0.52.0, boîte à outils et bureau en bibliothèques, testés sur l'hôte ; le bureau tourne dans Silex sous QEMU (assemblage du dépôt `os`), pas encore sur matériel réel.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.53.0, boîte à outils et bureau en bibliothèques, testés sur l'hôte ; le bureau tourne dans Silex sous QEMU (assemblage du dépôt `os`), pas encore sur matériel réel.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## Aperçu
 
@@ -17,7 +17,7 @@ Une fenêtre de gestionnaire de fichiers, rendue par Jaspe seul, sur le processe
 <img src="design/captures/vitrine/vitrine-sombre-rtl.png" alt="La même fenêtre en thème sombre, de droite à gauche, menus en miroir" width="49%">
 </p>
 
-Le bureau complet (`jaspe-bureau`, capture `design/captures/bureau/bureau-complet-clair.png`) tourne sur l'hôte depuis des événements bruts de clavier et de souris, derrière le trait que les pilotes de Silex brancheront (`docs/interface-bureau.md`). Ci-dessous, la scène de `jaspe-desktop` : le panneau et son bouton-logo, deux fenêtres décorées par le compositeur, puis le lanceur d'applications ouvert par la touche Silex. Rendu sur le processeur, donc opaque et sans animation ; les autres vues (sélecteur Alt-Tab, thème sombre, droite à gauche) sont dans `design/captures/bureau/`.
+Le bureau complet (`jaspe-bureau`, capture `design/captures/bureau/bureau-complet-clair.png`) tourne sur l'hôte depuis des événements bruts de clavier et de souris, derrière le trait que les pilotes de Silex brancheront (`docs/interface-bureau.md`). Ci-dessous, la scène de `jaspe-desktop` : le panneau et son bouton-logo, deux fenêtres décorées par le compositeur, puis le lanceur d'applications ouvert par la touche Silex. Rendu sur le processeur, donc opaque et sans animation ; les autres vues (sélecteur Alt-Tab, thème sombre, droite à gauche) sont dans `design/captures/bureau/`. Il se conduit sans souris (0.53.0) : touche Silex, Alt-Tab, et les accords de la touche Silex pour déplacer, redimensionner, agrandir, réduire, fermer une fenêtre et demander l'arrêt ; touches mortes et répétition des touches comprises.
 
 <p>
 <img src="design/captures/bureau/bureau-clair.png" alt="Bureau en thème clair : panneau à gauche avec le logo de Jaspe et deux applications ouvertes, deux fenêtres décorées, Ardoise derrière et Terminal devant avec l'arête de la fenêtre active" width="49%">

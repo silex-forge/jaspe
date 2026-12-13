@@ -93,7 +93,7 @@ pub enum Layout {
 /// puis son texte).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Inputs {
-    items: [Option<RawInput>; 2],
+    items: [Option<RawInput>; 3],
     next: usize,
 }
 
@@ -109,9 +109,42 @@ impl Iterator for Inputs {
 
 const fn one(input: RawInput) -> Inputs {
     Inputs {
-        items: [Some(input), None],
+        items: [Some(input), None, None],
         next: 0,
     }
+}
+
+/// Délai avant la première répétition d'une touche tenue (ms).
+pub const REPEAT_DELAY_MS: u64 = 500;
+/// Intervalle entre deux répétitions (ms) : 25 par seconde.
+pub const REPEAT_INTERVAL_MS: u64 = 40;
+
+/// Touche tenue que le bureau répète.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Repeat {
+    usage: u8,
+    /// Instant de la prochaine répétition ; `None` : l'appui n'est pas
+    /// encore daté (aucun [`Devices::tick`] depuis).
+    next: Option<u64>,
+}
+
+/// Accents des touches mortes, notés par leur caractère combinant dans les
+/// tables des dispositions : (combinant, accent seul, lettres nues,
+/// lettres accentuées).
+const DEAD: [(char, char, &str, &str); 2] = [
+    ('\u{0302}', '^', "aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+    ('\u{0308}', '¨', "aeiouyAEIOU", "äëïöüÿÄËÏÖÜ"),
+];
+
+/// L'accent seul d'une touche morte, si `mark` en est une.
+fn dead(mark: char) -> Option<char> {
+    DEAD.iter().find(|d| d.0 == mark).map(|d| d.1)
+}
+
+/// La lettre `c` sous l'accent de la touche morte `mark`.
+fn compose(mark: char, c: char) -> Option<char> {
+    let (_, _, plain, accented) = DEAD.iter().find(|d| d.0 == mark)?;
+    accented.chars().nth(plain.chars().position(|p| p == c)?)
 }
 
 // Bits de `Devices::held`, dans l'ordre des usages 0xE0 à 0xE7.
@@ -122,7 +155,8 @@ const RIGHT_ALT: u8 = 0b0100_0000;
 const GUI: u8 = 0b1000_1000;
 
 /// État des périphériques d'entrée : modificateurs tenus, verrouillage des
-/// majuscules, position du pointeur.
+/// majuscules, touche morte en attente, touche tenue qui répète, position
+/// du pointeur.
 #[derive(Clone, Copy, Debug)]
 pub struct Devices {
     screen: Size,
@@ -130,6 +164,12 @@ pub struct Devices {
     /// Modificateurs tenus, un bit par usage de 0xE0 à 0xE7.
     held: u8,
     caps: bool,
+    /// Touche morte en attente de sa lettre (son caractère combinant).
+    dead: Option<char>,
+    repeat: Option<Repeat>,
+    /// Le clavier répète lui-même (il a renvoyé l'appui d'une touche
+    /// tenue) : le bureau s'abstient, jusqu'à la perte du clavier.
+    self_repeating: bool,
     pointer: Point,
 }
 
@@ -142,6 +182,9 @@ impl Devices {
             layout,
             held: 0,
             caps: false,
+            dead: None,
+            repeat: None,
+            self_repeating: false,
             pointer: Point::ORIGIN,
         };
         d.pointer = d.clamp(i64::from(screen.width / 2), i64::from(screen.height / 2));
@@ -248,13 +291,76 @@ impl Devices {
                 present: false,
             } => {
                 self.held = 0;
+                self.dead = None;
+                self.repeat = None;
+                self.self_repeating = false;
                 one(RawInput::KeyboardLost)
             }
             DeviceEvent::Presence { .. } => Inputs::default(),
         }
     }
 
+    /// Instant de la prochaine répétition de la touche tenue, à donner à
+    /// l'attente des pilotes. `None` : rien ne répète (ou l'appui n'est
+    /// pas encore daté par [`Devices::tick`]).
+    #[must_use]
+    pub fn deadline(&self) -> Option<u64> {
+        self.repeat.and_then(|r| r.next)
+    }
+
+    /// Le temps a passé (`now`, horloge monotone en millisecondes) : date
+    /// un appui récent, ou répète la touche tenue si son heure est venue —
+    /// une répétition au plus par appel, la suivante comptée d'ici. Une
+    /// répétition est un nouvel appui, avec les modificateurs du moment.
+    pub fn tick(&mut self, now: u64) -> Inputs {
+        let Some(mut repeat) = self.repeat else {
+            return Inputs::default();
+        };
+        match repeat.next {
+            None => {
+                repeat.next = Some(now.saturating_add(REPEAT_DELAY_MS));
+                self.repeat = Some(repeat);
+                Inputs::default()
+            }
+            Some(at) if now >= at => {
+                repeat.next = Some(now.saturating_add(REPEAT_INTERVAL_MS));
+                self.repeat = Some(repeat);
+                self.translate(repeat.usage, true)
+            }
+            Some(_) => Inputs::default(),
+        }
+    }
+
     fn key(&mut self, usage: u8, pressed: bool) -> Inputs {
+        let inputs = self.translate(usage, pressed);
+        // Seule une touche qui dit quelque chose répète : ni modificateur,
+        // ni verrouillage, ni touche morte, ni touche inconnue.
+        let mortal = named(usage).is_none()
+            && levels(self.layout, usage)
+                .is_some_and(|(base, shifted, _)| dead(base).or(dead(shifted)).is_some());
+        let speaks = !mortal
+            && inputs
+                .items
+                .iter()
+                .flatten()
+                .any(|i| matches!(i, RawInput::Key(k) if k.key.is_some()));
+        match (pressed, self.repeat) {
+            // Appui d'une touche déjà tenue : le clavier répète lui-même.
+            (true, Some(r)) if r.usage == usage => {
+                self.self_repeating = true;
+                self.repeat = None;
+            }
+            (true, _) if speaks && !self.self_repeating => {
+                self.repeat = Some(Repeat { usage, next: None });
+            }
+            (false, Some(r)) if r.usage == usage => self.repeat = None,
+            _ => {}
+        }
+        inputs
+    }
+
+    /// Traduit une touche par la disposition et l'état du clavier.
+    fn translate(&mut self, usage: u8, pressed: bool) -> Inputs {
         // Modificateurs : 0xE0 à 0xE7, un bit chacun.
         if let Some(bit) = usage.checked_sub(0xE0).filter(|b| *b < 8) {
             let mask = 1u8.checked_shl(u32::from(bit)).unwrap_or(0);
@@ -303,12 +409,19 @@ impl Devices {
                     } else {
                         Some(base)
                     };
-                    (RawKey::Other, Some(Key::Char(base)), text)
+                    // La touche d'un raccourci est l'accent seul, jamais
+                    // le caractère combinant.
+                    let shortcut = dead(base).unwrap_or(base);
+                    (RawKey::Other, Some(Key::Char(shortcut)), text)
                 }
                 None => (RawKey::Other, None, None),
             },
         };
+        if pressed && raw == RawKey::Escape {
+            self.dead = None;
+        }
         let typed = text.filter(|_| pressed && !mods.ctrl && !mods.alt && !mods.logo);
+        let (first, second) = typed.map_or((None, None), |c| self.accent(c));
         Inputs {
             items: [
                 Some(RawInput::Key(KeyEvent {
@@ -317,9 +430,38 @@ impl Devices {
                     pressed,
                     mods,
                 })),
-                typed.map(RawInput::Text),
+                first.map(RawInput::Text),
+                second.map(RawInput::Text),
             ],
             next: 0,
+        }
+    }
+
+    /// Ce que tape le caractère `c`, compte tenu de la touche morte en
+    /// attente : rien (une touche morte s'arme), la lettre accentuée,
+    /// l'accent seul (Espace, ou la même touche morte deux fois), ou
+    /// l'accent puis le caractère quand ils ne se composent pas.
+    fn accent(&mut self, c: char) -> (Option<char>, Option<char>) {
+        let Some(mark) = self.dead.take() else {
+            if dead(c).is_some() {
+                self.dead = Some(c);
+                return (None, None);
+            }
+            return (Some(c), None);
+        };
+        let alone = dead(mark);
+        if c == ' ' || c == mark {
+            return (alone, None);
+        }
+        match compose(mark, c) {
+            Some(composed) => (Some(composed), None),
+            // Une autre touche morte : l'accent en attente est tapé, la
+            // nouvelle s'arme.
+            None if dead(c).is_some() => {
+                self.dead = Some(c);
+                (alone, None)
+            }
+            None => (alone, Some(c)),
         }
     }
 }
@@ -401,7 +543,8 @@ fn fr(usage: u8) -> Option<(char, char, Option<char>)> {
     Some(match usage {
         0x2D => (')', '°', Some(']')),
         0x2E => ('=', '+', Some('}')),
-        0x2F => ('^', '¨', None),
+        // Touches mortes : accent circonflexe, tréma.
+        0x2F => ('\u{0302}', '\u{0308}', None),
         0x30 => ('$', '£', Some('¤')),
         0x31 | 0x32 => ('*', 'µ', None),
         0x33 => ('m', 'M', None),

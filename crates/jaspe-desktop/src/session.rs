@@ -211,23 +211,32 @@ impl<'f, 'a> Session<'f, 'a> {
         self.requests.drain(..)
     }
 
-    /// Le temps a passé : met l'horloge à l'heure et rend l'échéance du
-    /// bureau — l'instant monotone du prochain changement de minute —, à
-    /// donner à [`Platform::wait`]. `None` : aucune échéance.
+    /// Le temps a passé : répète la touche tenue si son heure est venue,
+    /// met l'horloge à l'heure et rend l'échéance du bureau — l'instant
+    /// monotone de la prochaine répétition ou du prochain changement de
+    /// minute, le plus proche —, à donner à [`Platform::wait`]. `None` :
+    /// aucune échéance.
     ///
     /// # Errors
     /// Celles de [`Desktop::set_clock`].
     pub fn tick(&mut self, time: Time) -> Result<Option<u64>, DesktopError> {
+        // Une touche tenue répète (si le clavier ne le fait pas lui-même).
+        for input in self.devices.tick(time.now) {
+            self.desktop.handle(input)?;
+        }
+        self.dispatch()?;
+        let repeat = self.devices.deadline();
         let Some(day) = time.day else {
             self.desktop.set_clock(None)?;
-            return Ok(None);
+            return Ok(repeat);
         };
         let day = day.checked_rem(DAY).unwrap_or(0);
         let (hour, minute, second) = (day / 3600, day / 60 % 60, day % 60);
         self.desktop
             .set_clock(u8::try_from(hour).ok().zip(u8::try_from(minute).ok()))?;
         let left = u64::from(60_u32.saturating_sub(second)).saturating_mul(1000);
-        Ok(Some(time.now.saturating_add(left)))
+        let minute = time.now.saturating_add(left);
+        Ok(Some(repeat.map_or(minute, |r| r.min(minute))))
     }
 
     /// Le bureau.

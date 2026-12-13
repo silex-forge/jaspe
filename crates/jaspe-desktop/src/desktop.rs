@@ -921,6 +921,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
                         Mode::Normal => {}
                     },
                     Event::Global(action) => self.global(action)?,
+                    Event::PowerOff => self.push(DesktopEvent::PowerOff),
                 }
             }
             let acted = self.actions();

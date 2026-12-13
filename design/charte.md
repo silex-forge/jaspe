@@ -564,8 +564,16 @@ Deux raccourcis appartiennent au bureau, jamais aux applications. Jaspe en expos
 | Alt relâché, sélecteur ouvert | `SwitcherCommit` (la fenêtre choisie passe devant) | non |
 | Échap, sélecteur ouvert | `SwitcherCancel` | non |
 | Toute touche, sélecteur ouvert | aucune | non |
+| Silex tenue, flèches | la fenêtre qui a le clavier se déplace de 32 px | non |
+| Silex tenue, Maj + flèches | son coin bas droit se déplace de 32 px (elle grandit ou rétrécit) | non |
+| Silex tenue, Entrée | elle s'agrandit, ou reprend sa taille | non |
+| Silex tenue, R | elle se réduit dans le panneau | non |
+| Silex tenue, Q | sa fermeture est demandée à l'application | non (l'application reçoit la demande de fermeture, comme par le bouton) |
+| Silex tenue, Maj + Q | l'arrêt de la machine est demandé (comme le bouton d'arrêt) | non |
 
-La touche que les claviers marquent d'un logo s'appelle ici la **touche Silex**. Elle n'agit qu'au relâchement, pour qu'un accord reste possible. Perdre le clavier (verrouillage, changement de session) relâche tout et annule un sélecteur ouvert (`GlobalKeys::reset`). Quand une application reprend le clavier, le compositeur lui redonne l'état des modificateurs.
+La touche que les claviers marquent d'un logo s'appelle ici la **touche Silex**. Elle n'agit qu'au relâchement, pour qu'un accord reste possible ; après un accord, la relâcher n'ouvre pas le lanceur.
+
+**Le bureau sans souris** (0.53.0). Tout se fait au clavier : la touche Silex ouvre le lanceur (flèches, Entrée, Échap) ; Alt-Tab passe d'une fenêtre à l'autre, réduites comprises ; les accords de la touche Silex ci-dessus manœuvrent la fenêtre qui a le clavier (poste `Seat`, pas de 32 px `KEY_STEP`, mêmes bornes qu'à la souris : la barre de titre reste à portée, la taille minimale tient) et demandent l'arrêt. Une touche tenue répète (500 ms puis 25 par seconde) : une fenêtre se déplace en tenant la flèche. Aucun de ces accords n'ouvre de mode : ils agissent à l'appui, sans état, et ne font rien quand le lanceur ou le sélecteur est ouvert. Perdre le clavier (verrouillage, changement de session) relâche tout et annule un sélecteur ouvert (`GlobalKeys::reset`). Quand une application reprend le clavier, le compositeur lui redonne l'état des modificateurs.
 
 ### 6.3 bis Sélecteur d'applications (Alt-Tab)
 

@@ -67,6 +67,8 @@ pub enum Role {
     Menu,
     /// Élément de menu.
     MenuItem,
+    /// Barre d'onglets (un arrêt de tabulation, nommée par l'onglet actif).
+    Tabs,
 }
 
 impl Role {
@@ -87,6 +89,7 @@ impl Role {
             Self::Separator => "separator",
             Self::Menu => "menu",
             Self::MenuItem => "menuitem",
+            Self::Tabs => "tabs",
         }
     }
 }

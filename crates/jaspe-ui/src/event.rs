@@ -224,6 +224,9 @@ pub enum ActionKind {
     /// Surface plein écran congédiée sans choix (Échap dans le lanceur, clic
     /// à côté des tuiles) : l'appelant la ferme.
     Dismissed,
+    /// Fermeture d'un onglet demandée par sa croix (rang) : la barre ne le
+    /// retire pas, l'appelant décide.
+    CloseRequested(usize),
 }
 
 /// Action d'un widget.

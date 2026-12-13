@@ -152,3 +152,7 @@ jaspe-widgets --test=logo the_button_shows_the_logo_on_a_well_and_never_redraws_
 jaspe-widgets --test=logo partial_renders_equal_full_renders
 # Ignoré sous Miri seulement — planches : rastérise le logo de Jaspe et rend dix écrans, non mesuré sous Miri ; sur l'hôte ; sous Miri, states_read_on_the_outline_and_in_the_tree (44 s) et click_space_and_enter_ask_for_the_launcher
 jaspe-widgets --test=logo logo_button_sheets_match_their_digest
+# Ignoré sous Miri seulement — rend neuf écrans entiers, non mesuré sous Miri ; sur l'hôte ; sous Miri, click_and_arrows_choose_a_tab et the_cross_shows_on_the_active_or_hovered_tab_and_asks_to_close parcourent les mêmes chemins
+jaspe-widgets --test=tabs partial_renders_equal_full_renders
+# Ignoré sous Miri seulement — planches : rend douze écrans entiers, non mesuré sous Miri ; sur l'hôte ; sous Miri, the_bar_follows_the_charter_measures et too_many_tabs_overflow_into_a_menu parcourent les mêmes chemins
+jaspe-widgets --test=tabs tab_sheets_match_their_digest

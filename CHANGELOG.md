@@ -2,6 +2,18 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.45.0 — 2026-12-13 · « Les onglets »
+
+Le bureau en a besoin pour le Terminal et les Réglages (charte 6.7 et 13.3).
+
+- **`Tabs`** (`jaspe-widgets`) : barre d'onglets de 32 px sur `systeme`, filet `bordure` en bas. Un onglet porte son libellé `corps` en `texte_doux` et un séparateur côté fin ; l'actif est sur `surface`, couvre le filet, porte une arête `encre` de 2 px et son libellé en 600 ; survol sur `survol` ; anneau de focus de 2 px dans l'onglet actif. Chaque libellé est mesuré une fois, à l'ajout, dans les deux graisses : choisir un onglet ne fait rien bouger.
+- **Largeurs** : entre 64 et 240 px. L'actif garde son libellé entier jusqu'à min(240 px, 60 % de la barre). Quand la place manque, les autres se partagent le reste sous un même plafond, élidés, jusqu'à 64 px. S'ils ne tiennent plus, un bouton de débordement de 32 px paraît côté fin : la barre montre la suite d'onglets qui contient l'actif, déplacée du moins possible, et `Tabs::open_overflow` ouvre le menu de ceux qu'elle ne montre pas (`TabOverflow::tab` rend le rang de l'élément choisi).
+- **Fermeture** : croix de 16 px dans une cible de 24, pour l'onglet actif ou survolé ; cachée, elle laisse sa place au libellé. Un clic émet `ActionKind::CloseRequested(rang)` (nouveau) sans choisir l'onglet : la barre ne retire rien d'elle-même, l'appelant décide (`Tabs::remove_tab`).
+- **Clavier** : un seul arrêt de tabulation ; flèches (en miroir en droite-à-gauche), Début et Fin choisissent l'onglet (`Selected(rang)`), sans boucle ; Ctrl+flèche reste à l'application. Rôle sémantique `tabs` (nouveau), nommé par l'onglet actif.
+- **Bornes** : 64 onglets (`MAX_TABS`), libellés coupés à 96 octets sur un caractère ; au-delà, `TooManyWidgets` sans texte laissé derrière.
+- Dix tests ; planches `design/captures/widgets/onglets-clair.png` et `onglets-sombre.png`, regardées (six rangées : repos, survol, focus, débordement, droite-à-gauche, inactive). Sous Miri, huit tournent ; les deux qui rendent des écrans entiers y sont ignorés, comptés à part et inscrits.
+- Pas encore : l'infobulle d'un libellé élidé (le widget d'infobulle n'existe pas) ; `Tabs::tab_rect` en donne l'ancre.
+
 ## 0.44.0 — 2026-12-12 · « Le bouton-logo et la touche Silex »
 
 Demande de l'utilisateur : « Le menu peut-être appelé avec la touche windows (pourquoi c'est pas une touche) où en cliquant sur le svg jaspe dans la barre ».

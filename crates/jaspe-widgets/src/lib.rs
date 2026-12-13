@@ -18,6 +18,9 @@
 //!   aux flèches ; boutons d'outil, [`Separator`], place extensible ;
 //!   trop étroite, ses derniers outils passent dans un menu de
 //!   débordement ([`Overflow`]).
+//! - [`Tabs`] : barre d'onglets, un seul arrêt de tabulation ; onglet
+//!   actif, croix de fermeture, largeurs de 64 à 240 px, débordement dans
+//!   un menu ([`TabOverflow`]).
 //! - [`Menu`] : menu et menu contextuel, couche flottante ; éléments
 //!   ([`MenuItem`]) avec icône, raccourci affiché, sous-menu, variante
 //!   destructive ; [`MenuSeparator`] ; groupe clavier vertical qui boucle.
@@ -47,6 +50,7 @@ mod menu;
 pub mod scroll;
 mod switch;
 mod switcher;
+mod tabs;
 mod toolbar;
 
 pub use area::{STEP, ScrollArea, VirtualContent};
@@ -68,4 +72,5 @@ pub use switcher::{
     CASE_HEIGHT, CASE_WIDTH, MAX_CASES, MAX_TITLE_BYTES, MAX_WINDOWS, PREVIEW, Switcher,
     SwitcherTexts, WindowList,
 };
+pub use tabs::{MAX_TABS, TabOverflow, Tabs};
 pub use toolbar::{Overflow, Separator, Toolbar};

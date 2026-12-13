@@ -312,6 +312,10 @@ pub struct Desktop<'f, 'a> {
     overlay: Mode,
     back: Surface,
     damage: Region,
+    /// Le curseur du pointeur est dessiné.
+    cursor_shown: bool,
+    /// Où il a été dessiné au dernier rendu.
+    cursor_at: Option<Point>,
     glyphs: GlyphCache,
     icons: IconCache,
     events: Vec<DesktopEvent>,
@@ -429,6 +433,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
             overlay: Mode::Normal,
             back,
             damage: Region::new(),
+            cursor_shown: false,
+            cursor_at: None,
             glyphs: GlyphCache::new(CACHE),
             icons: IconCache::new(CACHE),
             events: Vec::new(),
@@ -450,6 +456,13 @@ impl<'f, 'a> Desktop<'f, 'a> {
             f.ui.set_icon_draw(draw);
         }
         self.damage_all();
+    }
+
+    /// Montre ou cache le curseur du pointeur (caché par défaut : un
+    /// écran tactile ou un essai n'en veut pas). Il est dessiné en dernier,
+    /// par-dessus tout, la pointe au point visé.
+    pub const fn set_cursor(&mut self, shown: bool) {
+        self.cursor_shown = shown;
     }
 
     /// Le poste : pile des fenêtres, mode, raccourcis (lecture).
@@ -996,6 +1009,15 @@ impl<'f, 'a> Desktop<'f, 'a> {
         for r in self.seat.take_damage().rects() {
             damage.add(*r);
         }
+        // Le curseur a bougé, paru ou disparu : son ancienne place et la
+        // nouvelle sont à recomposer.
+        let cursor = self.seat.pointer().filter(|_| self.cursor_shown);
+        if cursor != self.cursor_at {
+            for p in [self.cursor_at, cursor].into_iter().flatten() {
+                damage.add(cursor_rect(p));
+            }
+            self.cursor_at = cursor;
+        }
         damage.clip(&whole);
         let mut stats = RenderStats::default();
         for d in damage.rects() {
@@ -1124,8 +1146,57 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 Some(&mut previews),
             );
         }
+        if let Some(at) = self.cursor_at
+            && cursor_rect(at).intersects(&d)
+        {
+            canvas.set_clip(PanRect::plain(d));
+            let (ink, fill) = (color(Token::Texte), color(Token::Surface));
+            for (row, y) in CURSOR.iter().zip(at.y..) {
+                for (cell, x) in row.bytes().zip(at.x..) {
+                    let paint = match cell {
+                        b'X' => ink,
+                        b'.' => fill,
+                        _ => continue,
+                    };
+                    canvas.fill_rect(
+                        Rect::from_ltrb(x, y, x.saturating_add(1), y.saturating_add(1)),
+                        paint,
+                    );
+                }
+            }
+        }
         canvas.reset_clip();
     }
+}
+
+/// Le curseur : une flèche pleine `surface` cernée de `texte`, pour se
+/// lire sur tous les fonds des deux thèmes. `X` : le cerne ; `.` : le
+/// plein. La pointe est le coin haut gauche.
+const CURSOR: [&str; 19] = [
+    "X",
+    "XX",
+    "X.X",
+    "X..X",
+    "X...X",
+    "X....X",
+    "X.....X",
+    "X......X",
+    "X.......X",
+    "X........X",
+    "X.........X",
+    "X......XXXXX",
+    "X...X..X",
+    "X..XX..X",
+    "X.X  X..X",
+    "XX   X..X",
+    "X     X..X",
+    "      X..X",
+    "       XX",
+];
+
+/// Ce que couvre le curseur dont la pointe est en `at`.
+fn cursor_rect(at: Point) -> Rect {
+    Rect::from_ltrb(at.x, at.y, at.x.saturating_add(12), at.y.saturating_add(19))
 }
 
 /// Dessine dans `canvas` la part de l'interface `ui`, posée en `place` sur

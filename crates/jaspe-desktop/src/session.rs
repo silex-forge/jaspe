@@ -1,0 +1,304 @@
+//! La session du bureau : ce qui relie les pilotes (événements bruts,
+//! écran), le bureau ([`Desktop`]) et les applications.
+//!
+//! Trois traits bornent le bureau, et ce sont les seuls points à brancher :
+//!
+//! - [`Platform`] — les pilotes : une file d'événements ([`DeviceEvent`]),
+//!   un écran ([`Screen`]), une attente ;
+//! - [`Shell`] — qui lance les applications ;
+//! - [`Client`] — une application, vue du bureau : elle reçoit ses
+//!   événements et dessine dans le tampon de sa fenêtre.
+//!
+//! Tant que le protocole d'affichage de Silex n'existe pas, les
+//! applications sont des [`Client`] du même processus ; le protocole
+//! fournira un `Client` qui parle à un autre processus par la mémoire
+//! partagée, sans rien changer ici.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jaspe_geom::{Point, Rect, Size};
+use jaspe_icons::{Atlas, IconId};
+use jaspe_raster::Surface;
+use jaspe_ui::Fonts;
+use jaspe_widgets::AppList;
+
+use crate::desktop::{
+    Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, RenderStats, Screen, WindowSpec,
+};
+use crate::input::{DeviceEvent, Devices, Layout};
+use crate::seat::{ClientEvent, RawInput};
+use crate::stack::WindowId;
+
+/// Tours au plus pour vider les conséquences d'un événement.
+const MAX_ROUNDS: usize = 8;
+
+/// Une application, vue du bureau.
+pub trait Client {
+    /// Reçoit un événement de sa fenêtre et dessine dans `buffer`, le
+    /// tampon de sa zone cliente (à sa taille courante, origine en haut à
+    /// gauche). Rend la zone redessinée, en pixels du tampon
+    /// ([`Rect::EMPTY`] : rien).
+    ///
+    /// Le premier événement est toujours [`ClientEvent::Resized`] ; à
+    /// chaque `Resized` le tampon est neuf (rempli de `surface`) et
+    /// l'application le redessine en entier.
+    fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect;
+}
+
+/// Une application lancée : sa fenêtre et elle.
+pub struct Launched {
+    /// Nom vérifié de l'application (du manifeste).
+    pub app: String,
+    /// Titre du document (vide : le nom seul).
+    pub title: String,
+    /// Icône de l'application.
+    pub icon: Option<IconId>,
+    /// Taille voulue de la zone cliente.
+    pub size: Size,
+    /// Plus petite zone cliente acceptée.
+    pub min: Size,
+    /// L'application.
+    pub client: Box<dyn Client>,
+}
+
+/// Qui lance les applications (Géode, à terme).
+pub trait Shell {
+    /// Lance l'application de rang `app` dans la liste donnée au lanceur.
+    /// `None` : lancement refusé ou impossible, rien ne s'ouvre.
+    fn launch(&mut self, app: usize) -> Option<Launched>;
+}
+
+/// Les pilotes, vus du bureau.
+pub trait Platform {
+    /// Prochain événement d'un périphérique d'entrée, sans attendre.
+    fn next_event(&mut self) -> Option<DeviceEvent>;
+    /// L'écran.
+    fn screen(&mut self) -> &mut dyn Screen;
+    /// Attend le prochain événement (le bureau n'a plus rien à faire).
+    /// `false` : les pilotes s'arrêtent, [`Session::run`] rend la main.
+    fn wait(&mut self) -> bool;
+}
+
+/// Réglages d'une session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Setup {
+    /// Taille de l'écran.
+    pub screen: Size,
+    /// Apparence.
+    pub look: Look,
+    /// Disposition du clavier.
+    pub layout: Layout,
+}
+
+/// La session du bureau.
+pub struct Session<'f, 'a> {
+    desktop: Desktop<'f, 'a>,
+    devices: Devices,
+    shell: Box<dyn Shell>,
+    clients: Vec<(WindowId, Box<dyn Client>)>,
+}
+
+impl core::fmt::Debug for Session<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Session")
+            .field("desktop", &self.desktop)
+            .field("clients", &self.clients.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'f, 'a> Session<'f, 'a> {
+    /// Session d'un bureau vide : lanceur sur `apps`, lancements confiés à
+    /// `shell`, pointeur au milieu de l'écran.
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::new`].
+    pub fn new(
+        fonts: Fonts<'f, 'a>,
+        atlas: Atlas<'a>,
+        setup: Setup,
+        apps: Box<dyn AppList>,
+        shell: Box<dyn Shell>,
+        texts: &DesktopTexts<'_>,
+    ) -> Result<Self, DesktopError> {
+        let mut desktop = Desktop::new(fonts, atlas, setup.screen, setup.look, apps, texts)?;
+        let devices = Devices::new(setup.screen, setup.layout);
+        desktop.set_cursor(true);
+        desktop.handle(RawInput::PointerMove(devices.pointer()))?;
+        Ok(Self {
+            desktop,
+            devices,
+            shell,
+            clients: Vec::new(),
+        })
+    }
+
+    /// Le bureau.
+    #[must_use]
+    pub const fn desktop(&self) -> &Desktop<'f, 'a> {
+        &self.desktop
+    }
+
+    /// Le bureau, pour le régler (apparence, icônes, applications).
+    pub const fn desktop_mut(&mut self) -> &mut Desktop<'f, 'a> {
+        &mut self.desktop
+    }
+
+    /// Position du pointeur.
+    #[must_use]
+    pub const fn pointer(&self) -> Point {
+        self.devices.pointer()
+    }
+
+    /// Change la disposition du clavier.
+    pub const fn set_layout(&mut self, layout: Layout) {
+        self.devices.set_layout(layout);
+    }
+
+    /// Nombre d'applications ouvertes.
+    #[must_use]
+    pub fn windows(&self) -> usize {
+        self.clients.len()
+    }
+
+    /// L'écran change de taille.
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::resize`].
+    pub fn resize(&mut self, screen: Size) -> Result<(), DesktopError> {
+        self.devices.set_screen(screen);
+        self.desktop.resize(screen)?;
+        self.desktop
+            .handle(RawInput::PointerMove(self.devices.pointer()))?;
+        self.dispatch()
+    }
+
+    /// Ouvre la fenêtre d'une application lancée : elle dessine, passe
+    /// devant et reçoit le clavier.
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::open_window`] ; rien n'est alors ouvert.
+    pub fn open(&mut self, launched: Launched) -> Result<WindowId, DesktopError> {
+        let id = self.open_quietly(launched)?;
+        self.dispatch()?;
+        Ok(id)
+    }
+
+    /// Reçoit un événement d'un pilote.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`] si une interface du bureau épuise son budget.
+    pub fn feed(&mut self, event: DeviceEvent) -> Result<(), DesktopError> {
+        for input in self.devices.feed(event) {
+            self.desktop.handle(input)?;
+        }
+        self.dispatch()
+    }
+
+    /// Recompose les zones abîmées et les présente à `screen`.
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::render`].
+    pub fn render(&mut self, screen: &mut dyn Screen) -> Result<RenderStats, DesktopError> {
+        self.desktop.render(screen)
+    }
+
+    /// La boucle du bureau : vide les événements des pilotes, recompose
+    /// une fois, attend ; jusqu'à ce que [`Platform::wait`] rende `false`.
+    ///
+    /// # Errors
+    /// Celles de [`Session::feed`] et de [`Session::render`].
+    pub fn run(&mut self, platform: &mut dyn Platform) -> Result<(), DesktopError> {
+        loop {
+            while let Some(event) = platform.next_event() {
+                self.feed(event)?;
+            }
+            self.render(platform.screen())?;
+            if !platform.wait() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Donne `event` à l'application de la fenêtre et abîme ce qu'elle a
+    /// redessiné.
+    fn deliver(&mut self, window: WindowId, event: ClientEvent) -> Result<(), DesktopError> {
+        let Some((_, client)) = self.clients.iter_mut().find(|c| c.0 == window) else {
+            return Ok(());
+        };
+        let look = self.desktop.look();
+        let buffer = self.desktop.buffer(window)?;
+        let whole = buffer.bounds();
+        let drawn = client.event(event, buffer, look);
+        // Un tampon neuf est à montrer en entier, quoi qu'en dise
+        // l'application.
+        let damage = if matches!(event, ClientEvent::Resized(_)) {
+            whole
+        } else {
+            drawn
+        };
+        self.desktop.damage_client(window, damage);
+        Ok(())
+    }
+
+    /// Ce que le bureau demande : événements des applications, fermetures,
+    /// lancements.
+    fn dispatch(&mut self) -> Result<(), DesktopError> {
+        for _ in 0..MAX_ROUNDS {
+            let events: Vec<DesktopEvent> = self.desktop.drain().collect();
+            if events.is_empty() {
+                break;
+            }
+            for e in events {
+                match e {
+                    DesktopEvent::Client {
+                        window,
+                        event: ClientEvent::CloseRequested,
+                    } => {
+                        // Premier bureau : la fermeture est toujours
+                        // accordée.
+                        self.clients.retain(|c| c.0 != window);
+                        match self.desktop.close_window(window) {
+                            Ok(()) | Err(DesktopError::UnknownWindow) => {}
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    DesktopEvent::Client { window, event } => self.deliver(window, event)?,
+                    DesktopEvent::Launch(app) => {
+                        if let Some(launched) = self.shell.launch(app) {
+                            match self.open_quietly(launched) {
+                                // Trop de fenêtres : le lancement est
+                                // perdu, le bureau continue.
+                                Ok(_) | Err(DesktopError::TooManyWindows) => {}
+                                Err(e) => return Err(e),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Session::open`] sans vider la file (l'appelant le fait).
+    fn open_quietly(&mut self, launched: Launched) -> Result<WindowId, DesktopError> {
+        let id = self.desktop.open_window(&WindowSpec {
+            app: &launched.app,
+            title: &launched.title,
+            icon: launched.icon,
+            size: launched.size,
+            min: launched.min,
+        })?;
+        self.clients.push((id, launched.client));
+        let size = self
+            .desktop
+            .seat()
+            .stack()
+            .client_rect(id)
+            .map_or(launched.size, |r| r.size());
+        self.deliver(id, ClientEvent::Resized(size))?;
+        Ok(id)
+    }
+}

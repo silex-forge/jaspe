@@ -1,0 +1,391 @@
+//! Des pilotes au poste : les événements bruts des périphériques
+//! ([`DeviceEvent`] — usages HID du clavier, déplacements du pointeur)
+//! deviennent les entrées du poste ([`RawInput`]).
+//!
+//! C'est ici, dans le compositeur, que la disposition du clavier
+//! s'applique : un pilote ne livre que des usages HID (page 0x07, ceux de
+//! `quartz-hid`), jamais des caractères.
+
+use jaspe_geom::{Point, Size};
+use jaspe_ui::{Button, Key, Mods, RawKey};
+
+use crate::seat::{KeyEvent, RawInput};
+
+/// Événement brut d'un périphérique d'entrée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceEvent {
+    /// Touche du clavier : usage HID (page 0x07), appuyée ou relâchée.
+    Key {
+        /// Usage HID (0x04 = A d'un clavier américain… 0xE0 à 0xE7 : les
+        /// modificateurs).
+        usage: u8,
+        /// Appuyée (`true`) ou relâchée.
+        pressed: bool,
+    },
+    /// Déplacement relatif du pointeur (souris), en pixels.
+    Motion {
+        /// Vers la droite.
+        dx: i32,
+        /// Vers le bas.
+        dy: i32,
+    },
+    /// Position absolue du pointeur (tablette), de 0 à `max_x` et `max_y`.
+    Position {
+        /// Abscisse.
+        x: u32,
+        /// Ordonnée.
+        y: u32,
+        /// Plus grande abscisse du périphérique.
+        max_x: u32,
+        /// Plus grande ordonnée du périphérique.
+        max_y: u32,
+    },
+    /// Bouton du pointeur.
+    Button {
+        /// Lequel.
+        button: Button,
+        /// Appuyé (`true`) ou relâché.
+        pressed: bool,
+    },
+    /// Molette, en crans (positif : vers le bas, vers la droite).
+    Wheel {
+        /// Crans horizontaux.
+        dx: i32,
+        /// Crans verticaux.
+        dy: i32,
+    },
+    /// Le clavier a été perdu (débranché, pilote relancé) : plus aucune
+    /// touche n'est tenue.
+    KeyboardLost,
+}
+
+/// Disposition du clavier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// Américaine (QWERTY).
+    #[default]
+    Us,
+    /// Française (AZERTY) ; l'Alt de droite y est AltGr.
+    Fr,
+}
+
+/// Les entrées du poste qu'un événement donne : deux au plus (la touche,
+/// puis son texte).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Inputs {
+    items: [Option<RawInput>; 2],
+    next: usize,
+}
+
+impl Iterator for Inputs {
+    type Item = RawInput;
+
+    fn next(&mut self) -> Option<RawInput> {
+        let item = self.items.get_mut(self.next)?.take();
+        self.next = self.next.saturating_add(1);
+        item
+    }
+}
+
+const fn one(input: RawInput) -> Inputs {
+    Inputs {
+        items: [Some(input), None],
+        next: 0,
+    }
+}
+
+// Bits de `Devices::held`, dans l'ordre des usages 0xE0 à 0xE7.
+const CTRL: u8 = 0b0001_0001;
+const SHIFT: u8 = 0b0010_0010;
+const LEFT_ALT: u8 = 0b0000_0100;
+const RIGHT_ALT: u8 = 0b0100_0000;
+const GUI: u8 = 0b1000_1000;
+
+/// État des périphériques d'entrée : modificateurs tenus, verrouillage des
+/// majuscules, position du pointeur.
+#[derive(Clone, Copy, Debug)]
+pub struct Devices {
+    screen: Size,
+    layout: Layout,
+    /// Modificateurs tenus, un bit par usage de 0xE0 à 0xE7.
+    held: u8,
+    caps: bool,
+    pointer: Point,
+}
+
+impl Devices {
+    /// Périphériques d'un écran de taille `screen`, pointeur au milieu.
+    #[must_use]
+    pub fn new(screen: Size, layout: Layout) -> Self {
+        let mut d = Self {
+            screen,
+            layout,
+            held: 0,
+            caps: false,
+            pointer: Point::ORIGIN,
+        };
+        d.pointer = d.clamp(i64::from(screen.width / 2), i64::from(screen.height / 2));
+        d
+    }
+
+    /// Disposition du clavier.
+    #[must_use]
+    pub const fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Change la disposition du clavier.
+    pub const fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+    }
+
+    /// L'écran change de taille : le pointeur y est ramené.
+    pub fn set_screen(&mut self, screen: Size) {
+        self.screen = screen;
+        self.pointer = self.clamp(i64::from(self.pointer.x), i64::from(self.pointer.y));
+    }
+
+    /// Position du pointeur, toujours sur l'écran.
+    #[must_use]
+    pub const fn pointer(&self) -> Point {
+        self.pointer
+    }
+
+    /// Modificateurs tenus (AltGr n'est pas Alt).
+    #[must_use]
+    pub const fn mods(&self) -> Mods {
+        Mods {
+            shift: self.held & SHIFT != 0,
+            ctrl: self.held & CTRL != 0,
+            alt: self.held & self.alt_bits() != 0,
+            logo: self.held & GUI != 0,
+        }
+    }
+
+    const fn alt_bits(&self) -> u8 {
+        match self.layout {
+            Layout::Us => LEFT_ALT | RIGHT_ALT,
+            Layout::Fr => LEFT_ALT,
+        }
+    }
+
+    const fn alt_gr(&self) -> bool {
+        matches!(self.layout, Layout::Fr) && self.held & RIGHT_ALT != 0
+    }
+
+    fn clamp(&self, x: i64, y: i64) -> Point {
+        let last = |side: u32| i64::from(side.saturating_sub(1));
+        let fit = |v: i64, side: u32| i32::try_from(v.clamp(0, last(side))).unwrap_or(0);
+        Point::new(fit(x, self.screen.width), fit(y, self.screen.height))
+    }
+
+    fn move_to(&mut self, to: Point) -> Inputs {
+        if to == self.pointer {
+            return Inputs::default();
+        }
+        self.pointer = to;
+        one(RawInput::PointerMove(to))
+    }
+
+    /// Traduit un événement : les entrées à donner au poste, dans l'ordre.
+    pub fn feed(&mut self, event: DeviceEvent) -> Inputs {
+        match event {
+            DeviceEvent::Key { usage, pressed } => self.key(usage, pressed),
+            DeviceEvent::Motion { dx, dy } => {
+                let to = self.clamp(
+                    i64::from(self.pointer.x).saturating_add(i64::from(dx)),
+                    i64::from(self.pointer.y).saturating_add(i64::from(dy)),
+                );
+                self.move_to(to)
+            }
+            DeviceEvent::Position { x, y, max_x, max_y } => {
+                let scale = |v: u32, max: u32, side: u32| {
+                    u64::from(v.min(max))
+                        .saturating_mul(u64::from(side.saturating_sub(1)))
+                        .checked_div(u64::from(max))
+                        .and_then(|p| i64::try_from(p).ok())
+                        .unwrap_or(0)
+                };
+                let to = self.clamp(
+                    scale(x, max_x, self.screen.width),
+                    scale(y, max_y, self.screen.height),
+                );
+                self.move_to(to)
+            }
+            DeviceEvent::Button { button, pressed } => one(if pressed {
+                RawInput::PointerDown(self.pointer, button)
+            } else {
+                RawInput::PointerUp(self.pointer, button)
+            }),
+            DeviceEvent::Wheel { dx, dy } => one(RawInput::Wheel {
+                at: self.pointer,
+                dx,
+                dy,
+            }),
+            DeviceEvent::KeyboardLost => {
+                self.held = 0;
+                one(RawInput::KeyboardLost)
+            }
+        }
+    }
+
+    fn key(&mut self, usage: u8, pressed: bool) -> Inputs {
+        // Modificateurs : 0xE0 à 0xE7, un bit chacun.
+        if let Some(bit) = usage.checked_sub(0xE0).filter(|b| *b < 8) {
+            let mask = 1u8.checked_shl(u32::from(bit)).unwrap_or(0);
+            if pressed {
+                self.held |= mask;
+            } else {
+                self.held &= !mask;
+            }
+            let raw = if mask & GUI != 0 {
+                RawKey::Silex
+            } else if mask & self.alt_bits() != 0 {
+                RawKey::Alt
+            } else if mask & SHIFT != 0 {
+                RawKey::Shift
+            } else {
+                RawKey::Other
+            };
+            return one(RawInput::Key(KeyEvent {
+                raw,
+                key: None,
+                pressed,
+                mods: self.mods(),
+            }));
+        }
+        if usage == 0x39 {
+            if pressed {
+                self.caps = !self.caps;
+            }
+            return one(RawInput::Key(KeyEvent {
+                raw: RawKey::Other,
+                key: None,
+                pressed,
+                mods: self.mods(),
+            }));
+        }
+        let mods = self.mods();
+        let (raw, key, text) = match named(usage) {
+            Some((raw, key)) => (raw, Some(key), (key == Key::Space).then_some(' ')),
+            None => match levels(self.layout, usage) {
+                Some((base, shifted, third)) => {
+                    let upper = mods.shift != (self.caps && base.is_alphabetic());
+                    let text = if self.alt_gr() {
+                        third
+                    } else if upper {
+                        Some(shifted)
+                    } else {
+                        Some(base)
+                    };
+                    (RawKey::Other, Some(Key::Char(base)), text)
+                }
+                None => (RawKey::Other, None, None),
+            },
+        };
+        let typed = text.filter(|_| pressed && !mods.ctrl && !mods.alt && !mods.logo);
+        Inputs {
+            items: [
+                Some(RawInput::Key(KeyEvent {
+                    raw,
+                    key,
+                    pressed,
+                    mods,
+                })),
+                typed.map(RawInput::Text),
+            ],
+            next: 0,
+        }
+    }
+}
+
+/// Touches nommées, les mêmes dans toutes les dispositions.
+const fn named(usage: u8) -> Option<(RawKey, Key)> {
+    Some(match usage {
+        0x28 | 0x58 => (RawKey::Other, Key::Enter),
+        0x29 => (RawKey::Escape, Key::Escape),
+        0x2A => (RawKey::Other, Key::Backspace),
+        0x2B => (RawKey::Tab, Key::Tab),
+        0x2C => (RawKey::Other, Key::Space),
+        0x4A => (RawKey::Other, Key::Home),
+        0x4B => (RawKey::Other, Key::PageUp),
+        0x4C => (RawKey::Other, Key::Delete),
+        0x4D => (RawKey::Other, Key::End),
+        0x4E => (RawKey::Other, Key::PageDown),
+        0x4F => (RawKey::Other, Key::Right),
+        0x50 => (RawKey::Other, Key::Left),
+        0x51 => (RawKey::Other, Key::Down),
+        0x52 => (RawKey::Other, Key::Up),
+        _ => return None,
+    })
+}
+
+/// Caractères d'une touche : niveau de base, avec Maj, avec AltGr.
+fn levels(layout: Layout, usage: u8) -> Option<(char, char, Option<char>)> {
+    match layout {
+        Layout::Us => us(usage).map(|(a, b)| (a, b, None)),
+        Layout::Fr => fr(usage),
+    }
+}
+
+/// Lettre de rang `usage - 0x04` de `row`, et sa majuscule.
+fn letter(row: &[u8; 26], usage: u8) -> Option<(char, char)> {
+    let c = char::from(*row.get(usize::from(usage.checked_sub(0x04)?))?);
+    Some((c, c.to_ascii_uppercase()))
+}
+
+fn us(usage: u8) -> Option<(char, char)> {
+    if let Some(l) = letter(b"abcdefghijklmnopqrstuvwxyz", usage) {
+        return Some(l);
+    }
+    let pair = |row: &[u8], shifted: &[u8], first: u8| {
+        let i = usize::from(usage.checked_sub(first)?);
+        Some((char::from(*row.get(i)?), char::from(*shifted.get(i)?)))
+    };
+    pair(b"1234567890", b"!@#$%^&*()", 0x1E)
+        .or_else(|| pair(b"-=[]\\\\;'`,./", b"_+{}||:\"~<>?", 0x2D))
+}
+
+fn fr(usage: u8) -> Option<(char, char, Option<char>)> {
+    // Les lettres à la place des usages a…z : A et Q, Z et W échangés,
+    // M une touche plus à droite (usage 0x33), la virgule à sa place.
+    if usage == 0x10 {
+        return Some((',', '?', None));
+    }
+    if let Some((c, upper)) = letter(b"qbcdefghijkl,noparstuvzxyw", usage) {
+        return Some((c, upper, (c == 'e').then_some('€')));
+    }
+    const DIGITS: [(char, char, Option<char>); 10] = [
+        ('&', '1', None),
+        ('é', '2', Some('~')),
+        ('"', '3', Some('#')),
+        ('\'', '4', Some('{')),
+        ('(', '5', Some('[')),
+        ('-', '6', Some('|')),
+        ('è', '7', Some('`')),
+        ('_', '8', Some('\\')),
+        ('ç', '9', Some('^')),
+        ('à', '0', Some('@')),
+    ];
+    if let Some(d) = usage
+        .checked_sub(0x1E)
+        .and_then(|i| DIGITS.get(usize::from(i)))
+    {
+        return Some(*d);
+    }
+    Some(match usage {
+        0x2D => (')', '°', Some(']')),
+        0x2E => ('=', '+', Some('}')),
+        0x2F => ('^', '¨', None),
+        0x30 => ('$', '£', Some('¤')),
+        0x31 | 0x32 => ('*', 'µ', None),
+        0x33 => ('m', 'M', None),
+        0x34 => ('ù', '%', None),
+        0x35 => ('²', '²', None),
+        0x36 => (';', '.', None),
+        0x37 => (':', '/', None),
+        0x38 => ('!', '§', None),
+        0x64 => ('<', '>', None),
+        _ => return None,
+    })
+}

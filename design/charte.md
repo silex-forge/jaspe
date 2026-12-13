@@ -503,6 +503,8 @@ Tous les états sont visibles dans `mockups/composants.html` (captures `composan
 
 ### 6.1 Fenêtre et barre de titre (dessinées par le compositeur)
 
+Dans Jaspe : `jaspe-desktop` (0.47.0), widget système `TitleBar` et composition de `Desktop` ; capture `design/captures/bureau/bureau-clair.png`. Faits : la forme, la strate, le contour, l'arête de la fenêtre active, l'icône, le nom, le filet, le titre, les trois boutons et leurs états, le rognage des pixels de l'application. Pas encore : la puce de capacité de la barre de titre, les infobulles des boutons, le curseur de redimensionnement.
+
 - Surface `surface`, pans de 6, contour 1 px `bordure`, strate de 4.
 - Barre de titre de 36 px, fond `systeme`, dessinée **par le compositeur**, jamais par l'application. Elle contient :
   - au début, l'icône de 24 px et le nom vérifié de l'application en `corps_fort` ;
@@ -516,6 +518,8 @@ Tous les états sont visibles dans `mockups/composants.html` (captures `composan
 - Le nom vient du manifeste de l'application installée (`system/apps/<id>/`, que seul l'installateur écrit, vérifié par le courtier : spécification de l'étape 3, 13.2), pas de l'application : une application ne peut ni le changer ni se faire passer pour une autre. Un programme non installé est nommé « *nom* (non installé, *empreinte courte*) ». Une application qui affiche une fausse barre de titre dans sa zone cliente n'obtient ni l'arête, ni les puces, ni le cadre système, et sa « fausse barre » se retrouve sous la vraie.
 
 ### 6.2 Panneau
+
+Dans Jaspe : `jaspe-desktop` (0.47.0) compose le rail de 56 px, son filet côté fin, le bouton-logo et un bouton par fenêtre ouverte (widget système `PanelApp` : icône de 32 px ou initiale du nom, marque côté début) ; un clic sur ce bouton passe la fenêtre devant. Pas encore : les lanceurs épinglés, le groupe « en cours d'utilisation », les états, l'horloge et les infobulles.
 
 Rail vertical de 56 px, côté début de l'écran (gauche en LTR), fond `systeme`, filet `bordure` côté fin. De haut en bas :
 - le **bouton-logo** : le logo de Jaspe (`design/logo/jaspe.svg`, jamais redessiné) à 32 px sur un puits `champ` de 40 px à pans de 4 (widget `LogoButton`, 0.44.0). Un clic, Espace ou Entrée demande le lanceur (6.3), comme la **touche Silex** (Super appuyée puis relâchée seule). L'état se lit au contour, le fond reste le puits pour que la pierre garde son contraste : survol, filet `bordure_forte` ; appui, filet `texte_doux` ; lanceur ouvert, la marque de 3 × 24 px en `encre` côté début, celle des applications au premier plan (et l'arbre sémantique le dit) ; focus au clavier, anneau `focus`. Nom accessible : « Applications » ;
@@ -562,6 +566,8 @@ La touche que les claviers marquent d'un logo s'appelle ici la **touche Silex**.
 ### 6.3 bis Sélecteur d'applications (Alt-Tab)
 
 Demande de l'utilisateur (2026-12-11) : « Il faut un alt-tab magnifique pour switcher d'une appli à l'autre ! ». Widget `Switcher` de `jaspe-widgets` (0.43.0), maquette `design/maquettes/alt-tab.html`, planches `design/captures/widgets/selecteur-*.png`.
+
+Dans le bureau (`jaspe-desktop`, 0.47.0) : l'aperçu de chaque fenêtre est une **image fixe** de sa zone cliente, prise à l'ouverture du sélecteur et réduite au plus proche voisin pour tenir dans la case de 160 × 100 px (jamais agrandie, centrée sur `champ`) ; ce que l'application redessine pendant que le sélecteur est ouvert n'y paraît pas. Capture `design/captures/bureau/bureau-selecteur-clair.png`.
 
 **Bandeau centré.** Surface `eleve` à pans de 4, filet `bordure_forte` de 1 px, strate de 2 px, marges de 16 px (12 en pied). Une rangée de cases de **176 × 160 px**, une par fenêtre, dans l'ordre d'usage récent que donne le compositeur (la fenêtre au premier plan d'abord). Une case : un aperçu de **160 × 100 px** sur un puits `champ` cerné d'un filet `bordure` (en clair, `champ` et `eleve` sont le même blanc), puis le nom de l'application en `corps`, centré, élidé. L'aperçu est une **image fixe** que le compositeur garde et dessine lui-même (`Item::Image`, `Ui::set_image_draw`), rognée à son puits ; l'icône de l'application s'y pose en pastille de 32 px sur un carré `champ` de 40 px, au coin bas du début. Sans aperçu, l'icône de **64 px** au centre du puits ; sans icône, l'initiale du nom en `entete` `texte_doux`. Sous la rangée, le titre de la fenêtre choisie en `titre`, élidé.
 
@@ -771,6 +777,8 @@ Pourquoi :
 ## 8. Les trois premières applications
 
 ### 8.1 Le bureau (coquille)
+
+Dans Jaspe : la scène de `jaspe-desktop` (exemple `bureau`, captures `design/captures/bureau/`) rend le fond `bureau` et ses anneaux en `motif` (traits de 2 px, sans anticrénelage, centrés près du coin bas côté fin), le panneau, les fenêtres en cascade, le lanceur et le sélecteur. Les notifications et l'horloge ne sont pas encore composées.
 
 Captures `bureau-sombre.png`, `bureau-clair.png`.
 

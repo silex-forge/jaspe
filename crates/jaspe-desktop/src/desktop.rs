@@ -1,0 +1,1198 @@
+//! Le bureau dessiné : fond, fenêtres et leurs décorations, panneau,
+//! lanceur et sélecteur, composés dans un tampon arrière puis présentés à
+//! un écran abstrait ([`Screen`]), zone abîmée par zone abîmée.
+//!
+//! **Rendu sur processeur : opaque, immédiat.** Ni transparence, ni flou,
+//! ni animation : une fenêtre est un polygone à pans plein sur sa strate
+//! (un aplat décalé), le lanceur un aplat `systeme`, le sélecteur un
+//! bandeau opaque. Les effets que le lanceur et le sélecteur déclarent
+//! attendent le rendu sur carte graphique.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jaspe_geom::{PanRect, Point, Rect, Region, Size};
+use jaspe_icons::{Atlas, IconCache, IconId};
+use jaspe_raster::{Canvas, CanvasError, Color, Pixels, Surface};
+use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette};
+use jaspe_ui::display::ImageId;
+use jaspe_ui::{
+    ActionKind, Align, Axis, Dir, Edges, Fonts, GlobalAction, GlyphCache, IconDraw, Images, Input,
+    Kind, NoClipboard, Reply, Resources, Space, Style, Ui, UiError, WidgetId,
+};
+use jaspe_widgets::{
+    AppList, Launcher, LauncherTexts, LogoButton, PREVIEW, Switcher, SwitcherTexts, WindowList,
+};
+
+use crate::chrome::{PanelApp, TitleBar, clip};
+use crate::seat::{ClientEvent, Event, MAX_EVENTS, Mode, RawInput, Seat};
+use crate::stack::{MAX_WINDOWS, STRATE, TITLE_BAR, WINDOW_PAN, WindowId};
+
+/// Octets des caches de glyphes et d'icônes du bureau.
+const CACHE: usize = 1 << 20;
+/// Tours au plus pour vider les conséquences d'une entrée.
+const MAX_ROUNDS: usize = 8;
+/// Anneaux du fond (cassure conchoïdale, charte 8.1) : écart du centre et
+/// rayon (px), d'après `design/mockups/src/_motif.html`.
+const RINGS: [(i32, i32, i32); 8] = [
+    (0, 0, 90),
+    (2, -4, 150),
+    (6, -10, 222),
+    (10, -14, 300),
+    (18, -20, 392),
+    (26, -28, 492),
+    (36, -38, 604),
+    (48, -50, 724),
+];
+/// Centre des anneaux depuis le coin bas côté fin de l'écran (px).
+const RINGS_CENTER: (i32, i32) = (370, 190);
+
+fn px(v: u32) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
+}
+
+/// Erreur du bureau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopError {
+    /// Refus de l'interface (budget, mise en page).
+    Ui(UiError),
+    /// Tampon impossible (dimensions).
+    Canvas(CanvasError),
+    /// [`MAX_WINDOWS`] fenêtres déjà ouvertes.
+    TooManyWindows,
+    /// Fenêtre inconnue ou fermée.
+    UnknownWindow,
+}
+
+impl From<UiError> for DesktopError {
+    fn from(e: UiError) -> Self {
+        Self::Ui(e)
+    }
+}
+
+impl From<CanvasError> for DesktopError {
+    fn from(e: CanvasError) -> Self {
+        Self::Canvas(e)
+    }
+}
+
+impl core::fmt::Display for DesktopError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Ui(e) => write!(f, "interface du bureau : {e}"),
+            Self::Canvas(_) => f.write_str("tampon du bureau impossible"),
+            Self::TooManyWindows => f.write_str("trop de fenêtres"),
+            Self::UnknownWindow => f.write_str("fenêtre inconnue"),
+        }
+    }
+}
+
+/// Écran abstrait : il reçoit les zones recomposées du tampon arrière.
+/// Le compositeur de Silex l'implémente sur le tampon de balayage, les
+/// tests et l'exemple sur une [`Surface`].
+pub trait Screen {
+    /// Taille de l'écran.
+    fn size(&self) -> Size;
+    /// Recopie la zone `rect` de `frame` (le tampon arrière, de la taille
+    /// de l'écran) au même endroit de l'écran.
+    fn present(&mut self, frame: &Pixels<'_>, rect: Rect);
+}
+
+impl Screen for Surface {
+    fn size(&self) -> Size {
+        Size::new(self.width(), self.height())
+    }
+
+    fn present(&mut self, frame: &Pixels<'_>, rect: Rect) {
+        self.canvas().blit(frame, rect, rect.origin());
+    }
+}
+
+/// Apparence du bureau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Look {
+    /// Schéma de couleur.
+    pub scheme: Scheme,
+    /// Thème clair ou sombre.
+    pub theme: Theme,
+    /// Sens de l'interface.
+    pub dir: Dir,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            scheme: Scheme::DEFAULT,
+            theme: Theme::DEFAULT,
+            dir: Dir::Ltr,
+        }
+    }
+}
+
+/// Textes du bureau, dans la langue de l'appelant.
+#[derive(Clone, Copy, Debug)]
+pub struct DesktopTexts<'s> {
+    /// Nom accessible du bouton-logo.
+    pub applications: &'s str,
+    /// Textes du lanceur.
+    pub launcher: LauncherTexts<'s>,
+    /// Textes du sélecteur.
+    pub switcher: SwitcherTexts<'s>,
+}
+
+impl DesktopTexts<'static> {
+    /// Textes français.
+    pub const FR: Self = Self {
+        applications: "Applications",
+        launcher: LauncherTexts::FR,
+        switcher: SwitcherTexts::FR,
+    };
+}
+
+/// Fenêtre à ouvrir.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowSpec<'s> {
+    /// Nom vérifié de l'application (du manifeste, jamais de l'application).
+    pub app: &'s str,
+    /// Titre du document (vide : le nom seul).
+    pub title: &'s str,
+    /// Icône de l'application (atlas ou crochet d'icônes pré-rendues).
+    pub icon: Option<IconId>,
+    /// Taille voulue de la zone cliente.
+    pub size: Size,
+    /// Plus petite zone cliente acceptée.
+    pub min: Size,
+}
+
+/// Ce que le bureau demande à qui l'héberge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopEvent {
+    /// À livrer à l'application de la fenêtre.
+    Client {
+        /// Fenêtre destinataire.
+        window: WindowId,
+        /// Ce qu'elle reçoit.
+        event: ClientEvent,
+    },
+    /// Lancer l'application de rang `0` dans la liste du lanceur.
+    Launch(usize),
+}
+
+/// Bilan d'un rendu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderStats {
+    /// Zones recomposées.
+    pub rects: usize,
+    /// Pixels recomposés et présentés.
+    pub pixels: u64,
+}
+
+/// Liste des fenêtres figée à l'ouverture du sélecteur.
+#[derive(Debug, Default)]
+struct Snapshot {
+    rows: Vec<(String, String, Option<IconId>)>,
+}
+
+impl WindowList for Snapshot {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+    fn name(&self, index: usize) -> &str {
+        self.rows.get(index).map_or("", |r| r.0.as_str())
+    }
+    fn title(&self, index: usize) -> &str {
+        self.rows.get(index).map_or("", |r| r.1.as_str())
+    }
+    fn icon(&self, index: usize) -> Option<IconId> {
+        self.rows.get(index).and_then(|r| r.2)
+    }
+    fn preview(&self, index: usize) -> Option<ImageId> {
+        // L'aperçu de rang `index` dans [`Desktop::previews`].
+        (index < self.rows.len()).then(|| ImageId(u64::try_from(index).unwrap_or(u64::MAX)))
+    }
+}
+
+/// Les aperçus du sélecteur, comme source d'images de son rendu.
+struct Previews<'p>(&'p [Surface]);
+
+impl Images for Previews<'_> {
+    fn draw(&mut self, canvas: &mut Canvas<'_>, image: ImageId, rect: Rect) {
+        if let Some(p) = usize::try_from(image.0).ok().and_then(|i| self.0.get(i)) {
+            canvas.blit(&p.pixels(), p.bounds(), rect.origin());
+        }
+    }
+}
+
+/// Aperçu d'une fenêtre : l'image de sa zone cliente réduite pour tenir
+/// dans la case du sélecteur, centrée sur un fond `fill`. Une image fixe,
+/// prise une fois : au plus proche voisin, sans lissage.
+fn preview(buffer: &Surface, fill: Color) -> Option<Surface> {
+    let (pw, ph) = (PREVIEW.0.unsigned_abs(), PREVIEW.1.unsigned_abs());
+    let mut out = Surface::new(pw, ph, fill).ok()?;
+    let (sw, sh) = (u64::from(buffer.width()), u64::from(buffer.height()));
+    if sw == 0 || sh == 0 {
+        return Some(out);
+    }
+    // La plus grande réduction qui tient, jamais un agrandissement.
+    let wide = sw.saturating_mul(u64::from(ph)) >= sh.saturating_mul(u64::from(pw));
+    let (tw, th) = if wide {
+        let tw = u64::from(pw).min(sw);
+        (
+            tw,
+            tw.saturating_mul(sh).checked_div(sw).unwrap_or(0).max(1),
+        )
+    } else {
+        let th = u64::from(ph).min(sh);
+        (
+            th.saturating_mul(sw).checked_div(sh).unwrap_or(0).max(1),
+            th,
+        )
+    };
+    let (ox, oy) = (
+        u64::from(pw).saturating_sub(tw) / 2,
+        u64::from(ph).saturating_sub(th) / 2,
+    );
+    let coord = |v: u64| i32::try_from(v).unwrap_or(i32::MAX);
+    let mut canvas = out.canvas();
+    for y in 0..th {
+        let sy = y.saturating_mul(sh).checked_div(th).unwrap_or(0);
+        for x in 0..tw {
+            let sx = x.saturating_mul(sw).checked_div(tw).unwrap_or(0);
+            if let Some(p) = buffer.pixel(coord(sx), coord(sy)) {
+                let at = Point::new(coord(ox.saturating_add(x)), coord(oy.saturating_add(y)));
+                canvas.fill_rect(
+                    Rect::from_origin_size(at, Size::new(1, 1)),
+                    Color::from_argb(p),
+                );
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Ce que le bureau garde d'une fenêtre.
+struct Frame<'f, 'a> {
+    id: WindowId,
+    /// Interface de la barre de titre (largeur de la fenêtre × 36 px).
+    ui: Ui<'f, 'a>,
+    bar: WidgetId,
+    app: String,
+    title: String,
+    icon: Option<IconId>,
+    /// Pixels de l'application, coin haut gauche de la zone cliente.
+    buffer: Surface,
+    /// Son bouton dans le panneau.
+    button: WidgetId,
+}
+
+/// Le bureau.
+pub struct Desktop<'f, 'a> {
+    fonts: Fonts<'f, 'a>,
+    atlas: Atlas<'a>,
+    icon_draw: Option<IconDraw>,
+    look: Look,
+    palette: AppPalette,
+    seat: Seat,
+    frames: Vec<Option<Frame<'f, 'a>>>,
+    panel: Ui<'f, 'a>,
+    logo: WidgetId,
+    launcher: Ui<'f, 'a>,
+    launcher_id: WidgetId,
+    switcher: Ui<'f, 'a>,
+    switcher_id: WidgetId,
+    /// Fenêtres du sélecteur ouvert, dans l'ordre montré.
+    switching: Vec<WindowId>,
+    /// Leurs aperçus, pris à l'ouverture du sélecteur.
+    previews: Vec<Surface>,
+    /// Surface montrée par-dessus le bureau au dernier passage.
+    shown: Mode,
+    /// Dernière surface ouverte : elle reçoit encore ce que le poste lui
+    /// adresse en la fermant (le pointeur qui la quitte).
+    overlay: Mode,
+    back: Surface,
+    damage: Region,
+    glyphs: GlyphCache,
+    icons: IconCache,
+    events: Vec<DesktopEvent>,
+    lost: u32,
+}
+
+impl core::fmt::Debug for Desktop<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Desktop")
+            .field("screen", &self.seat.screen())
+            .field("windows", &self.seat.stack().len())
+            .field("mode", &self.seat.mode())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Interface vide en pile verticale, sans marge.
+fn new_ui<'f, 'a>(
+    fonts: Fonts<'f, 'a>,
+    atlas: &Atlas<'a>,
+    dir: Dir,
+    root: Style,
+) -> Result<Ui<'f, 'a>, UiError> {
+    let mut ui = Ui::new(fonts, root)?;
+    ui.set_atlas(atlas.clone());
+    ui.set_direction(dir);
+    Ok(ui)
+}
+
+fn column() -> Style {
+    Style::new(Kind::Stack(Axis::Vertical))
+}
+
+fn dispatch(ui: &mut Ui<'_, '_>, input: Input) -> Result<(), UiError> {
+    let mut work = ui.default_work();
+    ui.dispatch(input, &mut NoClipboard, &mut work)
+}
+
+fn frame_ui(ui: &mut Ui<'_, '_>, size: Size) -> Result<(), UiError> {
+    let mut work = ui.default_work();
+    ui.frame(size, &mut work).map(|_| ())
+}
+
+impl<'f, 'a> Desktop<'f, 'a> {
+    /// Bureau d'un écran de taille `screen` : panneau côté début, lanceur
+    /// sur les applications `apps`, aucun fenêtre.
+    ///
+    /// # Errors
+    /// [`DesktopError::Canvas`] si l'écran dépasse ce qu'un canevas porte ;
+    /// [`DesktopError::Ui`] si une interface du bureau est refusée.
+    pub fn new(
+        fonts: Fonts<'f, 'a>,
+        atlas: Atlas<'a>,
+        screen: Size,
+        look: Look,
+        apps: Box<dyn AppList>,
+        texts: &DesktopTexts<'_>,
+    ) -> Result<Self, DesktopError> {
+        let palette = app_palette(look.scheme, look.theme);
+        let back = Surface::new(
+            screen.width,
+            screen.height,
+            Color::from_argb(palette.get(Token::Bureau).argb()),
+        )?;
+        // Panneau : rail de 56 px, marges de 8 px, écart de 4 px.
+        let mut panel = new_ui(
+            fonts,
+            &atlas,
+            look.dir,
+            Style {
+                padding: Edges {
+                    top: Space::S,
+                    bottom: Space::S,
+                    ..Edges::default()
+                },
+                gap: Space::Xs,
+                align: Align::Center,
+                ..column()
+            },
+        )?;
+        panel.set_background(Token::Systeme);
+        let root = panel.root();
+        let logo = LogoButton::add(&mut panel, root, IconId::of("jaspe"), texts.applications)?;
+        let mut launcher = new_ui(fonts, &atlas, look.dir, column())?;
+        launcher.set_background(Token::Systeme);
+        let root = launcher.root();
+        let launcher_id = Launcher::add(&mut launcher, root, apps, &texts.launcher)?;
+        let mut switcher = new_ui(fonts, &atlas, look.dir, column())?;
+        // Le sélecteur se pose sur le bureau déjà composé.
+        switcher.set_opaque(false);
+        let root = switcher.root();
+        let switcher_id = Switcher::add(
+            &mut switcher,
+            root,
+            Box::new(Snapshot::default()),
+            &texts.switcher,
+        )?;
+        let mut desktop = Self {
+            fonts,
+            atlas,
+            icon_draw: None,
+            look,
+            palette,
+            seat: Seat::new(screen, look.dir),
+            frames: Vec::new(),
+            panel,
+            logo,
+            launcher,
+            launcher_id,
+            switcher,
+            switcher_id,
+            switching: Vec::new(),
+            previews: Vec::new(),
+            shown: Mode::Normal,
+            overlay: Mode::Normal,
+            back,
+            damage: Region::new(),
+            glyphs: GlyphCache::new(CACHE),
+            icons: IconCache::new(CACHE),
+            events: Vec::new(),
+            lost: 0,
+        };
+        desktop.damage_all();
+        desktop.layout()?;
+        Ok(desktop)
+    }
+
+    /// Dessin des icônes pré-rendues (logos des pierres et des
+    /// applications installées), pour toutes les surfaces du bureau.
+    pub fn set_icon_draw(&mut self, draw: IconDraw) {
+        self.icon_draw = Some(draw);
+        self.panel.set_icon_draw(draw);
+        self.launcher.set_icon_draw(draw);
+        self.switcher.set_icon_draw(draw);
+        for f in self.frames.iter_mut().flatten() {
+            f.ui.set_icon_draw(draw);
+        }
+        self.damage_all();
+    }
+
+    /// Le poste : pile des fenêtres, mode, raccourcis (lecture).
+    #[must_use]
+    pub const fn seat(&self) -> &Seat {
+        &self.seat
+    }
+
+    /// Apparence.
+    #[must_use]
+    pub const fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Change l'apparence : tout est redessiné.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`] si une interface refuse la nouvelle mise en
+    /// page.
+    pub fn set_look(&mut self, look: Look) -> Result<(), DesktopError> {
+        self.palette = app_palette(look.scheme, look.theme);
+        if look.dir != self.look.dir {
+            self.seat.set_screen(self.seat.screen(), look.dir);
+            self.panel.set_direction(look.dir);
+            self.launcher.set_direction(look.dir);
+            self.switcher.set_direction(look.dir);
+            for f in self.frames.iter_mut().flatten() {
+                f.ui.set_direction(look.dir);
+            }
+        }
+        self.look = look;
+        self.damage_all();
+        self.pump()
+    }
+
+    /// L'écran change de taille : tout est redessiné, les fenêtres sont
+    /// ramenées à portée.
+    ///
+    /// # Errors
+    /// [`DesktopError::Canvas`] si la taille dépasse ce qu'un canevas
+    /// porte.
+    pub fn resize(&mut self, screen: Size) -> Result<(), DesktopError> {
+        self.back = Surface::new(screen.width, screen.height, self.color(Token::Bureau))?;
+        self.seat.set_screen(screen, self.look.dir);
+        self.damage_all();
+        self.pump()
+    }
+
+    /// Remplace la liste des applications du lanceur.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`].
+    pub fn set_apps(&mut self, apps: Box<dyn AppList>) -> Result<(), DesktopError> {
+        self.launcher
+            .update::<Launcher, _>(self.launcher_id, |l, _| {
+                l.set_model(apps);
+                (Reply::RELAYOUT, ())
+            })?;
+        self.layout()
+    }
+
+    fn color(&self, token: Token) -> Color {
+        Color::from_argb(self.palette.get(token).argb())
+    }
+
+    fn frame(&self, id: WindowId) -> Option<&Frame<'f, 'a>> {
+        self.frames
+            .get(id.slot())
+            .and_then(Option::as_ref)
+            .filter(|f| f.id == id)
+    }
+
+    fn frame_mut(&mut self, id: WindowId) -> Option<&mut Frame<'f, 'a>> {
+        self.frames
+            .get_mut(id.slot())
+            .and_then(Option::as_mut)
+            .filter(|f| f.id == id)
+    }
+
+    /// Ouvre une fenêtre : elle passe devant et reçoit le clavier. Sa zone
+    /// cliente est remplie de `surface` jusqu'à ce que l'application y
+    /// dessine ([`Desktop::buffer`]).
+    ///
+    /// # Errors
+    /// [`DesktopError::TooManyWindows`] ; [`DesktopError::Ui`] et
+    /// [`DesktopError::Canvas`] si sa décoration ou son tampon sont
+    /// refusés (rien n'est alors ouvert).
+    pub fn open_window(&mut self, spec: &WindowSpec<'_>) -> Result<WindowId, DesktopError> {
+        let outer = |s: Size| {
+            Size::new(
+                s.width.saturating_add(2),
+                s.height
+                    .saturating_add(u32::try_from(TITLE_BAR).unwrap_or(0))
+                    .saturating_add(1),
+            )
+        };
+        let id = self
+            .seat
+            .open(outer(spec.size), outer(spec.min))
+            .ok_or(DesktopError::TooManyWindows)?;
+        match self.build(id, spec) {
+            Ok(frame) => {
+                let slot = id.slot();
+                if self.frames.len() <= slot {
+                    self.frames.resize_with(slot.saturating_add(1), || None);
+                }
+                if let Some(place) = self.frames.get_mut(slot) {
+                    *place = Some(frame);
+                }
+                self.pump()?;
+                Ok(id)
+            }
+            Err(e) => {
+                self.seat.close(id);
+                // Ce que la fenêtre mort-née a fait dire au poste est jeté.
+                self.seat.drain().for_each(drop);
+                Err(e)
+            }
+        }
+    }
+
+    fn build(
+        &mut self,
+        id: WindowId,
+        spec: &WindowSpec<'_>,
+    ) -> Result<Frame<'f, 'a>, DesktopError> {
+        let client = self
+            .seat
+            .stack()
+            .client_rect(id)
+            .ok_or(DesktopError::UnknownWindow)?
+            .size();
+        let buffer = Surface::new(client.width, client.height, self.color(Token::Surface))?;
+        let mut ui = new_ui(self.fonts, &self.atlas, self.look.dir, column())?;
+        // La barre se pose sur le fond à pans que le compositeur a peint.
+        ui.set_opaque(false);
+        if let Some(draw) = self.icon_draw {
+            ui.set_icon_draw(draw);
+        }
+        let root = ui.root();
+        let mut work = ui.default_work();
+        let bar = TitleBar::add(&mut ui, root, spec.app, spec.title, spec.icon, &mut work)?;
+        let root = self.panel.root();
+        let mut work = self.panel.default_work();
+        let button = PanelApp::add(&mut self.panel, root, spec.app, spec.icon, &mut work)?;
+        Ok(Frame {
+            id,
+            ui,
+            bar,
+            app: String::from(clip(spec.app, crate::chrome::MAX_TITLE_BYTES)),
+            title: String::from(clip(spec.title, crate::chrome::MAX_TITLE_BYTES)),
+            icon: spec.icon,
+            buffer,
+            button,
+        })
+    }
+
+    /// Ferme une fenêtre.
+    ///
+    /// # Errors
+    /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Ui`].
+    pub fn close_window(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        let button = self
+            .frame(id)
+            .map(|f| f.button)
+            .ok_or(DesktopError::UnknownWindow)?;
+        self.seat.close(id);
+        self.panel.remove(button)?;
+        if let Some(place) = self.frames.get_mut(id.slot()) {
+            *place = None;
+        }
+        self.pump()
+    }
+
+    /// Passe une fenêtre devant et lui donne le clavier.
+    ///
+    /// # Errors
+    /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Ui`].
+    pub fn focus_window(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        if !self.seat.focus(id) {
+            return Err(DesktopError::UnknownWindow);
+        }
+        self.pump()
+    }
+
+    /// Remplace le titre du document d'une fenêtre.
+    ///
+    /// # Errors
+    /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Ui`].
+    pub fn set_title(&mut self, id: WindowId, title: &str) -> Result<(), DesktopError> {
+        let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
+        f.title = String::from(clip(title, crate::chrome::MAX_TITLE_BYTES));
+        let mut work = f.ui.default_work();
+        TitleBar::set_title(&mut f.ui, f.bar, title, &mut work)?;
+        self.layout()
+    }
+
+    /// Tampon de la zone cliente de la fenêtre, à sa taille courante : un
+    /// tampon d'une autre taille est remplacé (rempli de `surface`).
+    /// L'application y dessine puis déclare ce qu'elle a changé
+    /// ([`Desktop::damage_client`]).
+    ///
+    /// # Errors
+    /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Canvas`].
+    pub fn buffer(&mut self, id: WindowId) -> Result<&mut Surface, DesktopError> {
+        let size = self
+            .seat
+            .stack()
+            .client_rect(id)
+            .ok_or(DesktopError::UnknownWindow)?
+            .size();
+        let fill = self.color(Token::Surface);
+        let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
+        if (f.buffer.width(), f.buffer.height()) != (size.width, size.height) {
+            f.buffer = Surface::new(size.width, size.height, fill)?;
+        }
+        Ok(&mut f.buffer)
+    }
+
+    /// L'application a redessiné `rect` (en pixels de sa zone cliente).
+    pub fn damage_client(&mut self, id: WindowId, rect: Rect) {
+        if let Some(client) = self.seat.stack().client_rect(id)
+            && !self.seat.stack().is_minimized(id)
+        {
+            let on_screen = rect.translate(client.x0(), client.y0()).intersect(&client);
+            self.damage.add(on_screen);
+        }
+    }
+
+    /// Tout l'écran est à recomposer.
+    pub fn damage_all(&mut self) {
+        self.damage
+            .add(Rect::from_origin_size(Point::ORIGIN, self.seat.screen()));
+    }
+
+    /// Vide la file de ce que le bureau demande.
+    pub fn drain(&mut self) -> impl Iterator<Item = DesktopEvent> + '_ {
+        self.events.drain(..)
+    }
+
+    /// Demandes perdues faute de place dans la file.
+    #[must_use]
+    pub const fn lost_events(&self) -> u32 {
+        self.lost.saturating_add(self.seat.lost_events())
+    }
+
+    fn push(&mut self, event: DesktopEvent) {
+        if self.events.len() >= MAX_EVENTS {
+            self.lost = self.lost.saturating_add(1);
+        } else {
+            self.events.push(event);
+        }
+    }
+
+    /// Reçoit une entrée brute.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`] si une interface du bureau épuise son budget.
+    pub fn handle(&mut self, input: RawInput) -> Result<(), DesktopError> {
+        self.seat.handle(input);
+        self.pump()
+    }
+
+    /// Applique ce que le poste a décidé, puis ce que les surfaces du
+    /// bureau en ont fait, jusqu'à ce que plus rien ne bouge.
+    fn pump(&mut self) -> Result<(), DesktopError> {
+        for _ in 0..MAX_ROUNDS {
+            self.sync_mode()?;
+            let events: Vec<Event> = self.seat.drain().collect();
+            let quiet = events.is_empty();
+            for e in events {
+                match e {
+                    Event::Client { window, event } => {
+                        self.push(DesktopEvent::Client { window, event });
+                    }
+                    Event::Panel(input) => dispatch(&mut self.panel, input)?,
+                    Event::Overlay(input) => match self.overlay {
+                        Mode::Launcher => dispatch(&mut self.launcher, input)?,
+                        Mode::Switcher => dispatch(&mut self.switcher, input)?,
+                        Mode::Normal => {}
+                    },
+                    Event::Global(action) => self.global(action)?,
+                }
+            }
+            let acted = self.actions();
+            if quiet && !acted {
+                break;
+            }
+        }
+        self.sync_mode()?;
+        self.sync_frames()?;
+        self.layout()
+    }
+
+    /// Un raccourci global a été reconnu (le mode du poste a déjà changé).
+    fn global(&mut self, action: GlobalAction) -> Result<(), DesktopError> {
+        let step = |s: &mut Switcher, back: bool| {
+            if back {
+                s.previous();
+            } else {
+                s.next();
+            }
+        };
+        match action {
+            GlobalAction::ToggleLauncher | GlobalAction::SwitcherCancel => {}
+            GlobalAction::SwitcherOpen { backward } => {
+                self.sync_mode()?;
+                if backward {
+                    // Du curseur d'ouverture (la deuxième) à la dernière.
+                    self.switcher
+                        .update::<Switcher, _>(self.switcher_id, |s, _| {
+                            step(s, true);
+                            step(s, true);
+                            (Reply::REPAINT, ())
+                        })?;
+                }
+            }
+            GlobalAction::SwitcherNext | GlobalAction::SwitcherPrevious => {
+                let back = action == GlobalAction::SwitcherPrevious;
+                self.switcher
+                    .update::<Switcher, _>(self.switcher_id, |s, _| {
+                        step(s, back);
+                        (Reply::REPAINT, ())
+                    })?;
+            }
+            GlobalAction::SwitcherCommit => {
+                let chosen = self
+                    .switcher
+                    .get::<Switcher>(self.switcher_id)
+                    .and_then(Switcher::chosen)
+                    .and_then(|i| self.switching.get(i).copied());
+                if let Some(w) = chosen {
+                    self.seat.focus(w);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ce que le panneau, le lanceur et le sélecteur ont signalé. Rend
+    /// `true` si quelque chose a été fait.
+    fn actions(&mut self) -> bool {
+        let mut acted = false;
+        let panel: Vec<_> = self.panel.drain_actions().collect();
+        for a in panel {
+            if a.kind != ActionKind::Activated {
+                continue;
+            }
+            acted = true;
+            if a.id == self.logo {
+                self.seat.set_mode(if self.seat.mode() == Mode::Launcher {
+                    Mode::Normal
+                } else {
+                    Mode::Launcher
+                });
+            } else if let Some(w) = self
+                .frames
+                .iter()
+                .flatten()
+                .find(|f| f.button == a.id)
+                .map(|f| f.id)
+            {
+                self.seat.set_mode(Mode::Normal);
+                self.seat.focus(w);
+            }
+        }
+        let launcher: Vec<_> = self.launcher.drain_actions().collect();
+        for a in launcher {
+            match a.kind {
+                ActionKind::Selected(index) => {
+                    self.push(DesktopEvent::Launch(index));
+                    self.seat.set_mode(Mode::Normal);
+                }
+                ActionKind::Dismissed => self.seat.set_mode(Mode::Normal),
+                _ => continue,
+            }
+            acted = true;
+        }
+        let switcher: Vec<_> = self.switcher.drain_actions().collect();
+        for a in switcher {
+            match a.kind {
+                ActionKind::Selected(index) => {
+                    self.seat.set_mode(Mode::Normal);
+                    if let Some(w) = self.switching.get(index).copied() {
+                        self.seat.focus(w);
+                    }
+                }
+                ActionKind::Dismissed => self.seat.set_mode(Mode::Normal),
+                _ => continue,
+            }
+            acted = true;
+        }
+        acted
+    }
+
+    /// La surface ouverte par-dessus le bureau a changé : elle est
+    /// préparée (recherche vidée, liste des fenêtres figée, focus), le
+    /// bouton-logo le montre, tout l'écran est à recomposer.
+    fn sync_mode(&mut self) -> Result<(), DesktopError> {
+        let mode = self.seat.mode();
+        if mode == self.shown {
+            return Ok(());
+        }
+        self.shown = mode;
+        if mode != Mode::Normal {
+            self.overlay = mode;
+        }
+        self.damage_all();
+        match mode {
+            Mode::Normal => {}
+            Mode::Launcher => {
+                self.launcher
+                    .update::<Launcher, _>(self.launcher_id, |l, _| {
+                        l.set_query("");
+                        (Reply::RELAYOUT, ())
+                    })?;
+                frame_ui(&mut self.launcher, self.seat.stack().area().size())?;
+                let mut work = self.launcher.default_work();
+                self.launcher
+                    .set_focus(Some(self.launcher_id), true, &mut work)?;
+            }
+            Mode::Switcher => {
+                self.switching = self
+                    .seat
+                    .stack()
+                    .recent()
+                    .iter()
+                    .copied()
+                    .take(MAX_WINDOWS)
+                    .collect();
+                let fill = self.color(Token::Champ);
+                // Une fenêtre dont l'aperçu est refusé sort du sélecteur :
+                // les rangs de la liste et des aperçus restent les mêmes.
+                let shown: Vec<(WindowId, Surface)> = self
+                    .switching
+                    .iter()
+                    .filter_map(|w| Some((*w, preview(&self.frame(*w)?.buffer, fill)?)))
+                    .collect();
+                self.switching = shown.iter().map(|s| s.0).collect();
+                let rows = self
+                    .switching
+                    .iter()
+                    .filter_map(|w| self.frame(*w))
+                    .map(|f| (f.app.clone(), f.title.clone(), f.icon))
+                    .collect();
+                self.previews = shown.into_iter().map(|s| s.1).collect();
+                self.switcher
+                    .update::<Switcher, _>(self.switcher_id, |s, _| {
+                        s.set_model(Box::new(Snapshot { rows }));
+                        (Reply::RELAYOUT, ())
+                    })?;
+                frame_ui(&mut self.switcher, self.seat.screen())?;
+                let mut work = self.switcher.default_work();
+                self.switcher
+                    .set_focus(Some(self.switcher_id), true, &mut work)?;
+            }
+        }
+        let open = mode == Mode::Launcher;
+        self.panel.update::<LogoButton, _>(self.logo, |b, _| {
+            b.set_open(open);
+            (Reply::REPAINT, ())
+        })?;
+        Ok(())
+    }
+
+    /// Les barres de titre et les boutons du panneau suivent l'état que le
+    /// poste donne à chaque fenêtre.
+    fn sync_frames(&mut self) -> Result<(), DesktopError> {
+        for slot in 0..self.frames.len() {
+            let Some(f) = self.frames.get_mut(slot).and_then(Option::as_mut) else {
+                continue;
+            };
+            let Some(chrome) = self.seat.chrome(f.id) else {
+                continue;
+            };
+            if f.ui.get::<TitleBar>(f.bar).map(TitleBar::chrome) != Some(chrome) {
+                f.ui.update::<TitleBar, _>(f.bar, |b, _| {
+                    b.set_chrome(chrome);
+                    (Reply::REPAINT, ())
+                })?;
+            }
+            if self.panel.get::<PanelApp>(f.button).map(PanelApp::front) != Some(chrome.active) {
+                self.panel.update::<PanelApp, _>(f.button, |b, _| {
+                    b.set_front(chrome.active);
+                    (Reply::REPAINT, ())
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Met en page ce qui est montré : les entrées suivantes sont routées
+    /// sur cette géométrie.
+    fn layout(&mut self) -> Result<(), DesktopError> {
+        frame_ui(&mut self.panel, self.seat.panel_rect().size())?;
+        match self.shown {
+            Mode::Normal => {}
+            Mode::Launcher => frame_ui(&mut self.launcher, self.seat.stack().area().size())?,
+            Mode::Switcher => frame_ui(&mut self.switcher, self.seat.screen())?,
+        }
+        for slot in 0..self.frames.len() {
+            let Some(f) = self.frames.get_mut(slot).and_then(Option::as_mut) else {
+                continue;
+            };
+            if let Some(r) = self.seat.stack().rect(f.id) {
+                let bar = Size::new(r.width(), u32::try_from(TITLE_BAR).unwrap_or(0));
+                frame_ui(&mut f.ui, bar)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Recompose les zones abîmées dans le tampon arrière et les présente
+    /// à `screen`. Sans rien d'abîmé, rien n'est écrit.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`] si une interface du bureau épuise son budget.
+    pub fn render(&mut self, screen: &mut dyn Screen) -> Result<RenderStats, DesktopError> {
+        self.pump()?;
+        let whole = Rect::from_origin_size(Point::ORIGIN, self.seat.screen());
+        // Ce que chaque interface a redessiné, à sa place sur l'écran.
+        let mut damage = core::mem::take(&mut self.damage);
+        let mut gather = |ui: &mut Ui<'_, '_>, at: Point| {
+            for r in ui.take_damage().rects() {
+                damage.add(r.translate(at.x, at.y));
+            }
+        };
+        gather(&mut self.panel, self.seat.panel_rect().origin());
+        match self.shown {
+            Mode::Normal => {}
+            Mode::Launcher => gather(&mut self.launcher, self.seat.stack().area().origin()),
+            Mode::Switcher => gather(&mut self.switcher, Point::ORIGIN),
+        }
+        for f in self.frames.iter_mut().flatten() {
+            if let Some(r) = self.seat.stack().rect(f.id)
+                && !self.seat.stack().is_minimized(f.id)
+            {
+                gather(&mut f.ui, r.origin());
+            } else {
+                // Réduite : ce qu'elle redessine attendra son retour.
+                let _ = f.ui.take_damage();
+            }
+        }
+        for r in self.seat.take_damage().rects() {
+            damage.add(*r);
+        }
+        damage.clip(&whole);
+        let mut stats = RenderStats::default();
+        for d in damage.rects() {
+            self.compose(*d);
+            screen.present(&self.back.pixels(), *d);
+            stats.rects = stats.rects.saturating_add(1);
+            stats.pixels = stats.pixels.saturating_add(d.area());
+        }
+        Ok(stats)
+    }
+
+    /// Recompose la zone `d` du tampon arrière, du fond vers le dessus.
+    fn compose(&mut self, d: Rect) {
+        let palette = self.palette;
+        let color = |t: Token| Color::from_argb(palette.get(t).argb());
+        let screen = self.seat.screen();
+        let stack = self.seat.stack();
+        let area = stack.area();
+        let panel_rect = self.seat.panel_rect();
+        let mut canvas = self.back.canvas();
+        let mut res = Resources {
+            palette,
+            glyphs: &mut self.glyphs,
+            icons: &mut self.icons,
+        };
+        canvas.set_clip(PanRect::plain(d));
+        if self.shown == Mode::Launcher {
+            // Le lanceur couvre toute la zone des fenêtres, opaque.
+            render_ui(&self.launcher, &mut canvas, area, d, &mut res, None);
+        } else {
+            wallpaper(&mut canvas, screen, self.look.dir, d, &palette);
+            for &id in stack.order() {
+                let (Some(rect), Some(client), Some(f)) = (
+                    stack.rect(id),
+                    stack.client_rect(id),
+                    self.frames
+                        .get(id.slot())
+                        .and_then(Option::as_ref)
+                        .filter(|f| f.id == id),
+                ) else {
+                    continue;
+                };
+                let foot = Rect::from_ltrb(
+                    rect.x0(),
+                    rect.y0(),
+                    rect.x1(),
+                    rect.y1().saturating_add(STRATE),
+                );
+                if stack.is_minimized(id) || !foot.intersects(&d) {
+                    continue;
+                }
+                let shape = PanRect::new(rect, WINDOW_PAN);
+                canvas.set_clip(PanRect::plain(d));
+                canvas.fill_strate(
+                    &shape,
+                    u32::try_from(STRATE).unwrap_or(0),
+                    color(Token::Strate),
+                );
+                canvas.fill_pan(&shape, color(Token::Surface));
+                // Barre de titre : la forme de la fenêtre, sur 36 px.
+                let bar = Rect::from_ltrb(
+                    rect.x0(),
+                    rect.y0(),
+                    rect.x1(),
+                    rect.y0().saturating_add(TITLE_BAR),
+                );
+                let bar_d = bar.intersect(&d);
+                if !bar_d.is_empty() {
+                    canvas.set_clip(PanRect::plain(bar_d));
+                    canvas.fill_pan(&shape, color(Token::Systeme));
+                }
+                // Pixels de l'application, rognés aux pans de la fenêtre.
+                let have = Rect::from_origin_size(
+                    client.origin(),
+                    Size::new(f.buffer.width(), f.buffer.height()),
+                )
+                .intersect(&client)
+                .intersect(&d);
+                if !have.is_empty() {
+                    canvas.set_clip(shape);
+                    canvas.blit(
+                        &f.buffer.pixels(),
+                        have.translate(client.x0().saturating_neg(), client.y0().saturating_neg()),
+                        have.origin(),
+                    );
+                }
+                render_ui(&f.ui, &mut canvas, bar, d, &mut res, None);
+                canvas.set_clip(PanRect::plain(d));
+                canvas.stroke_pan(&shape, 1, color(Token::Bordure));
+                // Arête de la fenêtre active : 2 px `encre` en haut.
+                if self.seat.chrome(id).is_some_and(|c| c.active) {
+                    let edge = Rect::from_ltrb(
+                        rect.x0(),
+                        rect.y0(),
+                        rect.x1(),
+                        rect.y0().saturating_add(2),
+                    )
+                    .intersect(&d);
+                    if !edge.is_empty() {
+                        canvas.set_clip(PanRect::plain(edge));
+                        canvas.fill_pan(&shape, color(Token::Encre));
+                    }
+                }
+            }
+        }
+        render_ui(&self.panel, &mut canvas, panel_rect, d, &mut res, None);
+        // Filet du panneau, côté fin.
+        let x = match self.look.dir {
+            Dir::Ltr => panel_rect.x1().saturating_sub(1),
+            Dir::Rtl => panel_rect.x0(),
+        };
+        canvas.set_clip(PanRect::plain(d));
+        canvas.fill_rect(
+            Rect::from_ltrb(x, panel_rect.y0(), x.saturating_add(1), panel_rect.y1()),
+            color(Token::Bordure),
+        );
+        if self.shown == Mode::Switcher {
+            let whole = Rect::from_origin_size(Point::ORIGIN, screen);
+            let mut previews = Previews(&self.previews);
+            render_ui(
+                &self.switcher,
+                &mut canvas,
+                whole,
+                d,
+                &mut res,
+                Some(&mut previews),
+            );
+        }
+        canvas.reset_clip();
+    }
+}
+
+/// Dessine dans `canvas` la part de l'interface `ui`, posée en `place` sur
+/// l'écran, qui tombe dans `d` ; ses images fixes viennent de `images`.
+fn render_ui(
+    ui: &Ui<'_, '_>,
+    canvas: &mut Canvas<'_>,
+    place: Rect,
+    d: Rect,
+    res: &mut Resources<'_>,
+    images: Option<&mut dyn Images>,
+) {
+    let part = place.intersect(&d);
+    if part.is_empty() {
+        return;
+    }
+    let (dx, dy) = (place.x0().saturating_neg(), place.y0().saturating_neg());
+    let mut region = Region::new();
+    region.add(part.translate(dx, dy));
+    // Un texte introuvable serait un défaut du bureau lui-même : les tests
+    // comparent le rendu suivi au rendu entier.
+    let origin = Point::new(dx, dy);
+    let _ = match images {
+        Some(images) => ui.render_with(canvas, origin, &region, res, images),
+        None => ui.render(canvas, origin, &region, res),
+    };
+}
+
+/// Fond du bureau dans `d` : aplat `bureau` et anneaux d'une cassure
+/// conchoïdale en `motif`, traits de 2 px sans anticrénelage, centrés près
+/// du coin bas côté fin.
+fn wallpaper(canvas: &mut Canvas<'_>, screen: Size, dir: Dir, d: Rect, palette: &AppPalette) {
+    let color = |t: Token| Color::from_argb(palette.get(t).argb());
+    canvas.set_clip(PanRect::plain(d));
+    canvas.fill_rect(d, color(Token::Bureau));
+    let ink = color(Token::Motif);
+    let (w, h) = (px(screen.width), px(screen.height));
+    for (ox, oy, radius) in RINGS {
+        let from_end = RINGS_CENTER.0.saturating_sub(ox);
+        let cx = match dir {
+            Dir::Ltr => w.saturating_sub(from_end),
+            Dir::Rtl => from_end,
+        };
+        let cy = h.saturating_sub(RINGS_CENTER.1).saturating_add(oy);
+        let (outer, inner) = (radius.saturating_add(1), radius.saturating_sub(1));
+        let rows = d.y0().max(cy.saturating_sub(outer))..d.y1().min(cy.saturating_add(outer));
+        for y in rows {
+            let dy = i64::from(y.saturating_sub(cy));
+            // Demi-corde du disque de rayon `r` à cette rangée.
+            let half = |r: i32| -> Option<i32> {
+                let left = i64::from(r)
+                    .saturating_mul(i64::from(r))
+                    .saturating_sub(dy.saturating_mul(dy));
+                u64::try_from(left)
+                    .ok()
+                    .and_then(|v| i32::try_from(v.isqrt()).ok())
+            };
+            let Some(a) = half(outer) else { continue };
+            let row = |x0: i32, x1: i32| Rect::from_ltrb(x0, y, x1, y.saturating_add(1));
+            match half(inner) {
+                // La rangée traverse le trou : deux arcs.
+                Some(b) => {
+                    canvas.fill_rect(row(cx.saturating_sub(a), cx.saturating_sub(b)), ink);
+                    canvas.fill_rect(row(cx.saturating_add(b), cx.saturating_add(a)), ink);
+                }
+                None => canvas.fill_rect(row(cx.saturating_sub(a), cx.saturating_add(a)), ink),
+            }
+        }
+    }
+}

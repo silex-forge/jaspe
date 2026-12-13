@@ -156,3 +156,21 @@ jaspe-widgets --test=logo logo_button_sheets_match_their_digest
 jaspe-widgets --test=tabs partial_renders_equal_full_renders
 # Ignoré sous Miri seulement — planches : rend douze écrans entiers, non mesuré sous Miri ; sur l'hôte ; sous Miri, the_bar_follows_the_charter_measures et too_many_tabs_overflow_into_a_menu parcourent les mêmes chemins
 jaspe-widgets --test=tabs tab_sheets_match_their_digest
+# Ignoré sous Miri seulement — rend un écran de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer parcourt les mêmes chemins
+jaspe-desktop --test=desktop the_first_render_presents_everything_then_nothing
+# Ignoré sous Miri seulement — rend trois écrans de 1280 × 720 et les relit pixel par pixel ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer parcourt les mêmes chemins
+jaspe-desktop --test=desktop a_window_is_decorated_as_the_charter_says
+# Ignoré sous Miri seulement — met en forme les onze tuiles du lanceur et rend un écran entier ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer parcourt les mêmes chemins du poste et du rendu
+jaspe-desktop --test=desktop the_silex_key_and_the_logo_button_open_the_launcher
+# Ignoré sous Miri seulement — trois fenêtres et leurs aperçus sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer ouvre et valide le même sélecteur
+jaspe-desktop --test=desktop alt_tab_goes_back_to_the_previous_window
+# Ignoré sous Miri seulement — rend trois écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer parcourt les mêmes chemins
+jaspe-desktop --test=desktop a_panel_button_brings_its_window_to_the_front
+# Ignoré sous Miri seulement — soixante-quatre fenêtres et leurs tampons ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer ouvre et ferme une fenêtre par les mêmes chemins
+jaspe-desktop --test=desktop too_many_windows_are_refused_cleanly
+# Ignoré sous Miri seulement — des centaines d'écrans entiers ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer compare l'écran suivi au rendu entier sur un petit écran
+jaspe-desktop --test=desktop incremental_renders_equal_full_renders_under_random_input
+# Ignoré sous Miri seulement — planches : rastérise les logos des pierres et rend sept écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer parcourt les mêmes chemins
+jaspe-desktop --test=desktop desktop_scenes_match_their_digest
+# Ignoré sous Miri seulement — rend cinq écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer prend et dessine les mêmes aperçus
+jaspe-desktop --test=desktop switcher_previews_are_still_images_taken_at_opening

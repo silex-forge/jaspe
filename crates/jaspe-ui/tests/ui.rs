@@ -1679,3 +1679,139 @@ fn the_last_width_painted_is_the_one_drawn() {
         assert_eq!(ui.missing_texts(), round, "tour {round}");
     }
 }
+
+/// Une interface non opaque (décoration d'une fenêtre, bandeau posé sur le
+/// bureau) ne peint pas de fond : ce que l'appelant a composé dessous
+/// reste, seuls ses widgets sont dessinés par-dessus.
+#[test]
+fn a_non_opaque_interface_keeps_what_is_under_it() {
+    const UNDER: u32 = 0xFF12_3456;
+    let f = fonts();
+    let (mut ui, ids) = grid(&f, 1);
+    assert!(ui.opaque());
+    frame(&mut ui, 64, 56);
+    let _ = ui.take_damage();
+    let mut opaque = Surface::new(64, 56, jaspe_raster::Color::from_argb(UNDER)).unwrap();
+    render_all(&ui, &mut opaque);
+    assert!(opaque.data().iter().all(|p| *p != UNDER));
+
+    ui.set_opaque(false);
+    assert!(!ui.opaque());
+    // Le fond change sous toute l'interface : tout est à recomposer.
+    assert_eq!(ui.take_damage().bounds(), Rect::from_ltrb(0, 0, 64, 56));
+    let mut bare = Surface::new(64, 56, jaspe_raster::Color::from_argb(UNDER)).unwrap();
+    render_all(&ui, &mut bare);
+    // Le témoin est un aplat à pans de 2 px : ses coins coupés laissent
+    // voir le dessous.
+    let cell = jaspe_geom::PanRect::new(ui.rect(ids[0]).unwrap(), 2);
+    for y in 0..56 {
+        for x in 0..64 {
+            let (o, b) = (opaque.pixel(x, y).unwrap(), bare.pixel(x, y).unwrap());
+            if cell.contains(Point::new(x, y)) {
+                assert_eq!(b, o, "le widget est dessiné pareil en ({x}, {y})");
+            } else {
+                assert_eq!(b, UNDER, "rien n'est peint hors du widget en ({x}, {y})");
+            }
+        }
+    }
+    // Répéter le réglage n'abîme rien.
+    ui.set_opaque(false);
+    assert!(ui.take_damage().is_empty());
+}
+
+/// Widget qui pose une image fixe de l'appelant sur toute sa boîte.
+#[derive(Default)]
+struct Picture;
+
+impl Widget for Picture {
+    fn role(&self) -> Role {
+        Role::Group
+    }
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        out.push(Item::Image {
+            rect: cx.rect(),
+            image: jaspe_ui::display::ImageId(7),
+        });
+    }
+}
+
+/// Source d'images qui garde un état : ce qu'un crochet sans contexte
+/// ([`Ui::set_image_draw`]) ne peut pas faire. Le compositeur y range les
+/// aperçus de ses fenêtres.
+struct Tints {
+    asked: Vec<(u64, Rect)>,
+}
+
+impl jaspe_ui::Images for Tints {
+    fn draw(
+        &mut self,
+        canvas: &mut jaspe_raster::Canvas<'_>,
+        image: jaspe_ui::display::ImageId,
+        rect: Rect,
+    ) {
+        self.asked.push((image.0, rect));
+        canvas.fill_rect(
+            rect,
+            jaspe_raster::Color::from_argb(0xFF00_0000 | image.0 as u32),
+        );
+    }
+}
+
+#[test]
+fn a_render_can_draw_images_from_a_stateful_source() {
+    let f = fonts();
+    let (mut ui, _) = grid(&f, 1);
+    let pic = ui.add(ui.root(), cell(), Picture).unwrap();
+    frame(&mut ui, 64, 56);
+    let at = ui.rect(pic).unwrap();
+    assert_eq!(at.size(), Size::new(40, 32));
+    let mut region = Region::new();
+    region.add(Rect::from_ltrb(0, 0, 64, 56));
+    let mut glyphs = GlyphCache::new(1 << 20);
+    let mut icons = IconCache::new(1 << 16);
+    let mut res = Resources {
+        palette: app_palette(Scheme::DEFAULT, Theme::Light),
+        glyphs: &mut glyphs,
+        icons: &mut icons,
+    };
+    // Sans source, l'image n'est pas dessinée (le fond reste).
+    let mut plain = Surface::new(64, 56, jaspe_raster::Color::from_argb(0)).unwrap();
+    assert_eq!(
+        ui.render(&mut plain.canvas(), Point::ORIGIN, &region, &mut res),
+        0
+    );
+    let mut s = Surface::new(64, 56, jaspe_raster::Color::from_argb(0)).unwrap();
+    let mut tints = Tints { asked: Vec::new() };
+    assert_eq!(
+        ui.render_with(
+            &mut s.canvas(),
+            Point::ORIGIN,
+            &region,
+            &mut res,
+            &mut tints
+        ),
+        0
+    );
+    assert_eq!(tints.asked, [(7, at)]);
+    for y in 0..56 {
+        for x in 0..64 {
+            let want = if at.contains(Point::new(x, y)) {
+                0xFF00_0007
+            } else {
+                plain.pixel(x, y).unwrap()
+            };
+            assert_eq!(s.pixel(x, y), Some(want), "({x}, {y})");
+        }
+    }
+    // Le canevas décalé : la zone donnée à la source suit.
+    let mut shifted = Surface::new(40, 40, jaspe_raster::Color::from_argb(0)).unwrap();
+    let mut tints = Tints { asked: Vec::new() };
+    ui.render_with(
+        &mut shifted.canvas(),
+        Point::new(5, 3),
+        &region,
+        &mut res,
+        &mut tints,
+    );
+    assert_eq!(tints.asked, [(7, at.translate(-5, -3))]);
+}

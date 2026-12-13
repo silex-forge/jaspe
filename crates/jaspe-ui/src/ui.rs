@@ -349,6 +349,8 @@ pub struct Ui<'f, 'a> {
     size: Size,
     dir: Dir,
     background: Token,
+    /// Le fond est peint sous tout dégât avant le dessin.
+    opaque: bool,
     pointer: Option<Point>,
     hover: Option<u32>,
     focus: Option<u32>,
@@ -462,6 +464,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             size: Size::new(0, 0),
             dir: Dir::Ltr,
             background: Token::Surface,
+            opaque: true,
             pointer: None,
             hover: None,
             focus: None,
@@ -1122,6 +1125,27 @@ impl<'f, 'a> Ui<'f, 'a> {
     pub fn set_background(&mut self, token: Token) {
         if token != self.background {
             self.background = token;
+            self.damage
+                .add(Rect::from_origin_size(Point::ORIGIN, self.size));
+        }
+    }
+
+    /// Le fond est-il peint sous tout dégât ?
+    #[must_use]
+    pub const fn opaque(&self) -> bool {
+        self.opaque
+    }
+
+    /// Interface opaque (par défaut) ou posée sur ce que l'appelant a déjà
+    /// composé : non opaque, [`Ui::render`] ne peint aucun fond, seulement
+    /// les widgets. C'est le cas de la décoration d'une fenêtre, peinte
+    /// sur la forme à pans de la fenêtre, et d'un bandeau posé sur le
+    /// bureau. Ce n'est pas une transparence : aucun pixel n'est mélangé,
+    /// et l'appelant recompose lui-même ce qu'il y a dessous avant chaque
+    /// rendu d'une zone abîmée.
+    pub fn set_opaque(&mut self, opaque: bool) {
+        if opaque != self.opaque {
+            self.opaque = opaque;
             self.damage
                 .add(Rect::from_origin_size(Point::ORIGIN, self.size));
         }
@@ -1911,6 +1935,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                     icon_fn: None,
                     icon_draw: None,
                     image_draw: None,
+                    images: None,
                     caches: None,
                 },
             );
@@ -1965,6 +1990,31 @@ impl<'f, 'a> Ui<'f, 'a> {
         region: &Region,
         res: &mut Resources<'_>,
     ) -> u32 {
+        self.render_images(canvas, origin, region, res, None)
+    }
+
+    /// Comme [`Ui::render`], les images fixes ([`Item::Image`]) étant
+    /// dessinées par `images` plutôt que par le crochet
+    /// [`Ui::set_image_draw`].
+    pub fn render_with(
+        &self,
+        canvas: &mut Canvas<'_>,
+        origin: Point,
+        region: &Region,
+        res: &mut Resources<'_>,
+        images: &mut dyn Images,
+    ) -> u32 {
+        self.render_images(canvas, origin, region, res, Some(images))
+    }
+
+    fn render_images(
+        &self,
+        canvas: &mut Canvas<'_>,
+        origin: Point,
+        region: &Region,
+        res: &mut Resources<'_>,
+        images: Option<&mut dyn Images>,
+    ) -> u32 {
         let palette = res.palette;
         let color = |t: Token| Color::from_argb(palette.get(t).argb());
         let mut painter = ListPainter {
@@ -1973,6 +2023,7 @@ impl<'f, 'a> Ui<'f, 'a> {
             icon_fn: self.icon_fn,
             icon_draw: self.icon_draw,
             image_draw: self.image_draw,
+            images,
             caches: Some((&mut *res.glyphs, &mut *res.icons)),
         };
         let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
@@ -1984,7 +2035,9 @@ impl<'f, 'a> Ui<'f, 'a> {
                 continue;
             }
             canvas.set_clip(PanRect::plain(area.translate(dx, dy)));
-            canvas.fill_rect(area.translate(dx, dy), color(self.background));
+            if self.opaque {
+                canvas.fill_rect(area.translate(dx, dy), color(self.background));
+            }
             for &i in &self.order {
                 let Some(s) = self.slot(i) else { continue };
                 if !s.live || !s.bounds.intersects(&area) {
@@ -2753,16 +2806,17 @@ pub fn press(
 /// Textes et icônes d'une liste pour `jaspe-display` : le magasin de textes
 /// de la fenêtre, et les caches du fil au rendu (sans eux, seule l'encre
 /// est lue : calcul de l'emprise).
-struct ListPainter<'u, 'f, 'a, 'r> {
+struct ListPainter<'u, 'f, 'a, 'r, 'i> {
     texts: &'u TextStore<'f, 'a>,
     atlas: Option<&'u Atlas<'a>>,
     icon_fn: Option<IconFn>,
     icon_draw: Option<IconDraw>,
     image_draw: Option<ImageDraw>,
+    images: Option<&'i mut (dyn Images + 'i)>,
     caches: Option<(&'r mut GlyphCache, &'r mut IconCache)>,
 }
 
-impl Painter for ListPainter<'_, '_, '_, '_> {
+impl Painter for ListPainter<'_, '_, '_, '_, '_> {
     fn text_ink(&self, t: &TextRef) -> Option<Rect> {
         self.texts
             .drawn(t.text, t.rev, t.width, t.lines, t.dir)
@@ -2812,12 +2866,23 @@ impl Painter for ListPainter<'_, '_, '_, '_> {
     }
 
     fn draw_image(&mut self, canvas: &mut Canvas<'_>, image: ImageId, rect: Rect) {
-        if let Some(f) = self.image_draw
-            && self.caches.is_some()
-        {
+        if self.caches.is_none() {
+            return;
+        }
+        if let Some(images) = self.images.as_mut() {
+            images.draw(canvas, image, rect);
+        } else if let Some(f) = self.image_draw {
             f(canvas, image, rect);
         }
     }
+}
+
+/// Source d'images fixes d'un rendu ([`Ui::render_with`]) : contrairement
+/// au crochet [`ImageDraw`], elle porte un état — le compositeur y range
+/// les aperçus de ses fenêtres.
+pub trait Images {
+    /// Dessine l'image `image` dans `rect` du canevas, rognage déjà posé.
+    fn draw(&mut self, canvas: &mut Canvas<'_>, image: ImageId, rect: Rect);
 }
 
 /// Dessin d'une image fixe ([`Ui::set_image_draw`]) : canevas, image, zone.

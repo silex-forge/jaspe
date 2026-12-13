@@ -512,7 +512,7 @@ impl Seat {
                         dy: p.y.saturating_sub(rect.y0()),
                     },
                     (Zone::Button(b), Button::Primary) => {
-                        self.stack.touch(id);
+                        self.stack.touch_bar(id);
                         Grab::Button { id, button: b }
                     }
                     (Zone::Resize(grip), Button::Primary) => Grab::Resize {
@@ -555,7 +555,7 @@ impl Seat {
                 let before = self.chrome(id);
                 self.hover = self.target(p);
                 if self.chrome(id) != before {
-                    self.stack.touch(id);
+                    self.stack.touch_bar(id);
                 }
             }
             Grab::Client { id } => {
@@ -588,7 +588,7 @@ impl Seat {
             }
             Grab::Overlay => self.push(Event::Overlay(Input::PointerUp(p, button))),
             Grab::Button { id, button: b } if ends => {
-                self.stack.touch(id);
+                self.stack.touch_bar(id);
                 if self.stack.hit(p) == Some((id, Zone::Button(b))) {
                     self.grab = None;
                     self.press(id, b);
@@ -655,7 +655,7 @@ impl Seat {
             self.leave();
             // Un bouton de barre de titre survolé se redessine.
             if let Hover::Window(id, Zone::Button(_)) = new {
-                self.stack.touch(id);
+                self.stack.touch_bar(id);
             }
         }
         self.hover = new;
@@ -681,7 +681,7 @@ impl Seat {
             Hover::Window(id, Zone::Client) => {
                 self.client(id, ClientEvent::Input(Input::PointerLeave));
             }
-            Hover::Window(id, Zone::Button(_)) => self.stack.touch(id),
+            Hover::Window(id, Zone::Button(_)) => self.stack.touch_bar(id),
             Hover::Window(..) | Hover::Nothing => {}
         }
     }

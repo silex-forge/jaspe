@@ -269,27 +269,7 @@ impl Stack {
     /// côté fin, dans l'ordre réduire, agrandir, fermer.
     #[must_use]
     pub fn button_rect(&self, id: WindowId, button: FrameButton) -> Option<Rect> {
-        let r = self.rect(id)?;
-        let from_end = match button {
-            FrameButton::Close => 0,
-            FrameButton::Maximize => 1,
-            FrameButton::Minimize => 2,
-        };
-        let (w, h) = FRAME_BUTTON;
-        let off = BUTTON_END
-            .saturating_add(1)
-            .saturating_add(w.saturating_mul(from_end));
-        let y = r.y0().saturating_add(TITLE_BAR.saturating_sub(h) / 2);
-        let x1 = match self.dir {
-            Dir::Ltr => r.x1().saturating_sub(off),
-            Dir::Rtl => r.x0().saturating_add(off).saturating_add(w),
-        };
-        Some(Rect::from_ltrb(
-            x1.saturating_sub(w),
-            y,
-            x1,
-            y.saturating_add(h),
-        ))
+        Some(button_slot(self.rect(id)?, self.dir, button))
     }
 
     /// Ouvre une fenêtre de taille `size` (décorations comprises, ramenée
@@ -590,6 +570,19 @@ impl Stack {
         }
     }
 
+    /// Abîme la barre de titre de la fenêtre (un de ses boutons a changé).
+    pub fn touch_bar(&mut self, id: WindowId) {
+        if let Some(s) = self.get(id).filter(|s| !s.minimized) {
+            let r = s.rect;
+            self.damage.add(Rect::from_ltrb(
+                r.x0(),
+                r.y0(),
+                r.x1(),
+                r.y0().saturating_add(TITLE_BAR).min(r.y1()),
+            ));
+        }
+    }
+
     fn set_rect(&mut self, id: WindowId, rect: Rect) {
         let Some(s) = self.get_mut(id) else { return };
         if s.rect == rect {
@@ -656,4 +649,24 @@ fn footprint(rect: Rect) -> Rect {
         rect.x1(),
         rect.y1().saturating_add(STRATE),
     )
+}
+
+/// Rectangle du bouton `button` dans une fenêtre (ou sa barre de titre) de
+/// coin haut `frame`.
+pub(crate) fn button_slot(frame: Rect, dir: Dir, button: FrameButton) -> Rect {
+    let from_end = match button {
+        FrameButton::Close => 0,
+        FrameButton::Maximize => 1,
+        FrameButton::Minimize => 2,
+    };
+    let (w, h) = FRAME_BUTTON;
+    let off = BUTTON_END
+        .saturating_add(1)
+        .saturating_add(w.saturating_mul(from_end));
+    let y = frame.y0().saturating_add(TITLE_BAR.saturating_sub(h) / 2);
+    let x1 = match dir {
+        Dir::Ltr => frame.x1().saturating_sub(off),
+        Dir::Rtl => frame.x0().saturating_add(off).saturating_add(w),
+    };
+    Rect::from_ltrb(x1.saturating_sub(w), y, x1, y.saturating_add(h))
 }

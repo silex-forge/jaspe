@@ -22,9 +22,15 @@
 
 extern crate alloc;
 
+mod chrome;
+mod desktop;
 mod seat;
 mod stack;
 
+pub use chrome::{MAX_TITLE_BYTES, PANEL_BUTTON, PanelApp, TitleBar};
+pub use desktop::{
+    Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, RenderStats, Screen, WindowSpec,
+};
 pub use seat::{Chrome, ClientEvent, Event, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat};
 pub use stack::{
     CASCADE, CORNER, FRAME_BUTTON, FrameButton, GRIP, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE,

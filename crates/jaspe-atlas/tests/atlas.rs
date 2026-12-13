@@ -684,3 +684,51 @@ fn aliases_and_bad_tables_follow_the_engine() {
         Err(AtlasError::Length)
     );
 }
+
+/// À l'échelle `k`, l'atlas n'a pas de glyphe plus grand : chaque pixel
+/// de son masque devient un carré de `k` pixels, posé à `k` fois sa
+/// place — l'image est l'agrandissement exact de celle de l'échelle 1,
+/// cadre du glyphe manquant compris.
+#[test]
+fn a_scaled_canvas_enlarges_the_atlas_glyphs() {
+    let t = font::CORPS;
+    let (la, _) = layouts(t, None, None, false);
+    let a = Paragraph::new(
+        &BOOT,
+        face_of(t),
+        "Démarrer Silex \u{10FFFD}".as_bytes(),
+        &la,
+        &mut Work::new(u64::MAX),
+    )
+    .unwrap();
+    let (w, h) = (160u32, 32u32);
+    let draw = |k: u8| -> Vec<u32> {
+        let n = u32::from(k);
+        let mut px = vec![0xFF00_0000u32; (w * n * h * n) as usize];
+        let mut c = Canvas::new(&mut px, w * n, h * n, (w * n) as usize).unwrap();
+        c.set_scale(jaspe_geom::Scale::new(k).unwrap());
+        a.draw(
+            &BOOT,
+            &mut c,
+            Point::new(3, 4),
+            Color::from_argb(0xFFFF_FFFF),
+            Color::from_argb(0xFF80_8080),
+        );
+        px
+    };
+    let plain = draw(1);
+    assert!(plain.iter().any(|p| *p != 0xFF00_0000), "texte dessiné");
+    for k in [2u8, 3] {
+        let n = u32::from(k);
+        let scaled = draw(k);
+        for y in 0..h * n {
+            for x in 0..w * n {
+                assert_eq!(
+                    scaled[(y * w * n + x) as usize],
+                    plain[((y / n) * w + x / n) as usize],
+                    "échelle {k}, ({x}, {y})"
+                );
+            }
+        }
+    }
+}

@@ -1184,36 +1184,51 @@ impl Paragraph {
         if Font::stack_fingerprint(fonts) != self.fonts {
             return Err(FontsMismatch);
         }
+        // Échelle de l'interface (`Canvas::scale`) : la mise en forme reste
+        // celle de l'échelle 1, chaque position est multipliée, et le glyphe
+        // est rendu au corps multiplié — le dessin est l'agrandissement
+        // exact de la mise en page, net au pixel.
+        let factor = i64::from(canvas.scale().factor());
+        let scaled = |v: i64| v.saturating_mul(factor);
+        let size = i32::try_from(scaled(i64::from(self.style.size.raw())))
+            .map_or(self.style.size, Fixed::from_raw);
         let base_x = i64::from(origin.x).saturating_mul(256);
         for line in &self.lines {
             let mut pen = base_x.saturating_add(i64::from(line.pen.raw()));
             let y = origin.y.saturating_add(line.baseline.floor());
             for g in self.glyphs.get(line.glyphs.clone()).unwrap_or_default() {
                 let gx = pen.saturating_add(i64::from(g.x_offset.raw()));
-                let Ok(fx) = i32::try_from(gx).map(Fixed::from_raw) else {
-                    // Hors du plan 24.8 : rien à dessiner.
-                    pen = pen.saturating_add(i64::from(g.advance.raw()));
-                    continue;
-                };
-                let gy = y.saturating_add(g.y_offset.round());
+                pen = pen.saturating_add(i64::from(g.advance.raw()));
                 match g.kind {
                     GlyphKind::Glyph(id) => {
+                        let (Ok(fx), Ok(dy)) = (
+                            i32::try_from(scaled(gx)).map(Fixed::from_raw),
+                            i32::try_from(scaled(i64::from(g.y_offset.raw()))).map(Fixed::from_raw),
+                        ) else {
+                            // Hors du plan 24.8 : rien à dessiner.
+                            continue;
+                        };
+                        let gy = i32::try_from(scaled(i64::from(y)))
+                            .unwrap_or(i32::MAX)
+                            .saturating_add(dy.round());
                         let (px, sub) = split_subpixel(fx);
                         let Some(font) = fonts.get(usize::from(g.font)) else {
                             continue;
                         };
-                        if let Ok(Some(img)) =
-                            cache.glyph_in(cache_id, g.font, font, id, self.style.size, sub)
+                        if let Ok(Some(img)) = cache.glyph_in(cache_id, g.font, font, id, size, sub)
                         {
                             img.draw(canvas, Point::new(px, gy), color);
                         }
                     }
                     GlyphKind::Missing(_) => {
-                        self.missing_box(canvas, fx, gy, g.advance, missing);
+                        // En unités de l'interface : le canevas multiplie.
+                        if let Ok(fx) = i32::try_from(gx).map(Fixed::from_raw) {
+                            let gy = y.saturating_add(g.y_offset.round());
+                            self.missing_box(canvas, fx, gy, g.advance, missing);
+                        }
                     }
                     GlyphKind::Blank => {}
                 }
-                pen = pen.saturating_add(i64::from(g.advance.raw()));
             }
         }
         Ok(())

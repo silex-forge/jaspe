@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use jaspe_bureau::{DeviceEvent, Layout, Look, Platform, Request, Screen, Setup, Time};
+use jaspe_bureau::{DeviceEvent, Layout, Look, Platform, Request, Scale, Screen, Setup, Time};
 use jaspe_desktop::{Devices, RawInput};
 use jaspe_geom::{Point, Size};
 use jaspe_raster::{Color, Surface};
@@ -33,6 +33,7 @@ pub fn setup_for(screen: Size, theme: Theme) -> Setup {
             scheme: Scheme::DEFAULT,
             theme,
             dir: Dir::Ltr,
+            scale: None,
         },
         layout: Layout::Fr,
         autostart: &[],
@@ -76,8 +77,25 @@ impl Bench {
         Self::sized(SCREEN)
     }
 
-    /// Pilotes d'un écran de taille `screen`.
+    /// Pilotes d'un écran de `screen` pixels, à l'échelle que le bureau en
+    /// déduit.
     pub fn sized(screen: Size) -> Self {
+        Self::dense(screen, None)
+    }
+
+    /// Pilotes d'un écran de `screen` pixels dont la plateforme choisit
+    /// l'échelle (`None` : déduite). Le pointeur part du milieu du bureau,
+    /// en unités de l'interface.
+    pub fn dense(screen: Size, scale: Option<Scale>) -> Self {
+        let k = u32::from(
+            scale
+                .map_or_else(
+                    || jaspe_bureau::scale_for(screen),
+                    |s| jaspe_bureau::fit_scale(s.factor(), screen),
+                )
+                .factor(),
+        );
+        let desk = Size::new(screen.width / k, screen.height / k);
         Self {
             events: VecDeque::new(),
             display: Surface::new(screen.width, screen.height, Color::from_argb(0xFF00_FF00))
@@ -85,7 +103,7 @@ impl Bench {
             waits: 0,
             time: Time::default(),
             requests: Vec::new(),
-            pointer: Point::new((screen.width / 2) as i32, (screen.height / 2) as i32),
+            pointer: Point::new((desk.width / 2) as i32, (desk.height / 2) as i32),
         }
     }
 
@@ -167,6 +185,14 @@ pub fn small_setup(screen: Size, theme: Theme) -> Setup {
         autostart: &[jaspe_bureau::ABOUT, jaspe_bureau::NOTES],
         ..setup_for(screen, theme)
     }
+}
+
+/// [`small_setup`] sur un écran dense dont la plateforme choisit l'échelle
+/// (`None` : déduite de sa hauteur).
+pub fn dense_setup(screen: Size, theme: Theme, scale: Option<Scale>) -> Setup {
+    let mut setup = small_setup(screen, theme);
+    setup.look.scale = scale;
+    setup
 }
 
 /// Ce que montre la scène des écrans de toutes tailles.

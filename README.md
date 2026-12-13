@@ -6,7 +6,7 @@ Silex est un système d'exploitation écrit en Rust. Il est découpé en huit pr
 
 Jaspe fournit au bureau de Silex sa géométrie, son rastériseur, son texte, ses icônes et ses jetons de thème. Le bureau lui-même — pile de fenêtres, décorations, panneau, lanceur, sélecteur Alt-Tab — est composé par la bibliothèque `jaspe-desktop`, vers un écran abstrait. Le binaire du compositeur (protocole d'affichage, pilotes), la session et les applications restent dans Silex et s'appuient sur ces crates.
 
-**État : 0.53.1, boîte à outils et bureau en bibliothèques, testés sur l'hôte ; le bureau tourne dans Silex sous QEMU (assemblage du dépôt `os`), pas encore sur matériel réel.** Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
+**État : 0.54.0, boîte à outils et bureau en bibliothèques, testés sur l'hôte ; le bureau tourne dans Silex sous QEMU et a tourné sur un portable réel en 800 × 600 (assemblage du dépôt `os`, qui le rapporte : Jaspe lui-même n'est essayé que sur l'hôte).** L'interface a une échelle entière (×1, ×2, ×3) choisie par la plateforme ou déduite de la hauteur de l'écran (`docs/interface-bureau.md`, 1.2). Toutes les crates sont `no_std` + `alloc` et sans `unsafe` (`#![forbid(unsafe_code)]`). Aucune n'a de dépendance tierce. Elles sont testées sur la machine de travail (tests unitaires, tests de propriétés, entrées hostiles, images de référence, Miri) avant tout noyau ni compositeur.
 
 ## Aperçu
 
@@ -56,6 +56,7 @@ python3 -I design/outils/ppm_vers_png.py vitrine.ppm vitrine.png
 cargo run --release -p jaspe-desktop --example bureau -- target/bureau                # le bureau : trois images
 cargo run --release -p jaspe-desktop --example bureau -- target/bureau --sombre --rtl
 cargo run --release -p jaspe-bureau --example bureau-complet -- bureau.ppm            # le bureau complet, depuis des événements bruts
+cargo run --release -p jaspe-bureau --example bureau-complet -- dense.ppm --taille 2880x1800 --vue lanceur --echelle 3   # écran dense, échelle imposée (sans --echelle : déduite)
 ```
 
 L'exemple écrit une image PPM (lisible par la plupart des visionneuses) ; le script la convertit en PNG sans dépendance. Les planches de tous les widgets se refont avec `JASPE_BLESS=1 cargo test -p jaspe-widgets` (images dans `target/raster-diff/`).

@@ -45,8 +45,8 @@ use jaspe_theme::AppPalette;
 use jaspe_ui::Fonts;
 
 pub use jaspe_desktop::{
-    DesktopError, DesktopTexts, Device, DeviceEvent, Layout, Look, Platform, Request, Screen,
-    Session, Setup, Time,
+    DesktopError, DesktopTexts, Device, DeviceEvent, Layout, Look, MAX_SCALE, Platform, Request,
+    Scale, Screen, Session, Setup, Time, fit_scale, scale_for,
 };
 
 /// Rang de « Notes » dans le lanceur, pour [`Setup::autostart`] et
@@ -68,8 +68,9 @@ struct Logo {
 
 include!(concat!(env!("OUT_DIR"), "/logos.rs"));
 
-/// Dessin des icônes pré-rendues : le logo d'une pierre à 24, 32 ou 64 px,
-/// rien pour une autre icône (l'atlas s'en charge).
+/// Dessin des icônes pré-rendues : le logo d'une pierre à 24, 32 ou 64
+/// unités, rendu d'avance à chaque échelle du bureau (`build.rs`) et posé
+/// au pixel ; rien pour une autre icône (l'atlas s'en charge).
 fn draw_logo(
     canvas: &mut Canvas<'_>,
     icon: IconId,
@@ -78,12 +79,14 @@ fn draw_logo(
     _line: Option<Color>,
     _palette: &AppPalette,
 ) {
+    let scale = canvas.scale();
+    let side = scale.length(size.px());
     if let Some(logo) = LOGOS
         .iter()
-        .find(|l| IconId::of(l.name) == icon && l.side == size.px())
+        .find(|l| IconId::of(l.name) == icon && l.side == side)
     {
         let colors: Vec<Color> = logo.colors.iter().map(|c| Color::from_argb(*c)).collect();
-        draw_planes(canvas, origin, logo.side, logo.planes, &colors);
+        draw_planes(canvas, scale.point(origin), logo.side, logo.planes, &colors);
     }
 }
 

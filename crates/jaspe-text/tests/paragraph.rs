@@ -1013,3 +1013,109 @@ fn a_kept_shaping_cache_changes_nothing() {
     Paragraph::with_cache(&stacks[1], t, &s, &l, &mut Work::new(1 << 20), &mut cache).unwrap();
     assert_eq!(cache.resets(), after + 1);
 }
+
+// ---------------------------------------------------------------- échelle
+
+/// Englobant (x0, y0, x1, y1) des pixels qui ne valent pas `back`.
+fn painted_box(s: &Surface, back: Color) -> Option<(i32, i32, i32, i32)> {
+    let mut b: Option<(i32, i32, i32, i32)> = None;
+    for y in 0..s.height() as i32 {
+        for x in 0..s.width() as i32 {
+            if s.pixel(x, y) != Some(back.argb()) {
+                let (x0, y0, x1, y1) = b.unwrap_or((x, y, x + 1, y + 1));
+                b = Some((x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)));
+            }
+        }
+    }
+    b
+}
+
+/// Dessine `text` au corps `14 × body`, coin en `at` (unités de
+/// l'interface), sur une surface de `160 × body` par `40 × body` unités à
+/// l'échelle `scale`.
+fn drawn_at_scale(text: &str, body: i32, at: Point, scale: u8) -> Surface {
+    let fonts = fonts();
+    let back = Color::rgb(0, 0, 0);
+    let scale = jaspe_geom::Scale::new(scale).unwrap();
+    let side = |v: i32| (v * body) as u32;
+    let mut s = Surface::scaled(jaspe_geom::Size::new(side(160), side(40)), scale, back).unwrap();
+    let p = Paragraph::new(
+        &fonts,
+        text.as_bytes(),
+        &Style::new(14 * body),
+        &Layout::new(20 * body),
+    );
+    let mut cache = GlyphCache::new(DEFAULT_GLYPH_CACHE_BYTES);
+    p.draw(
+        &fonts,
+        &mut cache,
+        0,
+        &mut s.canvas(),
+        at,
+        Color::rgb(255, 255, 255),
+        Color::rgb(128, 128, 128),
+    )
+    .unwrap();
+    s
+}
+
+/// À l'échelle `k`, un texte est rendu au corps multiplié — net, pas
+/// agrandi — et posé à `k` fois sa place : la même encre, à deux pixels
+/// près (arrondis de la ligne de base et des chasses), que le texte
+/// composé d'emblée au corps `k` fois plus grand.
+#[test]
+fn a_scaled_canvas_draws_text_at_the_multiplied_body() {
+    let back = Color::rgb(0, 0, 0);
+    for k in [2u8, 3] {
+        let n = i32::from(k);
+        for text in ["H", "Silex, bureau"] {
+            let scaled = drawn_at_scale(text, 1, Point::new(3, 5), k);
+            let native = {
+                let big = drawn_at_scale(text, n, Point::new(3 * n, 5 * n), 1);
+                painted_box(&big, back).expect("texte dessiné")
+            };
+            let got = painted_box(&scaled, back).expect("texte dessiné à l'échelle");
+            let near = |a: i32, b: i32| (a - b).abs() <= 2;
+            assert!(
+                near(got.0, native.0)
+                    && near(got.1, native.1)
+                    && near(got.2, native.2)
+                    && near(got.3, native.3),
+                "échelle {k}, « {text} » : {got:?} contre {native:?}"
+            );
+            // Net : des pixels de bord anticrénelés sur des colonnes
+            // voisines, ce qu'un agrandissement au plus proche voisin
+            // (colonnes égales deux à deux) ne donne pas.
+            let column = |x: i32| -> Vec<u32> {
+                (got.1..got.3)
+                    .map(|y| scaled.pixel(x, y).unwrap())
+                    .collect()
+            };
+            assert!(
+                (got.0..got.2 - 1)
+                    .step_by(usize::from(k))
+                    .any(|x| column(x) != column(x + 1)),
+                "échelle {k}, « {text} » : simple agrandissement"
+            );
+        }
+    }
+}
+
+/// Le cadre d'un glyphe manquant est une forme : le canevas le multiplie,
+/// trait compris.
+#[test]
+fn a_scaled_canvas_enlarges_the_missing_glyph_box() {
+    let back = Color::rgb(0, 0, 0);
+    let text = "\u{10FFFD}";
+    let plain = drawn_at_scale(text, 1, Point::new(3, 5), 1);
+    assert!(painted_box(&plain, back).is_some(), "cadre dessiné");
+    for k in [2u8, 3] {
+        let n = i32::from(k);
+        let scaled = drawn_at_scale(text, 1, Point::new(3, 5), k);
+        for y in 0..scaled.height() as i32 {
+            for x in 0..scaled.width() as i32 {
+                assert_eq!(scaled.pixel(x, y), plain.pixel(x / n, y / n), "({x}, {y})");
+            }
+        }
+    }
+}

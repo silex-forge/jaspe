@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use jaspe_geom::Rect;
+use jaspe_geom::{Rect, Scale, Size};
 
 use crate::canvas::{Canvas, CanvasError, Pixels, check_dims};
 use crate::color::Color;
@@ -26,6 +26,7 @@ pub struct Surface {
     px: Vec<u32>,
     width: u32,
     height: u32,
+    scale: Scale,
 }
 
 impl Surface {
@@ -43,16 +44,48 @@ impl Surface {
             )?,
             width,
             height,
+            scale: Scale::ONE,
         })
     }
 
-    /// Largeur.
+    /// La même surface, dessinée à l'échelle `scale` : ses canevas
+    /// ([`Surface::canvas`]) multiplient formes et rognage
+    /// ([`Canvas::scale`]). Les dimensions restent en pixels.
+    #[must_use]
+    pub const fn with_scale(mut self, scale: Scale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Surface de `size` unités de l'interface à l'échelle `scale`
+    /// (`size × scale` pixels), remplie de `fill`.
+    ///
+    /// # Errors
+    /// Celles de [`Surface::new`].
+    pub fn scaled(size: Size, scale: Scale, fill: Color) -> Result<Self, CanvasError> {
+        let px = scale.size(size);
+        Ok(Self::new(px.width, px.height, fill)?.with_scale(scale))
+    }
+
+    /// Échelle de ses canevas.
+    #[must_use]
+    pub const fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    /// Taille en unités de l'interface ([`Canvas::logical_size`]).
+    #[must_use]
+    pub const fn logical_size(&self) -> Size {
+        self.scale.units(Size::new(self.width, self.height))
+    }
+
+    /// Largeur, en pixels.
     #[must_use]
     pub const fn width(&self) -> u32 {
         self.width
     }
 
-    /// Hauteur.
+    /// Hauteur, en pixels.
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
@@ -87,9 +120,13 @@ impl Surface {
         &self.px
     }
 
-    /// Surface de dessin (rognage = la surface entière).
+    /// Surface de dessin (rognage = la surface entière), à l'échelle de la
+    /// surface.
     pub fn canvas(&mut self) -> Canvas<'_> {
-        Canvas::from_checked(&mut self.px, self.width, self.height, self.width as usize)
+        let mut canvas =
+            Canvas::from_checked(&mut self.px, self.width, self.height, self.width as usize);
+        canvas.set_scale(self.scale);
+        canvas
     }
 
     /// Lecture seule.

@@ -55,6 +55,22 @@ impl Scale {
         Size::new(self.length(s.width), self.length(s.height))
     }
 
+    /// Unités entières qui tiennent dans `s` pixels : chaque côté divisé
+    /// par le facteur, arrondi vers le bas.
+    #[must_use]
+    pub const fn units(self, s: Size) -> Size {
+        Size::new(self.unit(s.width), self.unit(s.height))
+    }
+
+    /// `v` pixels en unités entières, arrondi vers le bas.
+    const fn unit(self, v: u32) -> u32 {
+        // Le facteur vaut au moins 1 : la division ne peut pas échouer.
+        match v.checked_div(self.0 as u32) {
+            Some(q) => q,
+            None => v,
+        }
+    }
+
     /// Rectangle mis à l'échelle (chaque bord), saturé.
     #[must_use]
     pub const fn rect(self, r: &Rect) -> Rect {

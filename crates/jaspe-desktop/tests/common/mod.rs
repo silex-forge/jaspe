@@ -108,8 +108,11 @@ pub fn draw_stone(
     _line: Option<Color>,
     _palette: &AppPalette,
 ) {
-    if let Some((planes, colors)) = stone(icon, size.px()) {
-        draw_planes(canvas, origin, size.px(), &planes.data, colors);
+    // Rendu à l'échelle du canevas, posé au pixel.
+    let scale = canvas.scale();
+    let side = scale.length(size.px());
+    if let Some((planes, colors)) = stone(icon, side) {
+        draw_planes(canvas, scale.point(origin), side, &planes.data, colors);
     }
 }
 
@@ -168,7 +171,7 @@ impl Env {
             Label::add(&mut ui, r, l, font::CORPS, Token::TexteDoux).unwrap();
         }
         Button::add(&mut ui, r, "Ouvrir", ButtonKind::Primary, false).unwrap();
-        let size = Size::new(buffer.width(), buffer.height());
+        let size = buffer.logical_size();
         let mut work = ui.default_work();
         ui.frame(size, &mut work).unwrap();
         let mut region = Region::new();
@@ -187,9 +190,12 @@ impl Env {
     }
 
     /// La scène : le panneau et deux fenêtres, Ardoise derrière, Terminal
-    /// devant avec le clavier.
+    /// devant avec le clavier. À l'échelle de `look`, l'écran a autant de
+    /// fois plus de pixels : la scène garde ses 1280 × 720 unités.
     pub fn scene(&self, look: Look) -> (Desktop<'_, 'static>, [WindowId; 2]) {
-        let mut d = self.desktop(SCREEN, look);
+        let scale = look.scale.unwrap_or(jaspe_desktop::Scale::ONE);
+        let mut d = self.desktop(scale.size(SCREEN), look);
+        assert_eq!((d.scale(), d.screen()), (scale, SCREEN));
         let files = d
             .open_window(&WindowSpec {
                 app: "Ardoise",
@@ -313,5 +319,6 @@ pub fn look(theme: Theme, dir: Dir) -> Look {
         scheme: Scheme::DEFAULT,
         theme,
         dir,
+        scale: None,
     }
 }

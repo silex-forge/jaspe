@@ -10,7 +10,7 @@ mod common;
 use common::{
     ITER, SENTINEL, assert_untouched_outside, color, hostile_rect, pan_near, r, rect_near, to_ppm,
 };
-use jaspe_geom::{PanRect, Point, Rect};
+use jaspe_geom::{PanRect, Point, Rect, Scale, Size};
 use jaspe_raster::{Canvas, CanvasError, Color, Mask, Surface, blend};
 use jaspe_testkit::{Rng, assert_reference};
 
@@ -411,4 +411,131 @@ fn pixels_can_be_read_row_by_row() {
     assert_eq!(px.pixel_row(1), Some(&[5, 6, 7][..]));
     assert_eq!(px.pixel_row(2), None);
     assert_eq!(px.pixel_row(u32::MAX), None);
+}
+
+// ---------------------------------------------------------------- échelle
+
+fn scale(f: u8) -> Scale {
+    Scale::new(f).expect("échelle valide")
+}
+
+/// Pixels de `s` qui ne valent pas `back`, en (x, y).
+fn painted(s: &Surface, back: Color) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    for y in 0..s.height() as i32 {
+        for x in 0..s.width() as i32 {
+            if s.pixel(x, y) != Some(back.argb()) {
+                out.push((x, y));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_canvas_starts_at_scale_one_and_a_surface_gives_its_own() {
+    let back = Color::rgb(0, 0, 0);
+    let mut plain = Surface::new(9, 7, back).unwrap();
+    assert_eq!(plain.scale(), Scale::ONE);
+    assert_eq!(plain.canvas().scale(), Scale::ONE);
+    assert_eq!(plain.logical_size(), Size::new(9, 7));
+    let mut s = plain.with_scale(scale(2));
+    assert_eq!(s.scale(), scale(2));
+    assert_eq!((s.width(), s.height()), (9, 7), "dimensions en pixels");
+    assert_eq!(s.logical_size(), Size::new(4, 3), "arrondi vers le bas");
+    let c = s.canvas();
+    assert_eq!(c.scale(), scale(2));
+    assert_eq!(c.logical_size(), Size::new(4, 3));
+    assert_eq!((c.width(), c.height()), (9, 7));
+    assert_eq!(c.clip(), PanRect::plain(r(0, 0, 9, 7)), "rognage en pixels");
+    let s = Surface::scaled(Size::new(5, 4), scale(3), back).unwrap();
+    assert_eq!((s.width(), s.height()), (15, 12));
+    assert_eq!(s.logical_size(), Size::new(5, 4));
+    assert_eq!(
+        Surface::scaled(Size::new(Canvas::MAX_DIM, 1), scale(2), back).err(),
+        Some(CanvasError::TooLarge)
+    );
+}
+
+#[test]
+fn a_scaled_canvas_multiplies_a_rectangle() {
+    let (back, ink) = (Color::rgb(0, 0, 0), Color::rgb(255, 0, 0));
+    for f in 1..=4u8 {
+        let n = i32::from(f);
+        let mut s = Surface::scaled(Size::new(6, 5), scale(f), back).unwrap();
+        s.canvas().fill_rect(r(1, 2, 3, 4), ink);
+        let mut want = Vec::new();
+        for y in 2 * n..4 * n {
+            for x in n..3 * n {
+                want.push((x, y));
+            }
+        }
+        assert_eq!(painted(&s, back), want, "échelle {f}");
+    }
+}
+
+/// Une forme dessinée à l'échelle `f` donne les pixels de la même forme,
+/// multipliée d'avance, sur un canevas à l'échelle 1 : pans, traits et
+/// décalage de la strate compris.
+#[test]
+fn scaled_shapes_match_shapes_scaled_beforehand() {
+    let (back, ink) = (Color::rgb(10, 20, 30), Color::rgb(200, 100, 50));
+    let shape = PanRect::new(r(2, 1, 14, 11), 3);
+    for f in 2..=3u8 {
+        let sc = scale(f);
+        let big = sc.pan_rect(&shape);
+        let size = Size::new(18, 16);
+        let pair = |draw: &dyn Fn(&mut Canvas<'_>, &PanRect, u32)| {
+            let mut scaled = Surface::scaled(size, sc, back).unwrap();
+            draw(&mut scaled.canvas(), &shape, 1);
+            let mut plain = Surface::new(scaled.width(), scaled.height(), back).unwrap();
+            draw(&mut plain.canvas(), &big, u32::from(f));
+            assert_ne!(painted(&plain, back), Vec::new());
+            assert_eq!(scaled.data(), plain.data(), "échelle {f}");
+        };
+        pair(&|c, p, _| c.fill_pan(p, ink));
+        pair(&|c, p, unit| c.stroke_pan(p, 2 * unit, ink));
+        pair(&|c, p, unit| c.fill_strate(p, 2 * unit, ink));
+    }
+}
+
+#[test]
+fn a_scaled_canvas_multiplies_its_clip() {
+    let (back, ink) = (Color::rgb(0, 0, 0), Color::rgb(0, 255, 0));
+    let mut s = Surface::scaled(Size::new(8, 8), scale(2), back).unwrap();
+    let mut c = s.canvas();
+    c.set_clip(PanRect::new(r(1, 1, 7, 7), 2));
+    assert_eq!(c.clip(), PanRect::new(r(2, 2, 14, 14), 4));
+    c.fill_rect(r(0, 0, 8, 8), ink);
+    c.reset_clip();
+    assert_eq!(c.clip(), PanRect::plain(r(0, 0, 16, 16)));
+    let mut plain = Surface::new(16, 16, back).unwrap();
+    plain
+        .canvas()
+        .fill_pan(&PanRect::new(r(2, 2, 14, 14), 4), ink);
+    assert_eq!(s.data(), plain.data());
+}
+
+/// Les pixels (copies, masques, plages) ne sont pas multipliés : un
+/// glyphe ou une image rendus à l'échelle se posent au pixel.
+#[test]
+fn a_scaled_canvas_leaves_pixel_operations_alone() {
+    let (back, ink) = (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255));
+    let src = Surface::new(2, 2, ink).unwrap();
+    let mut s = Surface::scaled(Size::new(4, 4), scale(2), back).unwrap();
+    let mut c = s.canvas();
+    c.blit(&src.pixels(), src.bounds(), Point::new(1, 1));
+    c.blend_span(5, 6, &[255, 255], ink);
+    assert_eq!(
+        painted(&s, back),
+        vec![(1, 1), (2, 1), (1, 2), (2, 2), (5, 6), (6, 6)]
+    );
+    // Changer l'échelle en route ne déplace pas le rognage posé.
+    let mut s = Surface::scaled(Size::new(4, 4), scale(2), back).unwrap();
+    let mut c = s.canvas();
+    c.set_clip(PanRect::plain(r(1, 1, 2, 2)));
+    c.set_scale(Scale::ONE);
+    assert_eq!(c.clip(), PanRect::plain(r(2, 2, 4, 4)));
+    c.fill_rect(r(0, 0, 8, 8), ink);
+    assert_eq!(painted(&s, back), vec![(2, 2), (3, 2), (2, 3), (3, 3)]);
 }

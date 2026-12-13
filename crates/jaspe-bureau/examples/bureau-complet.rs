@@ -27,6 +27,7 @@ fn main() {
     let mut theme = Theme::Light;
     let mut size = None;
     let mut view = common::View::Desktop;
+    let mut scale = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -44,6 +45,15 @@ fn main() {
                     }
                 }
             }
+            "--echelle" => {
+                scale = args
+                    .next()
+                    .and_then(|v| jaspe_bureau::Scale::new(v.parse().ok()?));
+                if scale.is_none() {
+                    out = None;
+                    break;
+                }
+            }
             "--taille" => {
                 size = args.next().and_then(|v| {
                     let (w, h) = v.split_once('x')?;
@@ -59,7 +69,7 @@ fn main() {
     }
     let Some(out) = out else {
         eprintln!(
-            "usage : bureau-complet <image.ppm> [--sombre] [--taille LxH [--vue bureau|lanceur|selecteur|apropos]]"
+            "usage : bureau-complet <image.ppm> [--sombre] [--taille LxH [--vue bureau|lanceur|selecteur|apropos] [--echelle 1|2|3]]"
         );
         std::process::exit(2);
     };
@@ -74,11 +84,11 @@ fn main() {
             (bench, session.windows(), events)
         }
         Some(size) => {
-            let mut bench = Bench::sized(size);
+            let mut bench = Bench::dense(size, scale);
             bench.small_scene(view);
             let events = bench.events.len();
-            let mut session =
-                jaspe_bureau::session(common::small_setup(size, theme)).expect("session du bureau");
+            let mut session = jaspe_bureau::session(common::dense_setup(size, theme, scale))
+                .expect("session du bureau");
             session.run(&mut bench).expect("boucle du bureau");
             (bench, session.windows(), events)
         }

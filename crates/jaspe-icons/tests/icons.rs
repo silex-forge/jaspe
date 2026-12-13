@@ -296,7 +296,7 @@ fn color_form_is_refused_below_24_px_and_scales_are_checked() {
         Err(IconError::ColorTooSmall)
     );
     assert!(render(&icon, IconSize::S16, 2, &Paint::Line(RED)).is_ok());
-    for scale in [0, 3] {
+    for scale in [0, 4] {
         assert_eq!(
             render(&icon, IconSize::S24, scale, &PAINT4),
             Err(IconError::BadScale)

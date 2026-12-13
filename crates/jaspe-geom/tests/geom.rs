@@ -333,6 +333,16 @@ fn scale_is_an_integer_factor() {
     assert!(Scale::new(0).is_none());
     assert!(Scale::new(9).is_none());
     let s2 = Scale::new(2).unwrap();
+    assert_eq!(s2.units(Size::new(9, 7)), Size::new(4, 3));
+    assert_eq!(
+        Scale::new(3).unwrap().units(Size::new(9, 8)),
+        Size::new(3, 2)
+    );
+    assert_eq!(Scale::ONE.units(Size::new(9, 7)), Size::new(9, 7));
+    assert_eq!(
+        Scale::new(8).unwrap().units(Size::new(7, 0)),
+        Size::new(0, 0)
+    );
     assert_eq!(s2.factor(), 2);
     assert_eq!(s2.rect(&r(1, -2, 3, 4)), r(2, -4, 6, 8));
     assert_eq!(s2.point(Point::new(3, -1)), Point::new(6, -2));

@@ -116,7 +116,7 @@ impl IconImage {
     /// Pose l'icône, coin haut gauche en `at`, dans le rognage du canevas.
     #[allow(clippy::cast_possible_wrap)]
     pub fn draw(&self, canvas: &mut Canvas<'_>, at: Point) {
-        // Côté ≤ 128 et données pleines : la vue est toujours valide.
+        // Côté ≤ 192 et données pleines : la vue est toujours valide.
         if let Ok(px) = Pixels::new(&self.data, self.size, self.size, self.size as usize) {
             let r = Rect::from_ltrb(0, 0, self.size as i32, self.size as i32);
             canvas.blend_premultiplied(&px, r, at);
@@ -160,7 +160,8 @@ fn is_literal(icon: &Icon) -> bool {
     !icon.colors.is_empty() || icon.layers.iter().any(|l| l.color.is_some())
 }
 
-/// Rend `icon` à la taille `size` × `scale` (1 ou 2) avec `paint`.
+/// Rend `icon` à la taille `size` × `scale` (1 à [`MAX_ICON_SCALE`]) avec
+/// `paint`.
 ///
 /// Un dessin aux couleurs littérales ([`jaspe_svg_subset::parse_literal`])
 /// garde ses couleurs en forme multicolore (celles de `paint` sont
@@ -177,8 +178,9 @@ fn is_literal(icon: &Icon) -> bool {
 /// précédentes (poids par emplacement, somme ≤ 255), puis teinte.
 ///
 /// # Errors
-/// [`IconError::BadScale`] si `scale` n'est pas 1 ou 2,
-/// [`IconError::ColorTooSmall`] pour la forme multicolore sous 24 px.
+/// [`IconError::BadScale`] si `scale` est nul ou dépasse
+/// [`MAX_ICON_SCALE`], [`IconError::ColorTooSmall`] pour la forme
+/// multicolore sous 24 px.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 pub fn render(
     icon: &Icon,
@@ -207,16 +209,20 @@ pub fn render(
     Ok(tint(&p, &colors[..used]))
 }
 
-/// Poids par plan de `icon` à la taille `size` × `scale` (1 ou 2), en
-/// forme « trait » si `line` (voir [`render`] et [`Planes`]).
+/// Plus grande échelle d'une icône : ×3 (64 px rendus à 192).
+pub const MAX_ICON_SCALE: u32 = 3;
+
+/// Poids par plan de `icon` à la taille `size` × `scale` (1 à
+/// [`MAX_ICON_SCALE`]), en forme « trait » si `line` (voir [`render`] et
+/// [`Planes`]).
 ///
 /// # Errors
-/// [`IconError::BadScale`] si `scale` n'est pas 1 ou 2,
+/// [`IconError::BadScale`] si `scale` est nul ou dépasse [`MAX_ICON_SCALE`],
 /// [`IconError::ColorTooSmall`] pour la forme multicolore d'une icône à
 /// gabarits sous 24 px, [`IconError::TooComplex`] si le rendu dépasse
 /// [`MAX_RENDER_WORK`].
 pub fn planes(icon: &Icon, size: IconSize, scale: u32, line: bool) -> Result<Planes, IconError> {
-    if !(1..=2).contains(&scale) {
+    if !(1..=MAX_ICON_SCALE).contains(&scale) {
         return Err(IconError::BadScale);
     }
     if !line && !is_literal(icon) && !size.allows_color() {
@@ -456,8 +462,8 @@ fn composite(weights: &mut [u8], planes: usize, plane: usize, cov: &[u8]) {
 }
 
 /// Côté au plus d'une image de poids posée par [`draw_planes`] (64 px à
-/// l'échelle 2).
-const MAX_DRAW_SIDE: usize = 128;
+/// l'échelle 3).
+const MAX_DRAW_SIDE: usize = 192;
 
 /// Pixel prémultiplié `i` : `α = Σw`, canal = `round(Σ w·c / 255)`, un
 /// plan de `n` poids par couleur.
@@ -487,7 +493,7 @@ fn tint(p: &Planes, colors: &[Color]) -> IconImage {
 /// sont ignorés), coin haut gauche en `at`, dans le rognage du canevas.
 /// Sans allocation ni rastériseur ; identique au pixel à
 /// [`IconImage::draw`] de [`render`]. Ne pose rien si `size` est nul ou
-/// dépasse 128, si `weights` n'est pas fait de plans entiers ou si
+/// dépasse 192, si `weights` n'est pas fait de plans entiers ou si
 /// `colors` est vide.
 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 pub fn draw_planes(

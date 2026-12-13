@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.53.1. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.54.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -11,7 +11,7 @@ pub fn run(platform: &mut dyn Platform, setup: Setup) -> Result<(), BureauError>
 
 pub struct Setup {
     pub screen: Size,     // taille de l'écran en pixels (jaspe_geom::Size { width, height })
-    pub look: Look,       // schéma, thème clair ou sombre, sens d'écriture ; Look::default() convient
+    pub look: Look,       // schéma, thème, sens d'écriture, échelle ; Look::default() convient
     pub layout: Layout,   // disposition du clavier : Layout::Us ou Layout::Fr
     pub autostart: &'static [usize], // applications ouvertes au démarrage ; &[] : bureau vide
 }
@@ -23,6 +23,26 @@ pub struct Setup {
 
 - **Au démarrage** : `Setup::autostart` porte les rangs des applications dans la liste du lanceur, dans l'ordre d'ouverture (la dernière est devant et reçoit le clavier). Les rangs des applications intégrées sont des constantes : `jaspe_bureau::NOTES` et `jaspe_bureau::ABOUT`. La première image présentée montre déjà ces fenêtres. Un rang inconnu n'ouvre rien et n'est pas une erreur.
 - **En cours de route** : qui conduit la session lui-même (`jaspe_bureau::session(setup)` puis `Session::feed`, `tick`, `render`) appelle `Session::launch(app) -> Result<Option<WindowId>, DesktopError>`. `Ok(None)` : lancement refusé ou trop de fenêtres. Le lanceur ou le sélecteur ouvert se ferme, comme si l'utilisateur avait choisi l'application.
+
+### 1.2 L'échelle de l'interface (0.54.0)
+
+Sur un écran dense, tout ce que le bureau dessine est multiplié par une **échelle entière** — ×1, ×2 ou ×3 : police, icônes, panneau, barres de titre, lanceur, sélecteur, curseur, contenu des applications. Rien n'est agrandi après coup : textes et icônes sont rendus à la taille multipliée, nets au pixel.
+
+```rust
+pub struct Look {
+    pub scheme: Scheme,
+    pub theme: Theme,
+    pub dir: Dir,
+    pub scale: Option<Scale>,   // None : déduite de la hauteur de l'écran
+}
+```
+
+- **Rien à appeler pour l'obtenir** : avec `Look::default()` (`scale: None`), le bureau déduit l'échelle de `Setup::screen` par `jaspe_bureau::scale_for(screen)` : un cran par 720 px de hauteur, de 1 à 3 — 600, 768, 1 080 et 1 200 → ×1 ; 1 440, 1 600 et **1 800 → ×2** ; 2 160 et plus → ×3. Le bureau garde ainsi entre 720 et 1 439 unités de haut.
+- **La plateforme qui sait mieux choisit** (taille physique lue dans l'EDID, réglage de l'utilisateur) : `look: Look { scale: Scale::new(2), ..Look::default() }` (`Scale::new` rend déjà une `Option`). L'échelle demandée est bornée à 3 et réduite tant qu'elle laisserait un bureau de moins de 640 × 400 unités (`jaspe_bureau::fit_scale`) ; celle qui est appliquée se lit par `Session::desktop().scale()`. Sans la taille physique, la déduction est une estimation : un écran de 1 920 × 1 200 de 14 pouces mérite ×2, que seule la plateforme peut décider.
+- **Ce qui reste en pixels** : `Setup::screen`, `Screen::size`, l'image et les zones données à `Screen::present` (2.1). **Ce qui passe en unités de l'interface** (pixels divisés par l'échelle) : le pointeur — un `Motion { dx: 1 }` le déplace d'une unité, soit `échelle` pixels, si bien qu'il traverse un écran dense dans le même geste qu'un écran ordinaire — et tout ce que les applications voient (taille de leur fenêtre, position du pointeur). `Position` (pointeur absolu) est ramené au bureau comme avant.
+- Un écran qui n'est pas un multiple de l'échelle garde, à droite et en bas, une bande de moins d'une unité : le bureau la peint de la couleur du fond et la présente avec ce qui la touche.
+- En cours de route : `Session::set_look(look)` ou `Session::resize(screen)` ; si l'échelle change, chaque application reçoit un tampon neuf et redessine.
+- Mémoire : l'image du bureau reste `largeur × hauteur × 4` octets **en pixels** ; le tampon d'une fenêtre coûte `échelle²` fois plus qu'à l'échelle 1 pour la même taille en unités ; les caches de glyphes et d'icônes du bureau grandissent d'autant (3 Mio à ×1, 12 à ×2, 27 à ×3). Le binaire porte les logos pré-rendus aux trois échelles (0,75 Mio de plus).
 
 ## 2. Le trait à implémenter
 
@@ -59,7 +79,7 @@ pub trait Screen {
 
 ### 2.1 Sortie : `Screen::present`
 
-- `frame` est le tampon arrière du bureau, **de la taille de l'écran entier** ; `rect` est la zone à recopier, toujours dans l'écran, jamais vide. Hors de `rect`, l'écran ne doit pas être touché.
+- `frame` est le tampon arrière du bureau, **de la taille de l'écran entier, en pixels**, quelle que soit l'échelle (1.2) ; `rect` est la zone à recopier, en pixels elle aussi, toujours dans l'écran, jamais vide. Hors de `rect`, l'écran ne doit pas être touché.
 - Format de `frame` (`jaspe_raster::Pixels`) : `frame.width()`, `frame.height()` et `frame.pixel_row(y)`, qui rend les `width` pixels de la rangée `y` (de gauche à droite, origine en haut à gauche), chacun un `u32` **`0xAARRGGBB`**. L'alpha vaut toujours `0xFF` : le bureau est opaque.
 - Vers un tampon de balayage : pour chaque `y` de `rect`, prendre `frame.pixel_row(y)`, y découper `rect.x0()..rect.x1()`, convertir chaque pixel par `quartz_fb::Format::encode(argb)` et l'écrire à `y * stride_écran + x`. Avec un format 32 bits X8R8G8B8 (celui de GOP et de QEMU), c'est une copie de rangée.
 - `present` est appelé une fois par zone abîmée et par tour ; il y a au plus 16 zones. Un tour sans rien d'abîmé n'appelle pas `present`.
@@ -80,7 +100,7 @@ pub enum DeviceEvent {
 ```
 
 - **Clavier** : `usage` est l'**usage HID de la page 0x07** — exactement `quartz_hid::Key::usage()`. Le pilote ne traduit rien : ni disposition, ni caractère, ni état des modificateurs. Les modificateurs sont des touches comme les autres (0xE0 à 0xE7 ; 0xE3 et 0xE7 sont la touche Silex). Un événement par transition ; **pas de répétition** à envoyer : le bureau répète lui-même une touche tenue (500 ms, puis toutes les 40 ms), par l'échéance de `wait` (2.3). Un pilote qui laisse passer la répétition du matériel (l'appui d'une touche déjà tenue, sans relâchement entre les deux) n'a rien à filtrer : chaque appui est livré, et le bureau cesse de répéter pour ce clavier dès le premier — au pire un caractère en double, une fois. Les **touches mortes** (« ^ » et « ¨ » de l'AZERTY) sont composées par le bureau : le pilote n'en sait rien.
-- **Souris** : `Motion` en pixels, positif vers la droite et vers le bas, tel que le périphérique le donne (pas d'accélération attendue). **Tablette** (virtio-input absolu) : `Position` avec les bornes du périphérique (`AbsRange`), le bureau ramène à l'écran.
+- **Souris** : `Motion` en pas du périphérique, positif vers la droite et vers le bas, tel qu'il le donne (pas d'accélération attendue) ; un pas déplace le pointeur d'une unité de l'interface (1.2). **Tablette** (virtio-input absolu) : `Position` avec les bornes du périphérique (`AbsRange`), le bureau ramène à l'écran.
 - **Boutons** : gauche = `Primary`, droit = `Secondary`, milieu = `Middle`. Les boutons 4 et 5 sont ignorés pour l'instant (ne pas les envoyer).
 - **Molette** : en crans ; `dy` positif = vers le bas.
 - **`KeyboardLost`** : quand le clavier est débranché ou que son pilote repart ; le bureau relâche tout et ferme le sélecteur.
@@ -160,4 +180,5 @@ Rien à faire côté plateforme, sinon annoncer la souris absente (`Presence`, 2
 ## 4. Ce qui n'est pas encore dans l'interface
 
 - **Applications dans d'autres processus** : aujourd'hui les applications (`Notes`, `À propos`) sont des `Client` du processus du bureau. Le protocole d'affichage fournira un `Client` qui parle à un autre processus par mémoire partagée ; `Shell::launch` sera alors rendu par Géode. Ni `Platform` ni `Screen` ne changeront.
+- Échelles fractionnaires (125 %, 150 %) : la charte les exclut (4.1). Échelle par écran.
 - Curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers, glisser-déposer. Touches mortes : seuls l'accent circonflexe et le tréma de l'AZERTY (ni « ~ » ni « ` » en AltGr, qui tapent leur caractère).

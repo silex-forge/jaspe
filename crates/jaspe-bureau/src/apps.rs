@@ -236,7 +236,7 @@ impl<A: App> Client for UiClient<A> {
         for action in actions {
             self.app.action(&mut self.ui, action);
         }
-        let size = Size::new(buffer.width(), buffer.height());
+        let size = buffer.logical_size();
         let mut work = self.ui.default_work();
         if self.ui.frame(size, &mut work).is_err() {
             return Rect::EMPTY;

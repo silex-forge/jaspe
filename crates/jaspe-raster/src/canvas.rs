@@ -8,7 +8,7 @@
 //! remplissage de fin de rangée (`stride > width`). Aucune opération
 //! n'alloue.
 
-use jaspe_geom::{PanRect, Point, Rect, Span};
+use jaspe_geom::{PanRect, Point, Rect, Scale, Size, Span};
 
 use crate::color::{Color, blend};
 
@@ -139,7 +139,10 @@ pub struct Canvas<'a> {
     width: u32,
     height: u32,
     stride: usize,
+    /// Rognage, en pixels.
     clip: PanRect,
+    /// Échelle des formes et du rognage (les copies de pixels n'en ont pas).
+    scale: Scale,
 }
 
 impl<'a> Canvas<'a> {
@@ -170,9 +173,39 @@ impl<'a> Canvas<'a> {
             height,
             stride,
             clip: PanRect::default(),
+            scale: Scale::ONE,
         };
         c.reset_clip();
         c
+    }
+
+    /// Échelle entière de l'interface (charte 4.1). Les **formes**
+    /// ([`fill_rect`](Self::fill_rect), [`fill_pan`](Self::fill_pan),
+    /// [`stroke_pan`](Self::stroke_pan), [`fill_strate`](Self::fill_strate))
+    /// et le rognage ([`set_clip`](Self::set_clip)) sont donnés en unités de
+    /// l'interface et multipliés par elle, traits et pans compris ; les
+    /// **pixels** ([`blend_span`](Self::blend_span),
+    /// [`fill_path`](Self::fill_path), [`blend_mask`](Self::blend_mask),
+    /// [`blit`](Self::blit),
+    /// [`blend_premultiplied`](Self::blend_premultiplied)) restent en pixels
+    /// de la surface : qui pose un glyphe ou une image l'a rendu à cette
+    /// échelle et place lui-même son coin.
+    #[must_use]
+    pub const fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    /// Change l'échelle ; le rognage courant, gardé en pixels, ne bouge pas.
+    pub const fn set_scale(&mut self, scale: Scale) {
+        self.scale = scale;
+    }
+
+    /// Taille en unités de l'interface : celle de la surface divisée par
+    /// l'échelle, arrondie vers le bas (la bande qui reste, plus étroite
+    /// qu'une unité, n'est atteinte par aucune forme).
+    #[must_use]
+    pub const fn logical_size(&self) -> Size {
+        self.scale.units(Size::new(self.width, self.height))
     }
 
     /// Largeur.
@@ -194,16 +227,16 @@ impl<'a> Canvas<'a> {
         Rect::from_ltrb(0, 0, self.width as i32, self.height as i32)
     }
 
-    /// Rognage courant.
+    /// Rognage courant, en pixels de la surface.
     #[must_use]
     pub const fn clip(&self) -> PanRect {
         self.clip
     }
 
-    /// Fixe le rognage (en coordonnées de la surface ; ce qui dépasse de la
-    /// surface est ignoré).
+    /// Fixe le rognage (en unités de l'interface, voir
+    /// [`scale`](Self::scale) ; ce qui dépasse de la surface est ignoré).
     pub fn set_clip(&mut self, clip: PanRect) {
-        self.clip = clip;
+        self.clip = self.scale.pan_rect(&clip);
     }
 
     /// Rognage = la surface entière.
@@ -268,6 +301,7 @@ impl<'a> Canvas<'a> {
 
     /// Aplat rectangulaire opaque.
     pub fn fill_rect(&mut self, rect: Rect, color: Color) {
+        let rect = self.scale.rect(&rect);
         let argb = color.argb();
         let span = Span::new(rect.x0(), rect.x1());
         self.for_each_span(&rect, |_| [span, None], |px| px.fill(argb));
@@ -276,6 +310,7 @@ impl<'a> Canvas<'a> {
     /// Aplat à pans opaque (charte 13.1 : « polygone à pans plein »), en
     /// escalier exact, sans anticrénelage.
     pub fn fill_pan(&mut self, shape: &PanRect, color: Color) {
+        let shape = &self.scale.pan_rect(shape);
         let argb = color.argb();
         self.for_each_span(
             &shape.rect,
@@ -291,6 +326,8 @@ impl<'a> Canvas<'a> {
         if width == 0 {
             return;
         }
+        let shape = &self.scale.pan_rect(shape);
+        let width = self.scale.length(width);
         let argb = color.argb();
         let inner = shape.inset(i32::try_from(width).unwrap_or(i32::MAX));
         self.for_each_span(
@@ -308,6 +345,8 @@ impl<'a> Canvas<'a> {
     /// de `offset` vers le bas, dont seule la partie que la surface ne
     /// recouvrira pas est écrite (à peindre avant la surface).
     pub fn fill_strate(&mut self, surface: &PanRect, offset: u32, color: Color) {
+        let surface = &self.scale.pan_rect(surface);
+        let offset = self.scale.length(offset);
         let argb = color.argb();
         let shadow = surface.translate(0, i32::try_from(offset).unwrap_or(i32::MAX));
         self.for_each_span(

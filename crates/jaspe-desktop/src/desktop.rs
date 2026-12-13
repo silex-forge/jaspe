@@ -12,7 +12,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jaspe_geom::{PanRect, Point, Rect, Region, Size};
+use jaspe_geom::{PanRect, Point, Rect, Region, Scale, Size};
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::{Canvas, CanvasError, Color, Pixels, Surface};
 use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette, font};
@@ -99,7 +99,7 @@ impl core::fmt::Display for DesktopError {
 /// Le compositeur de Silex l'implémente sur le tampon de balayage, les
 /// tests et l'exemple sur une [`Surface`].
 pub trait Screen {
-    /// Taille de l'écran.
+    /// Taille de l'écran, en pixels.
     fn size(&self) -> Size;
     /// Recopie la zone `rect` de `frame` (le tampon arrière, de la taille
     /// de l'écran) au même endroit de l'écran.
@@ -125,6 +125,11 @@ pub struct Look {
     pub theme: Theme,
     /// Sens de l'interface.
     pub dir: Dir,
+    /// Échelle entière de l'interface, choisie par la plateforme ; `None` :
+    /// déduite de la hauteur de l'écran ([`scale_for`]). Dans les deux cas
+    /// le bureau la borne ([`fit_scale`]) ; celle qu'il applique se lit par
+    /// [`Desktop::scale`].
+    pub scale: Option<Scale>,
 }
 
 impl Default for Look {
@@ -133,8 +138,60 @@ impl Default for Look {
             scheme: Scheme::DEFAULT,
             theme: Theme::DEFAULT,
             dir: Dir::Ltr,
+            scale: None,
         }
     }
+}
+
+/// Plus grande échelle du bureau : ×3 (ses icônes et ses logos sont rendus
+/// jusque-là).
+pub const MAX_SCALE: u8 = 3;
+
+/// Hauteur d'écran, en pixels, par cran d'échelle : ×1 sous 1 440 px, ×2 de
+/// 1 440 à 2 159, ×3 au-delà.
+pub const SCALE_STEP: u32 = 720;
+
+/// Plus petit bureau, en unités de l'interface : une échelle qui laisserait
+/// moins est réduite.
+pub const MIN_SCREEN: Size = Size::new(640, 400);
+
+/// Échelle déduite de la taille de l'écran, en pixels : un cran par
+/// [`SCALE_STEP`] pixels de hauteur, de 1 à [`MAX_SCALE`]. Le bureau garde
+/// ainsi entre 720 et 1 439 unités de haut sur tout écran d'au moins
+/// 720 px (1 080 → ×1, 1 200 → ×1, 1 600 → ×2, 1 800 → ×2, 2 160 → ×3).
+/// Sans la taille physique de l'écran, c'est une estimation : la plateforme
+/// qui sait mieux donne [`Look::scale`].
+#[must_use]
+pub fn scale_for(screen: Size) -> Scale {
+    let steps = screen.height.checked_div(SCALE_STEP).unwrap_or(1);
+    fit_scale(u8::try_from(steps).unwrap_or(MAX_SCALE), screen)
+}
+
+/// L'échelle que le bureau applique quand `factor` est demandée pour un
+/// écran de `screen` pixels : entre 1 et [`MAX_SCALE`], et réduite tant
+/// qu'elle laisserait moins que [`MIN_SCREEN`].
+#[must_use]
+pub fn fit_scale(factor: u8, screen: Size) -> Scale {
+    let mut factor = factor.clamp(1, MAX_SCALE);
+    while factor > 1
+        && (screen.width.checked_div(u32::from(factor)).unwrap_or(0) < MIN_SCREEN.width
+            || screen.height.checked_div(u32::from(factor)).unwrap_or(0) < MIN_SCREEN.height)
+    {
+        factor = factor.saturating_sub(1);
+    }
+    Scale::new(factor).unwrap_or(Scale::ONE)
+}
+
+/// Échelle d'une apparence sur un écran.
+fn resolve(look: Look, screen: Size) -> Scale {
+    look.scale
+        .map_or_else(|| scale_for(screen), |s| fit_scale(s.factor(), screen))
+}
+
+/// `size` pixels en unités de l'interface à l'échelle `scale`, arrondi vers
+/// le bas.
+const fn logical(size: Size, scale: Scale) -> Size {
+    scale.units(size)
 }
 
 /// Textes du bureau, dans la langue de l'appelant.
@@ -238,17 +295,21 @@ struct Previews<'p>(&'p [Surface]);
 impl Images for Previews<'_> {
     fn draw(&mut self, canvas: &mut Canvas<'_>, image: ImageId, rect: Rect) {
         if let Some(p) = usize::try_from(image.0).ok().and_then(|i| self.0.get(i)) {
-            canvas.blit(&p.pixels(), p.bounds(), rect.origin());
+            // L'aperçu est déjà en pixels de l'écran.
+            canvas.blit(&p.pixels(), p.bounds(), canvas.scale().point(rect.origin()));
         }
     }
 }
 
 /// Aperçu d'une fenêtre : l'image de sa zone cliente réduite pour tenir
 /// dans la case du sélecteur, centrée sur un fond `fill`. Une image fixe,
-/// prise une fois : au plus proche voisin, sans lissage.
+/// prise une fois : au plus proche voisin, sans lissage, en pixels (la case
+/// multipliée par l'échelle du tampon).
 fn preview(buffer: &Surface, fill: Color) -> Option<Surface> {
-    let (pw, ph) = (PREVIEW.0.unsigned_abs(), PREVIEW.1.unsigned_abs());
-    let mut out = Surface::new(pw, ph, fill).ok()?;
+    let scale = buffer.scale();
+    let case = Size::new(PREVIEW.0.unsigned_abs(), PREVIEW.1.unsigned_abs());
+    let mut out = Surface::scaled(case, scale, fill).ok()?;
+    let (pw, ph) = (out.width(), out.height());
     let (sw, sh) = (u64::from(buffer.width()), u64::from(buffer.height()));
     if sw == 0 || sh == 0 {
         return Some(out);
@@ -274,6 +335,7 @@ fn preview(buffer: &Surface, fill: Color) -> Option<Surface> {
     );
     let coord = |v: u64| i32::try_from(v).unwrap_or(i32::MAX);
     let mut canvas = out.canvas();
+    canvas.set_scale(Scale::ONE);
     for y in 0..th {
         let sy = y.saturating_mul(sh).checked_div(th).unwrap_or(0);
         for x in 0..tw {
@@ -311,6 +373,9 @@ pub struct Desktop<'f, 'a> {
     atlas: Atlas<'a>,
     icon_draw: Option<IconDraw>,
     look: Look,
+    /// Échelle appliquée, et taille de l'écran en pixels.
+    scale: Scale,
+    device: Size,
     palette: AppPalette,
     seat: Seat,
     frames: Vec<Option<Frame<'f, 'a>>>,
@@ -396,8 +461,11 @@ fn frame_ui(ui: &mut Ui<'_, '_>, size: Size) -> Result<(), UiError> {
 }
 
 impl<'f, 'a> Desktop<'f, 'a> {
-    /// Bureau d'un écran de taille `screen` : panneau côté début, lanceur
-    /// sur les applications `apps`, aucun fenêtre.
+    /// Bureau d'un écran de `screen` pixels : panneau côté début, lanceur
+    /// sur les applications `apps`, aucun fenêtre. L'échelle est celle de
+    /// `look`, ou déduite de l'écran ([`Look::scale`]) ; tout le reste du
+    /// bureau — fenêtres, pointeur, dégâts — se compte en unités de
+    /// l'interface, `screen` divisé par l'échelle.
     ///
     /// # Errors
     /// [`DesktopError::Canvas`] si l'écran dépasse ce qu'un canevas porte ;
@@ -411,11 +479,18 @@ impl<'f, 'a> Desktop<'f, 'a> {
         texts: &DesktopTexts<'_>,
     ) -> Result<Self, DesktopError> {
         let palette = app_palette(look.scheme, look.theme);
+        let scale = resolve(look, screen);
+        let device = screen;
+        let screen = logical(device, scale);
         let back = Surface::new(
-            screen.width,
-            screen.height,
+            device.width,
+            device.height,
             Color::from_argb(palette.get(Token::Bureau).argb()),
-        )?;
+        )?
+        .with_scale(scale);
+        // Glyphes et icônes sont rendus à l'échelle : leur cache grandit
+        // comme leur surface.
+        let cache = CACHE.saturating_mul(usize::from(scale.factor()).pow(2));
         // Panneau : rail de 56 px, marges de 8 px, écart de 4 px.
         let mut panel = new_ui(
             fonts,
@@ -509,6 +584,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
             atlas,
             icon_draw: None,
             look,
+            scale,
+            device,
             palette,
             seat: Seat::new(screen, look.dir),
             frames: Vec::new(),
@@ -537,8 +614,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
             damage: Region::new(),
             cursor_shown: false,
             cursor_at: None,
-            glyphs: GlyphCache::new(CACHE),
-            icons: IconCache::new(CACHE),
+            glyphs: GlyphCache::new(cache),
+            icons: IconCache::new(cache),
             events: Vec::new(),
             lost: 0,
         };
@@ -645,6 +722,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// [`DesktopError::Ui`] si une interface refuse la nouvelle mise en
     /// page.
     pub fn set_look(&mut self, look: Look) -> Result<(), DesktopError> {
+        if resolve(look, self.device) != self.scale {
+            self.look = look;
+            return self.resize(self.device);
+        }
         self.palette = app_palette(look.scheme, look.theme);
         if look.dir != self.look.dir {
             self.seat.set_screen(self.seat.screen(), look.dir);
@@ -656,21 +737,80 @@ impl<'f, 'a> Desktop<'f, 'a> {
             }
         }
         self.look = look;
+        self.paint_margin();
         self.damage_all();
         self.pump()
     }
 
-    /// L'écran change de taille : tout est redessiné, les fenêtres sont
-    /// ramenées à portée.
+    /// L'écran change de taille (`screen`, en pixels) ou l'apparence
+    /// d'échelle : tout est redessiné, les fenêtres sont ramenées à portée.
+    /// Si l'échelle change, chaque tampon de fenêtre est remplacé à sa
+    /// prochaine lecture ([`Desktop::buffer`]) : les applications
+    /// redessinent tout.
     ///
     /// # Errors
     /// [`DesktopError::Canvas`] si la taille dépasse ce qu'un canevas
     /// porte.
     pub fn resize(&mut self, screen: Size) -> Result<(), DesktopError> {
-        self.back = Surface::new(screen.width, screen.height, self.color(Token::Bureau))?;
-        self.seat.set_screen(screen, self.look.dir);
+        let scale = resolve(self.look, screen);
+        self.palette = app_palette(self.look.scheme, self.look.theme);
+        self.back =
+            Surface::new(screen.width, screen.height, self.color(Token::Bureau))?.with_scale(scale);
+        self.scale = scale;
+        self.device = screen;
+        let dir = self.look.dir;
+        self.panel.set_direction(dir);
+        self.launcher.set_direction(dir);
+        self.switcher.set_direction(dir);
+        for f in self.frames.iter_mut().flatten() {
+            f.ui.set_direction(dir);
+        }
+        self.seat.set_screen(logical(screen, scale), dir);
         self.damage_all();
         self.pump()
+    }
+
+    /// Échelle appliquée par le bureau.
+    #[must_use]
+    pub const fn scale(&self) -> Scale {
+        self.scale
+    }
+
+    /// Taille du bureau en unités de l'interface : l'écran divisé par
+    /// l'échelle.
+    #[must_use]
+    pub fn screen(&self) -> Size {
+        self.seat.screen()
+    }
+
+    /// Remplit de `bureau` la bande que l'échelle laisse hors du bureau, à
+    /// droite et en bas (moins d'une unité) : aucune forme ne l'atteint.
+    fn paint_margin(&mut self) {
+        let fill = self.color(Token::Bureau);
+        let used = self.scale.size(self.seat.screen());
+        let (w, h) = (px(self.device.width), px(self.device.height));
+        let mut canvas = self.back.canvas();
+        canvas.set_scale(Scale::ONE);
+        canvas.fill_rect(Rect::from_ltrb(px(used.width), 0, w, h), fill);
+        canvas.fill_rect(Rect::from_ltrb(0, px(used.height), w, h), fill);
+    }
+
+    /// `d`, zone du bureau, en pixels de l'écran ; la zone qui touche le
+    /// bord droit ou le bas du bureau emporte la bande qui reste.
+    fn device_rect(&self, d: Rect) -> Rect {
+        let screen = self.seat.screen();
+        let r = self.scale.rect(&d);
+        let x1 = if d.x1() >= px(screen.width) {
+            px(self.device.width)
+        } else {
+            r.x1()
+        };
+        let y1 = if d.y1() >= px(screen.height) {
+            px(self.device.height)
+        } else {
+            r.y1()
+        };
+        Rect::from_ltrb(r.x0(), r.y0(), x1, y1)
     }
 
     /// Remplace la liste des applications du lanceur.
@@ -757,7 +897,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             .client_rect(id)
             .ok_or(DesktopError::UnknownWindow)?
             .size();
-        let buffer = Surface::new(client.width, client.height, self.color(Token::Surface))?;
+        let buffer = Surface::scaled(client, self.scale, self.color(Token::Surface))?;
         let mut ui = new_ui(self.fonts, &self.atlas, self.look.dir, column())?;
         // La barre se pose sur le fond à pans que le compositeur a peint.
         ui.set_opaque(false);
@@ -851,14 +991,16 @@ impl<'f, 'a> Desktop<'f, 'a> {
             .ok_or(DesktopError::UnknownWindow)?
             .size();
         let fill = self.color(Token::Surface);
+        let scale = self.scale;
         let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
-        if (f.buffer.width(), f.buffer.height()) != (size.width, size.height) {
-            f.buffer = Surface::new(size.width, size.height, fill)?;
+        if f.buffer.logical_size() != size || f.buffer.scale() != scale {
+            f.buffer = Surface::scaled(size, scale, fill)?;
         }
         Ok(&mut f.buffer)
     }
 
-    /// L'application a redessiné `rect` (en pixels de sa zone cliente).
+    /// L'application a redessiné `rect` (en unités de l'interface, dans sa
+    /// zone cliente).
     pub fn damage_client(&mut self, id: WindowId, rect: Rect) {
         if let Some(client) = self.seat.stack().client_rect(id)
             && !self.seat.stack().is_minimized(id)
@@ -1262,9 +1404,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let mut stats = RenderStats::default();
         for d in damage.rects() {
             self.compose(*d);
-            screen.present(&self.back.pixels(), *d);
+            let shown = self.device_rect(*d);
+            screen.present(&self.back.pixels(), shown);
             stats.rects = stats.rects.saturating_add(1);
-            stats.pixels = stats.pixels.saturating_add(d.area());
+            stats.pixels = stats.pixels.saturating_add(shown.area());
         }
         Ok(stats)
     }
@@ -1277,6 +1420,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let stack = self.seat.stack();
         let area = stack.area();
         let panel_rect = self.seat.panel_rect();
+        let scale = self.scale;
         let mut canvas = self.back.canvas();
         let mut res = Resources {
             palette,
@@ -1330,18 +1474,19 @@ impl<'f, 'a> Desktop<'f, 'a> {
                     canvas.fill_pan(&shape, color(Token::Systeme));
                 }
                 // Pixels de l'application, rognés aux pans de la fenêtre.
-                let have = Rect::from_origin_size(
-                    client.origin(),
-                    Size::new(f.buffer.width(), f.buffer.height()),
-                )
-                .intersect(&client)
-                .intersect(&d);
-                if !have.is_empty() {
+                let have = Rect::from_origin_size(client.origin(), f.buffer.logical_size())
+                    .intersect(&client)
+                    .intersect(&d);
+                // Un tampon d'une autre échelle (elle vient de changer)
+                // attend que l'application l'ait refait.
+                if !have.is_empty() && f.buffer.scale() == scale {
                     canvas.set_clip(shape);
+                    let part =
+                        have.translate(client.x0().saturating_neg(), client.y0().saturating_neg());
                     canvas.blit(
                         &f.buffer.pixels(),
-                        have.translate(client.x0().saturating_neg(), client.y0().saturating_neg()),
-                        have.origin(),
+                        scale.rect(&part),
+                        scale.point(have.origin()),
                     );
                 }
                 render_ui(&f.ui, &mut canvas, bar, d, &mut res, None);
@@ -1466,22 +1611,37 @@ fn render_ui(
 }
 
 /// Fond du bureau dans `d` : aplat `bureau` et anneaux d'une cassure
-/// conchoïdale en `motif`, traits de 2 px sans anticrénelage, centrés près
-/// du coin bas côté fin.
+/// conchoïdale en `motif`, traits de 2 unités sans anticrénelage, centrés
+/// près du coin bas côté fin. À l'échelle, les anneaux sont tracés au
+/// pixel, rayons et traits multipliés : des cercles plus fins, pas des
+/// cercles agrandis.
 fn wallpaper(canvas: &mut Canvas<'_>, screen: Size, dir: Dir, d: Rect, palette: &AppPalette) {
     let color = |t: Token| Color::from_argb(palette.get(t).argb());
     canvas.set_clip(PanRect::plain(d));
     canvas.fill_rect(d, color(Token::Bureau));
     let ink = color(Token::Motif);
-    let (w, h) = (px(screen.width), px(screen.height));
+    let scale = canvas.scale();
+    let k = i32::from(scale.factor());
+    // En pixels à partir d'ici ; le rognage posé reste.
+    canvas.set_scale(Scale::ONE);
+    let d = scale.rect(&d);
+    let (w, h) = (
+        px(scale.length(screen.width)),
+        px(scale.length(screen.height)),
+    );
     for (ox, oy, radius) in RINGS {
-        let from_end = RINGS_CENTER.0.saturating_sub(ox);
+        let from_end = RINGS_CENTER.0.saturating_sub(ox).saturating_mul(k);
         let cx = match dir {
             Dir::Ltr => w.saturating_sub(from_end),
             Dir::Rtl => from_end,
         };
-        let cy = h.saturating_sub(RINGS_CENTER.1).saturating_add(oy);
-        let (outer, inner) = (radius.saturating_add(1), radius.saturating_sub(1));
+        let cy = h
+            .saturating_sub(RINGS_CENTER.1.saturating_mul(k))
+            .saturating_add(oy.saturating_mul(k));
+        let (outer, inner) = (
+            radius.saturating_add(1).saturating_mul(k),
+            radius.saturating_sub(1).saturating_mul(k),
+        );
         let rows = d.y0().max(cy.saturating_sub(outer))..d.y1().min(cy.saturating_add(outer));
         for y in rows {
             let dy = i64::from(y.saturating_sub(cy));
@@ -1506,4 +1666,5 @@ fn wallpaper(canvas: &mut Canvas<'_>, screen: Size, dir: Dir, d: Rect, palette: 
             }
         }
     }
+    canvas.set_scale(scale);
 }

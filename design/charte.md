@@ -317,7 +317,7 @@ Règles :
 
 Unité de base : **4 px**. Toute dimension de mise en page (marges, écarts, hauteurs, largeurs) est un multiple de 4 ; les détails (traits de 1, 2 ou 3 px, pans de 2, 4 ou 6 px, poignées) en sont dispensés. Espacements nommés : `xs` 4, `s` 8, `m` 12, `l` 16, `xl` 24, `xxl` 32, `xxxl` 48.
 
-À l'échelle 2×, tout est multiplié par 2, y compris les traits. Il n'y a pas d'autre échelle.
+Aux échelles 2× et 3×, tout est multiplié par 2 ou par 3, y compris les traits, les pans et la strate ; textes et icônes sont rendus à la taille multipliée, jamais agrandis après coup (seul le curseur, dessiné point par point, est agrandi tel quel). Il n'y a pas d'échelle fractionnaire. L'échelle est choisie par la plateforme ou, à défaut, déduite de la hauteur de l'écran : un cran par 720 px (×1 sous 1 440 px, ×2 de 1 440 à 2 159, ×3 au-delà), jamais au point de laisser un bureau de moins de 640 × 400 unités.
 
 ### 4.2 Les pans (au lieu des rayons)
 
@@ -1014,7 +1014,7 @@ Ces fonctions sont exclues du premier thème ; ne pas les écrire garde la boît
 - dégradés ;
 - flou, sous toutes ses formes ;
 - transparence partielle de surfaces, opacité de groupe, voile de dialogue ;
-- rotation, mise à l'échelle et transformation affine (hors l'échelle entière ×2 du compositeur) ;
+- rotation, mise à l'échelle et transformation affine (hors l'échelle entière, ×2 ou ×3, de 4.1) ;
 - courbes et arcs à l'exécution (hors pré-rastérisation des icônes et du motif) ;
 - rayons d'arrondi ;
 - ombres floues ;

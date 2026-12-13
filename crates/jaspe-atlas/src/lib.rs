@@ -59,7 +59,7 @@ mod paragraph;
 pub use jaspe_geom::{Exhausted, Work};
 pub use paragraph::{Glyph, GlyphKind, Layout, Line, Paragraph};
 
-use jaspe_geom::{Fixed, Point, Rect};
+use jaspe_geom::{Fixed, Point, Rect, Scale};
 use jaspe_raster::{Canvas, Color};
 
 /// Taille maximale d'une face (px par em), celle du moteur.
@@ -342,8 +342,15 @@ impl<'a> Atlas<'a> {
         else {
             return;
         };
-        let x = at.x.saturating_add(i32::from(m.left));
-        let y0 = at.y.saturating_add(i32::from(m.top));
+        // Échelle de l'interface (`Canvas::scale`) : le masque pré-rendu
+        // est agrandi au plus proche voisin, chaque pixel devenant un carré.
+        let scale = canvas.scale();
+        let unit = usize::from(scale.factor());
+        let corner = scale.point(Point::new(
+            at.x.saturating_add(i32::from(m.left)),
+            at.y.saturating_add(i32::from(m.top)),
+        ));
+        let (x, y0) = (corner.x, corner.y);
         let mut row = [0u8; 256];
         let mut filled = 0usize;
         let mut y = 0u8;
@@ -357,12 +364,12 @@ impl<'a> Atlas<'a> {
             }
             *filled = filled.saturating_add(1);
             if *filled == w {
-                canvas.blend_span(
-                    x,
-                    y0.saturating_add(i32::from(*y)),
-                    row.get(..w).unwrap_or_default(),
-                    color,
-                );
+                let line = row.get(..w).unwrap_or_default();
+                if unit == 1 {
+                    canvas.blend_span(x, y0.saturating_add(i32::from(*y)), line, color);
+                } else {
+                    Self::blend_enlarged(canvas, scale, (x, y0), *y, line, color);
+                }
                 *filled = 0;
                 *y = y.saturating_add(1);
             }
@@ -385,6 +392,33 @@ impl<'a> Atlas<'a> {
                     emit(b, &mut filled, &mut y, canvas);
                 }
                 i = i.saturating_add(2);
+            }
+        }
+    }
+
+    /// Pose la rangée `y` d'un masque agrandi `scale` fois, coin du masque
+    /// en `corner` (pixels) : `scale` rangées de pixels répétés.
+    fn blend_enlarged(
+        canvas: &mut Canvas<'_>,
+        scale: Scale,
+        corner: (i32, i32),
+        y: u8,
+        line: &[u8],
+        color: Color,
+    ) {
+        let unit = i32::from(scale.factor());
+        let top = corner.1.saturating_add(i32::from(y).saturating_mul(unit));
+        for dy in 0..unit {
+            let mut x = corner.0;
+            for &b in line {
+                let cell = [b; Scale::MAX as usize];
+                canvas.blend_span(
+                    x,
+                    top.saturating_add(dy),
+                    cell.get(..usize::from(scale.factor())).unwrap_or_default(),
+                    color,
+                );
+                x = x.saturating_add(unit);
             }
         }
     }

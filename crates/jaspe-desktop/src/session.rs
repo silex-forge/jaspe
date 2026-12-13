@@ -18,7 +18,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jaspe_geom::{Point, Rect, Size};
+use jaspe_geom::{Point, Rect, Scale, Size};
 use jaspe_icons::{Atlas, IconId};
 use jaspe_raster::Surface;
 use jaspe_ui::Fonts;
@@ -38,8 +38,14 @@ const MAX_ROUNDS: usize = 8;
 pub trait Client {
     /// Reçoit un événement de sa fenêtre et dessine dans `buffer`, le
     /// tampon de sa zone cliente (à sa taille courante, origine en haut à
-    /// gauche). Rend la zone redessinée, en pixels du tampon
-    /// ([`Rect::EMPTY`] : rien).
+    /// gauche). Rend la zone redessinée ([`Rect::EMPTY`] : rien).
+    ///
+    /// Tout se compte en unités de l'interface : la taille de `Resized`,
+    /// le pointeur, la zone rendue. Le tampon, lui, porte l'échelle du
+    /// bureau ([`Surface::scale`]) : il a `taille × échelle` pixels, et son
+    /// canevas ([`Surface::canvas`]) multiplie formes, textes et icônes.
+    /// Une application qui dessine par `jaspe-ui` n'a rien à faire, sinon
+    /// mettre en page à [`Surface::logical_size`].
     ///
     /// Le premier événement est toujours [`ClientEvent::Resized`] ; à
     /// chaque `Resized` le tampon est neuf (rempli de `surface`) et
@@ -116,9 +122,9 @@ const DAY: u32 = 86_400;
 /// Réglages d'une session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Setup {
-    /// Taille de l'écran.
+    /// Taille de l'écran, en pixels.
     pub screen: Size,
-    /// Apparence.
+    /// Apparence, échelle de l'interface comprise ([`Look::scale`]).
     pub look: Look,
     /// Disposition du clavier.
     pub layout: Layout,
@@ -163,7 +169,8 @@ impl<'f, 'a> Session<'f, 'a> {
         texts: &DesktopTexts<'_>,
     ) -> Result<Self, DesktopError> {
         let mut desktop = Desktop::new(fonts, atlas, setup.screen, setup.look, apps, texts)?;
-        let devices = Devices::new(setup.screen, setup.layout);
+        // Le pointeur vit en unités de l'interface, comme le bureau.
+        let devices = Devices::new(desktop.screen(), setup.layout);
         desktop.set_cursor(true);
         desktop.handle(RawInput::PointerMove(devices.pointer()))?;
         let mut session = Self {
@@ -267,16 +274,51 @@ impl<'f, 'a> Session<'f, 'a> {
         self.clients.len()
     }
 
-    /// L'écran change de taille.
+    /// L'écran change de taille (`screen`, en pixels). Si l'échelle en
+    /// change, chaque application reçoit un tampon neuf et
+    /// [`ClientEvent::Resized`].
     ///
     /// # Errors
     /// Celles de [`Desktop::resize`].
     pub fn resize(&mut self, screen: Size) -> Result<(), DesktopError> {
-        self.devices.set_screen(screen);
+        let scale = self.desktop.scale();
         self.desktop.resize(screen)?;
+        self.rescaled(scale)
+    }
+
+    /// Change l'apparence ; comme [`Session::resize`] si l'échelle change.
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::set_look`].
+    pub fn set_look(&mut self, look: Look) -> Result<(), DesktopError> {
+        let scale = self.desktop.scale();
+        self.desktop.set_look(look)?;
+        self.rescaled(scale)
+    }
+
+    /// Après un changement d'écran ou d'apparence : le pointeur est ramené
+    /// dans le bureau et, si l'échelle n'est plus `before`, chaque
+    /// application redessine dans un tampon à la nouvelle.
+    fn rescaled(&mut self, before: Scale) -> Result<(), DesktopError> {
+        self.devices.set_screen(self.desktop.screen());
         self.desktop
             .handle(RawInput::PointerMove(self.devices.pointer()))?;
-        self.dispatch()
+        self.dispatch()?;
+        if self.desktop.scale() != before {
+            let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
+            for id in windows {
+                if let Some(size) = self
+                    .desktop
+                    .seat()
+                    .stack()
+                    .client_rect(id)
+                    .map(|r| r.size())
+                {
+                    self.deliver(id, ClientEvent::Resized(size))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Ouvre la fenêtre d'une application lancée : elle dessine, passe
@@ -342,7 +384,7 @@ impl<'f, 'a> Session<'f, 'a> {
         };
         let look = self.desktop.look();
         let buffer = self.desktop.buffer(window)?;
-        let whole = buffer.bounds();
+        let whole = Rect::from_origin_size(Point::ORIGIN, buffer.logical_size());
         let drawn = client.event(event, buffer, look);
         // Un tampon neuf est à montrer en entier, quoi qu'en dise
         // l'application.

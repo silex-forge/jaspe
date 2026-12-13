@@ -2026,7 +2026,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             images,
             caches: Some((&mut *res.glyphs, &mut *res.icons)),
         };
-        let band = Rect::from_origin_size(origin, Size::new(canvas.width(), canvas.height()));
+        // En unités de l'interface : le canevas porte l'échelle.
+        let band = Rect::from_origin_size(origin, canvas.logical_size());
         let (dx, dy) = (origin.x.saturating_neg(), origin.y.saturating_neg());
         let mut missing = 0u32;
         for r in region.rects() {
@@ -2920,7 +2921,9 @@ fn paint_icon(
     palette: &AppPalette,
 ) {
     let paint = line.map_or_else(|| Paint::from_palette(palette), Paint::Line);
-    if let Ok(img) = icons.image(atlas, icon, size, 1, &paint) {
-        img.draw(canvas, origin);
+    // Rendue à l'échelle du canevas, posée au pixel.
+    let scale = canvas.scale();
+    if let Ok(img) = icons.image(atlas, icon, size, u32::from(scale.factor()), &paint) {
+        img.draw(canvas, scale.point(origin));
     }
 }

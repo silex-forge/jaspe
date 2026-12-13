@@ -31,11 +31,13 @@ mod stack;
 
 pub use chrome::{MAX_TITLE_BYTES, PANEL_BUTTON, PanelApp, PanelPower, PanelText, TitleBar};
 pub use desktop::{
-    Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, RenderStats, Screen, WindowSpec,
+    Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, MAX_SCALE, MIN_SCREEN, RenderStats,
+    SCALE_STEP, Screen, WindowSpec, fit_scale, scale_for,
 };
 pub use input::{
     Device, DeviceEvent, Devices, Inputs, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS,
 };
+pub use jaspe_geom::Scale;
 pub use seat::{
     Chrome, ClientEvent, Event, KEY_STEP, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat,
 };

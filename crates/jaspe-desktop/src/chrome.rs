@@ -1,5 +1,6 @@
 //! Widgets « système seulement » (charte 13.3) : la barre de titre d'une
-//! fenêtre et le bouton d'une application dans le panneau. Ils vivent dans
+//! fenêtre et ce que porte le panneau (bouton d'une application, texte
+//! d'état, bouton d'arrêt). Ils vivent dans
 //! le compositeur, pas dans la boîte à outils des applications : une
 //! application ne peut ni les obtenir ni les imiter (sa « fausse barre »
 //! resterait sous la vraie).
@@ -40,6 +41,8 @@ const GLYPH: i32 = 16;
 pub const PANEL_BUTTON: i32 = 40;
 /// Icône d'une application dans le panneau (px).
 const PANEL_ICON: i32 = 32;
+/// Icône du bouton d'arrêt.
+const POWER_ICON: i32 = 24;
 /// Marque d'une application ouverte : largeur, hauteur ; au premier plan :
 /// hauteur (px), charte 6.2.
 const MARK: (i32, i32, i32) = (3, 8, 24);
@@ -488,5 +491,221 @@ impl Widget for PanelApp {
     fn texts(&self, out: &mut Vec<TextId>) {
         out.push(self.name);
         out.push(self.initial);
+    }
+}
+
+/// Texte du panneau (charte 6.2) : une ou deux lignes courtes, chacune
+/// centrée dans la largeur du rail — l'heure, l'état d'un périphérique.
+#[derive(Debug)]
+pub struct PanelText {
+    lines: Vec<TextId>,
+    line_height: i32,
+    color: Token,
+}
+
+impl PanelText {
+    /// Ajoute les lignes `lines`, de marche `ty` et de couleur `color`, à
+    /// la fin de `parent` : toute la largeur du panneau, une hauteur de
+    /// ligne par ligne.
+    ///
+    /// # Errors
+    /// Celles de [`Ui::add`] et de [`Ui::add_text`] ;
+    /// [`UiError::Exhausted`] si la mesure dépasse `work`.
+    pub fn add(
+        ui: &mut Ui<'_, '_>,
+        parent: WidgetId,
+        lines: &[&str],
+        ty: font::Type,
+        color: Token,
+        work: &mut Work,
+    ) -> Result<WidgetId, UiError> {
+        let forget = |ui: &mut Ui<'_, '_>, ids: &[TextId]| {
+            for t in ids {
+                ui.texts_mut().remove(*t);
+            }
+        };
+        let mut ids = Vec::new();
+        for l in lines {
+            match line(ui, l, ty, work) {
+                Ok(t) => ids.push(t),
+                Err(e) => {
+                    forget(ui, &ids);
+                    return Err(e);
+                }
+            }
+        }
+        let line_height = px(ty.line_height);
+        let count = i32::try_from(ids.len()).unwrap_or(i32::MAX);
+        let h = Fixed::from_int(line_height.saturating_mul(count));
+        let style = Style {
+            width: Dim::Fill(1),
+            height: Dim::Px(h),
+            ..Style::new(Kind::Leaf(Content::Fixed {
+                width: Fixed::ZERO,
+                height: h,
+            }))
+        };
+        let kept = ids.clone();
+        ui.add(
+            parent,
+            style,
+            Self {
+                lines: ids,
+                line_height,
+                color,
+            },
+        )
+        .inspect_err(|_| forget(ui, &kept))
+    }
+
+    /// Remplace les lignes (autant qu'à la création ; une ligne de trop
+    /// est ignorée). Rend `true` si l'une a changé : le texte est alors
+    /// redessiné.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`] ; [`UiError::Exhausted`] si la mesure
+    /// dépasse `work`.
+    pub fn set(
+        ui: &mut Ui<'_, '_>,
+        id: WidgetId,
+        lines: &[&str],
+        work: &mut Work,
+    ) -> Result<bool, UiError> {
+        let ids = ui
+            .get::<Self>(id)
+            .map(|t| t.lines.clone())
+            .ok_or(UiError::UnknownWidget)?;
+        let mut changed = false;
+        for (t, l) in ids.iter().zip(lines) {
+            if ui.set_text(id, *t, clip(l, MAX_TITLE_BYTES).as_bytes())? {
+                changed = true;
+                if ui.texts_mut().measure_natural(*t, work).is_none() {
+                    return Err(UiError::Exhausted);
+                }
+            }
+        }
+        if changed {
+            ui.repaint(id)?;
+        }
+        Ok(changed)
+    }
+}
+
+impl Widget for PanelText {
+    fn role(&self) -> Role {
+        Role::Label
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let r = cx.rect();
+        let mut y = r.y0();
+        for t in &self.lines {
+            let tw = cx.texts().natural(*t).map_or(0, |(w, _)| w.ceil());
+            let x = r.x0().saturating_add(px(r.width()).saturating_sub(tw) / 2);
+            cx.text(
+                out,
+                *t,
+                Point::new(x, y),
+                Some(Fixed::from_int(tw.max(0))),
+                1,
+                self.color,
+            );
+            y = y.saturating_add(self.line_height);
+        }
+    }
+
+    fn name(&self) -> Option<TextId> {
+        self.lines.first().copied()
+    }
+
+    fn texts(&self, out: &mut Vec<TextId>) {
+        out.extend(self.lines.iter().copied());
+    }
+}
+
+/// Bouton d'arrêt du panneau (charte 6.2) : l'icône « power » au trait de
+/// 24 px dans un carré de 40 px. Il ne fait qu'émettre
+/// [`ActionKind::Activated`] : le bureau en fait une demande à qui
+/// l'héberge.
+#[derive(Debug)]
+pub struct PanelPower {
+    name: TextId,
+}
+
+impl PanelPower {
+    /// Ajoute le bouton, de nom accessible `name`, à la fin de `parent`.
+    ///
+    /// # Errors
+    /// Celles de [`Ui::add`] et de [`Ui::add_text`].
+    pub fn add(
+        ui: &mut Ui<'_, '_>,
+        parent: WidgetId,
+        name: &str,
+        work: &mut Work,
+    ) -> Result<WidgetId, UiError> {
+        let name = line(ui, name, font::CORPS, work)?;
+        let h = Fixed::from_int(PANEL_BUTTON);
+        let style = Style {
+            width: Dim::Fill(1),
+            height: Dim::Px(h),
+            ..Style::new(Kind::Leaf(Content::Fixed {
+                width: Fixed::ZERO,
+                height: h,
+            }))
+        };
+        ui.add(parent, style, Self { name })
+            .inspect_err(|_| ui.texts_mut().remove(name))
+    }
+}
+
+impl Widget for PanelPower {
+    fn role(&self) -> Role {
+        Role::Button
+    }
+
+    fn interactive(&self) -> bool {
+        true
+    }
+
+    fn event(&mut self, event: &Event, cx: &mut EventCx<'_, '_, '_>) -> Reply {
+        match *event {
+            Event::PointerUp { inside: true, .. } => {
+                cx.emit(ActionKind::Activated);
+                Reply::HANDLED
+            }
+            _ => Reply::IGNORED,
+        }
+    }
+
+    fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let well = PanelApp::well(cx.rect());
+        let state = cx.state();
+        if state.hovered || state.pressed {
+            out.push(Item::Rect {
+                rect: well,
+                color: if state.pressed {
+                    Token::Bordure
+                } else {
+                    Token::Survol
+                },
+            });
+        }
+        if let Some(icon) = cx.icon("power") {
+            let pad = PANEL_BUTTON.saturating_sub(POWER_ICON) / 2;
+            out.push(Item::Icon {
+                origin: Point::new(well.x0().saturating_add(pad), well.y0().saturating_add(pad)),
+                icon,
+                size: IconSize::S24,
+                line: Some(Token::Texte),
+            });
+        }
+    }
+
+    fn name(&self) -> Option<TextId> {
+        Some(self.name)
+    }
+
+    fn texts(&self, out: &mut Vec<TextId>) {
+        out.push(self.name);
     }
 }

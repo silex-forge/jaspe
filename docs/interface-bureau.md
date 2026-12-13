@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.51.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.52.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -36,6 +36,12 @@ pub trait Platform {
     fn time(&mut self) -> Time;
     /// Attend le prochain événement, au plus tard jusqu'à `deadline`. `false` : arrêt.
     fn wait(&mut self, deadline: Option<u64>) -> bool;
+    /// Le bureau demande quelque chose au système.
+    fn request(&mut self, request: Request);
+}
+
+pub enum Request {
+    PowerOff,   // le bouton d'arrêt du panneau
 }
 
 pub struct Time {
@@ -69,6 +75,7 @@ pub enum DeviceEvent {
     Button { button: Button, pressed: bool },   // jaspe_ui::Button::{Primary, Secondary, Middle}
     Wheel { dx: i32, dy: i32 },
     KeyboardLost,
+    Presence { device: Device, present: bool },  // Device::{Keyboard, Pointer}
 }
 ```
 
@@ -77,6 +84,7 @@ pub enum DeviceEvent {
 - **Boutons** : gauche = `Primary`, droit = `Secondary`, milieu = `Middle`. Les boutons 4 et 5 sont ignorés pour l'instant (ne pas les envoyer).
 - **Molette** : en crans ; `dy` positif = vers le bas.
 - **`KeyboardLost`** : quand le clavier est débranché ou que son pilote repart ; le bureau relâche tout et ferme le sélecteur.
+- **`Presence`** : au démarrage, le bureau croit le clavier et la souris là. Le pilote qui n'a **pas** trouvé son périphérique l'annonce une fois (`present: false`) ; s'il le trouve plus tard, il le dit (`present: true`). Le bas du panneau écrit alors « Sans clavier » ou « Sans souris », discrètement ; **sans souris, le curseur n'est pas dessiné** ; un clavier annoncé absent relâche tout, comme `KeyboardLost`. Beaucoup de portables n'ont pas de souris PS/2 : l'annoncer évite un curseur mort au milieu de l'écran.
 - Toute valeur est acceptée : aucun événement, même aberrant, ne fait paniquer le bureau (propriété testée sur 100 000 événements hostiles).
 
 Correspondances avec Quartz (0.8.0) :
@@ -95,10 +103,17 @@ Bloque jusqu'à ce qu'un pilote ait un événement (l'appel `wait` de Basalte su
 - Revenir à l'échéance sans événement est normal ; revenir plus tôt aussi (le bureau refait un tour, sans rien présenter si rien n'a changé).
 - L'échéance du bureau est aujourd'hui le prochain changement de minute de l'horloge du panneau : au plus un réveil par minute, et aucun si `Time::day` vaut `None`.
 
-### 2.4 Heure : `Platform::time`
+### 2.4 Demandes : `Platform::request`
+
+Le bureau ne fait rien au système lui-même : il demande. `request` est appelé dans la boucle, avant la recomposition, une fois par demande.
+
+- `Request::PowerOff` : l'utilisateur a actionné le bouton d'arrêt, en bas du panneau. À la plateforme d'arrêter la machine — puis de faire rendre `false` à `wait` —, de demander confirmation ou de refuser ; le bureau, lui, continue tant que `wait` rend `true`. Une plateforme qui ne sait pas encore arrêter la machine peut ne rien faire : le bouton reste sans effet.
+- Qui conduit la session lui-même lit les demandes par `Session::take_requests()`.
+
+### 2.5 Heure : `Platform::time`
 
 - `now` : n'importe quelle horloge qui ne recule pas (le compteur du noyau). Elle ne sert qu'aux échéances.
-- `day` : l'heure locale en secondes depuis minuit (0 à 86 399), fuseau compris — le bureau n'en connaît aucun. Une valeur plus grande est ramenée dans la journée. Sans horloge murale (pas de RTC lue), rendre `None` : le panneau ne montre pas l'heure et le bureau n'a pas d'échéance.
+- `day` : l'heure locale en secondes depuis minuit (0 à 86 399), fuseau compris — le bureau n'en connaît aucun. Le panneau l'écrit au-dessus du bouton d'arrêt, heures puis minutes sur deux lignes. Une valeur plus grande est ramenée dans la journée. Sans horloge murale (pas de RTC lue), rendre `None` : le panneau ne montre pas l'heure et le bureau n'a pas d'échéance.
 - Une plateforme sans aucune horloge rend `Time::default()` et ignore `deadline`.
 
 ## 3. Ce que le processus hôte fournit

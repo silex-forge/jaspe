@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use jaspe_bureau::{DeviceEvent, Layout, Look, Platform, Screen, Setup, Time};
+use jaspe_bureau::{DeviceEvent, Layout, Look, Platform, Request, Screen, Setup, Time};
 use jaspe_desktop::{Devices, RawInput};
 use jaspe_geom::{Point, Size};
 use jaspe_raster::{Color, Surface};
@@ -44,6 +44,10 @@ pub struct Bench {
     pub events: VecDeque<DeviceEvent>,
     pub display: Surface,
     pub waits: u32,
+    /// L'heure que les pilotes donnent.
+    pub time: Time,
+    /// Demandes reçues du bureau.
+    pub requests: Vec<Request>,
     /// Où les événements écrits laisseront le pointeur.
     pointer: Point,
 }
@@ -56,7 +60,10 @@ impl Platform for Bench {
         &mut self.display
     }
     fn time(&mut self) -> Time {
-        Time::default()
+        self.time
+    }
+    fn request(&mut self, request: Request) {
+        self.requests.push(request);
     }
     fn wait(&mut self, _deadline: Option<u64>) -> bool {
         self.waits += 1;
@@ -76,6 +83,8 @@ impl Bench {
             display: Surface::new(screen.width, screen.height, Color::from_argb(0xFF00_FF00))
                 .unwrap(),
             waits: 0,
+            time: Time::default(),
+            requests: Vec::new(),
             pointer: Point::new((screen.width / 2) as i32, (screen.height / 2) as i32),
         }
     }

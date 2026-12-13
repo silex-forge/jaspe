@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.52.0 — 2026-12-13 · « Le bas du panneau »
+
+- **Le bas du panneau** : contre le bord bas du rail, l'état des périphériques d'entrée, l'horloge et un bouton d'arrêt (widgets système `PanelText` et `PanelPower`, charte 6.2).
+- **Horloge** : heures puis minutes sur deux lignes, en `corps_fort`, écrites dès que les pilotes connaissent l'heure (`Time::day`). `Desktop::set_clock`, appelé par `Session::tick`. Une minute qui passe ne redessine que l'horloge (moins de 56 × 60 px) ; la même minute, rien ; une heure impossible n'est pas écrite.
+- **Périphérique absent** : `DeviceEvent::Presence { device, present }` (`Device::Keyboard`, `Device::Pointer`). Le panneau écrit « Sans clavier » ou « Sans souris », discrètement ; **sans souris, le curseur n'est plus dessiné** ; un clavier annoncé absent relâche tout, comme `KeyboardLost`. `Desktop::set_present`, `Desktop::present`.
+- **Bouton d'arrêt** : il émet `DesktopEvent::PowerOff`, que la session transmet à la plateforme — **`Platform::request(Request::PowerOff)`**, ou `Session::take_requests()` pour qui conduit la session lui-même. Le bureau n'arrête rien : la plateforme obéit, confirme ou refuse.
+- Le bas du panneau garde toujours sa place : les boutons des fenêtres la lui cèdent (compteur « +N » plus tôt).
+- **Rupture d'interface** : `Platform` gagne `request` ; `DeviceEvent` gagne `Presence` ; `DesktopTexts` gagne `no_keyboard`, `no_pointer` et `power` ; `Session::tick` rend un `Result`. `docs/interface-bureau.md`, sections 2.2 et 2.4.
+- Images : cinq nouvelles références (`panneau_etats_{clair,sombre}`, `panneau_repos_{clair,sombre}`, `panneau_charge_clair`), regardées. Les vingt-sept références existantes du bureau changent ; comparées pixel à pixel aux précédentes, elles n'en diffèrent que dans la boîte de 22 × 22 px de l'icône d'arrêt (les six `petit_*` : dans le bas du rail, un bouton de fenêtre de moins). Captures refaites.
+- Limites : le bouton d'arrêt n'est pas encore atteint au clavier ; pas de date ; pas d'infobulle.
+
 ## 0.51.0 — 2026-12-13 · « Petits écrans »
 
 - **Le bureau tient sur un petit écran.** Le plus petit mode obtenu sur une machine d'essai est 800 × 600 : le bureau, le lanceur et les deux applications y sont vérifiés, ainsi qu'en 1024 × 768 et 1920 × 1080, en clair et en sombre — dix-huit images de référence (`tests/ref/ecran_<taille>_{bureau,lanceur,apropos}_{clair,sombre}.fnv`), toutes regardées. À chaque taille, chaque fenêtre est entière dans la zone des fenêtres, à la taille que son application demande.

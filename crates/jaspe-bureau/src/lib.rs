@@ -45,7 +45,8 @@ use jaspe_theme::AppPalette;
 use jaspe_ui::Fonts;
 
 pub use jaspe_desktop::{
-    DesktopError, DesktopTexts, DeviceEvent, Layout, Look, Platform, Screen, Session, Setup, Time,
+    DesktopError, DesktopTexts, Device, DeviceEvent, Layout, Look, Platform, Request, Screen,
+    Session, Setup, Time,
 };
 
 /// Rang de « Notes » dans le lanceur, pour [`Setup::autostart`] et

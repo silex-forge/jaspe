@@ -102,6 +102,7 @@ impl Platform for Wired {
     fn time(&mut self) -> jaspe_bureau::Time {
         jaspe_bureau::Time::default()
     }
+    fn request(&mut self, _request: jaspe_bureau::Request) {}
     fn wait(&mut self, _deadline: Option<u64>) -> bool {
         false
     }

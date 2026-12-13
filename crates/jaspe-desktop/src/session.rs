@@ -84,7 +84,21 @@ pub trait Platform {
     /// événement est normal, revenir plus tôt aussi.
     /// `false` : les pilotes s'arrêtent, [`Session::run`] rend la main.
     fn wait(&mut self, deadline: Option<u64>) -> bool;
+    /// Le bureau demande quelque chose au système. La boucle continue :
+    /// à la plateforme d'obéir (et de faire rendre `false` à `wait` si la
+    /// machine s'arrête), de demander confirmation ou de refuser.
+    fn request(&mut self, request: Request);
 }
+
+/// Ce que le bureau demande au système.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Arrêter la machine (bouton d'arrêt du panneau).
+    PowerOff,
+}
+
+/// Demandes gardées au plus entre deux lectures.
+const MAX_REQUESTS: usize = 16;
 
 /// L'heure, vue des pilotes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,8 +134,8 @@ pub struct Session<'f, 'a> {
     devices: Devices,
     shell: Box<dyn Shell>,
     clients: Vec<(WindowId, Box<dyn Client>)>,
-    /// Heure montrée (heures, minutes).
-    clock: Option<(u8, u8)>,
+    /// Demandes au système, pas encore lues.
+    requests: Vec<Request>,
 }
 
 impl core::fmt::Debug for Session<'_, '_> {
@@ -157,7 +171,7 @@ impl<'f, 'a> Session<'f, 'a> {
             devices,
             shell,
             clients: Vec::new(),
-            clock: None,
+            requests: Vec::new(),
         };
         for app in setup.autostart {
             session.launch(*app)?;
@@ -188,22 +202,32 @@ impl<'f, 'a> Session<'f, 'a> {
     /// Heure montrée par le panneau (heures, minutes).
     #[must_use]
     pub const fn clock(&self) -> Option<(u8, u8)> {
-        self.clock
+        self.desktop.clock()
+    }
+
+    /// Vide les demandes du bureau au système ([`Session::run`] les donne
+    /// à [`Platform::request`]).
+    pub fn take_requests(&mut self) -> impl Iterator<Item = Request> + '_ {
+        self.requests.drain(..)
     }
 
     /// Le temps a passé : met l'horloge à l'heure et rend l'échéance du
     /// bureau — l'instant monotone du prochain changement de minute —, à
     /// donner à [`Platform::wait`]. `None` : aucune échéance.
-    pub fn tick(&mut self, time: Time) -> Option<u64> {
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::set_clock`].
+    pub fn tick(&mut self, time: Time) -> Result<Option<u64>, DesktopError> {
         let Some(day) = time.day else {
-            self.clock = None;
-            return None;
+            self.desktop.set_clock(None)?;
+            return Ok(None);
         };
         let day = day.checked_rem(DAY).unwrap_or(0);
         let (hour, minute, second) = (day / 3600, day / 60 % 60, day % 60);
-        self.clock = u8::try_from(hour).ok().zip(u8::try_from(minute).ok());
+        self.desktop
+            .set_clock(u8::try_from(hour).ok().zip(u8::try_from(minute).ok()))?;
         let left = u64::from(60_u32.saturating_sub(second)).saturating_mul(1000);
-        Some(time.now.saturating_add(left))
+        Ok(Some(time.now.saturating_add(left)))
     }
 
     /// Le bureau.
@@ -262,6 +286,9 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// [`DesktopError::Ui`] si une interface du bureau épuise son budget.
     pub fn feed(&mut self, event: DeviceEvent) -> Result<(), DesktopError> {
+        if let DeviceEvent::Presence { device, present } = event {
+            self.desktop.set_present(device, present)?;
+        }
         for input in self.devices.feed(event) {
             self.desktop.handle(input)?;
         }
@@ -277,7 +304,7 @@ impl<'f, 'a> Session<'f, 'a> {
     }
 
     /// La boucle du bureau : vide les événements des pilotes, lit l'heure,
-    /// recompose une fois, attend jusqu'à son échéance ; jusqu'à ce que
+    /// transmet ses demandes ([`Platform::request`]), recompose une fois, attend jusqu'à son échéance ; jusqu'à ce que
     /// [`Platform::wait`] rende `false`.
     ///
     /// # Errors
@@ -287,7 +314,10 @@ impl<'f, 'a> Session<'f, 'a> {
             while let Some(event) = platform.next_event() {
                 self.feed(event)?;
             }
-            let deadline = self.tick(platform.time());
+            let deadline = self.tick(platform.time())?;
+            for request in self.requests.drain(..) {
+                platform.request(request);
+            }
             self.render(platform.screen())?;
             if !platform.wait(deadline) {
                 return Ok(());
@@ -339,6 +369,11 @@ impl<'f, 'a> Session<'f, 'a> {
                         }
                     }
                     DesktopEvent::Client { window, event } => self.deliver(window, event)?,
+                    DesktopEvent::PowerOff => {
+                        if self.requests.len() < MAX_REQUESTS {
+                            self.requests.push(Request::PowerOff);
+                        }
+                    }
                     DesktopEvent::Launch(app) => {
                         if let Some(launched) = self.shell.launch(app) {
                             match self.open_quietly(launched) {

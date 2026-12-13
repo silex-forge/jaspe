@@ -26,7 +26,8 @@ use jaspe_widgets::{
     WindowList,
 };
 
-use crate::chrome::{PANEL_BUTTON, PanelApp, TitleBar, clip};
+use crate::chrome::{PANEL_BUTTON, PanelApp, PanelPower, PanelText, TitleBar, clip};
+use crate::input::Device;
 use crate::seat::{ClientEvent, Event, MAX_EVENTS, Mode, RawInput, Seat};
 use crate::stack::{MAX_WINDOWS, STRATE, TITLE_BAR, WINDOW_PAN, WindowId};
 
@@ -145,6 +146,12 @@ pub struct DesktopTexts<'s> {
     pub launcher: LauncherTexts<'s>,
     /// Textes du sélecteur.
     pub switcher: SwitcherTexts<'s>,
+    /// Clavier absent, en deux lignes courtes (le rail fait 56 px).
+    pub no_keyboard: [&'s str; 2],
+    /// Souris absente, en deux lignes courtes.
+    pub no_pointer: [&'s str; 2],
+    /// Nom accessible du bouton d'arrêt.
+    pub power: &'s str,
 }
 
 impl DesktopTexts<'static> {
@@ -153,6 +160,9 @@ impl DesktopTexts<'static> {
         applications: "Applications",
         launcher: LauncherTexts::FR,
         switcher: SwitcherTexts::FR,
+        no_keyboard: ["Sans", "clavier"],
+        no_pointer: ["Sans", "souris"],
+        power: "Arrêter",
     };
 }
 
@@ -183,6 +193,9 @@ pub enum DesktopEvent {
     },
     /// Lancer l'application de rang `0` dans la liste du lanceur.
     Launch(usize),
+    /// Le bouton d'arrêt du panneau a été actionné : à qui héberge le
+    /// bureau d'arrêter la machine (ou de demander confirmation).
+    PowerOff,
 }
 
 /// Bilan d'un rendu.
@@ -309,6 +322,17 @@ pub struct Desktop<'f, 'a> {
     panel_more: WidgetId,
     /// Boutons cachés faute de place.
     panel_hidden: usize,
+    /// Bas du panneau : états, horloge, bouton d'arrêt.
+    panel_foot: WidgetId,
+    /// « Sans clavier », « sans souris » (cachés quand ils sont là).
+    panel_no_keyboard: WidgetId,
+    panel_no_pointer: WidgetId,
+    /// Heures et minutes, sur deux lignes (cachées sans heure connue).
+    panel_clock: WidgetId,
+    power: WidgetId,
+    clock: Option<(u8, u8)>,
+    keyboard_present: bool,
+    pointer_present: bool,
     launcher: Ui<'f, 'a>,
     launcher_id: WidgetId,
     switcher: Ui<'f, 'a>,
@@ -423,6 +447,49 @@ impl<'f, 'a> Desktop<'f, 'a> {
         )?;
         let panel_more = Label::add(&mut panel, root, "+0", font::LEGENDE, Token::TexteDoux)?;
         panel.set_hidden(panel_more, true)?;
+        // Un vide qui pousse le bas du panneau au bord de l'écran.
+        panel.add(
+            root,
+            Style {
+                height: Dim::Fill(1),
+                ..column()
+            },
+            Group::default(),
+        )?;
+        let panel_foot = panel.add(
+            root,
+            Style {
+                width: Dim::Fill(1),
+                gap: Space::Xs,
+                ..column()
+            },
+            Group::default(),
+        )?;
+        let mut work = panel.default_work();
+        let state = |panel: &mut Ui<'f, 'a>, lines: &[&str], work: &mut _| {
+            let id = PanelText::add(
+                panel,
+                panel_foot,
+                lines,
+                font::LEGENDE,
+                Token::TexteDoux,
+                work,
+            )?;
+            panel.set_hidden(id, true)?;
+            Ok::<_, UiError>(id)
+        };
+        let panel_no_keyboard = state(&mut panel, &texts.no_keyboard, &mut work)?;
+        let panel_no_pointer = state(&mut panel, &texts.no_pointer, &mut work)?;
+        let panel_clock = PanelText::add(
+            &mut panel,
+            panel_foot,
+            &["00", "00"],
+            font::CORPS_FORT,
+            Token::Texte,
+            &mut work,
+        )?;
+        panel.set_hidden(panel_clock, true)?;
+        let power = PanelPower::add(&mut panel, panel_foot, texts.power, &mut work)?;
         let mut launcher = new_ui(fonts, &atlas, look.dir, column())?;
         launcher.set_background(Token::Systeme);
         let root = launcher.root();
@@ -450,6 +517,14 @@ impl<'f, 'a> Desktop<'f, 'a> {
             panel_apps,
             panel_more,
             panel_hidden: 0,
+            panel_foot,
+            panel_no_keyboard,
+            panel_no_pointer,
+            panel_clock,
+            power,
+            clock: None,
+            keyboard_present: true,
+            pointer_present: true,
             launcher,
             launcher_id,
             switcher,
@@ -490,6 +565,66 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// par-dessus tout, la pointe au point visé.
     pub const fn set_cursor(&mut self, shown: bool) {
         self.cursor_shown = shown;
+    }
+
+    /// Heure montrée par le panneau (heures, minutes).
+    #[must_use]
+    pub const fn clock(&self) -> Option<(u8, u8)> {
+        self.clock
+    }
+
+    /// Met l'horloge du panneau à l'heure : heures et minutes sur deux
+    /// lignes. `None`, ou une heure impossible : pas d'horloge. Seul le
+    /// panneau est redessiné, et seulement si l'heure montrée change.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`].
+    pub fn set_clock(&mut self, clock: Option<(u8, u8)>) -> Result<(), DesktopError> {
+        let clock = clock.filter(|(h, m)| *h < 24 && *m < 60);
+        if clock == self.clock {
+            return Ok(());
+        }
+        self.clock = clock;
+        if let Some((h, m)) = clock {
+            let mut work = self.panel.default_work();
+            PanelText::set(
+                &mut self.panel,
+                self.panel_clock,
+                &[&alloc::format!("{h:02}"), &alloc::format!("{m:02}")],
+                &mut work,
+            )?;
+        }
+        self.panel.set_hidden(self.panel_clock, clock.is_none())?;
+        self.layout()
+    }
+
+    /// Le périphérique est-il là ? (Tous le sont tant que rien n'a dit le
+    /// contraire.)
+    #[must_use]
+    pub const fn present(&self, device: Device) -> bool {
+        match device {
+            Device::Keyboard => self.keyboard_present,
+            Device::Pointer => self.pointer_present,
+        }
+    }
+
+    /// Un périphérique d'entrée manque ou revient : le panneau le dit
+    /// (« sans clavier », « sans souris ») ; sans souris, le curseur n'est
+    /// pas dessiné.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`].
+    pub fn set_present(&mut self, device: Device, present: bool) -> Result<(), DesktopError> {
+        let (flag, label) = match device {
+            Device::Keyboard => (&mut self.keyboard_present, self.panel_no_keyboard),
+            Device::Pointer => (&mut self.pointer_present, self.panel_no_pointer),
+        };
+        if *flag == present {
+            return Ok(());
+        }
+        *flag = present;
+        self.panel.set_hidden(label, present)?;
+        self.layout()
     }
 
     /// Le poste : pile des fenêtres, mode, raccourcis (lecture).
@@ -853,7 +988,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 continue;
             }
             acted = true;
-            if a.id == self.logo {
+            if a.id == self.power {
+                self.push(DesktopEvent::PowerOff);
+            } else if a.id == self.logo {
                 self.seat.set_mode(if self.seat.mode() == Mode::Launcher {
                     Mode::Normal
                 } else {
@@ -1008,10 +1145,19 @@ impl<'f, 'a> Desktop<'f, 'a> {
     fn fit_panel(&mut self) -> Result<(), DesktopError> {
         let buttons: Vec<WidgetId> = self.panel.children(self.panel_apps).collect();
         let step = PANEL_BUTTON.saturating_add(PANEL_GAP);
-        // Sous le bouton-logo, entre les marges.
+        // Le bas du panneau garde sa hauteur : elle se lit après une mise
+        // en page (ses lignes cachées n'y comptent pas).
+        frame_ui(&mut self.panel, self.seat.panel_rect().size())?;
+        let foot = self
+            .panel
+            .rect(self.panel_foot)
+            .map_or(0, |r| px(r.height()))
+            .saturating_add(PANEL_GAP);
+        // Sous le bouton-logo, entre les marges, au-dessus du bas.
         let room = px(self.seat.panel_rect().height())
             .saturating_sub(PANEL_PAD.saturating_mul(2))
-            .saturating_sub(step);
+            .saturating_sub(step)
+            .saturating_sub(foot);
         let count = i32::try_from(buttons.len()).unwrap_or(i32::MAX);
         let all = count.saturating_mul(step).saturating_sub(PANEL_GAP);
         let shown = if all <= room {
@@ -1101,7 +1247,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
         }
         // Le curseur a bougé, paru ou disparu : son ancienne place et la
         // nouvelle sont à recomposer.
-        let cursor = self.seat.pointer().filter(|_| self.cursor_shown);
+        let cursor = self
+            .seat
+            .pointer()
+            .filter(|_| self.cursor_shown && self.pointer_present);
         if cursor != self.cursor_at {
             for p in [self.cursor_at, cursor].into_iter().flatten() {
                 damage.add(cursor_rect(p));

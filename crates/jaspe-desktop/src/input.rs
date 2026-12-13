@@ -57,6 +57,26 @@ pub enum DeviceEvent {
     /// Le clavier a été perdu (débranché, pilote relancé) : plus aucune
     /// touche n'est tenue.
     KeyboardLost,
+    /// Un périphérique d'entrée manque ou revient. Au démarrage, le bureau
+    /// les croit tous là : les pilotes annoncent ceux qu'ils n'ont pas
+    /// trouvés. Le panneau le dit ; sans souris, le curseur n'est pas
+    /// dessiné ; un clavier qui s'en va relâche tout, comme
+    /// [`DeviceEvent::KeyboardLost`].
+    Presence {
+        /// Lequel.
+        device: Device,
+        /// Là (`true`) ou absent.
+        present: bool,
+    },
+}
+
+/// Périphérique d'entrée dont le bureau suit la présence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    /// Le clavier.
+    Keyboard,
+    /// La souris, le pavé ou la tablette.
+    Pointer,
 }
 
 /// Disposition du clavier.
@@ -222,10 +242,15 @@ impl Devices {
                 dx,
                 dy,
             }),
-            DeviceEvent::KeyboardLost => {
+            DeviceEvent::KeyboardLost
+            | DeviceEvent::Presence {
+                device: Device::Keyboard,
+                present: false,
+            } => {
                 self.held = 0;
                 one(RawInput::KeyboardLost)
             }
+            DeviceEvent::Presence { .. } => Inputs::default(),
         }
     }
 

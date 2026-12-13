@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use common::{Env, SCREEN, look, screen, stones};
 use jaspe_desktop::{
-    Client, ClientEvent, DesktopTexts, DeviceEvent, Launched, Layout, Look, Mode, Platform, Screen,
-    Session, Setup, Shell, Time,
+    Client, ClientEvent, DesktopTexts, Device, DeviceEvent, Launched, Layout, Look, Mode, Platform,
+    Request, Screen, Session, Setup, Shell, Time,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_raster::{Color, Surface};
@@ -254,6 +254,8 @@ struct Bench {
     deadlines: Vec<Option<u64>>,
     /// Tours avant l'arrêt.
     turns: u32,
+    /// Demandes reçues du bureau.
+    requests: Vec<Request>,
 }
 
 impl Bench {
@@ -265,6 +267,7 @@ impl Bench {
             time: Time::default(),
             deadlines: Vec::new(),
             turns: 1,
+            requests: Vec::new(),
         }
     }
 }
@@ -278,6 +281,9 @@ impl Platform for Bench {
     }
     fn time(&mut self) -> Time {
         self.time
+    }
+    fn request(&mut self, request: Request) {
+        self.requests.push(request);
     }
     fn wait(&mut self, deadline: Option<u64>) -> bool {
         self.waits += 1;
@@ -405,10 +411,93 @@ fn wait_gets_the_deadline_of_the_next_minute() {
         s.tick(Time {
             now: u64::MAX - 5,
             day: Some(u32::MAX),
-        }),
+        })
+        .unwrap(),
         Some(u64::MAX)
     );
     // Sans heure : ni horloge ni échéance.
-    assert_eq!(s.tick(Time { now: 5, day: None }), None);
+    assert_eq!(s.tick(Time { now: 5, day: None }).unwrap(), None);
     assert_eq!(s.clock(), None);
+}
+
+/// Le bouton d'arrêt du panneau : la demande arrive aux pilotes, une fois.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_power_button_reaches_the_platform() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    // Du milieu de l'écran (640, 360) au bouton d'arrêt, en bas du rail.
+    let mut bench = Bench::new(vec![
+        DeviceEvent::Motion {
+            dx: 28 - 640,
+            dy: (720 - 8 - 20) - 360,
+        },
+        DeviceEvent::Button {
+            button: Button::Primary,
+            pressed: true,
+        },
+        DeviceEvent::Button {
+            button: Button::Primary,
+            pressed: false,
+        },
+    ]);
+    bench.turns = 2;
+    s.run(&mut bench).unwrap();
+    assert_eq!(bench.requests, [Request::PowerOff]);
+    // Qui conduit la session lui-même lit les demandes.
+    click(&mut s, Point::new(28, 720 - 8 - 20));
+    assert_eq!(s.take_requests().collect::<Vec<_>>(), [Request::PowerOff]);
+    assert_eq!(s.take_requests().count(), 0);
+}
+
+/// Les pilotes annoncent un périphérique absent : le bureau le montre ; un
+/// clavier qui s'en va relâche tout, comme `KeyboardLost`.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_drivers_announce_missing_devices() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let presence = |device, present| DeviceEvent::Presence { device, present };
+    assert!(s.desktop().present(Device::Pointer) && s.desktop().present(Device::Keyboard));
+    s.feed(presence(Device::Pointer, false)).unwrap();
+    assert!(!s.desktop().present(Device::Pointer));
+    assert!(s.desktop().present(Device::Keyboard));
+    // Alt tenu, Tab : le sélecteur est ouvert ; le clavier disparaît, le
+    // sélecteur se ferme et Alt n'est plus tenu.
+    s.launch(0).unwrap();
+    s.launch(2).unwrap();
+    s.feed(DeviceEvent::Key {
+        usage: 0xE2,
+        pressed: true,
+    })
+    .unwrap();
+    tap(&mut s, 0x2B);
+    assert_eq!(s.desktop().seat().mode(), Mode::Switcher);
+    s.feed(presence(Device::Keyboard, false)).unwrap();
+    assert!(!s.desktop().present(Device::Keyboard));
+    assert_eq!(s.desktop().seat().mode(), Mode::Normal);
+    s.feed(presence(Device::Keyboard, true)).unwrap();
+    assert!(s.desktop().present(Device::Keyboard));
+    tap(&mut s, 0x2B);
+    assert_eq!(
+        s.desktop().seat().mode(),
+        Mode::Normal,
+        "Alt n'est plus tenu"
+    );
+    // L'heure des pilotes arrive au panneau.
+    s.tick(Time {
+        now: 0,
+        day: Some(7 * 3600 + 8 * 60),
+    })
+    .unwrap();
+    assert_eq!(s.clock(), Some((7, 8)));
+    assert_eq!(s.desktop().clock(), Some((7, 8)));
 }

@@ -1,0 +1,153 @@
+//! Le bureau de Silex, prêt à tourner comme processus.
+//!
+//! Cette crate assemble ce qu'il faut pour qu'un bureau s'affiche et
+//! réponde : la session de `jaspe-desktop`, la police de l'interface,
+//! l'atlas d'icônes, les logos pré-rendus et les premières applications
+//! (dans le même processus tant que le protocole d'affichage n'existe
+//! pas). Elle est `no_std` + `alloc`, sans `unsafe` et sans dépendance
+//! tierce ; elle se construit pour `x86_64-unknown-none`.
+//!
+//! Un processus de Silex n'a plus qu'à fournir un [`Platform`] — la file
+//! d'événements de ses pilotes d'entrée, son écran, son attente — puis à
+//! appeler [`run`] :
+//!
+//! ```ignore
+//! let mut pilotes = MesPilotes::new(/* capacités du manifeste */);
+//! let taille = pilotes.screen().size();
+//! jaspe_bureau::run(&mut pilotes, Setup { screen: taille, look: Look::default(), layout: Layout::Fr })
+//! ```
+//!
+//! L'interface exacte attendue des pilotes est décrite dans
+//! `docs/interface-bureau.md`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
+
+mod apps;
+
+use alloc::boxed::Box;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use jaspe_geom::Point;
+use jaspe_icons::{Atlas, IconId, IconSize, draw_planes};
+use jaspe_raster::{Canvas, Color};
+use jaspe_text::Font;
+use jaspe_theme::AppPalette;
+use jaspe_ui::Fonts;
+
+pub use jaspe_desktop::{
+    DesktopError, DesktopTexts, DeviceEvent, Layout, Look, Platform, Screen, Session, Setup,
+};
+
+/// Police de l'interface (Atkinson Hyperlegible Next, graisses 400 et 600).
+static FONT: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
+
+/// Logo pré-rendu d'une pierre : poids par plan et couleur de chaque plan.
+struct Logo {
+    name: &'static str,
+    side: u32,
+    planes: &'static [u8],
+    colors: &'static [u32],
+}
+
+include!(concat!(env!("OUT_DIR"), "/logos.rs"));
+
+/// Dessin des icônes pré-rendues : le logo d'une pierre à 24, 32 ou 64 px,
+/// rien pour une autre icône (l'atlas s'en charge).
+fn draw_logo(
+    canvas: &mut Canvas<'_>,
+    icon: IconId,
+    size: IconSize,
+    origin: Point,
+    _line: Option<Color>,
+    _palette: &AppPalette,
+) {
+    if let Some(logo) = LOGOS
+        .iter()
+        .find(|l| IconId::of(l.name) == icon && l.side == size.px())
+    {
+        let colors: Vec<Color> = logo.colors.iter().map(|c| Color::from_argb(*c)).collect();
+        draw_planes(canvas, origin, logo.side, logo.planes, &colors);
+    }
+}
+
+/// Erreur du bureau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BureauError {
+    /// La police embarquée est illisible (binaire abîmé).
+    Font,
+    /// L'atlas d'icônes embarqué est illisible (binaire abîmé).
+    Icons,
+    /// Refus du bureau.
+    Desktop(DesktopError),
+}
+
+impl From<DesktopError> for BureauError {
+    fn from(e: DesktopError) -> Self {
+        Self::Desktop(e)
+    }
+}
+
+impl core::fmt::Display for BureauError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Font => f.write_str("police embarquée illisible"),
+            Self::Icons => f.write_str("atlas d'icônes embarqué illisible"),
+            Self::Desktop(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Ce que le bureau garde pour toute sa vie : polices et atlas.
+#[derive(Clone)]
+pub(crate) struct Assets {
+    pub fonts: Fonts<'static, 'static>,
+    pub atlas: Atlas<'static>,
+}
+
+/// La session du bureau, prête : lanceur sur les premières applications,
+/// logo de Jaspe sur le panneau, pointeur au milieu de l'écran.
+///
+/// Les polices vivent autant que le processus : chaque appel en garde un
+/// jeu (quelques centaines d'octets) pour toujours. Un bureau n'en fait
+/// qu'un.
+///
+/// # Errors
+/// [`BureauError::Font`] et [`BureauError::Icons`] si le binaire est
+/// abîmé ; [`BureauError::Desktop`] si l'écran dépasse ce qu'un canevas
+/// porte.
+pub fn session(setup: Setup) -> Result<Session<'static, 'static>, BureauError> {
+    let font = Font::parse(FONT).map_err(|_| BureauError::Font)?;
+    let regular: &'static [Font<'static>] = Box::leak(vec![font.with_weight(400)].into());
+    let strong: &'static [Font<'static>] = Box::leak(vec![font.with_weight(600)].into());
+    let assets = Assets {
+        fonts: Fonts { regular, strong },
+        atlas: Atlas::parse(jaspe_iconpark::ATLAS).map_err(|_| BureauError::Icons)?,
+    };
+    let mut session = Session::new(
+        assets.fonts,
+        assets.atlas.clone(),
+        setup,
+        Box::new(apps::Catalog::new(&assets.atlas)),
+        Box::new(apps::BuiltIn::new(assets)),
+        &DesktopTexts::FR,
+    )?;
+    session.desktop_mut().set_icon_draw(draw_logo);
+    Ok(session)
+}
+
+/// Le bureau : ne rend la main que si les pilotes s'arrêtent
+/// ([`Platform::wait`] rend `false`) ou sur une erreur.
+///
+/// # Errors
+/// Celles de [`session`] ; [`BureauError::Desktop`] si une interface du
+/// bureau épuise son budget.
+pub fn run(platform: &mut dyn Platform, setup: Setup) -> Result<(), BureauError> {
+    let mut session = session(setup)?;
+    session.run(platform)?;
+    Ok(())
+}

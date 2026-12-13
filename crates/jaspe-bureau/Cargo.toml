@@ -1,0 +1,30 @@
+[package]
+name = "jaspe-bureau"
+description = "Le bureau de Silex, prêt à tourner comme processus : la session de jaspe-desktop avec ses polices, ses icônes et ses premières applications, derrière le trait Platform que les pilotes branchent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-desktop = { path = "../jaspe-desktop" }
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-iconpark = { path = "../jaspe-iconpark" }
+jaspe-icons = { path = "../jaspe-icons" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-text = { path = "../jaspe-text" }
+jaspe-theme = { path = "../jaspe-theme" }
+jaspe-ui = { path = "../jaspe-ui" }
+jaspe-widgets = { path = "../jaspe-widgets" }
+
+[build-dependencies]
+jaspe-icons = { path = "../jaspe-icons" }
+jaspe-svg-subset = { path = "../jaspe-svg-subset" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

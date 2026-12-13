@@ -778,7 +778,7 @@ Pourquoi :
 
 ### 8.1 Le bureau (coquille)
 
-Dans Jaspe : la scène de `jaspe-desktop` (exemple `bureau`, captures `design/captures/bureau/`) rend le fond `bureau` et ses anneaux en `motif` (traits de 2 px, sans anticrénelage, centrés près du coin bas côté fin), le panneau, les fenêtres en cascade, le lanceur et le sélecteur. Les notifications et l'horloge ne sont pas encore composées.
+Dans Jaspe : la scène de `jaspe-desktop` (exemple `bureau`, captures `design/captures/bureau/`) rend le fond `bureau` et ses anneaux en `motif` (traits de 2 px, sans anticrénelage, centrés près du coin bas côté fin), le panneau, les fenêtres en cascade, le lanceur et le sélecteur. Les notifications et l'horloge ne sont pas encore composées. Le curseur du pointeur (0.48.0) est une flèche pleine `surface` cernée de `texte`, 12 × 19 px, composée en dernier. Le bureau complet (`jaspe-bureau`, 0.49.0) : captures `bureau-complet-*.png`.
 
 Captures `bureau-sombre.png`, `bureau-clair.png`.
 

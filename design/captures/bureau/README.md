@@ -7,6 +7,7 @@ Rendues par Jaspe lui-même (`jaspe-desktop`, rastérisation sur le processeur),
 | `bureau-clair.png`, `bureau-sombre.png` | le panneau (bouton-logo, Ardoise ouverte, Terminal au premier plan) et deux fenêtres décorées par le compositeur : Ardoise derrière, Terminal devant avec l'arête de la fenêtre active ; le fond `bureau` et ses anneaux en `motif` |
 | `bureau-selecteur-clair.png`, `bureau-selecteur-sombre.png` | Alt-Tab tenu : le bandeau du sélecteur posé sur le bureau, opaque, avec l'aperçu en image fixe de chaque fenêtre, le curseur sur la fenêtre précédente (Ardoise) et son titre dessous |
 | `bureau-lanceur-clair.png`, `bureau-lanceur-sombre.png` | touche Silex : le lanceur plein écran, opaque, sur toute la zone des fenêtres ; les onze pierres et leur rôle, le curseur sur la première, le bouton-logo marqué « ouvert » |
+| `bureau-complet-clair.png`, `bureau-complet-sombre.png` | le bureau complet de `jaspe-bureau` (exemple `bureau-complet`, empreintes `bureau_complet_*.fnv`), obtenu depuis des événements bruts d'un clavier français et d'une souris : « À propos » lancé par la touche Silex et rangé à la souris, « Notes » lancé, deux notes écrites ; le curseur du pointeur |
 | `bureau-rtl-clair.png` | la première scène de droite à gauche : panneau à droite, boutons des fenêtres côté gauche, anneaux en miroir |
 
 Le lanceur couvre les fenêtres (charte 6.3) : une seule image ne peut pas montrer à la fois les deux fenêtres et le lanceur ouvert, d'où deux captures.

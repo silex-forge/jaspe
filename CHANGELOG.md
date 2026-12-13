@@ -2,6 +2,18 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.49.0 — 2026-12-13 · « Le bureau, prêt à tourner »
+
+- Nouvelle crate **`jaspe-bureau`** : le bureau de Silex comme une bibliothèque `no_std` + `alloc`, sans `unsafe`, qu'un processus n'a plus qu'à appeler. `run(platform, setup)` assemble la session, la police de l'interface, l'atlas d'icônes et les logos de Jaspe et de Silex, pré-rendus à la construction depuis `design/logo/*.svg` (le binaire n'embarque ni lecteur SVG ni rastériseur de logos) ; `session(setup)` rend la session pour qui veut la conduire pas à pas.
+- Premières applications, dans le même processus tant que le protocole d'affichage n'existe pas : **« Notes »** (un champ, Entrée ou « Ajouter » pose la note dessous ; 64 notes au plus ; le champ n'est pas vidé après l'ajout) et **« À propos »**. Chacune est une interface `jaspe-ui` rendue dans le tampon de sa fenêtre (`UiClient`).
+- **`docs/interface-bureau.md`** : l'interface exacte attendue des pilotes et du noyau — le trait `Platform` (`next_event`, `screen`, `wait`), `Screen::present`, le format des pixels, `DeviceEvent` et ses correspondances avec Quartz 0.8.0, ce que l'enrobage binaire de Basalte fournit (point d'entrée, allocateur, tas et pile à prévoir), et ce qui n'y est pas encore.
+- `jaspe-raster` : `Pixels::width`, `height` et **`pixel_row(y)`** — un pilote d'écran lit le tampon du bureau rangée par rangée, sans canevas.
+- Tests : le bureau complet depuis des événements bruts d'un clavier français et d'une souris (touche Silex, recherche, Entrée, glisser d'une fenêtre, frappe avec Maj et « é »), comparé à `tests/ref/bureau_complet_{clair,sombre}.fnv`, images relues à l'œil ; un écran écrit comme un pilote de tampon de balayage (rangées plus larges que l'image, interface publique seule) reçoit exactement la même image et ne touche pas sa marge.
+- `check.sh` construit `jaspe-desktop` et `jaspe-bureau` pour `x86_64-unknown-uefi` et `x86_64-unknown-none`.
+- Exemple `bureau-complet` ; captures `design/captures/bureau/bureau-complet-*.png`.
+- Limites : le bureau n'a pas encore tourné dans Silex (l'enrobage binaire et l'implémentation de `Platform` sont à écrire côté Basalte et Quartz) ; besoins en tas et en pile estimés, pas mesurés ; applications dans le processus du bureau.
+- README, architecture, charte (8.1).
+
 ## 0.48.0 — 2026-12-13 · « La session : pilotes, applications, curseur »
 
 - `jaspe-desktop` : **`Session`**, la boucle du bureau. Elle reçoit les événements des pilotes (`feed`), les donne au bureau, livre aux applications ce qui leur revient, ouvre et ferme leurs fenêtres, recompose (`render`) ; `run` enchaîne — vider les événements, recomposer une fois, attendre — jusqu'à ce que les pilotes s'arrêtent.

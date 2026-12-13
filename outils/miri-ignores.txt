@@ -180,3 +180,9 @@ jaspe-desktop --test=session the_silex_key_launches_an_application_that_gets_the
 jaspe-desktop --test=session the_pointer_is_drawn_last_and_moves_cheaply
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
 jaspe-desktop --test=session the_loop_drains_the_drivers_renders_once_and_waits
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, polices et atlas entiers ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition et tests/input.rs la même traduction
+jaspe-bureau --test=bureau the_whole_desktop_runs_from_raw_events_to_the_screen
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=bureau run_returns_when_the_drivers_stop
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, pixels_can_be_read_row_by_row (jaspe-raster) lit les mêmes rangées
+jaspe-bureau --test=bureau a_scanout_driver_needs_only_the_public_interface

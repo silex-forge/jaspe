@@ -397,3 +397,18 @@ fn clip_is_reset_to_the_whole_canvas() {
     assert_eq!(s.pixel(0, 0), Some(0xff00_0000));
     assert_eq!(s.pixel(1, 0), Some(SENTINEL.argb()));
 }
+
+/// Un pilote d'écran lit les pixels rangée par rangée, sans passer par un
+/// canevas : largeur, hauteur, et la rangée `y` (rien hors de l'image).
+#[test]
+fn pixels_can_be_read_row_by_row() {
+    let data: Vec<u32> = (0..12).collect();
+    // 3 × 2 pixels dans des rangées de 5 : le reste de chaque rangée
+    // n'appartient pas à l'image.
+    let px = jaspe_raster::Pixels::new(&data, 3, 2, 5).unwrap();
+    assert_eq!((px.width(), px.height()), (3, 2));
+    assert_eq!(px.pixel_row(0), Some(&[0, 1, 2][..]));
+    assert_eq!(px.pixel_row(1), Some(&[5, 6, 7][..]));
+    assert_eq!(px.pixel_row(2), None);
+    assert_eq!(px.pixel_row(u32::MAX), None);
+}

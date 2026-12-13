@@ -1,0 +1,236 @@
+//! Les premières applications du bureau, dans le même processus : chacune
+//! est une interface `jaspe-ui` rendue dans le tampon de sa fenêtre.
+//! Elles tiennent la place des vraies applications de Silex tant que le
+//! protocole d'affichage n'existe pas.
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jaspe_desktop::{Client, ClientEvent, Launched, Look, Shell};
+use jaspe_geom::{Point, Rect, Region, Size};
+use jaspe_icons::{Atlas, IconCache, IconId};
+use jaspe_raster::Surface;
+use jaspe_theme::{Token, app_palette, font};
+use jaspe_ui::{
+    Action, ActionKind, Align, Axis, Edges, GlyphCache, Kind, NoClipboard, Resources, Space, Style,
+    Ui, UiError, WidgetId,
+};
+use jaspe_widgets::{AppList, Button, ButtonKind, Label, TextField};
+
+use crate::Assets;
+
+/// Octets des caches de glyphes et d'icônes d'une application.
+const CACHE: usize = 256 << 10;
+/// Notes gardées au plus.
+const MAX_NOTES: usize = 64;
+
+/// Applications du lanceur : nom, rôle, icône.
+pub(crate) struct Catalog {
+    rows: [(&'static str, &'static str, Option<IconId>); 2],
+}
+
+impl Catalog {
+    pub(crate) fn new(atlas: &Atlas<'_>) -> Self {
+        Self {
+            rows: [
+                ("Notes", "Bloc-notes", atlas.id("file-text")),
+                ("À propos", "Silex", Some(IconId::of("silex"))),
+            ],
+        }
+    }
+}
+
+impl AppList for Catalog {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+    fn name(&self, index: usize) -> &str {
+        self.rows.get(index).map_or("", |r| r.0)
+    }
+    fn role(&self, index: usize) -> &str {
+        self.rows.get(index).map_or("", |r| r.1)
+    }
+    fn icon(&self, index: usize) -> Option<IconId> {
+        self.rows.get(index).and_then(|r| r.2)
+    }
+}
+
+/// Lance les applications du [`Catalog`].
+pub(crate) struct BuiltIn {
+    assets: Assets,
+}
+
+impl BuiltIn {
+    pub(crate) const fn new(assets: Assets) -> Self {
+        Self { assets }
+    }
+
+    fn ui(&self) -> Result<Ui<'static, 'static>, UiError> {
+        let mut root = Style::new(Kind::Stack(Axis::Vertical));
+        root.padding = Edges::all(Space::L);
+        root.gap = Space::M;
+        root.align = Align::Start;
+        let mut ui = Ui::new(self.assets.fonts, root)?;
+        ui.set_atlas(self.assets.atlas.clone());
+        ui.set_icon_draw(crate::draw_logo);
+        Ok(ui)
+    }
+
+    fn notes(&self) -> Result<Launched, UiError> {
+        let mut ui = self.ui()?;
+        let root = ui.root();
+        Label::add(&mut ui, root, "Notes", font::TITRE, Token::Texte)?;
+        let field = TextField::add(&mut ui, root, "Nouvelle note", "Écrire, puis Entrée", "")?;
+        let add = Button::add(&mut ui, root, "Ajouter", ButtonKind::Primary, false)?;
+        let mut work = ui.default_work();
+        ui.set_focus(Some(field), false, &mut work)?;
+        Ok(Launched {
+            app: String::from("Notes"),
+            title: String::from("Sans titre"),
+            icon: self.assets.atlas.id("file-text"),
+            size: Size::new(420, 360),
+            min: Size::new(240, 160),
+            client: Box::new(UiClient::new(
+                ui,
+                Notes {
+                    field,
+                    add,
+                    count: 0,
+                },
+            )),
+        })
+    }
+
+    fn about(&self) -> Result<Launched, UiError> {
+        let mut ui = self.ui()?;
+        let root = ui.root();
+        Label::add(&mut ui, root, "Silex", font::TITRE, Token::Texte)?;
+        for line in [
+            "Un système écrit en Rust, pierre par pierre.",
+            "Bureau : Jaspe, rendu sur le processeur.",
+            "Touche Silex : le lanceur. Alt-Tab : les fenêtres.",
+        ] {
+            Label::add(&mut ui, root, line, font::CORPS, Token::TexteDoux)?;
+        }
+        Ok(Launched {
+            app: String::from("À propos"),
+            title: String::new(),
+            icon: Some(IconId::of("silex")),
+            size: Size::new(400, 200),
+            min: Size::new(240, 120),
+            client: Box::new(UiClient::new(ui, Still)),
+        })
+    }
+}
+
+impl Shell for BuiltIn {
+    fn launch(&mut self, app: usize) -> Option<Launched> {
+        match app {
+            0 => self.notes().ok(),
+            1 => self.about().ok(),
+            _ => None,
+        }
+    }
+}
+
+/// Ce qu'une application fait des actions de son interface.
+trait App {
+    fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action);
+}
+
+/// Application sans action.
+struct Still;
+
+impl App for Still {
+    fn action(&mut self, _ui: &mut Ui<'static, 'static>, _action: Action) {}
+}
+
+/// Bloc-notes : Entrée dans le champ ou le bouton ajoute la note dessous.
+struct Notes {
+    field: WidgetId,
+    add: WidgetId,
+    count: usize,
+}
+
+impl App for Notes {
+    fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {
+        let asked = matches!(
+            (action.id, action.kind),
+            (id, ActionKind::Submitted) if id == self.field
+        ) || (action.id == self.add && action.kind == ActionKind::Activated);
+        if !asked || self.count >= MAX_NOTES {
+            return;
+        }
+        let Some(text) = ui
+            .get::<TextField>(self.field)
+            .map(TextField::text)
+            .and_then(|t| ui.texts().get(t))
+            .and_then(|b| core::str::from_utf8(b).ok())
+            .map(String::from)
+        else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let root = ui.root();
+        if Label::add(ui, root, &text, font::CORPS, Token::Texte).is_ok() {
+            self.count = self.count.saturating_add(1);
+        }
+    }
+}
+
+/// Une interface `jaspe-ui` comme cliente du bureau.
+struct UiClient<A> {
+    ui: Ui<'static, 'static>,
+    app: A,
+    glyphs: GlyphCache,
+    icons: IconCache,
+}
+
+impl<A: App> UiClient<A> {
+    fn new(ui: Ui<'static, 'static>, app: A) -> Self {
+        Self {
+            ui,
+            app,
+            glyphs: GlyphCache::new(CACHE),
+            icons: IconCache::new(CACHE),
+        }
+    }
+}
+
+impl<A: App> Client for UiClient<A> {
+    fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
+        self.ui.set_direction(look.dir);
+        if let ClientEvent::Input(input) = event {
+            let mut work = self.ui.default_work();
+            // Un budget épuisé laisse l'interface cohérente : l'entrée est
+            // perdue, pas l'application.
+            let _ = self.ui.dispatch(input, &mut NoClipboard, &mut work);
+        }
+        let actions: Vec<Action> = self.ui.drain_actions().collect();
+        for action in actions {
+            self.app.action(&mut self.ui, action);
+        }
+        let size = Size::new(buffer.width(), buffer.height());
+        let mut work = self.ui.default_work();
+        if self.ui.frame(size, &mut work).is_err() {
+            return Rect::EMPTY;
+        }
+        let mut region: Region = self.ui.take_damage();
+        if matches!(event, ClientEvent::Resized(_)) {
+            // Tampon neuf : tout est à redessiner.
+            region.add(Rect::from_origin_size(Point::ORIGIN, size));
+        }
+        let mut res = Resources {
+            palette: app_palette(look.scheme, look.theme),
+            glyphs: &mut self.glyphs,
+            icons: &mut self.icons,
+        };
+        let _ = self
+            .ui
+            .render(&mut buffer.canvas(), Point::ORIGIN, &region, &mut res);
+        region.bounds()
+    }
+}

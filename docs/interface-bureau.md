@@ -1,0 +1,115 @@
+# Interface du bureau : ce que les pilotes et le noyau branchent
+
+État : 0.49.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+
+Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
+
+## 1. Le point d'entrée
+
+```rust
+pub fn run(platform: &mut dyn Platform, setup: Setup) -> Result<(), BureauError>;
+
+pub struct Setup {
+    pub screen: Size,     // taille de l'écran en pixels (jaspe_geom::Size { width, height })
+    pub look: Look,       // schéma, thème clair ou sombre, sens d'écriture ; Look::default() convient
+    pub layout: Layout,   // disposition du clavier : Layout::Us ou Layout::Fr
+}
+```
+
+`run` ne rend la main que si `Platform::wait` rend `false` (arrêt demandé) ou sur une erreur (`BureauError`). À chaque tour : il vide `next_event`, recompose une fois, présente les zones abîmées, puis appelle `wait`.
+
+## 2. Le trait à implémenter
+
+```rust
+pub trait Platform {
+    /// Prochain événement d'un périphérique d'entrée, sans attendre.
+    fn next_event(&mut self) -> Option<DeviceEvent>;
+    /// L'écran.
+    fn screen(&mut self) -> &mut dyn Screen;
+    /// Attend le prochain événement. `false` : arrêt.
+    fn wait(&mut self) -> bool;
+}
+
+pub trait Screen {
+    /// Taille de l'écran, en pixels.
+    fn size(&self) -> Size;
+    /// Recopie la zone `rect` de `frame` au même endroit de l'écran.
+    fn present(&mut self, frame: &Pixels<'_>, rect: Rect);
+}
+```
+
+### 2.1 Sortie : `Screen::present`
+
+- `frame` est le tampon arrière du bureau, **de la taille de l'écran entier** ; `rect` est la zone à recopier, toujours dans l'écran, jamais vide. Hors de `rect`, l'écran ne doit pas être touché.
+- Format de `frame` (`jaspe_raster::Pixels`) : `frame.width()`, `frame.height()` et `frame.pixel_row(y)`, qui rend les `width` pixels de la rangée `y` (de gauche à droite, origine en haut à gauche), chacun un `u32` **`0xAARRGGBB`**. L'alpha vaut toujours `0xFF` : le bureau est opaque.
+- Vers un tampon de balayage : pour chaque `y` de `rect`, prendre `frame.pixel_row(y)`, y découper `rect.x0()..rect.x1()`, convertir chaque pixel par `quartz_fb::Format::encode(argb)` et l'écrire à `y * stride_écran + x`. Avec un format 32 bits X8R8G8B8 (celui de GOP et de QEMU), c'est une copie de rangée.
+- `present` est appelé une fois par zone abîmée et par tour ; il y a au plus 16 zones. Un tour sans rien d'abîmé n'appelle pas `present`.
+- Pas de synchronisation verticale demandée pour l'instant.
+
+### 2.2 Entrée : `DeviceEvent`
+
+```rust
+pub enum DeviceEvent {
+    Key { usage: u8, pressed: bool },
+    Motion { dx: i32, dy: i32 },
+    Position { x: u32, y: u32, max_x: u32, max_y: u32 },
+    Button { button: Button, pressed: bool },   // jaspe_ui::Button::{Primary, Secondary, Middle}
+    Wheel { dx: i32, dy: i32 },
+    KeyboardLost,
+}
+```
+
+- **Clavier** : `usage` est l'**usage HID de la page 0x07** — exactement `quartz_hid::Key::usage()`. Le pilote ne traduit rien : ni disposition, ni caractère, ni état des modificateurs. Les modificateurs sont des touches comme les autres (0xE0 à 0xE7 ; 0xE3 et 0xE7 sont la touche Silex). Un événement par transition ; **pas de répétition** à envoyer (une répétition du matériel peut être envoyée comme un nouvel appui, elle sera traitée comme telle).
+- **Souris** : `Motion` en pixels, positif vers la droite et vers le bas, tel que le périphérique le donne (pas d'accélération attendue). **Tablette** (virtio-input absolu) : `Position` avec les bornes du périphérique (`AbsRange`), le bureau ramène à l'écran.
+- **Boutons** : gauche = `Primary`, droit = `Secondary`, milieu = `Middle`. Les boutons 4 et 5 sont ignorés pour l'instant (ne pas les envoyer).
+- **Molette** : en crans ; `dy` positif = vers le bas.
+- **`KeyboardLost`** : quand le clavier est débranché ou que son pilote repart ; le bureau relâche tout et ferme le sélecteur.
+- Toute valeur est acceptée : aucun événement, même aberrant, ne fait paniquer le bureau (propriété testée sur 100 000 événements hostiles).
+
+Correspondances avec Quartz (0.8.0) :
+
+| Quartz | `DeviceEvent` |
+|---|---|
+| `quartz_virtio_input::Output::Key { key, transition }`, clavier PS/2 | `Key { usage: key.usage(), pressed }` |
+| `quartz_ps2::Motion` (souris) | `Motion { dx, dy }` (attention au signe de `dy` : positif vers le bas), puis un `Button` par bouton qui a changé, puis `Wheel` |
+| pointeur absolu de virtio-input | `Position { x, y, max_x, max_y }` |
+
+### 2.3 Attente : `Platform::wait`
+
+Bloque jusqu'à ce qu'un pilote ait un événement (l'appel `wait` de Basalte sur les notifications des pilotes), puis rend `true`. Le bureau n'a aujourd'hui **aucune échéance** (ni animation, ni horloge) : une attente sans délai convient. Quand l'horloge du panneau existera, `wait` recevra une échéance — ce sera un ajout à ce trait.
+
+## 3. Ce que le processus hôte fournit
+
+`jaspe-bureau` est une bibliothèque : Jaspe interdit `unsafe`, donc ni `_start`, ni `#[global_allocator]`, ni `#[panic_handler]` ne peuvent y vivre. Le binaire est un enrobage d'une quarantaine de lignes, à écrire dans Basalte (`user/bureau`), sur le modèle de `user/status` :
+
+```rust
+#![no_std]
+#![no_main]
+extern crate alloc;
+
+#[global_allocator]
+static HEAP: /* allocateur du runtime de Silex */;
+
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    let mut pilotes = Pilotes::new(/* capacités du manifeste : tampon d'écran, clavier, souris */);
+    let screen = pilotes.screen().size();
+    let code = match jaspe_bureau::run(&mut pilotes, Setup { screen, look: Look::default(), layout: Layout::Fr }) {
+        Ok(()) => 0,
+        Err(_) => 0xB0_0001,
+    };
+    process_exit(code)
+}
+```
+
+Besoins du processus :
+
+- **Tas** : un allocateur global. Mesure sur l'hôte à faire à la clôture du jalon ; ordre de grandeur attendu pour 1 280 × 720 : le tampon arrière (3,7 Mio), un tampon par fenêtre (jusqu'à la taille de l'écran chacun), 3 Mio de caches de glyphes et d'icônes, plus 0,5 Mio par application intégrée. Prévoir **32 Mio**.
+- **Pile** : la mise en page et le rendu sont récursifs sur la profondeur de l'arbre des widgets (faible ici). Prévoir **256 Kio**.
+- **Capacités du manifeste** : le tampon d'écran (écriture), les notifications ou canaux des pilotes d'entrée, l'attente. Rien d'autre : ni fichiers, ni réseau.
+- **Pas de flottants requis au-delà de ce que `core` fait en logiciel** : la cible `x86_64-unknown-none` (sans SSE) suffit, c'est celle de la vérification.
+
+## 4. Ce qui n'est pas encore dans l'interface
+
+- **Applications dans d'autres processus** : aujourd'hui les applications (`Notes`, `À propos`) sont des `Client` du processus du bureau. Le protocole d'affichage fournira un `Client` qui parle à un autre processus par mémoire partagée ; `Shell::launch` sera alors rendu par Géode. Ni `Platform` ni `Screen` ne changeront.
+- Horloge et échéances, curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers, glisser-déposer, touches mortes et répétition des touches.

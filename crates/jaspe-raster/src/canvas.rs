@@ -94,6 +94,31 @@ impl<'a> Pixels<'a> {
     }
 
     /// Rangée `y` (dans les bornes), largeur exacte.
+    /// Largeur en pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Hauteur en pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Les `width` pixels `0xAARRGGBB` de la rangée `y`, de gauche à
+    /// droite ; rien hors de l'image. C'est par là qu'un pilote d'écran
+    /// recopie une zone vers son tampon de balayage.
+    #[must_use]
+    pub fn pixel_row(&self, y: u32) -> Option<&'a [u32]> {
+        if y >= self.height {
+            return None;
+        }
+        let start = usize::try_from(y).ok()?.checked_mul(self.stride)?;
+        self.px
+            .get(start..start.checked_add(usize::try_from(self.width).ok()?)?)
+    }
+
     fn row(&self, y: usize) -> &'a [u32] {
         let start = y.saturating_mul(self.stride);
         &self.px[start..start.saturating_add(self.width as usize)]

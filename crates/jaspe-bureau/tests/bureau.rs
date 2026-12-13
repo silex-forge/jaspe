@@ -174,3 +174,41 @@ fn the_desktop_starts_with_applications_open() {
     session.run(&mut direct).unwrap();
     assert!(direct.display.data() == typed.display.data());
 }
+
+/// Vu sur un portable : « À propos », ouverte au démarrage puis relancée
+/// du lanceur, s'ouvrait deux fois. Elle se déclare à instance unique : la
+/// relancer ramène sa fenêtre devant. « Notes » ouvre une fenêtre par
+/// lancement.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet, polices et atlas entiers ; sur l'hôte ; sous Miri, tests/stack.rs de jaspe-desktop couvre la fenêtre ramenée devant"
+)]
+fn about_opens_once_and_notes_as_often_as_asked() {
+    let launch = |bench: &mut Bench, name: &str| {
+        bench.tap(0xE3);
+        bench.type_text(name);
+        bench.tap(0x28);
+    };
+    let mut setup = setup(Theme::Dark);
+    setup.autostart = &[jaspe_bureau::ABOUT, jaspe_bureau::NOTES];
+    let mut session = jaspe_bureau::session(setup).unwrap();
+    let about = session.desktop().seat().stack().order()[0];
+    assert_eq!(session.windows(), 2);
+    let mut bench = Bench::new();
+    launch(&mut bench, "pro");
+    session.run(&mut bench).unwrap();
+    assert_eq!(
+        session.windows(),
+        2,
+        "« À propos » ne s'ouvre pas deux fois"
+    );
+    let stack = session.desktop().seat().stack();
+    assert_eq!(stack.order().last(), Some(&about), "elle revient devant");
+    assert_eq!(stack.focused(), Some(about));
+    launch(&mut bench, "notes");
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 3, "« Notes » s'ouvre de nouveau");
+    assert_eq!(session.launch(jaspe_bureau::ABOUT).unwrap(), Some(about));
+    assert_eq!(session.windows(), 3);
+}

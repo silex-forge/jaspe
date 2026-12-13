@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.54.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.55.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -23,6 +23,8 @@ pub struct Setup {
 
 - **Au démarrage** : `Setup::autostart` porte les rangs des applications dans la liste du lanceur, dans l'ordre d'ouverture (la dernière est devant et reçoit le clavier). Les rangs des applications intégrées sont des constantes : `jaspe_bureau::NOTES` et `jaspe_bureau::ABOUT`. La première image présentée montre déjà ces fenêtres. Un rang inconnu n'ouvre rien et n'est pas une erreur.
 - **En cours de route** : qui conduit la session lui-même (`jaspe_bureau::session(setup)` puis `Session::feed`, `tick`, `render`) appelle `Session::launch(app) -> Result<Option<WindowId>, DesktopError>`. `Ok(None)` : lancement refusé ou trop de fenêtres. Le lanceur ou le sélecteur ouvert se ferme, comme si l'utilisateur avait choisi l'application.
+
+- **Instance unique** (0.55.0) : une application peut se déclarer à instance unique (`Shell::single(app)`, lu dans son manifeste quand Géode lancera ; aujourd'hui « À propos » l'est, « Notes » non). Tant qu'une fenêtre qu'elle a ouverte par le bureau existe, la relancer — du lanceur, par `Setup::autostart` ou par `Session::launch` — ramène cette fenêtre devant (elle reparaît si elle était réduite et reprend le clavier) au lieu d'en ouvrir une autre ; `Session::launch` rend alors son identifiant. Rien à faire côté plateforme.
 
 ### 1.2 L'échelle de l'interface (0.54.0)
 

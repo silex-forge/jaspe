@@ -50,6 +50,8 @@ impl Client for Probe {
 struct Probes {
     log: Log,
     refuse: Option<usize>,
+    /// Application à instance unique.
+    single: Option<usize>,
 }
 
 impl Shell for Probes {
@@ -67,6 +69,10 @@ impl Shell for Probes {
             }),
         })
     }
+
+    fn single(&self, app: usize) -> bool {
+        self.single == Some(app)
+    }
 }
 
 fn session<'e>(env: &'e Env, log: &Log) -> Session<'e, 'static> {
@@ -74,6 +80,16 @@ fn session<'e>(env: &'e Env, log: &Log) -> Session<'e, 'static> {
 }
 
 fn session_with<'e>(env: &'e Env, log: &Log, autostart: &'static [usize]) -> Session<'e, 'static> {
+    session_of(env, log, autostart, Some(1), None)
+}
+
+fn session_of<'e>(
+    env: &'e Env,
+    log: &Log,
+    autostart: &'static [usize],
+    refuse: Option<usize>,
+    single: Option<usize>,
+) -> Session<'e, 'static> {
     Session::new(
         env.fonts(),
         env.atlas.clone(),
@@ -86,7 +102,8 @@ fn session_with<'e>(env: &'e Env, log: &Log, autostart: &'static [usize]) -> Ses
         Box::new(stones()),
         Box::new(Probes {
             log: Rc::clone(log),
-            refuse: Some(1),
+            refuse,
+            single,
         }),
         &DesktopTexts::FR,
     )
@@ -563,4 +580,105 @@ fn a_held_key_repeats_through_the_loop() {
         before + 1_000,
         "12 h 00 min 59 s : une seconde"
     );
+}
+
+/// Une application à instance unique, relancée, ne s'ouvre pas deux fois :
+/// sa fenêtre revient devant et reprend le clavier — du lanceur comme de
+/// l'extérieur, réduite ou non. Les autres s'ouvrent autant de fois qu'on
+/// les lance ; une fois fermée, l'application unique se relance.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "session entière avec lanceur, polices et atlas entiers ; sur l'hôte ; sous Miri, tests/stack.rs couvre la fenêtre ramenée devant (focus)"
+)]
+fn a_single_instance_application_comes_back_instead_of_opening_twice() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[0, 2], None, Some(0));
+    assert_eq!(s.windows(), 2);
+    let order = s.desktop().seat().stack().order().to_vec();
+    let (first, other) = (order[0], order[1]);
+    assert_eq!(s.desktop().seat().stack().focused(), Some(other));
+    let resized = |log: &Log, app: usize| {
+        log.borrow()
+            .iter()
+            .filter(|e| e.0 == app && matches!(e.1, ClientEvent::Resized(_)))
+            .count()
+    };
+    assert_eq!((resized(&log, 0), resized(&log, 2)), (1, 1));
+    // De l'extérieur : la fenêtre ouverte revient, rien ne s'ouvre.
+    assert_eq!(s.launch(0).unwrap(), Some(first));
+    assert_eq!(s.windows(), 2);
+    assert_eq!(s.desktop().seat().stack().order(), [other, first]);
+    assert_eq!(s.desktop().seat().stack().focused(), Some(first));
+    assert_eq!(resized(&log, 0), 1, "pas de seconde instance");
+    assert_eq!(log.borrow().last(), Some(&(0, ClientEvent::Focused)));
+    // Réduite (Silex + R), puis choisie dans le lanceur : elle reparaît.
+    s.feed(DeviceEvent::Key {
+        usage: 0xE3,
+        pressed: true,
+    })
+    .unwrap();
+    tap(&mut s, 0x15);
+    s.feed(DeviceEvent::Key {
+        usage: 0xE3,
+        pressed: false,
+    })
+    .unwrap();
+    assert!(s.desktop().seat().stack().is_minimized(first));
+    assert_eq!(s.desktop().seat().mode(), Mode::Normal);
+    tap(&mut s, 0xE3);
+    assert_eq!(s.desktop().seat().mode(), Mode::Launcher);
+    for usage in [0x16, 0x0C, 0x0F] {
+        tap(&mut s, usage);
+    }
+    tap(&mut s, 0x28);
+    assert_eq!(
+        s.desktop().seat().mode(),
+        Mode::Normal,
+        "le lanceur se ferme"
+    );
+    assert_eq!(s.windows(), 2);
+    assert!(!s.desktop().seat().stack().is_minimized(first));
+    assert_eq!(s.desktop().seat().stack().focused(), Some(first));
+    assert_eq!(resized(&log, 0), 1);
+    // Le lanceur ouvert se ferme aussi quand on la relance de l'extérieur.
+    tap(&mut s, 0xE3);
+    assert_eq!(s.desktop().seat().mode(), Mode::Launcher);
+    assert_eq!(s.launch(0).unwrap(), Some(first));
+    assert_eq!(s.desktop().seat().mode(), Mode::Normal);
+    // Une application ordinaire s'ouvre autant de fois qu'on la lance.
+    let third = s.launch(2).unwrap().expect("seconde fenêtre");
+    assert!(third != other && third != first);
+    assert_eq!((s.windows(), resized(&log, 2)), (3, 2));
+    // Fermée, l'application unique se relance pour de bon.
+    assert_eq!(s.launch(0).unwrap(), Some(first));
+    let close = s
+        .desktop()
+        .seat()
+        .stack()
+        .button_rect(first, jaspe_desktop::FrameButton::Close)
+        .unwrap();
+    click(&mut s, Point::new(close.x0() + 4, close.y0() + 4));
+    assert_eq!(s.windows(), 2);
+    let again = s.launch(0).unwrap().expect("relancée");
+    assert_ne!(again, first);
+    assert_eq!((s.windows(), resized(&log, 0)), (3, 2));
+    // Une fenêtre ouverte sans passer par le lanceur n'est l'instance
+    // d'aucune application du lanceur : elle n'empêche rien.
+    let mut s = session_of(&env, &log, &[], None, Some(0));
+    let lone = s.open(
+        Probes {
+            log: Rc::clone(&log),
+            refuse: None,
+            single: None,
+        }
+        .launch(0)
+        .unwrap(),
+    );
+    let launched = s.launch(0).unwrap().expect("première instance");
+    assert_ne!(Ok(launched), lone);
+    assert_eq!(s.windows(), 2);
+    assert_eq!(s.launch(0).unwrap(), Some(launched));
+    assert_eq!(s.windows(), 2);
 }

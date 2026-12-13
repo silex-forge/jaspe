@@ -155,6 +155,12 @@ impl Shell for BuiltIn {
             _ => None,
         }
     }
+
+    /// « À propos » n'a rien à montrer deux fois ; « Notes » ouvre un
+    /// document par fenêtre.
+    fn single(&self, app: usize) -> bool {
+        app == ABOUT
+    }
 }
 
 /// Ce qu'une application fait des actions de son interface.

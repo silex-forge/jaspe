@@ -2,6 +2,14 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.55.0 — 2026-12-13 · « Une application, une fenêtre »
+
+- **Instance unique par application** : vu sur un portable, « À propos », ouverte au démarrage puis relancée du lanceur, s'ouvrait deux fois. Une application se déclare à instance unique par `Shell::single(app)` (défaut : non ; lu dans le manifeste quand Géode lancera) ; tant qu'une fenêtre qu'elle a ouverte par le bureau existe, la relancer — lanceur, `Setup::autostart`, `Session::launch` — ramène cette fenêtre devant, la fait reparaître si elle était réduite et lui rend le clavier, sans appeler `Shell::launch`. `Session::launch` rend son identifiant ; le lanceur ouvert se ferme.
+- La session retient le rang de l'application de chaque fenêtre qu'elle a lancée ; une fenêtre ouverte par `Session::open` n'est l'instance d'aucune.
+- `jaspe-bureau` : « À propos » est à instance unique, « Notes » ouvre une fenêtre par lancement.
+- Essais : session (de l'extérieur, du lanceur, fenêtre réduite, application ordinaire, relance après fermeture, fenêtre hors lanceur) et bureau complet (le scénario du portable). Rouge : `Shell::single` absent.
+- Charte 6.3, `docs/interface-bureau.md` 1.1.
+
 ## 0.54.0 — 2026-12-13 · « Une échelle entière pour les écrans denses »
 
 - **Échelle entière de l'interface** (×1, ×2, ×3) : sur un écran dense, police, icônes, panneau, barres de titre, lanceur, sélecteur, curseur et contenu des applications sont multipliés. Textes et icônes sont **rendus** à la taille multipliée (jamais agrandis après coup) ; aplats, pans, traits et strate sont multipliés par le canevas ; les anneaux du fond sont tracés au pixel ; seul le curseur, dessiné point par point, est agrandi tel quel.

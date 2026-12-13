@@ -74,6 +74,15 @@ pub trait Shell {
     /// Lance l'application de rang `app` dans la liste donnée au lanceur.
     /// `None` : lancement refusé ou impossible, rien ne s'ouvre.
     fn launch(&mut self, app: usize) -> Option<Launched>;
+
+    /// L'application de rang `app` se déclare **à instance unique** (dans
+    /// son manifeste, à terme) : tant qu'une fenêtre qu'elle a ouverte par
+    /// le bureau existe, la relancer ramène cette fenêtre devant au lieu
+    /// d'appeler [`Shell::launch`]. Par défaut : non, chaque lancement
+    /// ouvre une fenêtre.
+    fn single(&self, _app: usize) -> bool {
+        false
+    }
 }
 
 /// Les pilotes, vus du bureau.
@@ -139,7 +148,9 @@ pub struct Session<'f, 'a> {
     desktop: Desktop<'f, 'a>,
     devices: Devices,
     shell: Box<dyn Shell>,
-    clients: Vec<(WindowId, Box<dyn Client>)>,
+    /// Fenêtres des applications, avec le rang de celles que le bureau a
+    /// lancées lui-même (lanceur, démarrage, [`Session::launch`]).
+    clients: Vec<(WindowId, Option<usize>, Box<dyn Client>)>,
     /// Demandes au système, pas encore lues.
     requests: Vec<Request>,
 }
@@ -191,19 +202,40 @@ impl<'f, 'a> Session<'f, 'a> {
     /// lanceur ou le sélecteur ouvert se ferme. `None` : lancement refusé
     /// par le [`Shell`] ou trop de fenêtres, rien ne s'ouvre.
     ///
+    /// Une application à instance unique ([`Shell::single`]) déjà ouverte
+    /// n'est pas relancée : sa fenêtre revient devant, reparaît si elle
+    /// était réduite, reprend le clavier, et c'est elle qui est rendue.
+    ///
     /// # Errors
     /// Celles de [`Session::open`], sauf
     /// [`DesktopError::TooManyWindows`].
     pub fn launch(&mut self, app: usize) -> Result<Option<WindowId>, DesktopError> {
+        if let Some(id) = self.running(app) {
+            self.desktop.close_overlay()?;
+            self.desktop.focus_window(id)?;
+            self.dispatch()?;
+            return Ok(Some(id));
+        }
         let Some(launched) = self.shell.launch(app) else {
             return Ok(None);
         };
         self.desktop.close_overlay()?;
-        match self.open(launched) {
+        let opened = self.open_quietly(launched, Some(app));
+        self.dispatch()?;
+        match opened {
             Ok(id) => Ok(Some(id)),
             Err(DesktopError::TooManyWindows) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Fenêtre de l'application de rang `app` si elle est à instance
+    /// unique et déjà ouverte.
+    fn running(&self, app: usize) -> Option<WindowId> {
+        if !self.shell.single(app) {
+            return None;
+        }
+        self.clients.iter().find(|c| c.1 == Some(app)).map(|c| c.0)
     }
 
     /// Heure montrée par le panneau (heures, minutes).
@@ -327,7 +359,7 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Celles de [`Desktop::open_window`] ; rien n'est alors ouvert.
     pub fn open(&mut self, launched: Launched) -> Result<WindowId, DesktopError> {
-        let id = self.open_quietly(launched)?;
+        let id = self.open_quietly(launched, None)?;
         self.dispatch()?;
         Ok(id)
     }
@@ -379,7 +411,7 @@ impl<'f, 'a> Session<'f, 'a> {
     /// Donne `event` à l'application de la fenêtre et abîme ce qu'elle a
     /// redessiné.
     fn deliver(&mut self, window: WindowId, event: ClientEvent) -> Result<(), DesktopError> {
-        let Some((_, client)) = self.clients.iter_mut().find(|c| c.0 == window) else {
+        let Some((_, _, client)) = self.clients.iter_mut().find(|c| c.0 == window) else {
             return Ok(());
         };
         let look = self.desktop.look();
@@ -426,8 +458,14 @@ impl<'f, 'a> Session<'f, 'a> {
                         }
                     }
                     DesktopEvent::Launch(app) => {
-                        if let Some(launched) = self.shell.launch(app) {
-                            match self.open_quietly(launched) {
+                        if let Some(id) = self.running(app) {
+                            // Instance unique déjà ouverte : elle revient.
+                            match self.desktop.focus_window(id) {
+                                Ok(()) | Err(DesktopError::UnknownWindow) => {}
+                                Err(e) => return Err(e),
+                            }
+                        } else if let Some(launched) = self.shell.launch(app) {
+                            match self.open_quietly(launched, Some(app)) {
                                 // Trop de fenêtres : le lancement est
                                 // perdu, le bureau continue.
                                 Ok(_) | Err(DesktopError::TooManyWindows) => {}
@@ -441,8 +479,13 @@ impl<'f, 'a> Session<'f, 'a> {
         Ok(())
     }
 
-    /// [`Session::open`] sans vider la file (l'appelant le fait).
-    fn open_quietly(&mut self, launched: Launched) -> Result<WindowId, DesktopError> {
+    /// [`Session::open`] sans vider la file (l'appelant le fait) ; `app` :
+    /// le rang de l'application si le bureau l'a lancée lui-même.
+    fn open_quietly(
+        &mut self,
+        launched: Launched,
+        app: Option<usize>,
+    ) -> Result<WindowId, DesktopError> {
         let id = self.desktop.open_window(&WindowSpec {
             app: &launched.app,
             title: &launched.title,
@@ -450,7 +493,7 @@ impl<'f, 'a> Session<'f, 'a> {
             size: launched.size,
             min: launched.min,
         })?;
-        self.clients.push((id, launched.client));
+        self.clients.push((id, app, launched.client));
         let size = self
             .desktop
             .seat()

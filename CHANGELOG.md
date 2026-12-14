@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.57.0 — 2026-12-14 · « Un écran qui change, un service qui meurt »
+
+- **Le bureau suit un écran qui change de taille** (demande J-9 de l'assemblage). `Session::run` relit `Screen::size` à chaque tour ; si elle a changé, il appelle `Session::resize` avant de dessiner : l'écran neuf est peint en entier, les fenêtres ramenées à portée, l'échelle recalculée si elle était déduite. Un bandeau que la plateforme pose au démarrage au-dessus du bureau (« ni clavier ni souris ») peut donc rendre ses lignes quand sa cause disparaît — il suffit que son `Screen::size` rende la nouvelle taille et que `wait` se réveille.
+- `Desktop::device()` : la taille de l'écran en pixels.
+- Essai : la boucle sur un écran qui grandit entre deux tours (bureau à la nouvelle taille, écran neuf identique à un rendu entier), puis un tour sans changement qui ne présente rien. Sur l'hôte seulement ; sous Miri le changement de taille en cours de route n'est pas parcouru.
+- **L'explorateur dit ce que la plateforme sait du volume** (demande J-10). `Services::files_note: Option<String>` : le texte est montré dans la ligne d'état du dossier personnel, et seulement là. **Rupture de source** : qui écrivait `Services { files, inventory }` ajoute `..Services::default()`.
+- **Après la mort du service de fichiers, la liste est relue** (demande J-11). Au premier `FilesError::Unavailable`, l'explorateur ne garde plus à l'écran la liste d'avant : il relit le dossier, montre ce qui se lit encore et dit « Le service de fichiers ne répond pas. Échap : relire le dossier. ». Échap, quand rien n'est en cours, relit le dossier ; un dossier disparu ramène au dossier personnel. Essai : un service qui meurt puis revient avec un volume neuf — on agit sur ce qui existe, pas sur le souvenir de la liste (vu rouge sans la relecture).
+- Rien de cette version n'a tourné hors de l'hôte.
+
 ## 0.56.1 — 2026-12-14 · « Un test à la mesure de la CI »
 
 - **Correctif de la CI : un test trop lent sous Miri.** `a_buffer_of_another_scale_waits_for_its_application` (ajouté en 0.55.2) prenait 344 s sous Miri sur le runner de la CI, au-delà du plafond de 300 s : la tranche « Miri 5/6 » était rouge sans qu'aucun test échoue. Le test garde son sens (le tampon d'une fenêtre encore à l'ancienne échelle n'est pas montré, puis l'est, quatre pixels pour un) sur un écran plus petit (240 × 128), une fenêtre de 40 × 20, et sans redessiner tout l'écran là où seul le dégât de la fenêtre compte. Mesuré sur l'hôte, seul : 100 s sous Miri. Sa durée sur le runner n'est pas mesurée avant la CI de cette version.

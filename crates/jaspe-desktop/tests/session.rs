@@ -273,6 +273,8 @@ struct Bench {
     turns: u32,
     /// Demandes reçues du bureau.
     requests: Vec<Request>,
+    /// Taille que l'écran prend pendant la prochaine attente.
+    next_display: Option<Size>,
 }
 
 impl Bench {
@@ -285,6 +287,7 @@ impl Bench {
             deadlines: Vec::new(),
             turns: 1,
             requests: Vec::new(),
+            next_display: None,
         }
     }
 }
@@ -305,6 +308,9 @@ impl Platform for Bench {
     fn wait(&mut self, deadline: Option<u64>) -> bool {
         self.waits += 1;
         self.deadlines.push(deadline);
+        if let Some(size) = self.next_display.take() {
+            self.display = screen(size);
+        }
         // Le temps passe jusqu'à l'échéance.
         if let Some(at) = deadline {
             let waited = at - self.time.now;
@@ -721,4 +727,41 @@ fn a_new_buffer_is_shown_whatever_the_application_says() {
     s.render(&mut shown).unwrap();
     let seen = shown.data().iter().filter(|p| **p == 0xFFAB_CDEF).count();
     assert!(seen > 150 * 80, "{seen} pixels de l'application à l'écran");
+}
+
+/// L'écran des pilotes change de taille en cours de route — un bandeau
+/// posé au démarrage rend ses lignes, la résolution change : la boucle le
+/// voit au tour suivant, le bureau prend la nouvelle taille et l'écran
+/// neuf est peint en entier. Tant que la taille ne bouge pas, rien n'est
+/// refait.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition, pas le changement de taille en cours de route"
+)]
+fn the_loop_follows_a_screen_that_changes_size() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut bench = Bench::new(Vec::new());
+    bench.turns = 3;
+    let taller = Size::new(SCREEN.width, SCREEN.height + 64);
+    bench.next_display = Some(taller);
+    s.run(&mut bench).unwrap();
+    assert_eq!(bench.waits, 3);
+    assert_eq!(s.desktop().device(), taller);
+    assert_eq!(s.desktop().screen(), taller, "échelle 1 : autant d'unités");
+    let mut whole = screen(taller);
+    s.desktop_mut().damage_all();
+    s.render(&mut whole).unwrap();
+    assert!(
+        whole.data() == bench.display.data(),
+        "écran neuf peint en entier"
+    );
+    // Même taille au tour suivant : aucun dégât, rien n'est présenté.
+    let mut quiet = Bench::new(Vec::new());
+    quiet.display = screen(taller);
+    let blank = screen(taller);
+    s.run(&mut quiet).unwrap();
+    assert!(quiet.display.data() == blank.data(), "rien à redessiner");
 }

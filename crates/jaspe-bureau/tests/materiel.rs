@@ -20,8 +20,8 @@ fn hardware(theme: Theme) -> jaspe_bureau::Session<'static, 'static> {
     let session = jaspe_bureau::session_with(
         setup,
         Services {
-            files: None,
             inventory: Some(Box::new(SampleInventory)),
+            ..Services::default()
         },
     )
     .unwrap();

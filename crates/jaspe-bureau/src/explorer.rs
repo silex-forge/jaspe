@@ -82,6 +82,8 @@ enum Choose<'n> {
 /// L'explorateur d'une fenêtre.
 pub(crate) struct Explorer {
     files: Rc<RefCell<dyn Files>>,
+    /// Ce que la plateforme dit du volume, montré à la racine.
+    note: Option<String>,
     folder: Option<IconId>,
     file: Option<IconId>,
     /// Outils : parent, nouveau dossier, nouveau fichier, renommer,
@@ -135,6 +137,7 @@ impl Explorer {
     pub(crate) fn open(
         ui: &mut Ui<'static, 'static>,
         files: Rc<RefCell<dyn Files>>,
+        note: Option<String>,
         atlas: &Atlas<'_>,
     ) -> Result<Self, UiError> {
         let root = ui.root();
@@ -156,6 +159,7 @@ impl Explorer {
         )?;
         let mut explorer = Self {
             files,
+            note,
             folder: atlas.id("folder-close"),
             file: atlas.id("file-text"),
             tools,
@@ -218,6 +222,9 @@ impl Explorer {
                 };
                 let _ = write!(text, " — {}, {what}", e.name);
             }
+        }
+        if let Some(note) = self.note.as_deref().filter(|_| self.dir.is_empty()) {
+            let _ = write!(text, ". {note}");
         }
         self.say(ui, &text);
     }
@@ -290,6 +297,38 @@ impl Explorer {
     fn reload(&mut self, ui: &mut Ui<'static, 'static>, choose: &Choose<'_>) {
         match self.load(ui, choose) {
             Ok(()) => self.describe(ui),
+            Err(e) => self.refuse(ui, e),
+        }
+    }
+
+    /// Dit un refus. Si c'est le service qui ne répond pas, la liste
+    /// montrée n'est plus qu'un souvenir : le dossier est relu, et ce qui
+    /// ne se lit plus n'est plus montré (un dossier disparu ramène au
+    /// dossier personnel).
+    fn refuse(&mut self, ui: &mut Ui<'static, 'static>, error: FilesError) {
+        if error != FilesError::Unavailable {
+            self.say(ui, error.text());
+            return;
+        }
+        self.finish(ui);
+        self.refresh(ui);
+    }
+
+    /// Relit le dossier courant en gardant, s'il existe encore, le choix.
+    fn refresh(&mut self, ui: &mut Ui<'static, 'static>) {
+        let chosen = self.chosen(ui).map(|(_, e)| e.name.clone());
+        let choose = chosen.as_deref().map_or(Choose::First, Choose::Name);
+        let mut read = self.load(ui, &choose);
+        if read == Err(FilesError::NotFound) && !self.dir.is_empty() {
+            self.dir.clear();
+            read = self.load(ui, &Choose::First);
+        }
+        match read {
+            Ok(()) => self.describe(ui),
+            Err(FilesError::Unavailable) => self.say(
+                ui,
+                "Le service de fichiers ne répond pas. Échap : relire le dossier.",
+            ),
             Err(e) => self.say(ui, e.text()),
         }
     }
@@ -369,10 +408,10 @@ impl Explorer {
                 self.finish(ui);
                 match self.load(ui, &Choose::Name(&typed)) {
                     Ok(()) => self.say(ui, &done),
-                    Err(e) => self.say(ui, e.text()),
+                    Err(e) => self.refuse(ui, e),
                 }
             }
-            Err(e) => self.say(ui, e.text()),
+            Err(e) => self.refuse(ui, e),
         }
     }
 
@@ -399,9 +438,9 @@ impl Explorer {
         match join(&self.dir, &name).and_then(|p| self.with(|f| f.remove(&p))) {
             Ok(()) => match self.load(ui, &Choose::Index(index)) {
                 Ok(()) => self.say(ui, &format!("« {name} » supprimé.")),
-                Err(e) => self.say(ui, e.text()),
+                Err(e) => self.refuse(ui, e),
             },
-            Err(e) => self.say(ui, e.text()),
+            Err(e) => self.refuse(ui, e),
         }
     }
 
@@ -442,7 +481,7 @@ impl Explorer {
                     // Le dossier ne s'ouvre pas : on reste où l'on était.
                     self.dir = from;
                     let _ = self.load(ui, &Choose::Name(&entry.name));
-                    self.say(ui, e.text());
+                    self.refuse(ui, e);
                 } else {
                     self.describe(ui);
                 }
@@ -465,7 +504,7 @@ impl Explorer {
                 Ok(0) => break,
                 Ok(n) => len = len.saturating_add(n.min(room)),
                 Err(e) => {
-                    self.say(ui, e.text());
+                    self.refuse(ui, e);
                     return;
                 }
             }
@@ -527,6 +566,8 @@ impl App for Explorer {
                 self.finish(ui);
                 self.describe(ui);
             }
+            // Échap sans rien à abandonner : relire le dossier.
+            Key::Escape if on_list && self.view.is_none() => self.refresh(ui),
             Key::Char(c) if mods.ctrl => match (c.to_ascii_lowercase(), mods.shift) {
                 ('n', true) => self.begin(ui, Pending::NewDir),
                 ('n', false) => self.begin(ui, Pending::NewFile),

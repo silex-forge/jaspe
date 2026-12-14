@@ -217,7 +217,7 @@ fn explorer(fs: &Shared, theme: Theme) -> jaspe_bureau::Session<'static, 'static
         setup,
         Services {
             files: Some(files),
-            inventory: None,
+            ..Services::default()
         },
     )
     .unwrap();
@@ -402,4 +402,145 @@ fn the_explorer_is_drawn() {
         session.run(&mut bench).unwrap();
         assert_digest("fichiers_800x600_texte_sombre", &pnm(&bench.display));
     }
+}
+
+/// Service qui meurt puis revient avec un volume neuf, comme `ardoised`
+/// relancé sur son volume en mémoire.
+struct Mortal {
+    inner: MemoryFiles,
+    dead: bool,
+}
+
+impl Mortal {
+    fn alive(&mut self) -> Result<&mut MemoryFiles, FilesError> {
+        if self.dead {
+            Err(FilesError::Unavailable)
+        } else {
+            Ok(&mut self.inner)
+        }
+    }
+}
+
+impl Files for Mortal {
+    fn list(
+        &mut self,
+        dir: &str,
+        entry: &mut dyn FnMut(&str, Meta) -> bool,
+    ) -> Result<(), FilesError> {
+        self.alive()?.list(dir, entry)
+    }
+    fn stat(&mut self, path: &str) -> Result<Meta, FilesError> {
+        self.alive()?.stat(path)
+    }
+    fn read(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, FilesError> {
+        self.alive()?.read(path, offset, out)
+    }
+    fn create_file(&mut self, path: &str) -> Result<(), FilesError> {
+        self.alive()?.create_file(path)
+    }
+    fn create_dir(&mut self, path: &str) -> Result<(), FilesError> {
+        self.alive()?.create_dir(path)
+    }
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), FilesError> {
+        self.alive()?.rename(from, to)
+    }
+    fn remove(&mut self, path: &str) -> Result<(), FilesError> {
+        self.alive()?.remove(path)
+    }
+}
+
+/// Le service meurt sous l'explorateur : au premier refus, la liste
+/// d'avant ne reste pas à l'écran — le dossier est relu, et ce qui ne se
+/// lit plus n'est plus montré. Le service revenu (volume neuf), Échap
+/// relit le dossier : on agit sur ce qui existe, pas sur un souvenir.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system parcourt le système de fichiers"
+)]
+fn after_the_service_died_the_list_is_read_again() {
+    let fs = Rc::new(RefCell::new(Mortal {
+        inner: MemoryFiles::sample(),
+        dead: false,
+    }));
+    let mut setup = setup_for(SMALL, Theme::Dark);
+    setup.autostart = &[FILES];
+    let files: Rc<RefCell<dyn Files>> = fs.clone();
+    let mut session = jaspe_bureau::session_with(
+        setup,
+        Services {
+            files: Some(files),
+            ..Services::default()
+        },
+    )
+    .unwrap();
+    let mut bench = Bench::sized(SMALL);
+    session.run(&mut bench).unwrap();
+    let before = pnm(&bench.display);
+
+    // Mort : la suppression demandée est refusée, la liste se vide.
+    fs.borrow_mut().dead = true;
+    bench.tap(DELETE);
+    bench.tap(DELETE);
+    session.run(&mut bench).unwrap();
+    assert_digest("fichiers_800x600_mort_sombre", &pnm(&bench.display));
+
+    // Revenu avec un volume neuf, qui n'a qu'un dossier : Échap relit.
+    {
+        let mut fs = fs.borrow_mut();
+        fs.inner = MemoryFiles::new();
+        fs.inner.create_dir("zeta").unwrap();
+        fs.dead = false;
+    }
+    bench.tap(ESCAPE);
+    // Entrée ouvre ce qui est montré — « zeta », pas « documents » — et le
+    // dossier créé ensuite y tombe.
+    bench.tap(ENTER);
+    bench.chord(&[CTRL, SHIFT], N);
+    bench.type_text("neuf");
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    let mut fs = fs.borrow_mut();
+    assert_eq!(fs.inner.stat("zeta/neuf"), Ok(DIR));
+    assert_eq!(fs.inner.stat("neuf"), Err(FilesError::NotFound));
+    assert!(before.data != pnm(&bench.display).data);
+}
+
+/// La plateforme dit ce qu'il faut savoir du volume (« en mémoire, rien ne
+/// survit à l'arrêt ») : l'explorateur le montre dans la ligne d'état du
+/// dossier personnel, et seulement là.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition"
+)]
+fn the_explorer_says_what_the_platform_says_of_the_volume() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut setup = setup_for(SMALL, Theme::Dark);
+    setup.autostart = &[FILES];
+    let files: Rc<RefCell<dyn Files>> = fs.clone();
+    let mut session = jaspe_bureau::session_with(
+        setup,
+        Services {
+            files: Some(files),
+            files_note: Some(String::from(
+                "Volume en mémoire : rien ne survit à l'arrêt.",
+            )),
+            ..Services::default()
+        },
+    )
+    .unwrap();
+    let mut bench = Bench::sized(SMALL);
+    session.run(&mut bench).unwrap();
+    assert_digest("fichiers_800x600_note_sombre", &pnm(&bench.display));
+    // Dans un sous-dossier la ligne d'état redevient celle de toujours :
+    // la même image qu'un explorateur sans note au même endroit.
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    let with_note = pnm(&bench.display);
+    let mut plain = explorer(&fs, Theme::Dark);
+    let mut other = Bench::sized(SMALL);
+    other.tap(ENTER);
+    plain.run(&mut other).unwrap();
+    assert!(with_note.data == pnm(&other.display).data);
 }

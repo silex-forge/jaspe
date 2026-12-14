@@ -31,6 +31,9 @@ fn services() -> jaspe_bureau::Services {
             MemoryFiles::sample(),
         ))),
         inventory: Some(Box::new(SampleInventory)),
+        files_note: Some(String::from(
+            "Volume en mémoire : rien ne survit à l'arrêt.",
+        )),
     }
 }
 

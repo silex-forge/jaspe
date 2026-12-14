@@ -779,6 +779,12 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.scale
     }
 
+    /// Taille de l'écran en pixels, celle du dernier [`Desktop::resize`].
+    #[must_use]
+    pub const fn device(&self) -> Size {
+        self.device
+    }
+
     /// Taille du bureau en unités de l'interface : l'écran divisé par
     /// l'échelle.
     #[must_use]

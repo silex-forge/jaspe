@@ -244,3 +244,9 @@ jaspe-bureau --test=fichiers the_explorer_is_drawn
 jaspe-bureau --test=materiel the_hardware_list_is_drawn_and_read_from_the_keyboard
 # Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
 jaspe-bureau --test=materiel without_an_inventory_the_application_says_so
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition, pas le changement de taille en cours de route
+jaspe-desktop --test=session the_loop_follows_a_screen_that_changes_size
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system parcourt le système de fichiers
+jaspe-bureau --test=fichiers after_the_service_died_the_list_is_read_again
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=fichiers the_explorer_says_what_the_platform_says_of_the_volume

@@ -89,7 +89,9 @@ pub trait Shell {
 pub trait Platform {
     /// Prochain événement d'un périphérique d'entrée, sans attendre.
     fn next_event(&mut self) -> Option<DeviceEvent>;
-    /// L'écran.
+    /// L'écran. Sa taille ([`Screen::size`]) est relue à chaque tour de
+    /// [`Session::run`] : si elle change, le bureau la prend
+    /// ([`Session::resize`]) avant de dessiner.
     fn screen(&mut self) -> &mut dyn Screen;
     /// L'heure, lue une fois par tour de la boucle.
     fn time(&mut self) -> Time;
@@ -387,7 +389,8 @@ impl<'f, 'a> Session<'f, 'a> {
     }
 
     /// La boucle du bureau : vide les événements des pilotes, lit l'heure,
-    /// transmet ses demandes ([`Platform::request`]), recompose une fois, attend jusqu'à son échéance ; jusqu'à ce que
+    /// transmet ses demandes ([`Platform::request`]), suit la taille de l'écran si
+    /// elle a changé, recompose une fois, attend jusqu'à son échéance ; jusqu'à ce que
     /// [`Platform::wait`] rende `false`.
     ///
     /// # Errors
@@ -400,6 +403,13 @@ impl<'f, 'a> Session<'f, 'a> {
             let deadline = self.tick(platform.time())?;
             for request in self.requests.drain(..) {
                 platform.request(request);
+            }
+            // L'écran des pilotes peut changer de taille en cours de route
+            // (un bandeau qui rend ses lignes, une autre résolution) : le
+            // bureau le suit avant de dessiner.
+            let size = platform.screen().size();
+            if size != self.desktop.device() {
+                self.resize(size)?;
             }
             self.render(platform.screen())?;
             if !platform.wait(deadline) {

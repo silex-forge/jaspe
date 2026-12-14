@@ -55,6 +55,10 @@ pub struct Services {
     pub files: Option<Rc<RefCell<dyn Files>>>,
     /// L'inventaire de la machine, relu à chaque ouverture de « Matériel ».
     pub inventory: Option<Box<dyn Inventory>>,
+    /// Ce que l'utilisateur doit savoir du volume des fichiers (« en
+    /// mémoire : rien ne survit à l'arrêt »), montré par l'explorateur
+    /// dans la ligne d'état du dossier personnel.
+    pub files_note: Option<String>,
 }
 
 /// Rangées d'une liste : un texte et, peut-être, une icône de tête.
@@ -207,7 +211,8 @@ impl BuiltIn {
             return Ok(launched(Box::new(UiClient::new(ui, Still))));
         };
         let mut ui = self.list_ui()?;
-        let app = Explorer::open(&mut ui, files, &self.assets.atlas)?;
+        let note = self.services.files_note.clone();
+        let app = Explorer::open(&mut ui, files, note, &self.assets.atlas)?;
         Ok(launched(Box::new(UiClient::new(ui, app))))
     }
 

@@ -431,24 +431,26 @@ fn a_session_speaks_interface_units_and_hands_scaled_buffers() {
 #[test]
 fn a_buffer_of_another_scale_waits_for_its_application() {
     let env = Env::new();
-    let device = Size::new(240, 160);
+    // Juste assez d'écran pour que la fenêtre tienne en entier à côté du
+    // panneau aux deux échelles : chaque pixel coûte sous Miri.
+    let device = Size::new(240, 128);
     let mut d = env.desktop(device, scaled(Theme::Light, 1));
     let w = d
         .open_window(&jaspe_desktop::WindowSpec {
             app: "N",
             title: "",
             icon: None,
-            size: Size::new(60, 30),
+            size: Size::new(40, 20),
             min: Size::new(40, 20),
         })
         .unwrap();
     let red = Color::from_argb(0xFFFF_0000);
     let fill = |d: &mut jaspe_desktop::Desktop<'_, '_>| {
-        let part = Rect::from_ltrb(0, 0, 60, 30);
+        let part = Rect::from_ltrb(0, 0, 40, 20);
         d.buffer(w).unwrap().canvas().fill_rect(part, red);
         d.damage_client(w, part);
+        // Seul le dégât est rendu : la fenêtre, pas tout l'écran.
         let mut out = screen(device);
-        d.damage_all();
         d.render(&mut out).unwrap();
         out
     };

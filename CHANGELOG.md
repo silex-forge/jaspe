@@ -2,6 +2,11 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.56.1 — 2026-12-14 · « Un test à la mesure de la CI »
+
+- **Correctif de la CI : un test trop lent sous Miri.** `a_buffer_of_another_scale_waits_for_its_application` (ajouté en 0.55.2) prenait 344 s sous Miri sur le runner de la CI, au-delà du plafond de 300 s : la tranche « Miri 5/6 » était rouge sans qu'aucun test échoue. Le test garde son sens (le tampon d'une fenêtre encore à l'ancienne échelle n'est pas montré, puis l'est, quatre pixels pour un) sur un écran plus petit (240 × 128), une fenêtre de 40 × 20, et sans redessiner tout l'écran là où seul le dégât de la fenêtre compte. Mesuré sur l'hôte, seul : 100 s sous Miri. Sa durée sur le runner n'est pas mesurée avant la CI de cette version.
+- La porte complète de 0.55.2 était verte sur l'hôte avec un plafond de 600 s ; la CI plafonne à 300 s sur une machine plus lente. La porte locale de clôture se lance désormais avec le plafond de la CI.
+
 ## 0.56.0 — 2026-12-14 · « Fichiers et Matériel »
 
 - **« Fichiers », un explorateur pilotable au clavier seul** : barre d'outils, fil d'Ariane depuis « Dossier personnel », liste du dossier (dossiers d'abord), ligne d'état. Entrée ouvre un dossier ou lit un texte (65 536 octets au plus), Retour arrière remonte, Ctrl+N et Ctrl+Maj+N créent un fichier ou un dossier, Ctrl+R renomme, Suppr deux fois supprime, Échap abandonne ; chaque refus du système de fichiers se lit dans la ligne d'état et laisse tout en place. Charte 8.2.

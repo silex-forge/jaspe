@@ -4,8 +4,10 @@
 //! protocole d'affichage n'existe pas.
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use jaspe_desktop::{Client, ClientEvent, Launched, Look, Shell};
 use jaspe_geom::{Point, Rect, Region, Size};
@@ -13,12 +15,15 @@ use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::Surface;
 use jaspe_theme::{Token, app_palette, font};
 use jaspe_ui::{
-    Action, ActionKind, Align, Axis, Edges, GlyphCache, Kind, NoClipboard, Resources, Space, Style,
-    Ui, UiError, WidgetId,
+    Action, ActionKind, Align, Axis, Edges, GlyphCache, Input, Kind, NoClipboard, Resources, Space,
+    Style, Ui, UiError, WidgetId,
 };
-use jaspe_widgets::{AppList, Button, ButtonKind, Label, TextField};
+use jaspe_widgets::{AppList, Button, ButtonKind, Label, List, ListModel, TextField};
 
 use crate::Assets;
+use crate::explorer::{self, Explorer};
+use crate::files::Files;
+use crate::inventory::{self, Inventory};
 
 /// Octets des caches de glyphes et d'icônes d'une application.
 const CACHE: usize = 256 << 10;
@@ -29,16 +34,57 @@ const MAX_NOTES: usize = 64;
 pub(crate) const NOTES: usize = 0;
 /// Rang de « À propos » dans le [`Catalog`].
 pub(crate) const ABOUT: usize = 1;
+/// Rang de « Fichiers » dans le [`Catalog`].
+pub(crate) const FILES: usize = 2;
+/// Rang de « Matériel » dans le [`Catalog`].
+pub(crate) const HARDWARE: usize = 3;
 
 /// Zone cliente que « Notes » demande : elle tient, décorée, dans la zone
 /// des fenêtres d'un écran de 800 × 600 (744 × 600).
 const NOTES_SIZE: Size = Size::new(420, 360);
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
+/// Zone cliente que « Matériel » demande : quinze rangées entières.
+const HARDWARE_SIZE: Size = Size::new(520, 436);
+
+/// Ce que la plateforme branche derrière les applications : sans service,
+/// l'application s'ouvre et dit qu'elle n'a rien à montrer.
+#[derive(Default)]
+pub struct Services {
+    /// Le système de fichiers de l'explorateur, partagé entre ses fenêtres.
+    pub files: Option<Rc<RefCell<dyn Files>>>,
+    /// L'inventaire de la machine, relu à chaque ouverture de « Matériel ».
+    pub inventory: Option<Box<dyn Inventory>>,
+}
+
+/// Rangées d'une liste : un texte et, peut-être, une icône de tête.
+#[derive(Default)]
+pub(crate) struct Rows {
+    pub rows: Vec<(String, Option<IconId>)>,
+    /// Les rangées réservent-elles la place de l'icône ?
+    pub icons: bool,
+}
+
+impl ListModel for Rows {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+    fn text(&self, index: usize, out: &mut Vec<u8>) {
+        if let Some(row) = self.rows.get(index) {
+            out.extend_from_slice(row.0.as_bytes());
+        }
+    }
+    fn icon(&self, index: usize) -> Option<IconId> {
+        self.rows.get(index).and_then(|r| r.1)
+    }
+    fn has_icons(&self) -> bool {
+        self.icons
+    }
+}
 
 /// Applications du lanceur : nom, rôle, icône, dans l'ordre des rangs.
 pub(crate) struct Catalog {
-    rows: [(&'static str, &'static str, Option<IconId>); 2],
+    rows: [(&'static str, &'static str, Option<IconId>); 4],
 }
 
 impl Catalog {
@@ -47,6 +93,8 @@ impl Catalog {
             rows: [
                 ("Notes", "Bloc-notes", atlas.id("file-text")),
                 ("À propos", "Silex", Some(IconId::of("silex"))),
+                ("Fichiers", "Explorateur", atlas.id("folder-open")),
+                ("Matériel", "Inventaire", atlas.id("cpu")),
             ],
         }
     }
@@ -70,22 +118,97 @@ impl AppList for Catalog {
 /// Lance les applications du [`Catalog`].
 pub(crate) struct BuiltIn {
     assets: Assets,
+    services: Services,
 }
 
 impl BuiltIn {
-    pub(crate) const fn new(assets: Assets) -> Self {
-        Self { assets }
+    pub(crate) const fn new(assets: Assets, services: Services) -> Self {
+        Self { assets, services }
     }
 
+    /// Interface d'un texte : marges larges, contenu à sa taille.
     fn ui(&self) -> Result<Ui<'static, 'static>, UiError> {
+        self.ui_with(Space::L, Space::M, Align::Start)
+    }
+
+    /// Interface d'une liste : marges fines, contenu sur toute la largeur.
+    fn list_ui(&self) -> Result<Ui<'static, 'static>, UiError> {
+        self.ui_with(Space::S, Space::S, Align::Stretch)
+    }
+
+    fn ui_with(
+        &self,
+        padding: Space,
+        gap: Space,
+        align: Align,
+    ) -> Result<Ui<'static, 'static>, UiError> {
         let mut root = Style::new(Kind::Stack(Axis::Vertical));
-        root.padding = Edges::all(Space::L);
-        root.gap = Space::M;
-        root.align = Align::Start;
+        root.padding = Edges::all(padding);
+        root.gap = gap;
+        root.align = align;
         let mut ui = Ui::new(self.assets.fonts, root)?;
         ui.set_atlas(self.assets.atlas.clone());
         ui.set_icon_draw(crate::draw_logo);
         Ok(ui)
+    }
+
+    /// Fenêtre d'une seule phrase : ce qu'une application dit quand son
+    /// service manque.
+    fn notice(&self, text: &str) -> Result<Ui<'static, 'static>, UiError> {
+        let mut ui = self.ui()?;
+        let root = ui.root();
+        Label::add(&mut ui, root, text, font::CORPS, Token::TexteDoux)?;
+        Ok(ui)
+    }
+
+    /// Interface de « Matériel » : l'inventaire relu, une rangée par titre
+    /// de section et par ligne ; la liste a le clavier.
+    fn hardware_ui(&mut self) -> Result<Ui<'static, 'static>, UiError> {
+        let Some(source) = self.services.inventory.as_deref_mut() else {
+            return self.notice("Aucun service d'inventaire : le matériel n'est pas connu.");
+        };
+        let lines = inventory::lines(source);
+        let atlas = &self.assets.atlas;
+        let rows = inventory::rows(&lines)
+            .into_iter()
+            .map(|(text, section)| (text, section.and_then(|s| atlas.id(s.icon()))))
+            .collect();
+        let mut ui = self.list_ui()?;
+        let root = ui.root();
+        let list = List::add(&mut ui, root, Box::new(Rows { rows, icons: true }), true)?;
+        let mut work = ui.default_work();
+        ui.set_focus(Some(list), false, &mut work)?;
+        Ok(ui)
+    }
+
+    fn hardware(&mut self) -> Result<Launched, UiError> {
+        let ui = self.hardware_ui()?;
+        Ok(Launched {
+            app: String::from("Matériel"),
+            title: String::new(),
+            icon: self.assets.atlas.id("cpu"),
+            size: HARDWARE_SIZE,
+            min: Size::new(280, 160),
+            client: Box::new(UiClient::new(ui, Still)),
+        })
+    }
+
+    fn files(&self) -> Result<Launched, UiError> {
+        let launched = |client: Box<dyn Client>| Launched {
+            app: String::from("Fichiers"),
+            title: String::new(),
+            icon: self.assets.atlas.id("folder-open"),
+            size: explorer::SIZE,
+            min: explorer::MIN,
+            client,
+        };
+        let Some(files) = self.services.files.clone() else {
+            let ui = self.notice("Aucun service de fichiers : rien à montrer.")?;
+            return Ok(launched(Box::new(UiClient::new(ui, Still))));
+        };
+        let mut ui = self.list_ui()?;
+        let app = Explorer::open(&mut ui, files, &self.assets.atlas)?;
+        Ok(launched(Box::new(UiClient::new(ui, app))))
     }
 
     /// Interface de « Notes », son champ et son bouton.
@@ -152,19 +275,27 @@ impl Shell for BuiltIn {
         match app {
             NOTES => self.notes().ok(),
             ABOUT => self.about().ok(),
+            FILES => self.files().ok(),
+            HARDWARE => self.hardware().ok(),
             _ => None,
         }
     }
 
-    /// « À propos » n'a rien à montrer deux fois ; « Notes » ouvre un
-    /// document par fenêtre.
+    /// « À propos » et « Matériel » n'ont rien à montrer deux fois ;
+    /// « Notes » ouvre un document par fenêtre, « Fichiers » un dossier.
     fn single(&self, app: usize) -> bool {
-        app == ABOUT
+        app == ABOUT || app == HARDWARE
     }
 }
 
-/// Ce qu'une application fait des actions de son interface.
-trait App {
+/// Ce qu'une application fait des entrées et des actions de son interface.
+pub(crate) trait App {
+    /// Vue avant l'interface : `true` quand l'application a pris l'entrée
+    /// (un raccourci), que l'interface ne voit alors pas.
+    fn input(&mut self, _ui: &mut Ui<'static, 'static>, _input: Input) -> bool {
+        false
+    }
+
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action);
 }
 
@@ -232,10 +363,12 @@ impl<A: App> UiClient<A> {
 impl<A: App> Client for UiClient<A> {
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         self.ui.set_direction(look.dir);
-        if let ClientEvent::Input(input) = event {
+        if let ClientEvent::Input(input) = event
+            && !self.app.input(&mut self.ui, input)
+        {
             let mut work = self.ui.default_work();
-            // Un budget épuisé laisse l'interface cohérente : l'entrée est
-            // perdue, pas l'application.
+            // Un budget épuisé laisse l'interface cohérente : l'entrée
+            // est perdue, pas l'application.
             let _ = self.ui.dispatch(input, &mut NoClipboard, &mut work);
         }
         let actions: Vec<Action> = self.ui.drain_actions().collect();
@@ -282,7 +415,7 @@ mod tests {
             strong: Box::leak(strong.into_boxed_slice()),
         };
         let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
-        BuiltIn::new(Assets { fonts, atlas })
+        BuiltIn::new(Assets { fonts, atlas }, Services::default())
     }
 
     /// Le bloc-notes garde soixante-quatre notes : la suivante n'entre pas,

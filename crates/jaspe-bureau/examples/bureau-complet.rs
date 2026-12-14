@@ -22,6 +22,18 @@ mod common;
 use common::{Bench, pnm, setup};
 use jaspe_theme::Theme;
 
+/// Les faux de l'hôte derrière « Fichiers » et « Matériel » : des fichiers
+/// en mémoire et un inventaire d'exemple.
+fn services() -> jaspe_bureau::Services {
+    use jaspe_bureau::fake::{MemoryFiles, SampleInventory};
+    jaspe_bureau::Services {
+        files: Some(std::rc::Rc::new(std::cell::RefCell::new(
+            MemoryFiles::sample(),
+        ))),
+        inventory: Some(Box::new(SampleInventory)),
+    }
+}
+
 fn main() {
     let mut out = None;
     let mut theme = Theme::Light;
@@ -79,7 +91,8 @@ fn main() {
             let mut bench = Bench::new();
             bench.scene();
             let events = bench.events.len();
-            let mut session = jaspe_bureau::session(setup(theme)).expect("session du bureau");
+            let mut session =
+                jaspe_bureau::session_with(setup(theme), services()).expect("session du bureau");
             session.run(&mut bench).expect("boucle du bureau");
             (bench, session.windows(), events)
         }
@@ -87,8 +100,9 @@ fn main() {
             let mut bench = Bench::dense(size, scale);
             bench.small_scene(view);
             let events = bench.events.len();
-            let mut session = jaspe_bureau::session(common::dense_setup(size, theme, scale))
-                .expect("session du bureau");
+            let mut session =
+                jaspe_bureau::session_with(common::dense_setup(size, theme, scale), services())
+                    .expect("session du bureau");
             session.run(&mut bench).expect("boucle du bureau");
             (bench, session.windows(), events)
         }

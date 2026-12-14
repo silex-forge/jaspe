@@ -96,6 +96,9 @@ pub struct List {
     /// Texte en 600 de la rangée choisie.
     chosen: Option<Slot>,
     buf: Vec<u8>,
+    /// La rangée choisie par le programme est à amener dans la vue au
+    /// prochain dessin (sa taille n'est connue que là).
+    reveal: bool,
 }
 
 impl core::fmt::Debug for List {
@@ -145,6 +148,7 @@ impl List {
                 pool: Vec::new(),
                 chosen: None,
                 buf: Vec::new(),
+                reveal: false,
             },
         )
     }
@@ -201,16 +205,34 @@ impl List {
         self.cursor = None;
         self.selected = None;
         self.hover = None;
+        self.reveal = false;
         for s in self.pool.iter_mut().chain(self.chosen.as_mut()) {
             s.row = None;
         }
     }
 
-    /// Choisit la rangée `index` (sans action émise) ; l'appelant
+    /// Choisit la rangée `index` (sans action émise) ; hors de la vue, elle
+    /// y est amenée au dessin suivant, comme au clavier. L'appelant
     /// redessine.
     pub fn select(&mut self, index: Option<usize>) {
         self.selected = index.filter(|&i| i < self.len());
         self.cursor = self.selected;
+        self.reveal = self.selected.is_some();
+    }
+
+    /// Décalage qui montre la rangée `index` dans la vue `r`, au plus près
+    /// du décalage courant.
+    fn showing(&self, index: usize, r: Rect) -> i64 {
+        let rh = i64::from(self.row_height());
+        let top = i64::try_from(index).unwrap_or(i64::MAX).saturating_mul(rh);
+        let view = i64::from(i32::try_from(r.height()).unwrap_or(0));
+        if top < self.offset {
+            top
+        } else if top.saturating_add(rh) > self.offset.saturating_add(view) {
+            top.saturating_add(rh).saturating_sub(view)
+        } else {
+            self.offset
+        }
     }
 
     /// Rangées prises du modèle : au plus [`MAX_ROWS`].
@@ -274,18 +296,8 @@ impl List {
             self.selected = Some(index);
             cx.emit(ActionKind::Selected(index));
         }
-        let rh = i64::from(self.row_height());
-        let top = i64::try_from(index).unwrap_or(i64::MAX).saturating_mul(rh);
-        let view = i64::from(i32::try_from(r.height()).unwrap_or(0));
-        let off = self.offset;
-        let off = if top < off {
-            top
-        } else if top.saturating_add(rh) > off.saturating_add(view) {
-            top.saturating_add(rh).saturating_sub(view)
-        } else {
-            off
-        };
-        self.offset = off;
+        self.reveal = false;
+        self.offset = self.showing(index, r);
         let _ = self.scroll_to(self.offset, r);
         Reply::REPAINT
     }
@@ -447,6 +459,11 @@ impl Widget for List {
         let r = cx.rect();
         let s = cx.state();
         let dir = cx.dir();
+        if core::mem::take(&mut self.reveal)
+            && let Some(index) = self.selected
+        {
+            self.offset = self.showing(index, r);
+        }
         let e = self.extent(r);
         self.offset = e.offset;
         let (rows, bar) = self.areas(r, dir);
@@ -552,7 +569,11 @@ impl Widget for List {
                         origin: Point::new(icon_x, y.saturating_add(rh.saturating_sub(side) / 2)),
                         icon,
                         size: icon_size,
-                        line: s.disabled.then_some(Token::TexteInactif),
+                        // À 16 px (liste dense) seule la forme au
+                        // trait existe (charte 5.2) : à l'encre du
+                        // texte. À 24 px l'icône garde ses couleurs,
+                        // sauf désactivée.
+                        line: (s.disabled || self.dense).then_some(ink),
                     });
                 }
                 let origin = Point::new(text_x, y.saturating_add(rh.saturating_sub(line) / 2));

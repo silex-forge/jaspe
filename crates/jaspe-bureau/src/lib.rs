@@ -32,6 +32,10 @@
 extern crate alloc;
 
 mod apps;
+mod explorer;
+pub mod fake;
+mod files;
+mod inventory;
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -54,6 +58,17 @@ pub use jaspe_desktop::{
 pub const NOTES: usize = apps::NOTES;
 /// Rang de « À propos de Silex » dans le lanceur.
 pub const ABOUT: usize = apps::ABOUT;
+/// Rang de « Fichiers » dans le lanceur.
+pub const FILES: usize = apps::FILES;
+/// Rang de « Matériel » dans le lanceur.
+pub const HARDWARE: usize = apps::HARDWARE;
+
+pub use apps::Services;
+pub use files::{
+    FileKind, Files, FilesError, MAX_ENTRIES, MAX_PATH, MAX_PREVIEW, Meta, join, split, valid_name,
+    valid_path,
+};
+pub use inventory::{Inventory, MAX_LINES, MAX_TEXT, Section};
 
 /// Police de l'interface (Atkinson Hyperlegible Next, graisses 400 et 600).
 static FONT: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
@@ -136,6 +151,19 @@ pub(crate) struct Assets {
 /// abîmé ; [`BureauError::Desktop`] si l'écran dépasse ce qu'un canevas
 /// porte.
 pub fn session(setup: Setup) -> Result<Session<'static, 'static>, BureauError> {
+    session_with(setup, Services::default())
+}
+
+/// [`session`], avec les services de la plateforme derrière les
+/// applications : le système de fichiers de « Fichiers », l'inventaire de
+/// « Matériel ».
+///
+/// # Errors
+/// Celles de [`session`].
+pub fn session_with(
+    setup: Setup,
+    services: Services,
+) -> Result<Session<'static, 'static>, BureauError> {
     let font = Font::parse(FONT).map_err(|_| BureauError::Font)?;
     let regular: &'static [Font<'static>] = Box::leak(vec![font.with_weight(400)].into());
     let strong: &'static [Font<'static>] = Box::leak(vec![font.with_weight(600)].into());
@@ -148,7 +176,7 @@ pub fn session(setup: Setup) -> Result<Session<'static, 'static>, BureauError> {
         assets.atlas.clone(),
         setup,
         Box::new(apps::Catalog::new(&assets.atlas)),
-        Box::new(apps::BuiltIn::new(assets)),
+        Box::new(apps::BuiltIn::new(assets, services)),
         &DesktopTexts::FR,
     )?;
     session.desktop_mut().set_icon_draw(draw_logo);
@@ -162,7 +190,19 @@ pub fn session(setup: Setup) -> Result<Session<'static, 'static>, BureauError> {
 /// Celles de [`session`] ; [`BureauError::Desktop`] si une interface du
 /// bureau épuise son budget.
 pub fn run(platform: &mut dyn Platform, setup: Setup) -> Result<(), BureauError> {
-    let mut session = session(setup)?;
+    run_with(platform, setup, Services::default())
+}
+
+/// [`run`], avec les services de la plateforme ([`session_with`]).
+///
+/// # Errors
+/// Celles de [`run`].
+pub fn run_with(
+    platform: &mut dyn Platform,
+    setup: Setup,
+    services: Services,
+) -> Result<(), BureauError> {
+    let mut session = session_with(setup, services)?;
     session.run(platform)?;
     Ok(())
 }

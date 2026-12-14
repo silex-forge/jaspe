@@ -797,9 +797,17 @@ fn leading_icons_keep_texts_aligned_in_both_directions() {
         assert_eq!(icons.len(), 2, "rangées 0 et 2 seulement");
         let rh = (icons[1].0.y - icons[0].0.y) / 2;
         assert_eq!(rh, if dense { 28 } else { 32 }, "hauteur de rangée");
+        // À 16 px la charte (5.2) n'admet que la forme au trait : sans
+        // elle, l'icône d'une liste dense ne serait pas dessinée du tout.
+        let (icons, _) = row_items(&ui, l);
+        assert!(!icons.is_empty());
+        assert!(
+            icons.iter().all(|i| i.3 == dense.then_some(Token::Texte)),
+            "forme des icônes, dense = {dense}"
+        );
         assert_eq!(icons[0].1, IconId::of("a"));
         assert_eq!(icons[1].1, IconId::of("b"));
-        assert!(icons.iter().all(|i| i.2 == size && i.3.is_none()));
+        assert!(icons.iter().all(|i| i.2 == size));
         assert_eq!(
             icons[0].0,
             Point::new(r.x0() + 12, r.y0() + (rh - side) / 2)
@@ -841,4 +849,70 @@ fn icons_of_a_disabled_list_take_the_inactive_line_form() {
     frame(&mut ui, W, H);
     let (icons, _) = row_items(&ui, l);
     assert!(icons.iter().all(|i| i.3 == Some(Token::TexteInactif)));
+}
+
+/// Une rangée choisie par le programme hors de la vue y est amenée au
+/// dessin suivant, au plus près, comme au clavier ; une rangée déjà
+/// visible ne fait pas défiler, et la liste ne reprend pas ensuite la
+/// main sur le défilement de l'utilisateur.
+#[test]
+fn a_row_chosen_by_the_program_is_brought_into_view() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 200, false);
+    let choose = |ui: &mut Ui<'_, '_>, index: Option<usize>| {
+        ui.update::<List, _>(l, |li, _| {
+            li.select(index);
+            (jaspe_ui::Reply::REPAINT, ())
+        })
+        .unwrap();
+        frame(ui, W, H);
+    };
+    let view = i64::from(ui.rect(l).unwrap().height());
+    let visible = |ui: &Ui<'_, '_>, index: i64| {
+        let off = list(ui, l).offset();
+        off <= index * 32 && (index + 1) * 32 <= off + view
+    };
+    // Vers le bas : la rangée affleure le bas de la vue.
+    choose(&mut ui, Some(120));
+    assert_eq!(list(&ui, l).offset(), 121 * 32 - view);
+    assert!(visible(&ui, 120));
+    // Déjà visible : rien ne bouge.
+    let before = list(&ui, l).offset();
+    choose(&mut ui, Some(119));
+    assert_eq!(list(&ui, l).offset(), before);
+    // Vers le haut : la rangée affleure le haut.
+    choose(&mut ui, Some(7));
+    assert_eq!(list(&ui, l).offset(), 7 * 32);
+    // Hors du modèle : aucun choix, aucun défilement.
+    choose(&mut ui, Some(200));
+    assert_eq!(
+        (list(&ui, l).selected(), list(&ui, l).offset()),
+        (None, 7 * 32)
+    );
+    // L'utilisateur fait défiler : la rangée choisie sort de la vue et la
+    // liste l'y laisse.
+    choose(&mut ui, Some(7));
+    let r = ui.rect(l).unwrap();
+    send(
+        &mut ui,
+        Input::Wheel {
+            at: Point::new(r.x0() + 20, r.y0() + 20),
+            dx: 0,
+            dy: 3200,
+        },
+    );
+    frame(&mut ui, W, H);
+    assert_eq!(list(&ui, l).offset(), 7 * 32 + 3200);
+    assert!(!visible(&ui, 7));
+    frame(&mut ui, W, H);
+    assert_eq!(list(&ui, l).offset(), 7 * 32 + 3200);
+    // Un modèle neuf repart du haut, sans rangée à montrer.
+    ui.update::<List, _>(l, |li, _| {
+        li.select(Some(150));
+        li.set_model(Box::new(vec!["a".to_owned(); 100]));
+        (jaspe_ui::Reply::REPAINT, ())
+    })
+    .unwrap();
+    frame(&mut ui, W, H);
+    assert_eq!((list(&ui, l).selected(), list(&ui, l).offset()), (None, 0));
 }

@@ -113,6 +113,23 @@ impl Bench {
 
     /// Tape `text` sur un clavier français : cherche pour chaque caractère
     /// la touche (et Maj ou AltGr) qui le donne.
+    /// Frappe `usage` pendant que les touches `held` sont tenues.
+    pub fn chord(&mut self, held: &[u8], usage: u8) {
+        for &m in held {
+            self.events.push_back(DeviceEvent::Key {
+                usage: m,
+                pressed: true,
+            });
+        }
+        self.tap(usage);
+        for &m in held.iter().rev() {
+            self.events.push_back(DeviceEvent::Key {
+                usage: m,
+                pressed: false,
+            });
+        }
+    }
+
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             let (usage, held) = find_key(c).unwrap_or_else(|| panic!("« {c} » introuvable"));

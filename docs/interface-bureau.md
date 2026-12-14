@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.55.2. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.56.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -45,6 +45,26 @@ pub struct Look {
 - Un écran qui n'est pas un multiple de l'échelle garde, à droite et en bas, une bande de moins d'une unité : le bureau la peint de la couleur du fond et la présente avec ce qui la touche.
 - En cours de route : `Session::set_look(look)` ou `Session::resize(screen)` ; si l'échelle change, chaque application reçoit un tampon neuf et redessine.
 - Mémoire : l'image du bureau reste `largeur × hauteur × 4` octets **en pixels** ; le tampon d'une fenêtre coûte `échelle²` fois plus qu'à l'échelle 1 pour la même taille en unités ; les caches de glyphes et d'icônes du bureau grandissent d'autant (3 Mio à ×1, 12 à ×2, 27 à ×3). Le binaire porte les logos pré-rendus aux trois échelles (0,75 Mio de plus).
+
+### 1.3 Les services derrière les applications (0.56.0)
+
+Deux applications du lanceur montrent ce que la plateforme leur donne : « Fichiers » (rang `jaspe_bureau::FILES`) et « Matériel » (rang `jaspe_bureau::HARDWARE`, à instance unique). Le bureau ne connaît ni disque ni matériel : l'hôte lui passe des services.
+
+```rust
+use jaspe_bureau::{Services, run_with};
+
+let services = Services {
+    files: Some(Rc::new(RefCell::new(MyFiles::new(/* client d'Ardoise */)))),
+    inventory: Some(Box::new(MyInventory::new(/* client de Quartz */))),
+};
+run_with(&mut platform, setup, services)?;
+```
+
+`run(platform, setup)` et `session(setup)` valent `Services::default()` : les deux applications s'ouvrent et disent qu'elles n'ont pas de service. `jaspe_bureau::fake::{MemoryFiles, SampleInventory}` sont des faux pour l'hôte (un système de fichiers en mémoire à la place bornée, un inventaire figé) : ce qu'ils montrent est inventé.
+
+**`Files`** ([`crates/jaspe-bureau/src/files.rs`](../crates/jaspe-bureau/src/files.rs)) — sept appels bornés : `list(dir, entry)` (appelle `entry(nom, Meta)` tant qu'elle rend `true`), `stat`, `read(path, offset, out)`, `create_file`, `create_dir`, `rename(from, to)` (sans rien écraser), `remove` (fichier ou dossier vide). `Meta { kind: File | Dir, size }`. Refus : `FilesError::{NotFound, Exists, NotDir, IsDir, NotEmpty, Denied, Full, BadName, Unavailable}`, chacun avec la phrase montrée. Chemins relatifs au sous-arbre du service : noms séparés par `/`, ni `/` en tête ou en queue, ni `.` ni `..`, chaîne vide pour la racine, 255 octets au plus — les règles du protocole de fichiers d'Ardoise (`ardoise-proto`), dont le `Client` se pose dessous sans traduction de chemin. L'explorateur n'envoie que des chemins valides ; il montre 1 024 entrées par dossier au plus et lit 64 Kio d'un fichier au plus, en 1 024 appels au plus. Le service est partagé entre les fenêtres (`Rc<RefCell<dyn Files>>`).
+
+**`Inventory`** ([`crates/jaspe-bureau/src/inventory.rs`](../crates/jaspe-bureau/src/inventory.rs)) — un appel : `read(line)` appelle `line(section, libellé, valeur)` pour chaque ligne connue. `Section` : `Processor` (1), `Memory` (2), `Screen` (3), `Pci` (4), `Acpi` (5), `Usb` (6), `Storage` (7), `Input` (8) — les numéros du protocole d'inventaire de Quartz (`quartz_wire::inventory`, `Section::from_number`) — et `Firmware` (9), que Quartz ne sert pas encore. 128 lignes lues au plus, 96 octets gardés par libellé et par valeur, caractères de contrôle remplacés. L'application traduit les libellés `vendor`, `brand`, `threads`, `total`, `mode`, `scale`, `keyboard`, `pointer`, `version`, `tables` dans leur section ; les autres et toutes les valeurs passent tels quels. Toutes les sections sont montrées, une section sans ligne par un tiret. L'inventaire de Quartz ne dit ni la mémoire, ni l'écran, ni les entrées : l'adaptateur de l'hôte ajoute ces lignes s'il les connaît (`Memory`/`total`, `Screen`/`mode` et `scale`, `Input`/`keyboard` et `pointer`).
 
 ## 2. Le trait à implémenter
 

@@ -2,7 +2,22 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
-## 0.55.2 — 2026-12-13 · « Mutations de clôture »
+## 0.56.0 — 2026-12-14 · « Fichiers et Matériel »
+
+- **« Fichiers », un explorateur pilotable au clavier seul** : barre d'outils, fil d'Ariane depuis « Dossier personnel », liste du dossier (dossiers d'abord), ligne d'état. Entrée ouvre un dossier ou lit un texte (65 536 octets au plus), Retour arrière remonte, Ctrl+N et Ctrl+Maj+N créent un fichier ou un dossier, Ctrl+R renomme, Suppr deux fois supprime, Échap abandonne ; chaque refus du système de fichiers se lit dans la ligne d'état et laisse tout en place. Charte 8.2.
+- **Trait `Files`** (`crates/jaspe-bureau/src/files.rs`) : `list`, `stat`, `read`, `create_file`, `create_dir`, `rename`, `remove`, `Meta`, `FilesError` ; chemins relatifs de 255 octets au plus, ceux du protocole de fichiers d'Ardoise. `valid_name`, `valid_path`, `join`, `split`.
+- **« Matériel », l'inventaire de la machine** : une liste par sections (processeur, mémoire, écran, disques, clavier et pointeur, PCI, USB, micrologiciel, ACPI), lecture seule, instance unique. Charte 8.2 bis.
+- **Trait `Inventory`** (`crates/jaspe-bureau/src/inventory.rs`) : `read(line)` rend des lignes `(Section, libellé, valeur)` ; sections 1 à 8 et libellés du protocole d'inventaire de Quartz, `Firmware` (9) en plus ; 128 lignes et 96 octets par texte au plus.
+- **`Services`**, `session_with(setup, services)`, `run_with(platform, setup, services)` : l'hôte branche ses services ; sans eux (`session`, `run` inchangés), les deux applications s'ouvrent et le disent. Rangs `FILES` (2) et `HARDWARE` (3) ; le lanceur montre quatre applications.
+- **Faux pour l'hôte** : `fake::MemoryFiles` (système de fichiers en mémoire, place comptée, jeu d'essai) et `fake::SampleInventory`. L'exemple `bureau-complet` les branche.
+- `List::select` amène au dessin suivant la rangée choisie dans la vue, comme le clavier le fait (un dossier créé hors de la vue restait invisible).
+- Tailles dites comme la charte les écrit (11.5) : « 4,2 ko », mille par mille, milliers groupés.
+- Essais : règles du système de fichiers en mémoire, noms et chemins, bornes de l'inventaire et traduction des libellés (sous Miri aussi) ; l'explorateur piloté par des événements de clavier bruts à travers tout le bureau ; images de référence en 800 × 600 regardées une à une.
+- **Correctif : les icônes d'une liste dense n'étaient pas dessinées.** À 16 px la charte (5.2) n'admet que la forme au trait, et `List` demandait la forme en couleurs : rien ne sortait. Une liste dense dessine désormais ses icônes au trait, à l'encre du texte ; une liste ordinaire (24 px) garde ses couleurs. Trouvé en regardant la première image de « Fichiers ».
+- Rien de cela n'a tourné hors de l'hôte : ni service de fichiers ni inventaire réels n'ont été branchés ; les adaptateurs vers `ardoise-proto` et `quartz_wire::inventory` sont à l'assembleur.
+- La date de l'entrée 0.55.2 de ce fichier est corrigée (14 décembre, pas 13).
+
+## 0.55.2 — 2026-12-14 · « Mutations de clôture »
 
 - **Clôture du jalon du bureau : mutations de 0.44.0 à la tête.** 53 mutants sur le bureau, l'échelle, les applications et les onglets : 43 tués d'emblée, 10 survivants. Cinq étaient des trous d'essais, comblés ici ; cinq sont équivalents (voir plus bas). Aucun défaut du code trouvé.
 - Essais ajoutés : réduire une fenêtre déjà réduite réussit sans rien abîmer ; la touche système de droite (0xE7) est un modificateur comme les sept autres ; quand l'échelle change, le tampon d'une fenêtre encore à l'ancienne échelle n'est pas montré, puis l'est redessiné (quatre pixels pour un) ; « Notes » garde soixante-quatre notes et ignore une note vide ; le décalage vertical d'une marque combinante est multiplié par l'échelle (profil d'encre de « x̂́ » à l'échelle 3 contre le corps triple) ; un tampon neuf est montré même si l'application rend une zone vide.

@@ -843,6 +843,12 @@ Placement par défaut : les fenêtres s'ouvrent en cascade de 32 px depuis le co
 - La puce de la barre de titre dit à quels lieux Fichiers a accès.
 - La barre latérale ne liste que les lieux de la personne ; ni disque système, ni espaces des applications (7.7).
 
+**Premier explorateur (0.56.0, `jaspe-bureau`).** Une colonne : barre d'outils (dossier parent, nouveau dossier, nouveau fichier, renommer, supprimer : icônes `up`, `folder-plus`, `plus`, `notepad`, `delete`), fil d'Ariane depuis « Dossier personnel », liste dense (dossiers d'abord, icônes `folder-close` et `file-text` de 16 px), ligne d'état (« 4 éléments — lisez-moi.txt, 4,2 ko »). Ni barre latérale, ni grille, ni colonnes, ni recherche, ni puce de lieux encore. Tout se fait au clavier, la liste ayant le focus : flèches, Début, Fin et Page choisissent ; Entrée ouvre le dossier ou lit le fichier (un texte, 64 Kio au plus, montré ligne à ligne dans la liste ; un binaire est refusé d'une phrase) ; Retour arrière remonte ou quitte le fichier lu ; Ctrl+N et Ctrl+Maj+N ouvrent le champ du nom d'un nouveau fichier ou dossier, Ctrl+R celui du nouveau nom (l'ancien y est déjà) — Entrée valide, Échap abandonne, un refus laisse la saisie ouverte et se lit dans la ligne d'état ; Suppr demande la suppression (« Supprimer « x » ? Suppr encore pour confirmer, Échap pour garder. »), Suppr encore la fait, tout autre geste retire la demande. Le champ du nom ne paraît que le temps d'une saisie. Rien ne se modifie pendant la lecture d'un fichier.
+
+### 8.2 bis Matériel
+
+Une liste dense, seule dans la fenêtre : pour chaque section — Processeur, Mémoire, Écran, Disques, Clavier et pointeur, Périphériques PCI, Périphériques USB, Micrologiciel, ACPI — son titre marqué d'une icône de 16 px (`cpu`, `memory`, `computer`, `hard-disk`, `adjustment`, `network-tree`, `transfer-data`, `setting-two`, `file-cabinet`), puis ses lignes « libellé : valeur » alignées sous le titre ; une section sans ligne montre un tiret. Les valeurs sont celles de l'inventaire, telles quelles (identifiants PCI, classes, noms de tables) : c'est du détail technique, pas une phrase. Lecture seule ; flèches, Page, Début et Fin parcourent. Instance unique. Sans service d'inventaire : une phrase, « Aucun service d'inventaire : le matériel n'est pas connu. »
+
 ### 8.3 Terminal
 
 ```

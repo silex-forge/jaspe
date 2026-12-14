@@ -234,3 +234,13 @@ jaspe-desktop --test=session a_new_buffer_is_shown_whatever_the_application_says
 jaspe-bureau --lib apps::tests::notes_keep_a_bounded_number_of_notes
 # Ignoré sous Miri seulement — deux lignes rastérisées au corps 42 ; sur l'hôte ; sous Miri, a_scaled_canvas_draws_text_at_the_multiplied_body parcourt le même dessin
 jaspe-text --test=paragraph a_scaled_canvas_multiplies_the_offsets_of_marks
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system parcourt le système de fichiers et les tests de jaspe-ui les widgets
+jaspe-bureau --test=fichiers the_explorer_is_driven_from_the_keyboard_alone
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=fichiers without_a_file_service_the_explorer_says_so
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=fichiers the_explorer_is_drawn
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, les tests de inventory.rs parcourent les lignes et a_small_desktop_composes_every_layer (jaspe-desktop) la composition
+jaspe-bureau --test=materiel the_hardware_list_is_drawn_and_read_from_the_keyboard
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=materiel without_an_inventory_the_application_says_so

@@ -474,6 +474,7 @@ const fn named(usage: u8) -> Option<(RawKey, Key)> {
         0x2A => (RawKey::Other, Key::Backspace),
         0x2B => (RawKey::Tab, Key::Tab),
         0x2C => (RawKey::Other, Key::Space),
+        0x3B => (RawKey::Other, Key::F2),
         0x4A => (RawKey::Other, Key::Home),
         0x4B => (RawKey::Other, Key::PageUp),
         0x4C => (RawKey::Other, Key::Delete),

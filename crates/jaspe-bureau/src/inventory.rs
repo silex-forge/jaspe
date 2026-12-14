@@ -564,6 +564,17 @@ mod tests {
             ("8086:a0a4", "8086:a0a4"),
             ("", ""),
             ("zz:1 class 03", "zz:1 class 03"),
+            ("8086:a0 class 03.00.00", "8086:a0 class 03.00.00"),
+            ("8086:a0a4 class 3.00.00", "8086:a0a4 class 3.00.00"),
+            ("8086:a0a4 class 03.00.00.00", "8086:a0a4 class 03.00.00.00"),
+            (
+                "8086:a0a4 class 03.00.00 pilote x",
+                "8086:a0a4 class 03.00.00 pilote x",
+            ),
+            (
+                "8086:a0a4 class 0c.03.40",
+                "Contrôleur USB, Intel (8086:a0a4, classe 0c.03.40)",
+            ),
             (
                 "8086:a0a4 class 03.00.00 extra",
                 "8086:a0a4 class 03.00.00 extra",

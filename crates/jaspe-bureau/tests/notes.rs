@@ -304,3 +304,298 @@ fn the_explorer_opens_a_text_in_notes() {
     session.run(&mut bench).unwrap();
     assert_eq!(session.windows(), 1);
 }
+
+const TAB: u8 = 0x2B;
+const UP: u8 = 0x52;
+const HOME: u8 = 0x4A;
+const LOGO: u8 = 0xE3;
+/// « Q » sur un clavier français.
+const Q: u8 = 0x04;
+/// Le bouton d'arrêt, en bas du rail d'un écran de 800 × 600.
+const POWER: Point = Point::new(28, 600 - 8 - 20);
+
+/// « Notes » ne perd pas un texte sans le demander : fermer la fenêtre
+/// d'un document modifié pose la question — Enregistrer, Ne pas
+/// enregistrer, Annuler —, au clavier ; un document intact se ferme sans
+/// rien demander.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition"
+)]
+fn notes_ask_before_closing_a_modified_text() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let close = |bench: &mut Bench| bench.chord(&[LOGO], Q);
+
+    // Intact : la fenêtre se ferme.
+    let mut s = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    close(&mut bench);
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 0, "rien à perdre, rien à demander");
+
+    // Modifié : la question ; Échap l'annule, la fenêtre et le texte
+    // restent.
+    let mut s = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("pain");
+    bench.tap(ENTER);
+    close(&mut bench);
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 1, "retenue");
+    assert_digest("notes_800x600_fermer_sombre", &pnm(&bench.display));
+    bench.tap(ESCAPE);
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 1, "annulé");
+    assert_digest("notes_800x600_fermer_annule_sombre", &pnm(&bench.display));
+    // Le troisième bouton, « Annuler », fait de même.
+    close(&mut bench);
+    bench.tap(TAB);
+    bench.tap(TAB);
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 1, "annulé par son bouton");
+    // « Enregistrer » (le premier bouton a le clavier) : sans fichier, le
+    // chemin est demandé ; une fois écrit, la fenêtre se ferme.
+    close(&mut bench);
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 1, "le chemin d'abord");
+    bench.type_text("garde.txt");
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "garde.txt").unwrap(), "pain\n");
+    assert_eq!(s.windows(), 0, "enregistré, puis fermé");
+
+    // « Ne pas enregistrer » : fermé, rien d'écrit.
+    let mut s = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("perdu");
+    bench.tap(ENTER);
+    close(&mut bench);
+    bench.tap(TAB);
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 0);
+    assert_eq!(content(&fs, "garde.txt").unwrap(), "pain\n");
+
+    // Un enregistrement refusé ne ferme rien : le texte reste, « modifié ».
+    let full: Shared = Rc::new(RefCell::new(MemoryFiles::with_capacity(8)));
+    let mut s = session(Some(&full), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("bien trop long pour ce volume");
+    bench.tap(ENTER);
+    close(&mut bench);
+    bench.tap(ENTER);
+    bench.type_text("a.txt");
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 1, "pas enregistré, pas fermé");
+    assert_digest("notes_800x600_fermer_refus_sombre", &pnm(&bench.display));
+}
+
+/// Le bouton d'arrêt du bureau pose la même question : l'arrêt attend
+/// que le texte soit enregistré ou abandonné. Et ouvrir un fichier
+/// par-dessus un texte modifié la pose aussi.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition"
+)]
+fn notes_hold_the_shutdown_and_the_opening_of_another_file() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let click = |bench: &mut Bench, at: Point| {
+        bench.point_at(at);
+        bench.button(true);
+        bench.button(false);
+    };
+    let mut s = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("à garder");
+    bench.tap(ENTER);
+    click(&mut bench, POWER);
+    s.run(&mut bench).unwrap();
+    assert!(bench.requests.is_empty(), "arrêt retenu");
+    assert_eq!(s.windows(), 1);
+    assert_digest("notes_800x600_arret_sombre", &pnm(&bench.display));
+    // « Ne pas enregistrer », à la souris : le deuxième bouton.
+    click(&mut bench, Point::new(264, 376));
+    s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 0, "abandonné : la fenêtre part");
+    click(&mut bench, POWER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(bench.requests, [jaspe_bureau::Request::PowerOff]);
+
+    // Ctrl+O sur un texte modifié : la question ; « Annuler » garde tout.
+    let mut s = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("brouillon");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], O);
+    bench.tap(ESCAPE);
+    bench.chord(&[CTRL, SHIFT], S);
+    bench.type_text("brouillon.txt");
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "brouillon.txt").unwrap(), "brouillon\n");
+    // « Ne pas enregistrer » : le chemin est demandé, l'autre fichier
+    // remplace le texte.
+    bench.type_text("jeté");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], O);
+    bench.tap(TAB);
+    bench.tap(ENTER);
+    bench.type_text("documents/courses.txt");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL, SHIFT], S);
+    bench.type_text("relu.txt");
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "relu.txt").unwrap(), "pain\nsel\ncafé\n");
+    assert_eq!(content(&fs, "brouillon.txt").unwrap(), "brouillon\n");
+    // « Enregistrer » : le texte part dans son fichier, puis la question
+    // du chemin à ouvrir.
+    bench.type_text("thé");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], O);
+    bench.tap(ENTER);
+    bench.type_text("brouillon.txt");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL, SHIFT], S);
+    bench.type_text("fin.txt");
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "relu.txt").unwrap(), "pain\nsel\ncafé\nthé\n");
+    assert_eq!(content(&fs, "fin.txt").unwrap(), "brouillon\n");
+}
+
+/// Une ligne existante se corrige : Entrée sur la ligne choisie (ou un
+/// second clic) la met dans le champ, où le curseur se déplace, où l'on
+/// insère, supprime et sélectionne ; Entrée la remplace, Échap abandonne.
+/// Une ligne neuve s'insère après la ligne choisie.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; sous Miri, les tests de jaspe-widgets parcourent le champ (curseur, sélection) et la liste"
+)]
+fn an_existing_line_is_edited_in_place() {
+    const LEFT: u8 = 0x50;
+    const BACKSPACE: u8 = 0x2A;
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut s = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    for line in ["pain", "laid", "oeufs"] {
+        bench.type_text(line);
+        bench.tap(ENTER);
+    }
+    // Maj+Tab : du champ à la liste, la dernière ligne choisie ; Haut :
+    // « laid » ; Entrée : dans le champ, curseur à la fin.
+    bench.chord(&[SHIFT], TAB);
+    bench.tap(UP);
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_digest("notes_800x600_corriger_sombre", &pnm(&bench.display));
+    // Retour arrière ôte le « d », « t » le remplace ; Début, puis
+    // « du » et une espace insérés en tête.
+    bench.tap(BACKSPACE);
+    bench.type_text("t");
+    bench.tap(HOME);
+    bench.type_text("du ");
+    bench.tap(ENTER);
+    // Le champ est rendu à l'écriture : la ligne neuve suit la ligne
+    // corrigée.
+    bench.type_text("beurre");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    bench.type_text("corrige.txt");
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(
+        content(&fs, "corrige.txt").unwrap(),
+        "pain\ndu lait\nbeurre\noeufs\n"
+    );
+    // Sélection : Maj+Gauche quatre fois prend « pain » depuis la fin,
+    // la frappe le remplace. Échap, sur une autre ligne, n'y change rien.
+    bench.chord(&[SHIFT], TAB);
+    bench.tap(HOME);
+    bench.tap(ENTER);
+    for _ in 0..4 {
+        bench.chord(&[SHIFT], LEFT);
+    }
+    bench.type_text("brioche");
+    bench.tap(ENTER);
+    bench.chord(&[SHIFT], TAB);
+    bench.tap(DOWN);
+    bench.tap(ENTER);
+    bench.type_text(" jamais");
+    bench.tap(ESCAPE);
+    bench.chord(&[CTRL], S);
+    s.run(&mut bench).unwrap();
+    assert_eq!(
+        content(&fs, "corrige.txt").unwrap(),
+        "brioche\ndu lait\nbeurre\noeufs\n"
+    );
+}
+
+/// Ce que « Notes » ne peut pas tenir n'est pas ouvert, et le texte en
+/// cours reste : un fichier de plus de 65 536 octets, de plus de 4096
+/// lignes, un binaire. Une ligne plus longue que le champ ne se corrige
+/// pas (elle y serait coupée). Suppr dans le champ n'ôte pas de ligne.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system (tests/fichiers.rs) parcourt la lecture"
+)]
+fn notes_refuse_what_they_cannot_hold() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let long = "a".repeat(1025);
+    {
+        let mut fs = fs.borrow_mut();
+        fs.write("gros.txt", &vec![b'a'; 65_537]).unwrap();
+        fs.write("lignes.txt", "x\n".repeat(4097).as_bytes())
+            .unwrap();
+        fs.write("long.txt", format!("{long}\nfin\n").as_bytes())
+            .unwrap();
+    }
+    let mut s = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("à moi");
+    bench.tap(ENTER);
+    for path in ["gros.txt", "lignes.txt", "silex.bin"] {
+        // Texte modifié : « Ne pas enregistrer », puis le chemin, refusé.
+        bench.chord(&[CTRL], O);
+        bench.tap(TAB);
+        bench.tap(ENTER);
+        bench.type_text(path);
+        bench.tap(ENTER);
+        bench.tap(ESCAPE);
+    }
+    bench.chord(&[CTRL, SHIFT], S);
+    bench.type_text("reste.txt");
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "reste.txt").unwrap(), "à moi\n");
+
+    // La première ligne de « long.txt » dépasse le champ : Entrée ne
+    // l'y met pas, et ce qu'on tape devient une ligne neuve après elle.
+    bench.chord(&[CTRL], O);
+    bench.type_text("long.txt");
+    bench.tap(ENTER);
+    bench.chord(&[SHIFT], TAB);
+    bench.tap(HOME);
+    bench.tap(ENTER);
+    // Le clavier est resté sur la liste : Tab le rend au champ.
+    bench.tap(TAB);
+    bench.type_text("x");
+    bench.tap(ENTER);
+    // Suppr dans le champ efface un caractère du champ, pas une ligne.
+    bench.type_text("ab");
+    bench.tap(DELETE);
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    s.run(&mut bench).unwrap();
+    assert_eq!(
+        content(&fs, "long.txt").unwrap(),
+        format!("{long}\nx\nab\nfin\n")
+    );
+}

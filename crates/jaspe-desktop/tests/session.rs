@@ -30,9 +30,11 @@ struct Probe {
     app: usize,
     log: Log,
     typed: u32,
-    /// Application que la sonde demande au bureau de lancer (un chiffre
-    /// saisi).
-    ask: Option<usize>,
+    /// Ce que la sonde demande au bureau : lancer une application (un
+    /// chiffre saisi), fermer sa fenêtre (« x »), changer son titre (« t »).
+    ask: Option<ClientRequest>,
+    /// La sonde refuse qu'on la ferme (« h » bascule).
+    hold: bool,
 }
 
 impl Client for Probe {
@@ -42,7 +44,15 @@ impl Client for Probe {
             ClientEvent::Resized(_) => {}
             ClientEvent::Input(Input::Text(c)) => {
                 self.typed += 1;
-                self.ask = c.to_digit(10).map(|d| d as usize);
+                self.ask = match c {
+                    'x' => Some(ClientRequest::Close),
+                    't' => Some(ClientRequest::Title(String::from("Un document"))),
+                    'h' => {
+                        self.hold = !self.hold;
+                        None
+                    }
+                    _ => c.to_digit(10).map(|d| ClientRequest::Launch(d as usize)),
+                };
             }
             _ => return Rect::EMPTY,
         }
@@ -54,7 +64,11 @@ impl Client for Probe {
     }
 
     fn request(&mut self) -> Option<ClientRequest> {
-        self.ask.take().map(ClientRequest::Launch)
+        self.ask.take()
+    }
+
+    fn may_close(&mut self) -> bool {
+        !self.hold
     }
 }
 
@@ -78,6 +92,7 @@ impl Shell for Probes {
                 log: Rc::clone(&self.log),
                 typed: 0,
                 ask: None,
+                hold: false,
             }),
         })
     }
@@ -819,4 +834,99 @@ fn an_application_asks_the_desktop_to_launch_another() {
     tap(&mut s, 0x1E);
     // (« 9 » puis « 1 » : deux caractères reçus par l'application 2.)
     assert_eq!((s.windows(), typed_in_2(&log)), (3, 2));
+}
+
+/// Le bouton d'arrêt, en bas du rail (écran de 1280 × 720).
+const POWER: Point = Point::new(28, 720 - 8 - 20);
+
+/// Une application peut retenir sa fenêtre : le bouton Fermer le lui
+/// demande ([`ClientEvent::CloseRequested`], puis `may_close`), et la
+/// fenêtre reste tant qu'elle refuse ; elle la ferme elle-même plus tard
+/// ([`ClientRequest::Close`]). Le bouton d'arrêt demande à toutes : un
+/// seul refus retient l'arrêt, ramène devant la fenêtre qui refuse et
+/// ne ferme aucune des autres.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn a_window_closes_only_when_its_application_agrees() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[0], Some(1), None);
+    let asked = |log: &Log, app: usize| {
+        log.borrow()
+            .iter()
+            .filter(|(a, e)| *a == app && *e == ClientEvent::CloseRequested)
+            .count()
+    };
+    let close = |s: &mut Session<'_, '_>| {
+        let w = s.desktop().seat().stack().focused().unwrap();
+        let close = s
+            .desktop()
+            .seat()
+            .stack()
+            .button_rect(w, jaspe_desktop::FrameButton::Close)
+            .unwrap();
+        click(s, Point::new(close.x0() + 4, close.y0() + 4));
+    };
+    // « h » : l'application 0 retient sa fenêtre.
+    tap(&mut s, 0x0B);
+    close(&mut s);
+    assert_eq!((s.windows(), asked(&log, 0)), (1, 1), "retenue");
+    // « x » : elle la ferme d'elle-même.
+    tap(&mut s, 0x1B);
+    assert_eq!(s.windows(), 0, "fermée à sa demande");
+
+    // Arrêt : l'application 0 retient, la 5 lancée par-dessus accepte.
+    let mut s = session_of(&env, &log, &[0], Some(1), None);
+    log.borrow_mut().clear();
+    tap(&mut s, 0x0B);
+    tap(&mut s, 0x22);
+    assert_eq!(s.windows(), 2);
+    click(&mut s, POWER);
+    assert_eq!(s.take_requests().count(), 0, "arrêt retenu");
+    assert_eq!(
+        (asked(&log, 0), asked(&log, 5)),
+        (1, 1),
+        "toutes consultées"
+    );
+    assert_eq!(s.windows(), 2, "aucune fermée");
+    // La fenêtre qui refuse est revenue devant : « h » lui arrive, elle
+    // ne retient plus, et l'arrêt passe.
+    tap(&mut s, 0x0B);
+    click(&mut s, POWER);
+    assert_eq!(s.take_requests().collect::<Vec<_>>(), [Request::PowerOff]);
+    assert_eq!(s.windows(), 2, "l'arrêt ne ferme pas les fenêtres");
+    // Sans refus, le bouton Fermer ferme comme avant.
+    close(&mut s);
+    assert_eq!(s.windows(), 1);
+}
+
+/// Une application change le titre de sa fenêtre
+/// ([`ClientRequest::Title`]) : la barre de titre le montre.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, incremental_renders_equal_full_renders_under_random_input (tests/desktop.rs) change des titres"
+)]
+fn an_application_retitles_its_window() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[0], Some(1), None);
+    let before = full(&mut s);
+    // « t » : « Un document ». La couleur de la zone cliente change aussi
+    // (un caractère tapé) : on compare la barre de titre seule.
+    tap(&mut s, 0x17);
+    let after = full(&mut s);
+    let w = s.desktop().seat().stack().focused().unwrap();
+    let bar = s
+        .desktop()
+        .seat()
+        .stack()
+        .button_rect(w, jaspe_desktop::FrameButton::Close)
+        .unwrap();
+    let differs = (0..bar.x0())
+        .any(|x| (bar.y0()..bar.y1()).any(|y| before.pixel(x, y) != after.pixel(x, y)));
+    assert!(differs, "le titre a changé dans la barre");
 }

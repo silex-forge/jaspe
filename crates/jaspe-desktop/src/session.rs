@@ -54,19 +54,42 @@ pub trait Client {
 
     /// Ce que l'application demande au bureau, lu après chaque événement
     /// qu'elle a reçu ; rien par défaut.
+    /// relue jusqu'à `None`, quatre fois au plus par événement.
     fn request(&mut self) -> Option<ClientRequest> {
         None
+    }
+
+    /// Le bureau peut-il fermer la fenêtre ? Lu juste après
+    /// [`ClientEvent::CloseRequested`]. `false` la retient — un document
+    /// non enregistré, une question posée — : la fenêtre reste, et
+    /// l'application la fermera elle-même par [`ClientRequest::Close`].
+    /// Le bouton d'arrêt pose la même question à toutes les fenêtres ; là,
+    /// accepter ne ferme rien (la machine s'arrête), et un seul refus
+    /// retient l'arrêt. Par défaut : oui.
+    ///
+    /// Une application qui ne répond plus n'est pas consultée par ce
+    /// chemin-là : la tuer est l'affaire du système, pas de ce trait.
+    fn may_close(&mut self) -> bool {
+        true
     }
 }
 
 /// Demande d'une application au bureau.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientRequest {
     /// Lancer l'application de ce rang du lanceur, comme l'utilisateur le
     /// ferait : sa fenêtre s'ouvre devant, ou revient si elle est à
     /// instance unique.
     Launch(usize),
+    /// Fermer sa propre fenêtre.
+    Close,
+    /// Changer le titre de son document dans la barre de titre (vide : le
+    /// nom de l'application seul).
+    Title(String),
 }
+
+/// Demandes lues après un événement, au plus.
+const MAX_ASKED: usize = 4;
 
 /// Une application lancée : sa fenêtre et elle.
 pub struct Launched {
@@ -172,6 +195,8 @@ pub struct Session<'f, 'a> {
     requests: Vec<Request>,
     /// Lancements demandés par les applications, pas encore faits.
     asked: Vec<usize>,
+    /// Fenêtres que leur application demande à fermer.
+    closing: Vec<WindowId>,
 }
 
 impl core::fmt::Debug for Session<'_, '_> {
@@ -210,6 +235,7 @@ impl<'f, 'a> Session<'f, 'a> {
             clients: Vec::new(),
             requests: Vec::new(),
             asked: Vec::new(),
+            closing: Vec::new(),
         };
         for app in setup.autostart {
             session.launch(*app)?;
@@ -446,10 +472,27 @@ impl<'f, 'a> Session<'f, 'a> {
         let buffer = self.desktop.buffer(window)?;
         let whole = Rect::from_origin_size(Point::ORIGIN, buffer.logical_size());
         let drawn = client.event(event, buffer, look);
-        if let Some(ClientRequest::Launch(app)) = client.request()
-            && self.asked.len() < MAX_REQUESTS
-        {
-            self.asked.push(app);
+        let mut asked = Vec::new();
+        for _ in 0..MAX_ASKED {
+            match client.request() {
+                Some(request) => asked.push(request),
+                None => break,
+            }
+        }
+        for request in asked {
+            match request {
+                ClientRequest::Launch(app) if self.asked.len() < MAX_REQUESTS => {
+                    self.asked.push(app);
+                }
+                ClientRequest::Close if self.closing.len() < MAX_REQUESTS => {
+                    self.closing.push(window);
+                }
+                ClientRequest::Title(title) => match self.desktop.set_title(window, &title) {
+                    // Titre refusé (budget de texte) : l'ancien reste.
+                    Ok(()) | Err(_) => {}
+                },
+                ClientRequest::Launch(_) | ClientRequest::Close => {}
+            }
         }
         // Un tampon neuf est à montrer en entier, quoi qu'en dise
         // l'application.
@@ -468,7 +511,8 @@ impl<'f, 'a> Session<'f, 'a> {
         for _ in 0..MAX_ROUNDS {
             let events: Vec<DesktopEvent> = self.desktop.drain().collect();
             let asked = core::mem::take(&mut self.asked);
-            if events.is_empty() && asked.is_empty() {
+            let closing = core::mem::take(&mut self.closing);
+            if events.is_empty() && asked.is_empty() && closing.is_empty() {
                 break;
             }
             for e in events {
@@ -477,18 +521,33 @@ impl<'f, 'a> Session<'f, 'a> {
                         window,
                         event: ClientEvent::CloseRequested,
                     } => {
-                        // Premier bureau : la fermeture est toujours
-                        // accordée.
-                        self.clients.retain(|c| c.0 != window);
-                        match self.desktop.close_window(window) {
-                            Ok(()) | Err(DesktopError::UnknownWindow) => {}
-                            Err(e) => return Err(e),
+                        // L'application voit la demande, puis dit si
+                        // sa fenêtre peut partir.
+                        if self.consult(window)? {
+                            self.close(window)?;
                         }
                     }
                     DesktopEvent::Client { window, event } => self.deliver(window, event)?,
                     DesktopEvent::PowerOff => {
-                        if self.requests.len() < MAX_REQUESTS {
-                            self.requests.push(Request::PowerOff);
+                        // Toutes les fenêtres sont consultées, aucune
+                        // n'est fermée ; la première qui refuse revient
+                        // devant et retient l'arrêt.
+                        let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
+                        let mut held = None;
+                        for window in windows {
+                            if !self.consult(window)? && held.is_none() {
+                                held = Some(window);
+                            }
+                        }
+                        match held {
+                            Some(window) => match self.desktop.focus_window(window) {
+                                Ok(()) | Err(DesktopError::UnknownWindow) => {}
+                                Err(e) => return Err(e),
+                            },
+                            None if self.requests.len() < MAX_REQUESTS => {
+                                self.requests.push(Request::PowerOff);
+                            }
+                            None => {}
                         }
                     }
                     DesktopEvent::Launch(app) => self.start(app)?,
@@ -500,8 +559,31 @@ impl<'f, 'a> Session<'f, 'a> {
             for app in asked {
                 self.start(app)?;
             }
+            for window in closing {
+                self.close(window)?;
+            }
         }
         Ok(())
+    }
+
+    /// Remet [`ClientEvent::CloseRequested`] à l'application de `window`
+    /// et rend sa réponse ; une fenêtre sans application peut partir.
+    fn consult(&mut self, window: WindowId) -> Result<bool, DesktopError> {
+        self.deliver(window, ClientEvent::CloseRequested)?;
+        Ok(self
+            .clients
+            .iter_mut()
+            .find(|c| c.0 == window)
+            .is_none_or(|c| c.2.may_close()))
+    }
+
+    /// Ferme `window` et oublie son application.
+    fn close(&mut self, window: WindowId) -> Result<(), DesktopError> {
+        self.clients.retain(|c| c.0 != window);
+        match self.desktop.close_window(window) {
+            Ok(()) | Err(DesktopError::UnknownWindow) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Lance `app` au milieu d'un tour : sa fenêtre s'ouvre devant, ou

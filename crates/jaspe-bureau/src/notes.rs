@@ -4,19 +4,23 @@
 //! Une barre d'outils (Ouvrir, Enregistrer, Enregistrer sous), le nom du
 //! fichier, les lignes du document, le champ où l'on écrit, une ligne
 //! d'état. Il n'y a pas encore d'éditeur de texte à plusieurs lignes dans
-//! Jaspe : on ajoute des lignes à la fin et on retire la ligne choisie.
+//! Jaspe : le document est une liste de lignes, et chacune s'écrit et se
+//! corrige dans le champ (curseur, insertion, suppression, sélection).
 //!
 //! | Touche | Effet |
 //! |---|---|
-//! | Entrée dans le champ | ajouter la ligne au document |
+//! | Entrée dans le champ | ajouter la ligne après la ligne choisie |
+//! | Entrée sur une ligne, second clic | la corriger dans le champ ; Entrée la remplace |
+//! | Suppr, la liste ayant le clavier | retirer la ligne choisie |
 //! | Ctrl+O | ouvrir : le chemin depuis le dossier personnel, puis Entrée |
 //! | Ctrl+S | enregistrer (le chemin est demandé la première fois) |
 //! | Ctrl+Maj+S | enregistrer sous : le chemin, puis Entrée |
-//! | Suppr, la liste ayant le clavier | retirer la ligne choisie |
-//! | Échap | abandonner la question |
+//! | Échap | abandonner la question ou la correction |
 //!
-//! Fermer la fenêtre ne demande rien : ce qui n'est pas enregistré est
-//! perdu.
+//! Un texte modifié n'est pas perdu sans qu'on le demande : fermer la
+//! fenêtre, arrêter le bureau ou ouvrir un autre fichier pose la question
+//! « Enregistrer », « Ne pas enregistrer », « Annuler ». Le titre de la
+//! fenêtre porte le nom du fichier et « (modifié) ».
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -25,12 +29,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use jaspe_desktop::ClientRequest;
 use jaspe_geom::Size;
 use jaspe_theme::{Token, font};
 use jaspe_ui::{
-    Action, ActionKind, Axis, Group, Input, Key, Kind, Reply, Style, Ui, UiError, WidgetId,
+    Action, ActionKind, Axis, Group, Input, Key, Kind, Reply, Space, Style, Ui, UiError, WidgetId,
 };
-use jaspe_widgets::{Button, ButtonKind, Label, List, TextField, Toolbar};
+use jaspe_widgets::{Button, ButtonKind, Label, List, MAX_FIELD_BYTES, TextField, Toolbar};
 
 use crate::apps::{App, Rows};
 use crate::files::{Files, FilesError, MAX_PREVIEW, read_start, text_of, valid_path};
@@ -46,11 +51,33 @@ pub(crate) const MAX_LINES: usize = 4096;
 const UNTITLED: &str = "Sans titre";
 const NO_SERVICE: &str = "Aucun service de fichiers : le texte reste dans cette fenêtre.";
 
-/// La question en cours : le champ attend un chemin.
+/// Un chemin que le champ attend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
     Open,
     SaveAs,
+}
+
+/// Ce que montre la rangée du bas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Le champ d'une ligne neuve et « Ajouter ».
+    Write,
+    /// Le champ porte la ligne de ce rang, à corriger.
+    Edit(usize),
+    /// Le champ attend un chemin.
+    Ask(Asking),
+    /// Les trois boutons de la question « enregistrer ? ».
+    Confirm,
+}
+
+/// Ce qui attend la réponse à « enregistrer ? ».
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    /// Fermer la fenêtre.
+    Close,
+    /// Demander le chemin d'un fichier à ouvrir.
+    Open,
 }
 
 /// Le bloc-notes d'une fenêtre.
@@ -60,17 +87,28 @@ pub(crate) struct Notes {
     tools: [WidgetId; 3],
     name: WidgetId,
     list: WidgetId,
-    /// Rangée du champ.
+    /// Rangée du bas : le champ et son bouton, ou les trois boutons.
     row: WidgetId,
-    field: WidgetId,
-    add: WidgetId,
+    /// Ce que la rangée contient, à retirer quand elle change.
+    content: Vec<WidgetId>,
+    /// Le champ (hors de la question « enregistrer ? »).
+    field: Option<WidgetId>,
+    /// Le bouton qui valide le champ.
+    ok: Option<WidgetId>,
+    /// Enregistrer, ne pas enregistrer, annuler.
+    choices: Option<[WidgetId; 3]>,
     status: WidgetId,
     lines: Vec<String>,
     /// Fichier du document.
     path: Option<String>,
     /// Le document a changé depuis son fichier.
     dirty: bool,
-    asking: Option<Asking>,
+    mode: Mode,
+    after: Option<After>,
+    /// Titre de la fenêtre, tel que demandé au bureau.
+    title: String,
+    /// Demandes au bureau, la plus ancienne en tête.
+    asks: Vec<ClientRequest>,
 }
 
 fn set_label(ui: &mut Ui<'static, 'static>, id: WidgetId, text: &str) {
@@ -83,10 +121,6 @@ fn set_label(ui: &mut Ui<'static, 'static>, id: WidgetId, text: &str) {
 fn focus(ui: &mut Ui<'static, 'static>, id: WidgetId) {
     let mut work = ui.default_work();
     let _ = ui.set_focus(Some(id), true, &mut work);
-}
-
-fn line_field(ui: &mut Ui<'static, 'static>, row: WidgetId) -> Result<WidgetId, UiError> {
-    TextField::add(ui, row, "Nouvelle ligne", "Écrire, puis Entrée", "")
 }
 
 impl Notes {
@@ -112,11 +146,12 @@ impl Notes {
         let list = List::add(ui, root, Box::new(Rows::default()), true)?;
         let row = ui.add(
             root,
-            Style::new(Kind::Stack(Axis::Vertical)),
+            Style {
+                gap: Space::S,
+                ..Style::new(Kind::Stack(Axis::Vertical))
+            },
             Group::default(),
         )?;
-        let field = line_field(ui, row)?;
-        let add = Button::add(ui, root, "Ajouter", ButtonKind::Primary, false)?;
         let status = Label::add(ui, root, " ", font::CORPS, Token::TexteDoux)?;
         let mut notes = Self {
             files,
@@ -124,15 +159,20 @@ impl Notes {
             name,
             list,
             row,
-            field,
-            add,
+            content: Vec::new(),
+            field: None,
+            ok: None,
+            choices: None,
             status,
             lines: Vec::new(),
             path: None,
             dirty: false,
-            asking: None,
+            mode: Mode::Write,
+            after: None,
+            title: String::new(),
+            asks: Vec::new(),
         };
-        focus(ui, field);
+        notes.retool(ui, Mode::Write, "");
         if let Some(path) = open {
             notes.load(ui, path);
         }
@@ -143,39 +183,118 @@ impl Notes {
         set_label(ui, self.status, text);
     }
 
-    /// Montre les lignes, la dernière en vue, et le nom du document.
-    fn show(&self, ui: &mut Ui<'static, 'static>) {
+    /// Montre les lignes, `chosen` choisie et en vue, le nom du document,
+    /// et tient le titre de la fenêtre à jour.
+    fn show(&mut self, ui: &mut Ui<'static, 'static>, chosen: Option<usize>) {
         let rows = self.lines.iter().map(|l| (l.clone(), None)).collect();
-        let last = self.lines.len().checked_sub(1);
+        let chosen = self
+            .lines
+            .len()
+            .checked_sub(1)
+            .map(|last| chosen.map_or(last, |c| c.min(last)));
         let _ = ui.update::<List, _>(self.list, |list, _| {
             list.set_model(Box::new(Rows { rows, icons: false }));
-            list.select(last);
+            list.select(chosen);
             (Reply::REPAINT, ())
         });
-        let mut name = String::from(self.path.as_deref().unwrap_or(UNTITLED));
-        if self.dirty {
-            name.push_str(" (modifié)");
-        }
-        set_label(ui, self.name, &name);
+        self.mark(ui);
     }
 
-    /// Remplace le champ : vide pour une ligne, ou prêt pour un chemin.
-    fn refield(&mut self, ui: &mut Ui<'static, 'static>, asking: Option<Asking>) {
-        let _ = ui.remove(self.field);
-        let made = match asking {
-            None => line_field(ui, self.row),
-            Some(_) => TextField::add(ui, self.row, "Chemin du fichier", "documents/liste.txt", ""),
+    /// Le nom du document et la marque « (modifié) », dans la fenêtre et
+    /// dans son titre.
+    fn mark(&mut self, ui: &mut Ui<'static, 'static>) {
+        let mark = if self.dirty { " (modifié)" } else { "" };
+        let name = format!("{}{mark}", self.path.as_deref().unwrap_or(UNTITLED));
+        set_label(ui, self.name, &name);
+        // Dans la barre de titre, le nom du fichier sans son dossier ; un
+        // document neuf et intact n'a pas de titre.
+        let title = match &self.path {
+            Some(path) => format!("{}{mark}", path.rsplit('/').next().unwrap_or(path)),
+            None if self.dirty => format!("{UNTITLED}{mark}"),
+            None => String::new(),
         };
-        if let Ok(field) = made {
-            self.field = field;
-            focus(ui, field);
+        if title != self.title {
+            self.title.clone_from(&title);
+            self.asks.push(ClientRequest::Title(title));
         }
-        self.asking = asking;
+    }
+
+    /// Le document change : il est « modifié ».
+    fn touch(&mut self, ui: &mut Ui<'static, 'static>, chosen: Option<usize>) {
+        self.dirty = true;
+        self.show(ui, chosen);
+    }
+
+    /// Refait la rangée du bas pour `mode` ; `value` est le texte de
+    /// départ du champ. Un budget épuisé laisse la rangée vide : les
+    /// raccourcis du clavier restent.
+    fn retool(&mut self, ui: &mut Ui<'static, 'static>, mode: Mode, value: &str) {
+        for id in self.content.drain(..) {
+            let _ = ui.remove(id);
+        }
+        (self.field, self.ok, self.choices) = (None, None, None);
+        self.mode = mode;
+        let made = match mode {
+            Mode::Confirm => self.choice_row(ui),
+            Mode::Write => {
+                self.field_row(ui, "Nouvelle ligne", "Écrire, puis Entrée", "", "Ajouter")
+            }
+            Mode::Edit(_) => self.field_row(ui, "Ligne à corriger", "", value, "Remplacer"),
+            Mode::Ask(Asking::Open) => {
+                self.field_row(ui, "Chemin du fichier", "documents/liste.txt", "", "Ouvrir")
+            }
+            Mode::Ask(Asking::SaveAs) => self.field_row(
+                ui,
+                "Chemin du fichier",
+                "documents/liste.txt",
+                "",
+                "Enregistrer",
+            ),
+        };
+        if let Ok(first) = made {
+            focus(ui, first);
+        }
+    }
+
+    /// Un champ et le bouton qui le valide ; rend le champ.
+    fn field_row(
+        &mut self,
+        ui: &mut Ui<'static, 'static>,
+        name: &str,
+        hint: &str,
+        value: &str,
+        ok: &str,
+    ) -> Result<WidgetId, UiError> {
+        let field = TextField::add(ui, self.row, name, hint, value)?;
+        self.content.push(field);
+        self.field = Some(field);
+        let ok = Button::add(ui, self.row, ok, ButtonKind::Primary, false)?;
+        self.content.push(ok);
+        self.ok = Some(ok);
+        Ok(field)
+    }
+
+    /// Les trois réponses à « enregistrer ? » ; rend la première.
+    fn choice_row(&mut self, ui: &mut Ui<'static, 'static>) -> Result<WidgetId, UiError> {
+        let group = ui.add(
+            self.row,
+            Style {
+                gap: Space::S,
+                ..Style::new(Kind::Stack(Axis::Horizontal))
+            },
+            Group::default(),
+        )?;
+        self.content.push(group);
+        let save = Button::add(ui, group, "Enregistrer", ButtonKind::Primary, false)?;
+        let drop = Button::add(ui, group, "Ne pas enregistrer", ButtonKind::Normal, false)?;
+        let cancel = Button::add(ui, group, "Annuler", ButtonKind::Normal, false)?;
+        self.choices = Some([save, drop, cancel]);
+        Ok(save)
     }
 
     /// Texte du champ.
     fn typed(&self, ui: &Ui<'static, 'static>) -> Option<String> {
-        ui.get::<TextField>(self.field)
+        ui.get::<TextField>(self.field?)
             .map(TextField::text)
             .and_then(|t| ui.texts().get(t))
             .and_then(|b| core::str::from_utf8(b).ok())
@@ -195,13 +314,14 @@ impl Notes {
         }
     }
 
-    /// Pose une question, ou dit pourquoi elle ne se pose pas.
-    fn ask(&mut self, ui: &mut Ui<'static, 'static>, asking: Asking) {
+    /// Demande un chemin ; sans service de fichiers, le dit et rend
+    /// `false`.
+    fn ask(&mut self, ui: &mut Ui<'static, 'static>, asking: Asking) -> bool {
         if self.files.is_none() {
             self.say(ui, NO_SERVICE);
-            return;
+            return false;
         }
-        self.refield(ui, Some(asking));
+        self.retool(ui, Mode::Ask(asking), "");
         self.say(
             ui,
             match asking {
@@ -209,6 +329,64 @@ impl Notes {
                 Asking::SaveAs => "Chemin où enregistrer, puis Entrée. Échap annule.",
             },
         );
+        true
+    }
+
+    /// Pose « enregistrer ? » avant `after`.
+    fn confirm(&mut self, ui: &mut Ui<'static, 'static>, after: After) {
+        self.after = Some(after);
+        self.retool(ui, Mode::Confirm, "");
+        self.say(
+            ui,
+            match after {
+                After::Close => "Texte modifié : l'enregistrer avant de fermer ?",
+                After::Open => "Texte modifié : l'enregistrer avant d'en ouvrir un autre ?",
+            },
+        );
+    }
+
+    /// Abandonne la question ou la correction en cours : tout reste.
+    fn cancel(&mut self, ui: &mut Ui<'static, 'static>) {
+        self.after = None;
+        self.retool(ui, Mode::Write, "");
+        self.say(ui, " ");
+    }
+
+    /// Le texte est en sûreté, ou abandonné : fait ce qui attendait.
+    fn proceed(&mut self, ui: &mut Ui<'static, 'static>) {
+        match self.after.take() {
+            Some(After::Close) => self.asks.push(ClientRequest::Close),
+            Some(After::Open) => {
+                if !self.ask(ui, Asking::Open) {
+                    self.retool(ui, Mode::Write, "");
+                }
+            }
+            None => {
+                if self.mode != Mode::Write {
+                    self.retool(ui, Mode::Write, "");
+                }
+            }
+        }
+    }
+
+    /// Ctrl+O ou l'outil : un texte modifié pose d'abord la question.
+    fn open_other(&mut self, ui: &mut Ui<'static, 'static>) {
+        if self.dirty {
+            self.confirm(ui, After::Open);
+        } else {
+            self.after = None;
+            let _ = self.ask(ui, Asking::Open);
+        }
+    }
+
+    /// Le bureau veut fermer la fenêtre : `true` s'il n'y a rien à
+    /// perdre ; sinon la question se pose et la fenêtre reste.
+    pub(crate) fn closing(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        if !self.dirty {
+            return true;
+        }
+        self.confirm(ui, After::Close);
+        false
     }
 
     /// Lit `path` et en fait le document ; un refus laisse tout en place
@@ -248,7 +426,7 @@ impl Notes {
         self.lines = text.lines().map(|l| l.replace('\t', "    ")).collect();
         self.path = Some(String::from(path));
         self.dirty = false;
-        self.show(ui);
+        self.show(ui, None);
         self.say(ui, &format!("« {path} » ouvert."));
         true
     }
@@ -269,19 +447,24 @@ impl Notes {
             Ok(()) => {
                 self.path = Some(String::from(path));
                 self.dirty = false;
-                self.show(ui);
+                self.mark(ui);
                 self.say(ui, &format!("Enregistré dans « {path} »."));
                 true
             }
             Err(e) => {
+                // Le fichier peut être absent, vide ou inchangé : le
+                // document reste « modifié ».
+                self.dirty = true;
+                self.mark(ui);
                 self.say(ui, &format!("Pas enregistré. {}", e.text()));
                 false
             }
         }
     }
 
-    /// Ctrl+S : dans le fichier du document, ou la question s'il n'en a
-    /// pas.
+    /// Ctrl+S, l'outil ou « Enregistrer » : dans le fichier du document,
+    /// ou la question du chemin s'il n'en a pas. Ce qui attendait
+    /// l'enregistrement suit s'il réussit, et attend encore sinon.
     fn save(&mut self, ui: &mut Ui<'static, 'static>) {
         if self.files.is_none() {
             self.say(ui, NO_SERVICE);
@@ -289,31 +472,45 @@ impl Notes {
         }
         match self.path.clone() {
             Some(path) => {
-                let _ = self.store(ui, &path);
+                if self.store(ui, &path) {
+                    self.proceed(ui);
+                }
             }
-            None => self.ask(ui, Asking::SaveAs),
+            None => {
+                let _ = self.ask(ui, Asking::SaveAs);
+            }
         }
     }
 
-    /// Entrée dans le champ, ou le bouton : répond à la question, sinon
-    /// ajoute la ligne.
+    /// Entrée dans le champ, ou son bouton : répond à la question,
+    /// remplace la ligne corrigée, ou ajoute la ligne.
     fn submit(&mut self, ui: &mut Ui<'static, 'static>) {
         let Some(typed) = self.typed(ui) else {
             return;
         };
-        match self.asking {
-            Some(asking) => {
-                let path = typed.trim();
-                let done = match asking {
-                    Asking::Open => self.load(ui, path),
-                    Asking::SaveAs => self.store(ui, path),
-                };
-                // Un refus laisse la question ouverte.
-                if done {
-                    self.refield(ui, None);
+        match self.mode {
+            Mode::Confirm => {}
+            // Un refus laisse la question ouverte.
+            Mode::Ask(Asking::Open) => {
+                if self.load(ui, typed.trim()) {
+                    self.after = None;
+                    self.retool(ui, Mode::Write, "");
                 }
             }
-            None => {
+            Mode::Ask(Asking::SaveAs) => {
+                if self.store(ui, typed.trim()) {
+                    self.proceed(ui);
+                }
+            }
+            Mode::Edit(index) => {
+                if let Some(line) = self.lines.get_mut(index) {
+                    *line = typed;
+                    self.touch(ui, Some(index));
+                }
+                self.retool(ui, Mode::Write, "");
+                self.say(ui, " ");
+            }
+            Mode::Write => {
                 if typed.trim().is_empty() {
                     return;
                 }
@@ -321,32 +518,63 @@ impl Notes {
                     self.say(ui, "Le document est plein.");
                     return;
                 }
-                self.lines.push(typed);
-                self.dirty = true;
-                self.show(ui);
-                self.refield(ui, None);
+                // Après la ligne choisie : la dernière, tant qu'on n'en
+                // choisit pas une autre.
+                let at = self.chosen(ui).map_or(self.lines.len(), |i| {
+                    i.saturating_add(1).min(self.lines.len())
+                });
+                self.lines.insert(at, typed);
+                self.touch(ui, Some(at));
+                self.retool(ui, Mode::Write, "");
                 self.say(ui, " ");
             }
         }
     }
 
-    /// Suppr : retire la ligne choisie.
-    fn delete(&mut self, ui: &mut Ui<'static, 'static>) {
-        let Some(index) = ui
-            .get::<List>(self.list)
+    /// Rang de la ligne choisie.
+    fn chosen(&self, ui: &Ui<'static, 'static>) -> Option<usize> {
+        ui.get::<List>(self.list)
             .and_then(List::selected)
             .filter(|i| *i < self.lines.len())
-        else {
+    }
+
+    /// Entrée ou second clic sur une ligne : elle passe dans le champ.
+    fn edit(&mut self, ui: &mut Ui<'static, 'static>) {
+        if self.mode == Mode::Confirm {
+            return;
+        }
+        let Some(index) = self.chosen(ui) else {
+            return;
+        };
+        let line = self.lines.get(index).cloned().unwrap_or_default();
+        // Le champ couperait une ligne plus longue que lui.
+        if line.len() > MAX_FIELD_BYTES {
+            self.say(
+                ui,
+                &format!(
+                    "Ligne trop longue pour être corrigée ici ({MAX_FIELD_BYTES} octets au plus)."
+                ),
+            );
+            return;
+        }
+        self.after = None;
+        self.retool(ui, Mode::Edit(index), &line);
+        self.say(
+            ui,
+            &format!(
+                "Ligne {} : Entrée la remplace, Échap abandonne.",
+                index.saturating_add(1)
+            ),
+        );
+    }
+
+    /// Suppr : retire la ligne choisie.
+    fn delete(&mut self, ui: &mut Ui<'static, 'static>) {
+        let Some(index) = self.chosen(ui) else {
             return;
         };
         self.lines.remove(index);
-        self.dirty = true;
-        self.show(ui);
-        let next = self.lines.len().checked_sub(1).map(|last| index.min(last));
-        let _ = ui.update::<List, _>(self.list, |list, _| {
-            list.select(next);
-            (Reply::REPAINT, ())
-        });
+        self.touch(ui, Some(index));
     }
 }
 
@@ -359,17 +587,24 @@ impl App for Notes {
             return false;
         }
         match key {
-            Key::Escape if self.asking.is_some() => {
-                self.refield(ui, None);
-                self.say(ui, " ");
-            }
+            Key::Escape if self.mode != Mode::Write => self.cancel(ui),
             Key::Char(c) if mods.ctrl => match (c.to_ascii_lowercase(), mods.shift) {
-                ('o', false) => self.ask(ui, Asking::Open),
+                // La question posée attend sa réponse.
+                ('o', false) if self.mode != Mode::Confirm => self.open_other(ui),
+                ('o', false) => {}
                 ('s', false) => self.save(ui),
-                ('s', true) => self.ask(ui, Asking::SaveAs),
+                ('s', true) if self.mode != Mode::Confirm => {
+                    let _ = self.ask(ui, Asking::SaveAs);
+                }
+                ('s', true) => {}
                 _ => return false,
             },
-            Key::Delete if ui.focused() == Some(self.list) && !mods.ctrl && !mods.shift => {
+            Key::Delete
+                if self.mode == Mode::Write
+                    && ui.focused() == Some(self.list)
+                    && !mods.ctrl
+                    && !mods.shift =>
+            {
                 self.delete(ui);
             }
             _ => return false,
@@ -379,13 +614,37 @@ impl App for Notes {
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {
         let [open, save, save_as] = self.tools;
+        let id = Some(action.id);
         match action.kind {
-            ActionKind::Submitted if action.id == self.field => self.submit(ui),
-            ActionKind::Activated if action.id == self.add => self.submit(ui),
-            ActionKind::Activated if action.id == open => self.ask(ui, Asking::Open),
-            ActionKind::Activated if action.id == save => self.save(ui),
-            ActionKind::Activated if action.id == save_as => self.ask(ui, Asking::SaveAs),
+            ActionKind::Submitted if id == self.field => self.submit(ui),
+            ActionKind::Activated if id == self.ok => self.submit(ui),
+            ActionKind::Activated if action.id == self.list => self.edit(ui),
+            ActionKind::Activated => {
+                if let Some([yes, no, cancel]) = self.choices {
+                    if action.id == yes {
+                        self.save(ui);
+                    } else if action.id == no {
+                        self.proceed(ui);
+                    } else if action.id == cancel {
+                        self.cancel(ui);
+                    }
+                } else if action.id == open {
+                    self.open_other(ui);
+                } else if action.id == save {
+                    self.save(ui);
+                } else if action.id == save_as {
+                    let _ = self.ask(ui, Asking::SaveAs);
+                }
+            }
             _ => {}
         }
+    }
+
+    fn close(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        self.closing(ui)
+    }
+
+    fn request(&mut self) -> Option<ClientRequest> {
+        (!self.asks.is_empty()).then(|| self.asks.remove(0))
     }
 }

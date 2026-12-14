@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.59.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.60.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -77,6 +77,16 @@ run_with(&mut platform, setup, services)?;
 - **Une application demande un lancement au bureau** : `Client::request() -> Option<ClientRequest>` (rien par défaut), lu après chaque événement ; `ClientRequest::Launch(rang)` ouvre l'application comme le lanceur le ferait.
 
 **Depuis 0.59.0 : « Matériel » nomme ce qu'il montre.** La valeur d'une ligne de la section PCI, au format de Quartz (`vvvv:dddd class bb.ss.ii [driver nom]`), est lue d'après une table embarquée de trente-quatre classes et vingt-six fabricants : « Stockage NVMe, Samsung (144d:a80c, classe 01.08.02), pilote quartz-nvme ». L'identifiant brut reste montré ; une valeur d'une autre forme, ou dont ni la classe ni le fabricant ne sont connus, est montrée telle quelle. L'adaptateur n'a rien à changer. Une section sans ligne dit « Non disponible ». La table est courte et écrite à la main : elle ne remplace pas la base des identifiants PCI, et le nom du modèle (« SSD 990 PRO ») n'y est pas.
+
+**Depuis 0.60.0 : une application retient sa fenêtre, et « Notes » ne perd plus un texte sans le demander.**
+
+- **`ClientEvent::CloseRequested` est désormais remis à l'application**, puis le bureau lit `Client::may_close()` (oui par défaut). `false` retient la fenêtre : l'application a une question à poser, et fermera elle-même par `ClientRequest::Close`. **Le bouton d'arrêt** (et Silex+Maj+Q) consulte ainsi toutes les fenêtres : un seul refus retient `Request::PowerOff`, ramène devant la fenêtre qui refuse et ne ferme aucune des autres ; l'utilisateur répond, puis redemande l'arrêt. Une application qui ne répond plus n'est pas consultée par ce chemin : la tuer reste l'affaire du système.
+- **`ClientRequest`** gagne `Close` et `Title(String)` (le titre du document dans la barre de titre) et **n'est plus `Copy`** ; `Client::request` est relue jusqu'à `None`, quatre fois au plus par événement. Rupture de source pour qui réalise `Client` en copiant ses demandes.
+- **« Notes »** : fermer la fenêtre, arrêter le bureau ou ouvrir un autre fichier (Ctrl+O) alors que le texte est modifié pose la question « Enregistrer », « Ne pas enregistrer », « Annuler » — trois boutons, le premier ayant le clavier (Tab, Entrée), Échap annulant. « Enregistrer » demande le chemin si le document n'en a pas ; ce qui attendait (fermer, ouvrir) ne se fait que si l'écriture réussit. Un enregistrement refusé laisse le document « modifié » et le dit. Le titre de la fenêtre porte le nom du fichier et « (modifié) ».
+- **Une ligne se corrige** : Entrée sur la ligne choisie, ou un second clic, la met dans le champ (curseur, Début, Fin, insertion, Retour arrière, Suppr, sélection par Maj+flèches) ; Entrée la remplace, Échap abandonne. Une ligne neuve s'insère après la ligne choisie — la dernière tant qu'on n'en choisit pas une autre. Une ligne de plus de 1024 octets ne se corrige pas ici, et « Notes » le dit. Ce n'est toujours pas un éditeur à plusieurs lignes : pas de retour à la ligne au milieu d'une ligne, pas de sélection sur plusieurs lignes, pas de presse-papiers entre fenêtres.
+- **F2** : `jaspe_ui::Key::F2`, seule touche de fonction connue (une variante à donnée, `F(u8)`, coûtait 1 Kio au profil de démarrage) ; dans « Fichiers », F2 renomme (comme Ctrl+R). Suppr demande, Suppr encore supprime (depuis 0.56.0).
+- **Écriture** : `Files::write` ne change pas. Tant que le service ne remplace pas le fichier d'un seul geste, un enregistrement coupé au milieu peut laisser un fichier vide ou partiel : « Notes » garde alors le texte en fenêtre, marqué « modifié ».
+
 
 
 ## 2. Le trait à implémenter

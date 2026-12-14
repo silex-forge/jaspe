@@ -10,7 +10,7 @@
 //! | Entrée, second clic | ouvrir le dossier ; un `.txt` s'ouvre dans « Notes » ; tout autre texte est lu ici |
 //! | Retour arrière | dossier parent, ou quitter le fichier lu |
 //! | Ctrl+N, Ctrl+Maj+N | nouveau fichier, nouveau dossier : le nom, puis Entrée |
-//! | Ctrl+R | renommer : le nom, puis Entrée |
+//! | F2, Ctrl+R | renommer : le nom, puis Entrée |
 //! | Suppr, deux fois | supprimer (la première demande, la seconde confirme) |
 //! | Échap | abandonner la saisie ou la demande ; sinon relire le dossier |
 
@@ -573,6 +573,7 @@ impl App for Explorer {
                 ('r', false) => self.begin_rename(ui),
                 _ => return false,
             },
+            Key::F2 if !mods.ctrl && !mods.shift => self.begin_rename(ui),
             Key::Backspace if on_list && !mods.ctrl && !mods.shift => self.up(ui),
             Key::Delete if on_list && !mods.ctrl && !mods.shift => self.delete(ui),
             _ => return false,

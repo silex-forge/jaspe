@@ -212,6 +212,7 @@ const CTRL: u8 = 0xE0;
 const SHIFT: u8 = 0xE1;
 const N: u8 = 0x11;
 const R: u8 = 0x15;
+const F2: u8 = 0x3B;
 
 type Shared = Rc<RefCell<MemoryFiles>>;
 
@@ -268,6 +269,20 @@ fn the_explorer_is_driven_from_the_keyboard_alone() {
     play(&mut bench);
     assert_eq!(stat(&fs, "documents/projets-2"), Ok(DIR));
     assert_eq!(stat(&fs, "documents/projets"), Err(FilesError::NotFound));
+
+    // F2 renomme aussi ; Ctrl+R et Retour arrière rendent l'ancien nom.
+    bench.tap(F2);
+    bench.tap(END);
+    bench.type_text("x");
+    bench.tap(ENTER);
+    play(&mut bench);
+    assert_eq!(stat(&fs, "documents/projets-2x"), Ok(DIR));
+    bench.chord(&[CTRL], R);
+    bench.tap(END);
+    bench.tap(BACKSPACE);
+    bench.tap(ENTER);
+    play(&mut bench);
+    assert_eq!(stat(&fs, "documents/projets-2"), Ok(DIR));
 
     // Suppr demande, Suppr encore supprime.
     bench.tap(DELETE);
@@ -554,4 +569,30 @@ fn the_explorer_says_what_the_platform_says_of_the_volume() {
     other.tap(ENTER);
     plain.run(&mut other).unwrap();
     assert!(with_note.data == pnm(&other.display).data);
+}
+
+/// La confirmation vaut pour l'entrée qu'on a montrée : Suppr sur une
+/// entrée, puis Suppr sur une autre, redemande au lieu de supprimer.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system parcourt la suppression"
+)]
+fn a_delete_asked_for_one_entry_does_not_remove_another() {
+    const DOWN: u8 = 0x51;
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut session = explorer(&fs, Theme::Dark);
+    let mut bench = Bench::sized(SMALL);
+    // « documents » est choisi : Suppr demande ; Bas, Suppr : demande
+    // pour « images », ne supprime rien.
+    bench.tap(DELETE);
+    bench.tap(DOWN);
+    bench.tap(DELETE);
+    session.run(&mut bench).unwrap();
+    assert!(stat(&fs, "documents").is_ok() && stat(&fs, "images").is_ok());
+    // Suppr encore : « images », montré, part ; « documents » reste.
+    bench.tap(DELETE);
+    session.run(&mut bench).unwrap();
+    assert_eq!(stat(&fs, "images"), Err(FilesError::NotFound));
+    assert!(stat(&fs, "documents").is_ok());
 }

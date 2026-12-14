@@ -299,6 +299,12 @@ pub(crate) trait App {
     fn request(&mut self) -> Option<ClientRequest> {
         None
     }
+
+    /// Le bureau veut fermer la fenêtre : `false` la retient (une
+    /// question est posée dans l'interface).
+    fn close(&mut self, _ui: &mut Ui<'static, 'static>) -> bool {
+        true
+    }
 }
 
 /// Application sans action.
@@ -314,6 +320,8 @@ struct UiClient<A> {
     app: A,
     glyphs: GlyphCache,
     icons: IconCache,
+    /// Réponse de l'application à la dernière demande de fermeture.
+    held: bool,
 }
 
 impl<A: App> UiClient<A> {
@@ -323,6 +331,7 @@ impl<A: App> UiClient<A> {
             app,
             glyphs: GlyphCache::new(CACHE),
             icons: IconCache::new(CACHE),
+            held: false,
         }
     }
 }
@@ -330,6 +339,9 @@ impl<A: App> UiClient<A> {
 impl<A: App> Client for UiClient<A> {
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         self.ui.set_direction(look.dir);
+        if event == ClientEvent::CloseRequested {
+            self.held = !self.app.close(&mut self.ui);
+        }
         if let ClientEvent::Input(input) = event
             && !self.app.input(&mut self.ui, input)
         {
@@ -365,6 +377,10 @@ impl<A: App> Client for UiClient<A> {
 
     fn request(&mut self) -> Option<ClientRequest> {
         self.app.request()
+    }
+
+    fn may_close(&mut self) -> bool {
+        !self.held
     }
 }
 

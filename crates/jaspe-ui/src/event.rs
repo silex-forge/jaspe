@@ -88,6 +88,10 @@ pub enum Key {
     /// Touche de caractère (raccourcis : `c` avec Contrôle). Le texte
     /// saisi arrive à part, par [`Input::Text`].
     Char(char),
+    /// F2 (renommer). Seule touche de fonction connue : une variante sans
+    /// donnée laisse `Key` sur quatre octets, ce qu'une `F(u8)` ne ferait
+    /// pas (1 Kio de plus dans le profil de démarrage, mesuré).
+    F2,
 }
 
 /// Entrée brute de la fenêtre, en pixels physiques de la fenêtre.

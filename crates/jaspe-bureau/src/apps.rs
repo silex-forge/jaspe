@@ -44,7 +44,7 @@ pub(crate) const HARDWARE: usize = 3;
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
 /// Zone cliente que « Matériel » demande : quinze rangées entières.
-const HARDWARE_SIZE: Size = Size::new(520, 436);
+const HARDWARE_SIZE: Size = Size::new(620, 436);
 
 /// Ce que la plateforme branche derrière les applications : sans service,
 /// l'application s'ouvre et dit qu'elle n'a rien à montrer.

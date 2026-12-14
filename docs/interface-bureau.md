@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.58.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.59.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -75,6 +75,8 @@ run_with(&mut platform, setup, services)?;
 - **« Notes » est un texte, ligne par ligne**, derrière le même service que l'explorateur (`Services::files`) : Ctrl+O ouvre (le chemin depuis le dossier personnel se tape, puis Entrée), Ctrl+S enregistre (le chemin est demandé la première fois), Ctrl+Maj+S enregistre sous, Suppr retire la ligne choisie ; les trois outils de la barre font de même à la souris. Un fichier de plus de 65 536 octets, de plus de 4096 lignes ou qui n'est pas un texte n'est pas ouvert ; un refus à l'enregistrement laisse le document et la question en place. Jaspe n'a pas encore d'éditeur à plusieurs lignes : on ajoute des lignes à la fin, on n'en modifie pas une. Fermer la fenêtre ne demande rien : ce qui n'est pas enregistré est perdu. Sans service, le texte reste dans la fenêtre et « Notes » le dit.
 - **L'explorateur ouvre un `.txt` dans « Notes »** par Entrée ou par un second clic sur la rangée choisie (les entrées n'ont pas d'heure : pas de délai de double-clic). Tout autre texte reste lu dans l'explorateur.
 - **Une application demande un lancement au bureau** : `Client::request() -> Option<ClientRequest>` (rien par défaut), lu après chaque événement ; `ClientRequest::Launch(rang)` ouvre l'application comme le lanceur le ferait.
+
+**Depuis 0.59.0 : « Matériel » nomme ce qu'il montre.** La valeur d'une ligne de la section PCI, au format de Quartz (`vvvv:dddd class bb.ss.ii [driver nom]`), est lue d'après une table embarquée de trente-quatre classes et vingt-six fabricants : « Stockage NVMe, Samsung (144d:a80c, classe 01.08.02), pilote quartz-nvme ». L'identifiant brut reste montré ; une valeur d'une autre forme, ou dont ni la classe ni le fabricant ne sont connus, est montrée telle quelle. L'adaptateur n'a rien à changer. Une section sans ligne dit « Non disponible ». La table est courte et écrite à la main : elle ne remplace pas la base des identifiants PCI, et le nom du modèle (« SSD 990 PRO ») n'y est pas.
 
 
 ## 2. Le trait à implémenter

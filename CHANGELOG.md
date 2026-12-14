@@ -2,6 +2,14 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.59.0 — 2026-12-14 · « Le matériel par son nom »
+
+- **« Matériel » nomme les fonctions PCI** : la valeur que Quartz donne (`vvvv:dddd class bb.ss.ii [driver nom]`) se lit « ce qu'elle est, qui l'a faite (identifiant brut, classe), pilote » — « Stockage NVMe, Samsung (144d:a80c, classe 01.08.02), pilote quartz-nvme », « Contrôleur USB xHCI, AMD (…) », « Réseau, MediaTek (…) », « Graphique, AMD (…) ». Table embarquée de trente-quatre classes (la plus précise gagne) et vingt-six fabricants courants (Intel, AMD, NVIDIA, Realtek, Samsung, Sandisk / WD, virtio, QEMU…), écrite à la main. L'identifiant brut reste toujours montré ; une valeur d'une autre forme, ou sans classe ni fabricant connus, est montrée telle quelle. Le nom du modèle n'est pas dans la table.
+- Une section sans ligne dit « Non disponible » au lieu d'un tiret.
+- La fenêtre de « Matériel » s'élargit (620 unités) pour ces lignes.
+- Les sections Mémoire, Disques et USB se rempliront quand Quartz les servira : rien à changer ici, le format est le même. Essayé sur l'hôte, contre l'inventaire d'exemple.
+- **Plafond de taille du profil de démarrage relevé de 1024 octets** (176 640 → 177 664, `mesures/galet/mesurer.sh`). La mesure tenait exactement au plafond depuis 0.56.0 ; ici, sans qu'aucune source de ce profil ne change, le numéro de version seul a déplacé le code de 24 octets au-delà d'une frontière d'alignement, et le fichier a pris un bloc de 512 octets (177 152). Un bloc pour cette mesure, un de marge. C'est un seuil de la porte qu'on desserre, pas un gain : la réserve prise en 0.38.0 est consommée, et Galet avec Jaspe reste loin des 320 Kio (263 168 octets).
+
 ## 0.58.0 — 2026-12-14 · « Notes écrit dans un fichier »
 
 - **« Notes » ouvre et enregistre un fichier texte** par le trait `Files` : Ctrl+O (le chemin depuis le dossier personnel, puis Entrée), Ctrl+S (le chemin est demandé la première fois), Ctrl+Maj+S, et les trois outils de la barre à la souris ; Suppr retire la ligne choisie. Le nom du document et « (modifié) » se lisent dans la fenêtre. Un refus (fichier absent, binaire, dossier, trop grand, volume plein, nom refusé) se lit dans la ligne d'état et laisse le document, son fichier et la question en place. Sans service de fichiers, le texte reste dans la fenêtre et « Notes » le dit.

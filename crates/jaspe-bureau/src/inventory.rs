@@ -15,10 +15,14 @@
 //! les titres et les libellés qu'elle connaît — ceux-là, et `total`
 //! (mémoire), `scale` (écran), `keyboard` et `pointer` (entrées), `vendor`
 //! et `version` (micrologiciel) —, montre les autres tels quels, et les
-//! valeurs toujours telles quelles.
+//! valeurs telles quelles, sauf celle d'une fonction PCI, qu'elle nomme
+//! d'après une courte table embarquée de classes et de fabricants,
+//! l'identifiant brut restant montré (0.59.0).
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 /// Lignes lues, au plus ; les suivantes sont ignorées.
 pub const MAX_LINES: usize = 128;
@@ -173,6 +177,134 @@ fn label(section: Section, label: &str) -> &str {
     }
 }
 
+/// Fabricants courants, par identifiant PCI. Une table courte, embarquée :
+/// ce qui n'y est pas garde son identifiant, toujours montré.
+const VENDORS: [(u16, &str); 26] = [
+    (0x1002, "AMD"),
+    (0x1022, "AMD"),
+    (0x104C, "Texas Instruments"),
+    (0x10DE, "NVIDIA"),
+    (0x10EC, "Realtek"),
+    (0x1234, "QEMU"),
+    (0x126F, "Silicon Motion"),
+    (0x144D, "Samsung"),
+    (0x14C3, "MediaTek"),
+    (0x14E4, "Broadcom"),
+    (0x15AD, "VMware"),
+    (0x15B7, "Sandisk / WD"),
+    (0x168C, "Qualcomm Atheros"),
+    (0x17CB, "Qualcomm"),
+    (0x1912, "Renesas"),
+    (0x1987, "Phison"),
+    (0x1AF4, "virtio"),
+    (0x1B21, "ASMedia"),
+    (0x1B36, "QEMU"),
+    (0x1C5C, "SK hynix"),
+    (0x1E0F, "Kioxia"),
+    (0x8086, "Intel"),
+    (0x8087, "Intel"),
+    (0x80EE, "VirtualBox"),
+    (0xC0A9, "Micron"),
+    (0x1D0F, "Amazon"),
+];
+
+/// Classes PCI : classe de base, sous-classe et interface, `None` pour
+/// « toutes ». La première ligne qui convient gagne : les plus précises
+/// d'abord.
+const CLASSES: [(u8, Option<u8>, Option<u8>, &str); 34] = [
+    (0x01, Some(0x01), None, "Contrôleur IDE"),
+    (0x01, Some(0x06), None, "Contrôleur SATA"),
+    (0x01, Some(0x08), Some(0x02), "Stockage NVMe"),
+    (0x01, None, None, "Stockage"),
+    (0x02, Some(0x00), None, "Réseau Ethernet"),
+    (0x02, None, None, "Réseau"),
+    (0x03, None, None, "Graphique"),
+    (0x04, Some(0x01), None, "Audio"),
+    (0x04, Some(0x03), None, "Audio"),
+    (0x04, None, None, "Multimédia"),
+    (0x05, None, None, "Mémoire"),
+    (0x06, Some(0x00), None, "Pont hôte"),
+    (0x06, Some(0x01), None, "Pont ISA"),
+    (0x06, Some(0x04), None, "Pont PCI"),
+    (0x06, None, None, "Pont"),
+    (0x07, None, None, "Communication"),
+    (0x08, None, None, "Périphérique système"),
+    (0x09, None, None, "Entrée"),
+    (0x0C, Some(0x03), Some(0x00), "Contrôleur USB UHCI"),
+    (0x0C, Some(0x03), Some(0x10), "Contrôleur USB OHCI"),
+    (0x0C, Some(0x03), Some(0x20), "Contrôleur USB EHCI"),
+    (0x0C, Some(0x03), Some(0x30), "Contrôleur USB xHCI"),
+    (0x0C, Some(0x03), None, "Contrôleur USB"),
+    (0x0C, Some(0x05), None, "SMBus"),
+    (0x0C, None, None, "Bus série"),
+    (0x0D, Some(0x11), None, "Bluetooth"),
+    (0x0D, Some(0x20), None, "Wi-Fi"),
+    (0x0D, Some(0x21), None, "Wi-Fi"),
+    (0x0D, None, None, "Sans fil"),
+    (0x0B, None, None, "Processeur"),
+    (0x10, None, None, "Chiffrement"),
+    (0x11, None, None, "Acquisition"),
+    (0x12, None, None, "Accélérateur"),
+    (0x0A, None, None, "Station d'accueil"),
+];
+
+/// Nombre hexadécimal d'exactement `digits` chiffres.
+fn hex(text: &str, digits: usize) -> Option<u16> {
+    (text.len() == digits && text.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| u16::from_str_radix(text, 16).ok())
+        .flatten()
+}
+
+/// Valeur d'une fonction PCI, lisible : `vvvv:dddd class bb.ss.ii [driver
+/// nom]` devient « ce qu'elle est, qui l'a faite (identifiant brut), pilote ».
+/// L'identifiant brut reste toujours ; une valeur d'une autre forme, ou
+/// dont ni la classe ni le fabricant ne sont connus, est rendue telle
+/// quelle.
+pub(crate) fn pci_text(value: &str) -> String {
+    named(value).unwrap_or_else(|| String::from(value))
+}
+
+fn named(value: &str) -> Option<String> {
+    let mut words = value.split(' ');
+    let id = words.next()?;
+    let (vendor, device) = id.split_once(':')?;
+    let vendor = hex(vendor, 4)?;
+    hex(device, 4)?;
+    if words.next()? != "class" {
+        return None;
+    }
+    let class = words.next()?;
+    let mut parts = class.split('.');
+    let (base, sub, interface) = (
+        u8::try_from(hex(parts.next()?, 2)?).ok()?,
+        u8::try_from(hex(parts.next()?, 2)?).ok()?,
+        u8::try_from(hex(parts.next()?, 2)?).ok()?,
+    );
+    if parts.next().is_some() {
+        return None;
+    }
+    let driver = match (words.next(), words.next(), words.next()) {
+        (None, _, _) => None,
+        (Some("driver"), Some(name), None) if !name.is_empty() => Some(name),
+        _ => return None,
+    };
+    let what = CLASSES
+        .iter()
+        .find(|c| c.0 == base && c.1.is_none_or(|s| s == sub) && c.2.is_none_or(|i| i == interface))
+        .map(|c| c.3);
+    let who = VENDORS.iter().find(|v| v.0 == vendor).map(|v| v.1);
+    let mut text = match (what, who) {
+        (Some(what), Some(who)) => format!("{what}, {who}"),
+        (Some(one), None) | (None, Some(one)) => String::from(one),
+        (None, None) => return None,
+    };
+    let _ = write!(text, " ({id}, classe {class})");
+    if let Some(driver) = driver {
+        let _ = write!(text, ", pilote {driver}");
+    }
+    Some(text)
+}
+
 /// Lit `source` : [`MAX_LINES`] lignes au plus, textes bornés.
 pub(crate) fn lines(source: &mut dyn Inventory) -> Vec<Line> {
     let mut out = Vec::new();
@@ -202,13 +334,17 @@ pub(crate) fn rows(lines: &[Line]) -> Vec<(String, Option<Section>)> {
                 if !text.is_empty() {
                     text.push_str(" : ");
                 }
-                text.push_str(&line.value);
+                if section == Section::Pci {
+                    text.push_str(&pci_text(&line.value));
+                } else {
+                    text.push_str(&line.value);
+                }
             }
             rows.push((text, None));
             empty = false;
         }
         if empty {
-            rows.push((String::from("—"), None));
+            rows.push((String::from("Non disponible"), None));
         }
     }
     rows
@@ -333,7 +469,7 @@ mod tests {
     }
 
     /// Toutes les sections paraissent, dans l'ordre de l'affichage et non
-    /// celui de l'inventaire ; une section vide montre un tiret.
+    /// celui de l'inventaire ; une section vide se dit « Non disponible ».
     #[test]
     fn every_section_is_shown_even_empty() {
         let mut source = fixed(&[
@@ -355,7 +491,7 @@ mod tests {
                 "Mémoire"
             ]
         );
-        assert_eq!(text.get(4), Some(&"—"));
+        assert_eq!(text.get(4), Some(&"Non disponible"));
         let pci = text.iter().position(|t| *t == "Périphériques PCI").unwrap();
         assert_eq!(
             text.get(pci + 1..pci + 4).unwrap(),
@@ -364,5 +500,85 @@ mod tests {
         // Neuf titres, quatre lignes, sept sections vides.
         assert_eq!(all.len(), 9 + 4 + 7);
         assert_eq!(rows(&[]).len(), 18);
+    }
+
+    /// Une fonction PCI se lit : ce qu'elle est (la classe la plus précise
+    /// connue), qui l'a faite, puis l'identifiant brut, toujours montré ;
+    /// le pilote suit quand Quartz en nomme un. Ce qui n'a pas la forme
+    /// attendue est montré tel quel.
+    #[test]
+    fn pci_functions_are_named() {
+        for (raw, named) in [
+            (
+                "144d:a80c class 01.08.02 driver quartz-nvme",
+                "Stockage NVMe, Samsung (144d:a80c, classe 01.08.02), pilote quartz-nvme",
+            ),
+            (
+                "1022:15b9 class 0c.03.30 driver quartz-xhci",
+                "Contrôleur USB xHCI, AMD (1022:15b9, classe 0c.03.30), pilote quartz-xhci",
+            ),
+            (
+                "14c3:0616 class 02.80.00",
+                "Réseau, MediaTek (14c3:0616, classe 02.80.00)",
+            ),
+            (
+                "1002:15bf class 03.00.00",
+                "Graphique, AMD (1002:15bf, classe 03.00.00)",
+            ),
+            (
+                "8086:a0a4 class 06.01.00",
+                "Pont ISA, Intel (8086:a0a4, classe 06.01.00)",
+            ),
+            (
+                "10ec:8168 class 02.00.00",
+                "Réseau Ethernet, Realtek (10ec:8168, classe 02.00.00)",
+            ),
+            (
+                "15b7:5006 class 01.08.02",
+                "Stockage NVMe, Sandisk / WD (15b7:5006, classe 01.08.02)",
+            ),
+            (
+                "1af4:1050 class 03.80.00",
+                "Graphique, virtio (1af4:1050, classe 03.80.00)",
+            ),
+            (
+                "1b36:000d class 0c.03.30",
+                "Contrôleur USB xHCI, QEMU (1b36:000d, classe 0c.03.30)",
+            ),
+            // Sous-classe inconnue : la classe de base ; classe inconnue :
+            // le fabricant seul ; fabricant inconnu : la classe seule.
+            (
+                "8086:1234 class 01.77.00",
+                "Stockage, Intel (8086:1234, classe 01.77.00)",
+            ),
+            (
+                "8086:1234 class e0.00.00",
+                "Intel (8086:1234, classe e0.00.00)",
+            ),
+            (
+                "abcd:0001 class 03.00.00",
+                "Graphique (abcd:0001, classe 03.00.00)",
+            ),
+            ("abcd:0001 class e0.00.00", "abcd:0001 class e0.00.00"),
+            // Hors du format : tel quel.
+            ("8086:a0a4", "8086:a0a4"),
+            ("", ""),
+            ("zz:1 class 03", "zz:1 class 03"),
+            (
+                "8086:a0a4 class 03.00.00 extra",
+                "8086:a0a4 class 03.00.00 extra",
+            ),
+        ] {
+            assert_eq!(pci_text(raw), named, "{raw}");
+        }
+        // À l'affichage, seules les lignes de la section PCI sont nommées.
+        let mut source = fixed(&[
+            (Section::Pci, "01:00.0", "144d:a80c class 01.08.02"),
+            (Section::Usb, "1", "144d:a80c class 01.08.02"),
+        ]);
+        let all = rows(&lines(&mut source));
+        let text: Vec<&str> = all.iter().map(|r| r.0.as_str()).collect();
+        assert!(text.contains(&"01:00.0 : Stockage NVMe, Samsung (144d:a80c, classe 01.08.02)"));
+        assert!(text.contains(&"1 : 144d:a80c class 01.08.02"));
     }
 }

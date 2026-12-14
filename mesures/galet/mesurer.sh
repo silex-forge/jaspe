@@ -34,7 +34,13 @@ printf '%-28s %8d o (plafond 49152)\n' "code de (a)" "$code"
 # + 5 120 o, de quoi recevoir le logo redessiné (≈ 3 Kio à 24 px).
 # Au-delà, la construction échoue : tout Kio gagné compte (Galet avec Jaspe
 # doit tenir sous 320 Kio, Galet seul pèse 86 016 o).
-PLAFOND_BOOT=176640
+# 0.59.0 : relevé de deux blocs de 512 o. La mesure tenait exactement au
+# plafond depuis 0.56.0 ; sans qu'aucune source du profil ne change, le seul
+# numéro de version a déplacé la disposition du code de 24 o au-delà d'une
+# frontière d'alignement (.text : 92 184 o pour 92 160), soit un bloc de plus
+# dans le fichier (177 152 o). Un bloc pour cette mesure, un de marge pour
+# la prochaine gigue ; la réserve de 0.38.0 est consommée.
+PLAFOND_BOOT=177664
 printf '%-28s %8d o (plafond %d)\n' "boot (UEFI)" "$SIZE_boot" "$PLAFOND_BOOT"
 [[ $SIZE_boot -le $PLAFOND_BOOT ]] || { echo "profil boot au-delà de son plafond" >&2; exit 1; }
 # Le même profil pour x86_64-unknown-none (binaire ELF dépouillé, point

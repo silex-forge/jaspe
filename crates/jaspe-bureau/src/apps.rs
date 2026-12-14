@@ -274,6 +274,49 @@ mod tests {
     use jaspe_ui::Fonts;
     use std::vec;
 
+    fn built_in() -> BuiltIn {
+        let font = Font::parse(crate::FONT).unwrap();
+        let (regular, strong) = (vec![font.with_weight(400)], vec![font.with_weight(600)]);
+        let fonts: Fonts<'static, 'static> = Fonts {
+            regular: Box::leak(regular.into_boxed_slice()),
+            strong: Box::leak(strong.into_boxed_slice()),
+        };
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        BuiltIn::new(Assets { fonts, atlas })
+    }
+
+    /// Le bloc-notes garde soixante-quatre notes : la suivante n'entre pas,
+    /// et une note vide ne compte pas.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les tests de jaspe-ui ajoutent les mêmes widgets"
+    )]
+    fn notes_keep_a_bounded_number_of_notes() {
+        let (mut ui, field, add) = built_in().notes_ui().unwrap();
+        let mut notes = Notes {
+            field,
+            add,
+            count: 0,
+        };
+        let text = ui.get::<TextField>(field).map(TextField::text).unwrap();
+        let press = Action {
+            id: add,
+            kind: ActionKind::Activated,
+        };
+        let labels = |ui: &Ui<'static, 'static>| ui.children(ui.root()).count() - 3;
+        notes.action(&mut ui, press);
+        assert_eq!(labels(&ui), 0, "champ vide");
+        ui.set_text(field, text, "  ".as_bytes()).unwrap();
+        notes.action(&mut ui, press);
+        assert_eq!(labels(&ui), 0, "des espaces seulement");
+        ui.set_text(field, text, b"note").unwrap();
+        for wanted in 1..=MAX_NOTES + 2 {
+            notes.action(&mut ui, press);
+            assert_eq!(labels(&ui), wanted.min(MAX_NOTES));
+        }
+    }
+
     /// À la taille qu'elle demande, chaque application montre tout son
     /// contenu — aucun widget ne sort de la fenêtre, aucune ligne
     /// d'« À propos » n'est repliée.
@@ -283,14 +326,7 @@ mod tests {
         ignore = "police entière ; sur l'hôte ; sous Miri, les tests de jaspe-ui et de jaspe-widgets mettent en page les mêmes widgets"
     )]
     fn each_application_shows_all_its_content_at_its_own_size() {
-        let font = Font::parse(crate::FONT).unwrap();
-        let (regular, strong) = (vec![font.with_weight(400)], vec![font.with_weight(600)]);
-        let fonts: Fonts<'static, 'static> = Fonts {
-            regular: Box::leak(regular.into_boxed_slice()),
-            strong: Box::leak(strong.into_boxed_slice()),
-        };
-        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
-        let built_in = BuiltIn::new(Assets { fonts, atlas });
+        let built_in = built_in();
         for (app, lines) in [(NOTES, None), (ABOUT, Some(20))] {
             let (mut ui, size) = match app {
                 NOTES => (built_in.notes_ui().unwrap().0, NOTES_SIZE),

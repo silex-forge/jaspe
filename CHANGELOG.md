@@ -2,6 +2,13 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.55.2 — 2026-12-13 · « Mutations de clôture »
+
+- **Clôture du jalon du bureau : mutations de 0.44.0 à la tête.** 53 mutants sur le bureau, l'échelle, les applications et les onglets : 43 tués d'emblée, 10 survivants. Cinq étaient des trous d'essais, comblés ici ; cinq sont équivalents (voir plus bas). Aucun défaut du code trouvé.
+- Essais ajoutés : réduire une fenêtre déjà réduite réussit sans rien abîmer ; la touche système de droite (0xE7) est un modificateur comme les sept autres ; quand l'échelle change, le tampon d'une fenêtre encore à l'ancienne échelle n'est pas montré, puis l'est redessiné (quatre pixels pour un) ; « Notes » garde soixante-quatre notes et ignore une note vide ; le décalage vertical d'une marque combinante est multiplié par l'échelle (profil d'encre de « x̂́ » à l'échelle 3 contre le corps triple) ; un tampon neuf est montré même si l'application rend une zone vide.
+- Mutants équivalents, laissés : `chrome::clip` avec `<` pour `<=` (une chaîne de la longueur exacte ressort entière des deux façons) ; onglets, `active < first` en `<=` (même valeur affectée) ; `Stack::focus`, `||` en `&&` sur le dégât de la fenêtre cachée ou couverte (la fenêtre qui reçoit le clavier est déjà abîmée par le changement de focus, et une fenêtre qui l'a déjà est devant et visible) ; `Session::deliver`, dégât entier sur `Resized` (une fenêtre dont le tampon est neuf vient d'être ouverte, redimensionnée ou remise à l'échelle : le bureau l'a déjà abîmée en entier) ; bande de rendu de `jaspe-ui` en pixels au lieu d'unités (bande plus grande, même image). Ces gardes restent comme défense.
+- Porte complète : Miri vert sur 0.55.1 (631 tests verts, 120 ignorés inscrits un à un, 0 échec).
+
 ## 0.55.1 — 2026-12-13 · « Les tests ignorés sous Miri sont tous inscrits »
 
 - **Clôture du jalon du bureau, préparation de la porte complète** : vingt et un tests ignorés sous Miri depuis 0.50.0 n'étaient pas inscrits dans `outils/miri-ignores.txt` (la porte rapide ne lance pas Miri) ; ils le sont, chacun avec sa raison et le test plus léger qui parcourt les mêmes chemins.

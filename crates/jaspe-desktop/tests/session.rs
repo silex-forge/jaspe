@@ -682,3 +682,43 @@ fn a_single_instance_application_comes_back_instead_of_opening_twice() {
     assert_eq!(s.launch(0).unwrap(), Some(launched));
     assert_eq!(s.windows(), 2);
 }
+
+/// Une application qui dessine son tampon neuf sans le dire (zone rendue
+/// vide) est montrée quand même : un tampon neuf est à montrer en entier.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn a_new_buffer_is_shown_whatever_the_application_says() {
+    struct Quiet;
+    impl Client for Quiet {
+        fn event(&mut self, event: ClientEvent, buffer: &mut Surface, _look: Look) -> Rect {
+            if matches!(event, ClientEvent::Resized(_)) {
+                let all = buffer.bounds();
+                buffer
+                    .canvas()
+                    .fill_rect(all, Color::from_argb(0xFFAB_CDEF));
+            }
+            Rect::EMPTY
+        }
+    }
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut shown = screen(SCREEN);
+    s.render(&mut shown).unwrap();
+    s.open(Launched {
+        app: String::from("Muette"),
+        title: String::new(),
+        icon: None,
+        size: Size::new(200, 100),
+        min: Size::new(100, 50),
+        client: Box::new(Quiet),
+    })
+    .unwrap();
+    // Sans tout abîmer : seuls les dégâts annoncés sont rendus.
+    s.render(&mut shown).unwrap();
+    let seen = shown.data().iter().filter(|p| **p == 0xFFAB_CDEF).count();
+    assert!(seen > 150 * 80, "{seen} pixels de l'application à l'écran");
+}

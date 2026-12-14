@@ -114,6 +114,23 @@ fn named_keys_and_modifiers_reach_the_seat_as_it_expects_them() {
         release(&mut d, 0xE3),
         [key(RawKey::Silex, None, false, Mods::NONE)]
     );
+    // La touche système de droite (dernier des huit modificateurs) aussi.
+    assert_eq!(
+        press(&mut d, 0xE7),
+        [key(
+            RawKey::Silex,
+            None,
+            true,
+            Mods {
+                logo: true,
+                ..Mods::NONE
+            }
+        )]
+    );
+    assert_eq!(
+        release(&mut d, 0xE7),
+        [key(RawKey::Silex, None, false, Mods::NONE)]
+    );
     let alt = Mods {
         alt: true,
         ..Mods::NONE

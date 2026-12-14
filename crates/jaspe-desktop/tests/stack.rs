@@ -142,6 +142,10 @@ fn focus_raises_and_keeps_the_order_of_recent_use() {
     // Réduire la fenêtre active : le clavier va à la plus récente visible,
     // qui passe devant ; la réduite garde son rang d'usage.
     assert!(s.minimize(a));
+    // Réduire une fenêtre réduite réussit encore, sans rien abîmer.
+    let _ = s.take_damage();
+    assert!(s.minimize(a) && s.is_minimized(a));
+    assert!(s.take_damage().is_empty());
     assert_eq!(s.focused(), Some(c));
     assert_eq!(s.order().last(), Some(&c));
     assert_eq!(s.recent(), [c, a, b]);

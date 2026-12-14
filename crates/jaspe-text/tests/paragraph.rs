@@ -1125,3 +1125,37 @@ fn a_scaled_canvas_enlarges_the_missing_glyph_box() {
         }
     }
 }
+
+/// Le décalage vertical d'une marque est multiplié comme le reste : sous
+/// deux accents empilés, le circonflexe de « x̂́ » descend de 2,4 px au
+/// corps 14, donc de 7,2 px à l'échelle 3 — à sa place du texte composé au
+/// corps triple, à l'arrondi près.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "deux lignes rastérisées au corps 42 ; sur l'hôte ; sous Miri, a_scaled_canvas_draws_text_at_the_multiplied_body parcourt le même dessin"
+)]
+fn a_scaled_canvas_multiplies_the_offsets_of_marks() {
+    let text = "x\u{302}\u{301}";
+    let scaled = drawn_at_scale(text, 1, Point::new(3, 5), 3);
+    let native = drawn_at_scale(text, 3, Point::new(9, 15), 1);
+    // Encre par rangée, depuis la première rangée encrée : le profil ne
+    // dépend pas de l'arrondi de la ligne de base.
+    let profile = |s: &Surface| -> Vec<i64> {
+        let width = s.width() as usize;
+        s.data()
+            .chunks(width)
+            .map(|row| row.iter().filter(|p| **p != 0xFF00_0000).count() as i64)
+            .skip_while(|n| *n == 0)
+            .take(60)
+            .collect()
+    };
+    let (a, b) = (profile(&scaled), profile(&native));
+    assert_eq!(a.len(), 60);
+    let apart: i64 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum();
+    let ink: i64 = b.iter().sum();
+    assert!(
+        apart * 8 < ink,
+        "profils écartés de {apart} pour {ink} d'encre"
+    );
+}

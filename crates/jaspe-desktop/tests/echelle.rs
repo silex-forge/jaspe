@@ -424,3 +424,42 @@ fn a_session_speaks_interface_units_and_hands_scaled_buffers() {
     s.resize(Size::new(1366, 768)).unwrap();
     assert_eq!(log.borrow().as_slice(), []);
 }
+
+/// Quand l'échelle change, le tampon d'une fenêtre, encore à l'ancienne,
+/// n'est pas montré de travers : la fenêtre attend, vide, que son
+/// application l'ait redessinée.
+#[test]
+fn a_buffer_of_another_scale_waits_for_its_application() {
+    let env = Env::new();
+    let device = Size::new(240, 160);
+    let mut d = env.desktop(device, scaled(Theme::Light, 1));
+    let w = d
+        .open_window(&jaspe_desktop::WindowSpec {
+            app: "N",
+            title: "",
+            icon: None,
+            size: Size::new(60, 30),
+            min: Size::new(40, 20),
+        })
+        .unwrap();
+    let red = Color::from_argb(0xFFFF_0000);
+    let fill = |d: &mut jaspe_desktop::Desktop<'_, '_>| {
+        let part = Rect::from_ltrb(0, 0, 60, 30);
+        d.buffer(w).unwrap().canvas().fill_rect(part, red);
+        d.damage_client(w, part);
+        let mut out = screen(device);
+        d.damage_all();
+        d.render(&mut out).unwrap();
+        out
+    };
+    let reds = |s: &Surface| s.data().iter().filter(|p| **p == red.argb()).count();
+    let before = reds(&fill(&mut d));
+    assert!(before > 0);
+    d.set_look(scaled(Theme::Light, 2)).unwrap();
+    let mut out = screen(device);
+    d.damage_all();
+    d.render(&mut out).unwrap();
+    assert_eq!(reds(&out), 0, "l'ancien tampon n'est pas montré");
+    // Redessinée à la nouvelle échelle : quatre pixels pour un.
+    assert_eq!(reds(&fill(&mut d)), 4 * before);
+}

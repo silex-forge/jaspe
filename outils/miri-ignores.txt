@@ -228,3 +228,9 @@ jaspe-desktop --test=session the_drivers_announce_missing_devices
 jaspe-desktop --test=session a_held_key_repeats_through_the_loop
 # Ignoré sous Miri seulement — session entière avec lanceur, polices et atlas entiers ; sur l'hôte ; sous Miri, tests/stack.rs couvre la fenêtre ramenée devant (focus)
 jaspe-desktop --test=session a_single_instance_application_comes_back_instead_of_opening_twice
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session a_new_buffer_is_shown_whatever_the_application_says
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, les tests de jaspe-ui ajoutent les mêmes widgets
+jaspe-bureau --lib apps::tests::notes_keep_a_bounded_number_of_notes
+# Ignoré sous Miri seulement — deux lignes rastérisées au corps 42 ; sur l'hôte ; sous Miri, a_scaled_canvas_draws_text_at_the_multiplied_body parcourt le même dessin
+jaspe-text --test=paragraph a_scaled_canvas_multiplies_the_offsets_of_marks

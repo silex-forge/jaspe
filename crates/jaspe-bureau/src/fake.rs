@@ -96,6 +96,11 @@ impl MemoryFiles {
             "Chère Ardoise,\n\nun jour tu garderas ces fichiers.\n".as_bytes(),
         );
         let _ = fs.write("lisez-moi.txt", text.as_bytes());
+        // Un texte qui n'est pas un « .txt » : l'explorateur le lit lui-même.
+        let _ = fs.write(
+            "journal.log",
+            "démarrage\nbureau prêt\nfichiers : volume en mémoire\n".as_bytes(),
+        );
         let _ = fs.write(
             "silex.bin",
             &[
@@ -266,6 +271,10 @@ impl Files for MemoryFiles {
             }
         }
         Ok(())
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+        Self::write(self, path, data)
     }
 
     fn remove(&mut self, path: &str) -> Result<(), FilesError> {

@@ -13,8 +13,9 @@ use std::rc::Rc;
 
 use common::{Env, SCREEN, look, screen, stones};
 use jaspe_desktop::{
-    Client, ClientEvent, DesktopTexts, Device, DeviceEvent, Launched, Layout, Look, Mode, Platform,
-    REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, Request, Screen, Session, Setup, Shell, Time,
+    Client, ClientEvent, ClientRequest, DesktopTexts, Device, DeviceEvent, Launched, Layout, Look,
+    Mode, Platform, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, Request, Screen, Session, Setup, Shell,
+    Time,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_raster::{Color, Surface};
@@ -29,6 +30,9 @@ struct Probe {
     app: usize,
     log: Log,
     typed: u32,
+    /// Application que la sonde demande au bureau de lancer (un chiffre
+    /// saisi).
+    ask: Option<usize>,
 }
 
 impl Client for Probe {
@@ -36,7 +40,10 @@ impl Client for Probe {
         self.log.borrow_mut().push((self.app, event));
         match event {
             ClientEvent::Resized(_) => {}
-            ClientEvent::Input(Input::Text(_)) => self.typed += 1,
+            ClientEvent::Input(Input::Text(c)) => {
+                self.typed += 1;
+                self.ask = c.to_digit(10).map(|d| d as usize);
+            }
             _ => return Rect::EMPTY,
         }
         let all = buffer.bounds();
@@ -44,6 +51,10 @@ impl Client for Probe {
             .canvas()
             .fill_rect(all, Color::from_argb(0xFF10_2030 + self.typed));
         all
+    }
+
+    fn request(&mut self) -> Option<ClientRequest> {
+        self.ask.take().map(ClientRequest::Launch)
     }
 }
 
@@ -66,6 +77,7 @@ impl Shell for Probes {
                 app,
                 log: Rc::clone(&self.log),
                 typed: 0,
+                ask: None,
             }),
         })
     }
@@ -764,4 +776,47 @@ fn the_loop_follows_a_screen_that_changes_size() {
     let blank = screen(taller);
     s.run(&mut quiet).unwrap();
     assert!(quiet.display.data() == blank.data(), "rien à redessiner");
+}
+
+/// Une application demande au bureau d'en lancer une autre (l'explorateur
+/// ouvre un texte dans « Notes ») : la fenêtre s'ouvre devant, comme
+/// depuis le lanceur ; une instance unique revient au lieu de s'ouvrir
+/// deux fois ; une application que le lanceur refuse n'ouvre rien.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn an_application_asks_the_desktop_to_launch_another() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[0], Some(1), Some(2));
+    let resized = |log: &Log, app: usize| {
+        log.borrow()
+            .iter()
+            .filter(|(a, e)| *a == app && matches!(e, ClientEvent::Resized(_)))
+            .count()
+    };
+    assert_eq!(s.windows(), 1);
+    // « 2 » saisi dans l'application 0 : elle demande l'application 2.
+    tap(&mut s, 0x1F);
+    assert_eq!((s.windows(), resized(&log, 2)), (2, 1));
+    // La nouvelle fenêtre a le clavier : « 9 » y est saisi, elle demande
+    // l'application 9.
+    tap(&mut s, 0x26);
+    assert_eq!((s.windows(), resized(&log, 9)), (3, 1));
+    // L'application 9 demande la 2, à instance unique : elle revient.
+    tap(&mut s, 0x1F);
+    assert_eq!((s.windows(), resized(&log, 2)), (3, 1));
+    // Revenue devant, c'est elle qui reçoit « 1 » ; le lanceur refuse
+    // l'application 1 : rien ne s'ouvre.
+    let typed_in_2 = |log: &Log| {
+        log.borrow()
+            .iter()
+            .filter(|(a, e)| *a == 2 && matches!(e, ClientEvent::Input(Input::Text(_))))
+            .count()
+    };
+    tap(&mut s, 0x1E);
+    // (« 9 » puis « 1 » : deux caractères reçus par l'application 2.)
+    assert_eq!((s.windows(), typed_in_2(&log)), (3, 2));
 }

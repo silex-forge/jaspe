@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.57.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.58.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -68,6 +68,14 @@ run_with(&mut platform, setup, services)?;
 **`Inventory`** ([`crates/jaspe-bureau/src/inventory.rs`](../crates/jaspe-bureau/src/inventory.rs)) — un appel : `read(line)` appelle `line(section, libellé, valeur)` pour chaque ligne connue. `Section` : `Processor` (1), `Memory` (2), `Screen` (3), `Pci` (4), `Acpi` (5), `Usb` (6), `Storage` (7), `Input` (8) — les numéros du protocole d'inventaire de Quartz (`quartz_wire::inventory`, `Section::from_number`) — et `Firmware` (9), que Quartz ne sert pas encore. 128 lignes lues au plus, 96 octets gardés par libellé et par valeur, caractères de contrôle remplacés. L'application traduit les libellés `vendor`, `brand`, `threads`, `total`, `mode`, `scale`, `keyboard`, `pointer`, `version`, `tables` dans leur section ; les autres et toutes les valeurs passent tels quels. Toutes les sections sont montrées, une section sans ligne par un tiret. L'inventaire de Quartz ne dit ni la mémoire, ni l'écran, ni les entrées : l'adaptateur de l'hôte ajoute ces lignes s'il les connaît (`Memory`/`total`, `Screen`/`mode` et `scale`, `Input`/`keyboard` et `pointer`).
 
 **Depuis 0.57.0.** `Services` a un troisième champ, `files_note: Option<String>` : ce que l'utilisateur doit savoir du volume (« Volume en mémoire : rien ne survit à l'arrêt. »), montré par l'explorateur dans la ligne d'état du dossier personnel, et seulement là. Qui écrivait `Services { files, inventory }` ajoute `..Services::default()`. Quand le service de fichiers ne répond pas (`FilesError::Unavailable`), l'explorateur ne garde pas à l'écran la liste d'avant : il relit le dossier, montre ce qui se lit encore (rien, si le service est mort) et le dit ; **Échap**, quand rien n'est en cours, relit le dossier — c'est ainsi qu'on retrouve un service relancé. Un dossier qui n'existe plus ramène au dossier personnel.
+
+**Depuis 0.58.0 : écrire dans un fichier depuis le bureau.**
+
+- **Le trait `Files` gagne `write(path, data)`** : `data` devient le contenu entier du fichier, créé s'il manque. Après un refus le fichier peut être absent, vide ou inchangé : l'application garde ses données et le dit. Sur `ardoise-proto` : `open` avec création, `truncate(0)`, `write`, `close` (et `sync` si le volume est sur disque). **Rupture de source** pour qui réalise `Files`.
+- **« Notes » est un texte, ligne par ligne**, derrière le même service que l'explorateur (`Services::files`) : Ctrl+O ouvre (le chemin depuis le dossier personnel se tape, puis Entrée), Ctrl+S enregistre (le chemin est demandé la première fois), Ctrl+Maj+S enregistre sous, Suppr retire la ligne choisie ; les trois outils de la barre font de même à la souris. Un fichier de plus de 65 536 octets, de plus de 4096 lignes ou qui n'est pas un texte n'est pas ouvert ; un refus à l'enregistrement laisse le document et la question en place. Jaspe n'a pas encore d'éditeur à plusieurs lignes : on ajoute des lignes à la fin, on n'en modifie pas une. Fermer la fenêtre ne demande rien : ce qui n'est pas enregistré est perdu. Sans service, le texte reste dans la fenêtre et « Notes » le dit.
+- **L'explorateur ouvre un `.txt` dans « Notes »** par Entrée ou par un second clic sur la rangée choisie (les entrées n'ont pas d'heure : pas de délai de double-clic). Tout autre texte reste lu dans l'explorateur.
+- **Une application demande un lancement au bureau** : `Client::request() -> Option<ClientRequest>` (rien par défaut), lu après chaque événement ; `ClientRequest::Launch(rang)` ouvre l'application comme le lanceur le ferait.
+
 
 ## 2. Le trait à implémenter
 

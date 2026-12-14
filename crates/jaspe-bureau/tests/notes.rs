@@ -1,0 +1,306 @@
+//! « Notes » écrit dans un fichier : ouvrir, enregistrer, enregistrer sous,
+//! au clavier et à la souris, par le trait `Files` ; et l'explorateur qui
+//! ouvre un texte dans « Notes ».
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use common::{Bench, pnm, setup_for};
+use jaspe_bureau::fake::MemoryFiles;
+use jaspe_bureau::{FILES, Files, FilesError, NOTES, Services};
+use jaspe_geom::{Point, Size};
+use jaspe_testkit::assert_digest;
+use jaspe_theme::Theme;
+
+const SMALL: Size = Size::new(800, 600);
+const ENTER: u8 = 0x28;
+const ESCAPE: u8 = 0x29;
+const DELETE: u8 = 0x4C;
+const DOWN: u8 = 0x51;
+/// Deuxième ligne du document dans la fenêtre de « Notes ».
+const LINE_2: Point = Point::new(200, 198);
+const CTRL: u8 = 0xE0;
+const SHIFT: u8 = 0xE1;
+const O: u8 = 0x12;
+const S: u8 = 0x16;
+
+type Shared = Rc<RefCell<MemoryFiles>>;
+
+fn session(
+    fs: Option<&Shared>,
+    start: &'static [usize],
+) -> jaspe_bureau::Session<'static, 'static> {
+    let mut setup = setup_for(SMALL, Theme::Dark);
+    setup.autostart = start;
+    let files = fs.map(|fs| {
+        let files: Rc<RefCell<dyn Files>> = fs.clone();
+        files
+    });
+    jaspe_bureau::session_with(
+        setup,
+        Services {
+            files,
+            ..Services::default()
+        },
+    )
+    .unwrap()
+}
+
+/// Contenu entier d'un fichier du faux.
+fn content(fs: &Shared, path: &str) -> Result<String, FilesError> {
+    let mut buf = vec![0u8; 4096];
+    let n = fs.borrow_mut().read(path, 0, &mut buf)?;
+    Ok(String::from_utf8(buf[..n].to_vec()).unwrap())
+}
+
+/// Tout au clavier : écrire des lignes, enregistrer (le nom est demandé la
+/// première fois), enregistrer encore (plus de question), enregistrer
+/// sous, ouvrir un autre fichier, abandonner une question ; chaque refus
+/// laisse le document et son fichier en place.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system (tests/fichiers.rs) parcourt l'écriture et les tests de jaspe-widgets la liste et le champ"
+)]
+fn notes_write_and_read_files_from_the_keyboard() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut session = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    let mut play = |bench: &mut Bench| session.run(bench).unwrap();
+
+    // Deux lignes, puis Ctrl+S : sans fichier, le nom est demandé.
+    for line in ["pain", "lait"] {
+        bench.type_text(line);
+        bench.tap(ENTER);
+    }
+    bench.chord(&[CTRL], S);
+    play(&mut bench);
+    assert_eq!(content(&fs, "liste.txt"), Err(FilesError::NotFound));
+    bench.type_text("documents/liste.txt");
+    bench.tap(ENTER);
+    play(&mut bench);
+    assert_eq!(content(&fs, "documents/liste.txt").unwrap(), "pain\nlait\n");
+
+    // Une ligne de plus, Ctrl+S : le même fichier, sans question.
+    bench.type_text("oeufs");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    play(&mut bench);
+    assert_eq!(
+        content(&fs, "documents/liste.txt").unwrap(),
+        "pain\nlait\noeufs\n"
+    );
+
+    // Ctrl+Maj+S : un autre nom ; le document le suit.
+    bench.chord(&[CTRL, SHIFT], S);
+    bench.type_text("copie.txt");
+    bench.tap(ENTER);
+    bench.type_text("sel");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    play(&mut bench);
+    assert_eq!(
+        content(&fs, "copie.txt").unwrap(),
+        "pain\nlait\noeufs\nsel\n"
+    );
+    assert_eq!(
+        content(&fs, "documents/liste.txt").unwrap(),
+        "pain\nlait\noeufs\n"
+    );
+
+    // Une question abandonnée n'écrit rien.
+    bench.chord(&[CTRL, SHIFT], S);
+    bench.type_text("jamais.txt");
+    bench.tap(ESCAPE);
+    play(&mut bench);
+    assert_eq!(content(&fs, "jamais.txt"), Err(FilesError::NotFound));
+
+    // Ctrl+O ouvre un autre texte : ses lignes remplacent le document, et
+    // l'enregistrement suivant va dans ce fichier-là.
+    bench.chord(&[CTRL], O);
+    bench.type_text("documents/courses.txt");
+    bench.tap(ENTER);
+    bench.type_text("riz");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    play(&mut bench);
+    assert_eq!(
+        content(&fs, "documents/courses.txt").unwrap(),
+        "pain\nsel\ncafé\nriz\n"
+    );
+    assert_eq!(
+        content(&fs, "copie.txt").unwrap(),
+        "pain\nlait\noeufs\nsel\n"
+    );
+
+    // Refus : un fichier absent, un binaire, un dossier. Le document reste
+    // celui de « courses.txt ».
+    for path in ["absent.txt", "silex.bin", "documents"] {
+        bench.chord(&[CTRL], O);
+        bench.type_text(path);
+        bench.tap(ENTER);
+        bench.tap(ESCAPE);
+    }
+    bench.chord(&[CTRL], S);
+    play(&mut bench);
+    assert_eq!(
+        content(&fs, "documents/courses.txt").unwrap(),
+        "pain\nsel\ncafé\nriz\n",
+        "aucun refus n'a touché au document"
+    );
+    assert_eq!(
+        fs.borrow_mut().stat("absent.txt"),
+        Err(FilesError::NotFound)
+    );
+}
+
+/// Enregistrer dans un volume plein, ou sous un nom refusé : le refus se
+/// lit, la question reste ouverte, rien n'est perdu.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, the_memory_files_run_out_of_room (tests/fichiers.rs) parcourt le volume plein"
+)]
+fn a_refused_save_keeps_the_document_and_asks_again() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::with_capacity(24)));
+    let mut session = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("une ligne bien trop longue pour ce volume");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    bench.type_text("a.txt");
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "a.txt"), Err(FilesError::NotFound));
+    assert_digest("notes_800x600_plein_sombre", &pnm(&bench.display));
+    // La question est restée ouverte : un nom refusé, puis Échap.
+    bench.type_text("/..");
+    bench.tap(ENTER);
+    bench.tap(ESCAPE);
+    session.run(&mut bench).unwrap();
+    assert_eq!(fs.borrow_mut().stat("a.txt/.."), Err(FilesError::BadName));
+}
+
+/// Sans service de fichiers, « Notes » garde ses lignes en mémoire et le
+/// dit quand on veut enregistrer.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition"
+)]
+fn without_a_file_service_notes_say_so() {
+    let mut session = session(None, &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("pain");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    session.run(&mut bench).unwrap();
+    assert_digest("notes_800x600_sans_service_sombre", &pnm(&bench.display));
+}
+
+/// À la souris : le bouton « Ajouter », puis les outils Enregistrer et
+/// Ouvrir de la barre ; le nom se tape, Entrée le valide.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition"
+)]
+fn notes_are_saved_and_opened_with_the_mouse() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut session = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    session.run(&mut bench).unwrap();
+    assert_digest("notes_800x600_vide_sombre", &pnm(&bench.display));
+    // La fenêtre s'ouvre en (89, 33), zone cliente en (90, 68) ; les
+    // outils font 36 px : Ouvrir, Enregistrer, Enregistrer sous.
+    let tool = |n: i32| Point::new(90 + 8 + 12 + 18 + 36 * n, 68 + 8 + 4 + 18);
+    let click = |bench: &mut Bench, at: Point| {
+        bench.point_at(at);
+        bench.button(true);
+        bench.button(false);
+    };
+    bench.type_text("pain");
+    bench.tap(ENTER);
+    click(&mut bench, tool(1));
+    bench.type_text("souris.txt");
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "souris.txt").unwrap(), "pain\n");
+    assert_digest("notes_800x600_enregistre_sombre", &pnm(&bench.display));
+    click(&mut bench, tool(0));
+    session.run(&mut bench).unwrap();
+    assert_digest("notes_800x600_ouvrir_sombre", &pnm(&bench.display));
+    bench.type_text("documents/courses.txt");
+    bench.tap(ENTER);
+    click(&mut bench, tool(2));
+    bench.type_text("double.txt");
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "double.txt").unwrap(), "pain\nsel\ncafé\n");
+    assert_digest("notes_800x600_ouvert_sombre", &pnm(&bench.display));
+    // Un clic choisit la deuxième ligne, Suppr la retire.
+    click(&mut bench, LINE_2);
+    bench.tap(DELETE);
+    bench.chord(&[CTRL], S);
+    session.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "double.txt").unwrap(), "pain\ncafé\n");
+}
+
+/// Dans l'explorateur, Entrée sur un `.txt` l'ouvre dans « Notes » : une
+/// fenêtre de plus, devant, avec ses lignes ; ce qu'on y ajoute et
+/// enregistre va dans ce fichier. Un second clic sur la rangée fait de
+/// même. Un fichier qui n'est pas un `.txt` reste lu dans l'explorateur.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; le lancement demandé par une application n'est pas parcouru sous Miri"
+)]
+fn the_explorer_opens_a_text_in_notes() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut session = session(Some(&fs), &[FILES]);
+    let mut bench = Bench::sized(SMALL);
+    // « documents », puis « courses.txt » (premier fichier du dossier).
+    bench.tap(ENTER);
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 2);
+    assert_digest("notes_800x600_depuis_fichiers_sombre", &pnm(&bench.display));
+    bench.type_text("riz");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    session.run(&mut bench).unwrap();
+    assert_eq!(
+        content(&fs, "documents/courses.txt").unwrap(),
+        "pain\nsel\ncafé\nriz\n"
+    );
+    drop(session);
+
+    // À la souris : un clic choisit « lisez-moi.txt » (quatrième rangée
+    // du dossier personnel), un second l'ouvre.
+    let mut session = self::session(Some(&fs), &[FILES]);
+    let mut bench = Bench::sized(SMALL);
+    session.run(&mut bench).unwrap();
+    let row = Point::new(90 + 8 + 60, 68 + 8 + 44 + 8 + 20 + 8 + 28 * 3 + 14);
+    for _ in 0..2 {
+        bench.point_at(row);
+        bench.button(true);
+        bench.button(false);
+    }
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 2);
+
+    // Un binaire : pas de « Notes », l'explorateur dit qu'il ne se lit pas.
+    let mut session = self::session(Some(&fs), &[FILES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.tap(DOWN);
+    bench.tap(DOWN);
+    bench.tap(DOWN);
+    bench.tap(DOWN);
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 1);
+}

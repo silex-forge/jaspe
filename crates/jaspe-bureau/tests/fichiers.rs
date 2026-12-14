@@ -184,7 +184,13 @@ fn the_sample_has_folders_a_text_and_a_binary() {
     let mut fs = MemoryFiles::sample();
     assert_eq!(
         names(&mut fs, ""),
-        ["documents", "images", "lisez-moi.txt", "silex.bin"]
+        [
+            "documents",
+            "images",
+            "journal.log",
+            "lisez-moi.txt",
+            "silex.bin"
+        ]
     );
     assert_eq!(names(&mut fs, "images"), Vec::<String>::new());
     assert!(names(&mut fs, "documents").len() >= 2);
@@ -321,6 +327,7 @@ fn the_explorer_is_driven_from_the_keyboard_alone() {
     bench.type_text("pendant");
     bench.tap(ESCAPE);
     bench.tap(UP);
+    bench.tap(UP);
     bench.tap(ENTER);
     bench.chord(&[CTRL], N);
     bench.type_text("x");
@@ -398,6 +405,7 @@ fn the_explorer_is_drawn() {
         assert_digest("fichiers_800x600_supprimer_sombre", &pnm(&bench.display));
         bench.tap(END);
         bench.tap(UP);
+        bench.tap(UP);
         bench.tap(ENTER);
         session.run(&mut bench).unwrap();
         assert_digest("fichiers_800x600_texte_sombre", &pnm(&bench.display));
@@ -434,6 +442,9 @@ impl Files for Mortal {
     }
     fn read(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, FilesError> {
         self.alive()?.read(path, offset, out)
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+        self.alive()?.write(path, data)
     }
     fn create_file(&mut self, path: &str) -> Result<(), FilesError> {
         self.alive()?.create_file(path)

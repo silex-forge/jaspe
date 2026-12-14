@@ -9,26 +9,28 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use jaspe_desktop::{Client, ClientEvent, Launched, Look, Shell};
+use jaspe_desktop::{Client, ClientEvent, ClientRequest, Launched, Look, Shell};
 use jaspe_geom::{Point, Rect, Region, Size};
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::Surface;
 use jaspe_theme::{Token, app_palette, font};
 use jaspe_ui::{
-    Action, ActionKind, Align, Axis, Edges, GlyphCache, Input, Kind, NoClipboard, Resources, Space,
-    Style, Ui, UiError, WidgetId,
+    Action, Align, Axis, Edges, GlyphCache, Input, Kind, NoClipboard, Resources, Space, Style, Ui,
+    UiError,
 };
-use jaspe_widgets::{AppList, Button, ButtonKind, Label, List, ListModel, TextField};
+use jaspe_widgets::{AppList, Label, List, ListModel};
 
 use crate::Assets;
 use crate::explorer::{self, Explorer};
 use crate::files::Files;
 use crate::inventory::{self, Inventory};
+use crate::notes::{self, Notes};
 
 /// Octets des caches de glyphes et d'icônes d'une application.
 const CACHE: usize = 256 << 10;
-/// Notes gardées au plus.
-const MAX_NOTES: usize = 64;
+/// Chemin du texte que le prochain « Notes » ouvre : l'explorateur l'y
+/// dépose avant de demander le lancement.
+pub(crate) type OpenSlot = Rc<RefCell<Option<String>>>;
 
 /// Rang de « Notes » dans le [`Catalog`].
 pub(crate) const NOTES: usize = 0;
@@ -39,9 +41,6 @@ pub(crate) const FILES: usize = 2;
 /// Rang de « Matériel » dans le [`Catalog`].
 pub(crate) const HARDWARE: usize = 3;
 
-/// Zone cliente que « Notes » demande : elle tient, décorée, dans la zone
-/// des fenêtres d'un écran de 800 × 600 (744 × 600).
-const NOTES_SIZE: Size = Size::new(420, 360);
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
 /// Zone cliente que « Matériel » demande : quinze rangées entières.
@@ -123,11 +122,16 @@ impl AppList for Catalog {
 pub(crate) struct BuiltIn {
     assets: Assets,
     services: Services,
+    slot: OpenSlot,
 }
 
 impl BuiltIn {
-    pub(crate) const fn new(assets: Assets, services: Services) -> Self {
-        Self { assets, services }
+    pub(crate) fn new(assets: Assets, services: Services) -> Self {
+        Self {
+            assets,
+            services,
+            slot: Rc::new(RefCell::new(None)),
+        }
     }
 
     /// Interface d'un texte : marges larges, contenu à sa taille.
@@ -212,38 +216,26 @@ impl BuiltIn {
         };
         let mut ui = self.list_ui()?;
         let note = self.services.files_note.clone();
-        let app = Explorer::open(&mut ui, files, note, &self.assets.atlas)?;
+        let slot = Rc::clone(&self.slot);
+        let app = Explorer::open(&mut ui, files, note, slot, &self.assets.atlas)?;
         Ok(launched(Box::new(UiClient::new(ui, app))))
     }
 
-    /// Interface de « Notes », son champ et son bouton.
-    fn notes_ui(&self) -> Result<(Ui<'static, 'static>, WidgetId, WidgetId), UiError> {
-        let mut ui = self.ui()?;
-        let root = ui.root();
-        Label::add(&mut ui, root, "Notes", font::TITRE, Token::Texte)?;
-        let field = TextField::add(&mut ui, root, "Nouvelle note", "Écrire, puis Entrée", "")?;
-        let add = Button::add(&mut ui, root, "Ajouter", ButtonKind::Primary, false)?;
-        let mut work = ui.default_work();
-        ui.set_focus(Some(field), false, &mut work)?;
-        Ok((ui, field, add))
-    }
-
+    /// « Notes », sur le texte que l'explorateur vient de déposer s'il y
+    /// en a un.
     fn notes(&self) -> Result<Launched, UiError> {
-        let (ui, field, add) = self.notes_ui()?;
+        let mut ui = self.list_ui()?;
+        let open = self.slot.borrow_mut().take();
+        let app = Notes::open(&mut ui, self.services.files.clone(), open.as_deref())?;
         Ok(Launched {
             app: String::from("Notes"),
-            title: String::from("Sans titre"),
+            // Le nom du document se lit dans la fenêtre : il change à
+            // chaque « Enregistrer sous », le titre d'une fenêtre non.
+            title: String::new(),
             icon: self.assets.atlas.id("file-text"),
-            size: NOTES_SIZE,
-            min: Size::new(240, 160),
-            client: Box::new(UiClient::new(
-                ui,
-                Notes {
-                    field,
-                    add,
-                    count: 0,
-                },
-            )),
+            size: notes::SIZE,
+            min: notes::MIN,
+            client: Box::new(UiClient::new(ui, app)),
         })
     }
 
@@ -302,6 +294,11 @@ pub(crate) trait App {
     }
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action);
+
+    /// Ce que l'application demande au bureau, lu après chaque événement.
+    fn request(&mut self) -> Option<ClientRequest> {
+        None
+    }
 }
 
 /// Application sans action.
@@ -309,41 +306,6 @@ struct Still;
 
 impl App for Still {
     fn action(&mut self, _ui: &mut Ui<'static, 'static>, _action: Action) {}
-}
-
-/// Bloc-notes : Entrée dans le champ ou le bouton ajoute la note dessous.
-struct Notes {
-    field: WidgetId,
-    add: WidgetId,
-    count: usize,
-}
-
-impl App for Notes {
-    fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {
-        let asked = matches!(
-            (action.id, action.kind),
-            (id, ActionKind::Submitted) if id == self.field
-        ) || (action.id == self.add && action.kind == ActionKind::Activated);
-        if !asked || self.count >= MAX_NOTES {
-            return;
-        }
-        let Some(text) = ui
-            .get::<TextField>(self.field)
-            .map(TextField::text)
-            .and_then(|t| ui.texts().get(t))
-            .and_then(|b| core::str::from_utf8(b).ok())
-            .map(String::from)
-        else {
-            return;
-        };
-        if text.trim().is_empty() {
-            return;
-        }
-        let root = ui.root();
-        if Label::add(ui, root, &text, font::CORPS, Token::Texte).is_ok() {
-            self.count = self.count.saturating_add(1);
-        }
-    }
 }
 
 /// Une interface `jaspe-ui` comme cliente du bureau.
@@ -400,6 +362,10 @@ impl<A: App> Client for UiClient<A> {
             .render(&mut buffer.canvas(), Point::ORIGIN, &region, &mut res);
         region.bounds()
     }
+
+    fn request(&mut self) -> Option<ClientRequest> {
+        self.app.request()
+    }
 }
 
 #[cfg(test)]
@@ -409,7 +375,7 @@ mod tests {
     use super::*;
     use crate::{ABOUT, NOTES};
     use jaspe_text::Font;
-    use jaspe_ui::Fonts;
+    use jaspe_ui::{Fonts, WidgetId};
     use std::vec;
 
     fn built_in() -> BuiltIn {
@@ -423,38 +389,6 @@ mod tests {
         BuiltIn::new(Assets { fonts, atlas }, Services::default())
     }
 
-    /// Le bloc-notes garde soixante-quatre notes : la suivante n'entre pas,
-    /// et une note vide ne compte pas.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "police entière ; sur l'hôte ; sous Miri, les tests de jaspe-ui ajoutent les mêmes widgets"
-    )]
-    fn notes_keep_a_bounded_number_of_notes() {
-        let (mut ui, field, add) = built_in().notes_ui().unwrap();
-        let mut notes = Notes {
-            field,
-            add,
-            count: 0,
-        };
-        let text = ui.get::<TextField>(field).map(TextField::text).unwrap();
-        let press = Action {
-            id: add,
-            kind: ActionKind::Activated,
-        };
-        let labels = |ui: &Ui<'static, 'static>| ui.children(ui.root()).count() - 3;
-        notes.action(&mut ui, press);
-        assert_eq!(labels(&ui), 0, "champ vide");
-        ui.set_text(field, text, "  ".as_bytes()).unwrap();
-        notes.action(&mut ui, press);
-        assert_eq!(labels(&ui), 0, "des espaces seulement");
-        ui.set_text(field, text, b"note").unwrap();
-        for wanted in 1..=MAX_NOTES + 2 {
-            notes.action(&mut ui, press);
-            assert_eq!(labels(&ui), wanted.min(MAX_NOTES));
-        }
-    }
-
     /// À la taille qu'elle demande, chaque application montre tout son
     /// contenu — aucun widget ne sort de la fenêtre, aucune ligne
     /// d'« À propos » n'est repliée.
@@ -465,9 +399,14 @@ mod tests {
     )]
     fn each_application_shows_all_its_content_at_its_own_size() {
         let built_in = built_in();
+        let mut notes = built_in.list_ui().unwrap();
+        Notes::open(&mut notes, None, None).unwrap();
         for (app, lines) in [(NOTES, None), (ABOUT, Some(20))] {
             let (mut ui, size) = match app {
-                NOTES => (built_in.notes_ui().unwrap().0, NOTES_SIZE),
+                NOTES => (
+                    core::mem::replace(&mut notes, built_in.list_ui().unwrap()),
+                    notes::SIZE,
+                ),
                 _ => (built_in.about_ui().unwrap(), ABOUT_SIZE),
             };
             let mut work = ui.default_work();

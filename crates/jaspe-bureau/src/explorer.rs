@@ -7,22 +7,22 @@
 //! | Touche | Effet |
 //! |---|---|
 //! | Flèches, Début, Fin, Page | choisir une entrée |
-//! | Entrée | ouvrir le dossier, lire le fichier (texte) |
+//! | Entrée, second clic | ouvrir le dossier ; un `.txt` s'ouvre dans « Notes » ; tout autre texte est lu ici |
 //! | Retour arrière | dossier parent, ou quitter le fichier lu |
 //! | Ctrl+N, Ctrl+Maj+N | nouveau fichier, nouveau dossier : le nom, puis Entrée |
 //! | Ctrl+R | renommer : le nom, puis Entrée |
 //! | Suppr, deux fois | supprimer (la première demande, la seconde confirme) |
-//! | Échap | abandonner la saisie ou la demande |
+//! | Échap | abandonner la saisie ou la demande ; sinon relire le dossier |
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt::Write as _;
 
+use jaspe_desktop::ClientRequest;
 use jaspe_geom::Size;
 use jaspe_icons::{Atlas, IconId};
 use jaspe_theme::{Token, font};
@@ -31,9 +31,10 @@ use jaspe_ui::{
 };
 use jaspe_widgets::{Label, List, TextField, Toolbar};
 
-use crate::apps::{App, Rows};
+use crate::apps::{App, NOTES, OpenSlot, Rows};
 use crate::files::{
-    FileKind, Files, FilesError, MAX_ENTRIES, MAX_PREVIEW, Meta, join, size_text, split, valid_name,
+    FileKind, Files, FilesError, MAX_ENTRIES, Meta, join, read_start, size_text, split, text_of,
+    valid_name,
 };
 
 /// Zone cliente que « Fichiers » demande.
@@ -43,9 +44,6 @@ pub(crate) const MIN: Size = Size::new(320, 240);
 
 /// Lignes montrées d'un fichier lu, au plus.
 const MAX_LINES: usize = 4096;
-/// Appels de lecture pour un fichier, au plus : un service qui rend un
-/// octet à la fois ne retient pas l'application.
-const MAX_READS: usize = 1024;
 
 /// Nom montré du sous-arbre que le service a reçu.
 const ROOT: &str = "Dossier personnel";
@@ -104,6 +102,10 @@ pub(crate) struct Explorer {
     /// Nom du fichier lu à la place du dossier.
     view: Option<String>,
     pending: Option<Pending>,
+    /// Où déposer le chemin du texte que « Notes » doit ouvrir.
+    slot: OpenSlot,
+    /// Demande au bureau, à lire après l'événement.
+    ask: Option<ClientRequest>,
 }
 
 fn set_label(ui: &mut Ui<'static, 'static>, id: WidgetId, text: &str) {
@@ -124,6 +126,14 @@ fn crumbs(path: &str) -> String {
     out
 }
 
+/// Le nom finit-il par « .txt », casse ignorée ?
+fn is_text_name(name: &str) -> bool {
+    name.len() > 4
+        && name
+            .get(name.len().saturating_sub(4)..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(".txt"))
+}
+
 fn focus(ui: &mut Ui<'static, 'static>, id: WidgetId) {
     let mut work = ui.default_work();
     let _ = ui.set_focus(Some(id), true, &mut work);
@@ -138,6 +148,7 @@ impl Explorer {
         ui: &mut Ui<'static, 'static>,
         files: Rc<RefCell<dyn Files>>,
         note: Option<String>,
+        slot: OpenSlot,
         atlas: &Atlas<'_>,
     ) -> Result<Self, UiError> {
         let root = ui.root();
@@ -173,6 +184,8 @@ impl Explorer {
             more: false,
             view: None,
             pending: None,
+            slot,
+            ask: None,
         };
         explorer.reload(ui, &Choose::First);
         focus(ui, list);
@@ -486,42 +499,28 @@ impl Explorer {
                     self.describe(ui);
                 }
             }
+            // Un texte s'ouvre dans « Notes », où il se modifie ; tout
+            // autre fichier est lu ici.
+            FileKind::File if is_text_name(&entry.name) => {
+                *self.slot.borrow_mut() = Some(path);
+                self.ask = Some(ClientRequest::Launch(NOTES));
+                self.say(ui, &format!("« {} » ouvert dans Notes.", entry.name));
+            }
             FileKind::File => self.read(ui, &entry, &path),
         }
     }
 
     /// Lit le début du fichier et le montre s'il est un texte.
     fn read(&mut self, ui: &mut Ui<'static, 'static>, entry: &Entry, path: &str) {
-        let mut bytes = vec![0u8; MAX_PREVIEW];
-        let mut len = 0usize;
-        for _ in 0..MAX_READS {
-            let Some(rest) = bytes.get_mut(len..).filter(|r| !r.is_empty()) else {
-                break;
-            };
-            let room = rest.len();
-            let offset = u64::try_from(len).unwrap_or(u64::MAX);
-            match self.with(|f| f.read(path, offset, rest)) {
-                Ok(0) => break,
-                Ok(n) => len = len.saturating_add(n.min(room)),
-                Err(e) => {
-                    self.refuse(ui, e);
-                    return;
-                }
+        let bytes = match self.with(|f| read_start(f, path)) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.refuse(ui, e);
+                return;
             }
-        }
-        let read = bytes.get(..len).unwrap_or(&[]);
-        // Un caractère coupé par la borne de lecture n'est pas une faute.
-        let text = match core::str::from_utf8(read) {
-            Ok(text) => Some(text),
-            Err(e) if e.error_len().is_none() => read
-                .get(..e.valid_up_to())
-                .and_then(|b| core::str::from_utf8(b).ok()),
-            Err(_) => None,
         };
-        let Some(text) = text.filter(|t| {
-            !t.chars()
-                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-        }) else {
+        let len = bytes.len();
+        let Some(text) = text_of(&bytes) else {
             self.say(
                 ui,
                 &format!(
@@ -579,6 +578,10 @@ impl App for Explorer {
             _ => return false,
         }
         true
+    }
+
+    fn request(&mut self) -> Option<ClientRequest> {
+        self.ask.take()
     }
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {

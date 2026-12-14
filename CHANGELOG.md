@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.58.0 — 2026-12-14 · « Notes écrit dans un fichier »
+
+- **« Notes » ouvre et enregistre un fichier texte** par le trait `Files` : Ctrl+O (le chemin depuis le dossier personnel, puis Entrée), Ctrl+S (le chemin est demandé la première fois), Ctrl+Maj+S, et les trois outils de la barre à la souris ; Suppr retire la ligne choisie. Le nom du document et « (modifié) » se lisent dans la fenêtre. Un refus (fichier absent, binaire, dossier, trop grand, volume plein, nom refusé) se lit dans la ligne d'état et laisse le document, son fichier et la question en place. Sans service de fichiers, le texte reste dans la fenêtre et « Notes » le dit.
+- **Limites dites** : Jaspe n'a pas d'éditeur à plusieurs lignes — on ajoute des lignes à la fin et on en retire, on n'en modifie pas ; 65 536 octets et 4096 lignes au plus ; fermer la fenêtre ne demande rien, ce qui n'est pas enregistré est perdu ; le titre de la fenêtre ne porte pas le nom du fichier (une fenêtre ne change pas de titre) ; le jeu d'icônes retenu n'a pas de disquette, deux icônes de dossier en tiennent lieu.
+- **Le trait `Files` gagne `write(path, data)`** — contenu entier, fichier créé s'il manque. **Rupture de source** pour qui réalise le trait.
+- **L'explorateur ouvre un `.txt` dans « Notes »** par Entrée ou par un second clic sur la rangée choisie ; tout autre texte reste lu dans l'explorateur. `List` : un second clic sur la rangée déjà choisie l'active, comme Entrée (les entrées n'ont pas d'heure : pas de délai de double-clic).
+- **`Client::request`** et `ClientRequest::Launch(rang)` (`jaspe-desktop`) : une application demande au bureau d'en lancer une autre ; instance unique et refus du lanceur respectés, tours bornés.
+- Le jeu d'essai des fichiers en mémoire a un texte qui n'est pas un `.txt` (`journal.log`). L'essai unitaire de la borne de soixante-quatre notes disparaît avec l'ancien bloc-notes.
+- Captures du README refaites (bureau complet, 800 × 600), deux ajoutées (Fichiers, Notes).
+- Essayé sur l'hôte seulement, contre le faux en mémoire : aucun fichier n'a encore été écrit sur un vrai volume depuis « Notes ».
+
 ## 0.57.0 — 2026-12-14 · « Un écran qui change, un service qui meurt »
 
 - **Le bureau suit un écran qui change de taille** (demande J-9 de l'assemblage). `Session::run` relit `Screen::size` à chaque tour ; si elle a changé, il appelle `Session::resize` avant de dessiner : l'écran neuf est peint en entier, les fenêtres ramenées à portée, l'échelle recalculée si elle était déduite. Un bandeau que la plateforme pose au démarrage au-dessus du bureau (« ni clavier ni souris ») peut donc rendre ses lignes quand sa cause disparaît — il suffit que son `Screen::size` rende la nouvelle taille et que `wait` se réveille.

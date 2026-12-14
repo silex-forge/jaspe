@@ -51,6 +51,21 @@ pub trait Client {
     /// chaque `Resized` le tampon est neuf (rempli de `surface`) et
     /// l'application le redessine en entier.
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect;
+
+    /// Ce que l'application demande au bureau, lu après chaque événement
+    /// qu'elle a reçu ; rien par défaut.
+    fn request(&mut self) -> Option<ClientRequest> {
+        None
+    }
+}
+
+/// Demande d'une application au bureau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientRequest {
+    /// Lancer l'application de ce rang du lanceur, comme l'utilisateur le
+    /// ferait : sa fenêtre s'ouvre devant, ou revient si elle est à
+    /// instance unique.
+    Launch(usize),
 }
 
 /// Une application lancée : sa fenêtre et elle.
@@ -155,6 +170,8 @@ pub struct Session<'f, 'a> {
     clients: Vec<(WindowId, Option<usize>, Box<dyn Client>)>,
     /// Demandes au système, pas encore lues.
     requests: Vec<Request>,
+    /// Lancements demandés par les applications, pas encore faits.
+    asked: Vec<usize>,
 }
 
 impl core::fmt::Debug for Session<'_, '_> {
@@ -192,6 +209,7 @@ impl<'f, 'a> Session<'f, 'a> {
             shell,
             clients: Vec::new(),
             requests: Vec::new(),
+            asked: Vec::new(),
         };
         for app in setup.autostart {
             session.launch(*app)?;
@@ -428,6 +446,11 @@ impl<'f, 'a> Session<'f, 'a> {
         let buffer = self.desktop.buffer(window)?;
         let whole = Rect::from_origin_size(Point::ORIGIN, buffer.logical_size());
         let drawn = client.event(event, buffer, look);
+        if let Some(ClientRequest::Launch(app)) = client.request()
+            && self.asked.len() < MAX_REQUESTS
+        {
+            self.asked.push(app);
+        }
         // Un tampon neuf est à montrer en entier, quoi qu'en dise
         // l'application.
         let damage = if matches!(event, ClientEvent::Resized(_)) {
@@ -444,7 +467,8 @@ impl<'f, 'a> Session<'f, 'a> {
     fn dispatch(&mut self) -> Result<(), DesktopError> {
         for _ in 0..MAX_ROUNDS {
             let events: Vec<DesktopEvent> = self.desktop.drain().collect();
-            if events.is_empty() {
+            let asked = core::mem::take(&mut self.asked);
+            if events.is_empty() && asked.is_empty() {
                 break;
             }
             for e in events {
@@ -467,26 +491,38 @@ impl<'f, 'a> Session<'f, 'a> {
                             self.requests.push(Request::PowerOff);
                         }
                     }
-                    DesktopEvent::Launch(app) => {
-                        if let Some(id) = self.running(app) {
-                            // Instance unique déjà ouverte : elle revient.
-                            match self.desktop.focus_window(id) {
-                                Ok(()) | Err(DesktopError::UnknownWindow) => {}
-                                Err(e) => return Err(e),
-                            }
-                        } else if let Some(launched) = self.shell.launch(app) {
-                            match self.open_quietly(launched, Some(app)) {
-                                // Trop de fenêtres : le lancement est
-                                // perdu, le bureau continue.
-                                Ok(_) | Err(DesktopError::TooManyWindows) => {}
-                                Err(e) => return Err(e),
-                            }
-                        }
-                    }
+                    DesktopEvent::Launch(app) => self.start(app)?,
                 }
+            }
+            // Ce que les applications ont demandé pendant ce tour ; les
+            // tours sont bornés, une application qui en redemande sans
+            // fin ne retient pas le bureau.
+            for app in asked {
+                self.start(app)?;
             }
         }
         Ok(())
+    }
+
+    /// Lance `app` au milieu d'un tour : sa fenêtre s'ouvre devant, ou
+    /// revient si elle est à instance unique.
+    fn start(&mut self, app: usize) -> Result<(), DesktopError> {
+        if let Some(id) = self.running(app) {
+            // Instance unique déjà ouverte : elle revient.
+            return match self.desktop.focus_window(id) {
+                Ok(()) | Err(DesktopError::UnknownWindow) => Ok(()),
+                Err(e) => Err(e),
+            };
+        }
+        let Some(launched) = self.shell.launch(app) else {
+            return Ok(());
+        };
+        match self.open_quietly(launched, Some(app)) {
+            // Trop de fenêtres : le lancement est perdu, le bureau
+            // continue.
+            Ok(_) | Err(DesktopError::TooManyWindows) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// [`Session::open`] sans vider la file (l'appelant le fait) ; `app` :

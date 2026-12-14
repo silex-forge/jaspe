@@ -36,6 +36,7 @@ mod explorer;
 pub mod fake;
 mod files;
 mod inventory;
+mod notes;
 
 use alloc::boxed::Box;
 use alloc::vec;

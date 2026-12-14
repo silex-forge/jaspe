@@ -13,6 +13,8 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// Octets d'un chemin, au plus (ceux du protocole d'Ardoise).
 pub const MAX_PATH: usize = 255;
@@ -109,6 +111,15 @@ pub trait Files {
     /// [`FilesError::NotFound`], [`FilesError::IsDir`], ou tout autre refus
     /// du service.
     fn read(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, FilesError>;
+
+    /// Fait de `data` le contenu entier du fichier `path`, créé s'il
+    /// manque. Après un refus, le fichier peut être absent, vide ou
+    /// inchangé : l'appelant garde ses données et le dit.
+    ///
+    /// # Errors
+    /// [`FilesError::IsDir`], [`FilesError::NotFound`] (dossier parent),
+    /// [`FilesError::Full`], ou tout autre refus du service.
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError>;
 
     /// Crée le fichier vide `path`.
     ///
@@ -217,6 +228,49 @@ pub(crate) fn size_text(size: u64) -> String {
         1 => String::from("1 octet"),
         n => format!("{n} octets"),
     }
+}
+
+/// Appels de lecture pour un fichier, au plus : un service qui rend un
+/// octet à la fois ne retient pas l'application.
+const MAX_READS: usize = 1024;
+
+/// Lit le début de `path`, [`MAX_PREVIEW`] octets au plus.
+///
+/// # Errors
+/// Celles de [`Files::read`].
+pub(crate) fn read_start(files: &mut dyn Files, path: &str) -> Result<Vec<u8>, FilesError> {
+    let mut bytes = vec![0u8; MAX_PREVIEW];
+    let mut len = 0usize;
+    for _ in 0..MAX_READS {
+        let Some(rest) = bytes.get_mut(len..).filter(|r| !r.is_empty()) else {
+            break;
+        };
+        let room = rest.len();
+        let offset = u64::try_from(len).unwrap_or(u64::MAX);
+        match files.read(path, offset, rest)? {
+            0 => break,
+            n => len = len.saturating_add(n.min(room)),
+        }
+    }
+    bytes.truncate(len);
+    Ok(bytes)
+}
+
+/// Le texte de `bytes`, s'ils en sont un : de l'UTF-8 sans caractère de
+/// commande autre que la fin de ligne et la tabulation. Un caractère coupé
+/// par la borne de lecture n'est pas une faute : le texte s'arrête avant.
+pub(crate) fn text_of(bytes: &[u8]) -> Option<&str> {
+    let text = match core::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) if e.error_len().is_none() => {
+            core::str::from_utf8(bytes.get(..e.valid_up_to())?).ok()?
+        }
+        Err(_) => return None,
+    };
+    (!text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+    .then_some(text)
 }
 
 #[cfg(test)]

@@ -230,8 +230,6 @@ jaspe-desktop --test=session a_held_key_repeats_through_the_loop
 jaspe-desktop --test=session a_single_instance_application_comes_back_instead_of_opening_twice
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
 jaspe-desktop --test=session a_new_buffer_is_shown_whatever_the_application_says
-# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, les tests de jaspe-ui ajoutent les mêmes widgets
-jaspe-bureau --lib apps::tests::notes_keep_a_bounded_number_of_notes
 # Ignoré sous Miri seulement — deux lignes rastérisées au corps 42 ; sur l'hôte ; sous Miri, a_scaled_canvas_draws_text_at_the_multiplied_body parcourt le même dessin
 jaspe-text --test=paragraph a_scaled_canvas_multiplies_the_offsets_of_marks
 # Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system parcourt le système de fichiers et les tests de jaspe-ui les widgets
@@ -250,3 +248,15 @@ jaspe-desktop --test=session the_loop_follows_a_screen_that_changes_size
 jaspe-bureau --test=fichiers after_the_service_died_the_list_is_read_again
 # Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
 jaspe-bureau --test=fichiers the_explorer_says_what_the_platform_says_of_the_volume
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session an_application_asks_the_desktop_to_launch_another
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system (tests/fichiers.rs) parcourt l'écriture et les tests de jaspe-widgets la liste et le champ
+jaspe-bureau --test=notes notes_write_and_read_files_from_the_keyboard
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, the_memory_files_run_out_of_room (tests/fichiers.rs) parcourt le volume plein
+jaspe-bureau --test=notes a_refused_save_keeps_the_document_and_asks_again
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=notes without_a_file_service_notes_say_so
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=notes notes_are_saved_and_opened_with_the_mouse
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; le lancement demandé par une application n'est pas parcouru sous Miri
+jaspe-bureau --test=notes the_explorer_opens_a_text_in_notes

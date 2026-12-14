@@ -111,8 +111,6 @@ impl Bench {
         }
     }
 
-    /// Tape `text` sur un clavier français : cherche pour chaque caractère
-    /// la touche (et Maj ou AltGr) qui le donne.
     /// Frappe `usage` pendant que les touches `held` sont tenues.
     pub fn chord(&mut self, held: &[u8], usage: u8) {
         for &m in held {
@@ -130,6 +128,8 @@ impl Bench {
         }
     }
 
+    /// Tape `text` sur un clavier français : cherche pour chaque caractère
+    /// la touche (et Maj ou AltGr) qui le donne.
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
             let (usage, held) = find_key(c).unwrap_or_else(|| panic!("« {c} » introuvable"));

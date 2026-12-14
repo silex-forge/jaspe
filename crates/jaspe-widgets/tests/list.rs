@@ -916,3 +916,27 @@ fn a_row_chosen_by_the_program_is_brought_into_view() {
     frame(&mut ui, W, H);
     assert_eq!((list(&ui, l).selected(), list(&ui, l).offset()), (None, 0));
 }
+
+/// Un clic choisit la rangée ; un second clic sur la rangée déjà choisie
+/// l'active, comme Entrée. Les entrées n'ont pas d'heure : pas de délai
+/// de double-clic, le second clic vaut quel que soit le temps passé.
+#[test]
+fn a_second_click_on_the_chosen_row_activates_it() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 50, false);
+    let r = ui.rect(l).unwrap();
+    let at = |row: i32| Point::new(r.x0() + 40, r.y0() + 32 * row + 5);
+    let click = |ui: &mut Ui<'_, '_>, p: Point| {
+        send(ui, Input::PointerDown(p, Mouse::Primary));
+        send(ui, Input::PointerUp(p, Mouse::Primary));
+        ui.drain_actions()
+            .filter(|a| a.id == l)
+            .map(|a| a.kind)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(click(&mut ui, at(2)), [ActionKind::Selected(2)]);
+    assert_eq!(click(&mut ui, at(2)), [ActionKind::Activated]);
+    // Une autre rangée : choisie, pas activée.
+    assert_eq!(click(&mut ui, at(4)), [ActionKind::Selected(4)]);
+    assert_eq!(list(&ui, l).selected(), Some(4));
+}

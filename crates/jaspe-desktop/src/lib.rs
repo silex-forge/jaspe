@@ -25,6 +25,7 @@ extern crate alloc;
 mod chrome;
 mod desktop;
 mod input;
+mod remote;
 mod seat;
 mod session;
 mod stack;
@@ -38,6 +39,7 @@ pub use input::{
     Device, DeviceEvent, Devices, Inputs, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS,
 };
 pub use jaspe_geom::Scale;
+pub use remote::RemoteClient;
 pub use seat::{
     Chrome, ClientEvent, Event, KEY_STEP, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat,
 };

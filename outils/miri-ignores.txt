@@ -274,3 +274,9 @@ jaspe-bureau --test=notes an_existing_line_is_edited_in_place
 jaspe-bureau --test=notes notes_refuse_what_they_cannot_hold
 # Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, the_memory_files_keep_the_rules_of_a_file_system parcourt la suppression
 jaspe-bureau --test=fichiers a_delete_asked_for_one_entry_does_not_remove_another
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, les tests de jaspe-wire parcourent le protocole et a_small_desktop_composes_every_layer la composition
+jaspe-desktop --test=remote a_remote_application_draws_in_a_window_of_the_desktop
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, les tests de jaspe-wire parcourent le protocole
+jaspe-desktop --test=remote a_silent_application_does_not_keep_its_window
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720, deux fils et des attentes ; sur l'hôte ; sous Miri, les tests de jaspe-wire parcourent le protocole
+jaspe-desktop --test=remote a_remote_application_runs_in_another_thread

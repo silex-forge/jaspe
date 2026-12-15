@@ -15,6 +15,7 @@ jaspe-raster = { path = "../jaspe-raster" }
 jaspe-theme = { path = "../jaspe-theme" }
 jaspe-ui = { path = "../jaspe-ui" }
 jaspe-widgets = { path = "../jaspe-widgets" }
+jaspe-wire = { path = "../jaspe-wire" }
 
 [dev-dependencies]
 jaspe-iconpark = { path = "../jaspe-iconpark" }

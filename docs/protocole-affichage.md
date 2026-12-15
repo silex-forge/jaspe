@@ -17,10 +17,13 @@ qui ne dépend d'aucun noyau :
 | `server` | côté compositeur : une `Window` par fenêtre, au-dessus d'un `Port` |
 
 **État.** Le codage et les deux côtés sont essayés sur l'hôte, reliés par
-un faux transport (`crates/jaspe-wire/tests/wire.rs`). Rien n'a tourné sur
-Basalte : ni `Transport` ni `Port` n'ont de réalisation réelle, et le
-bureau ne sait pas encore ouvrir une fenêtre pour une `Window` (voir
-« Ce qui reste »).
+un faux transport (`crates/jaspe-wire/tests/wire.rs`). Depuis 0.62.0 le
+bureau ouvre une fenêtre pour une application jointe par un `Port`
+(`jaspe_desktop::RemoteClient`, § 7), essayé sur l'hôte avec une
+application dans le même fil puis dans un autre fil
+(`crates/jaspe-desktop/tests/remote.rs`). Rien n'a tourné sur Basalte :
+ni `Transport` ni `Port` n'y ont de réalisation, et aucune application
+ne vit encore dans son propre processus (voir « Ce qui reste »).
 
 ## 1. Ce que le noyau doit offrir
 
@@ -199,12 +202,57 @@ de la mémoire partagée.
 
 ## 6. Ce qui reste
 
-- **Le bureau ne branche pas encore `Window`.** Il faut un `Client` de
-  `jaspe-desktop` qui possède une `Window<P>`, y pousse ce que la session
-  lui livre et recopie par `serve` ; et un réveil de la session quand une
-  demande arrive hors de toute entrée (l'application dessine d'elle-même
-  après une attente).
 - **Réalisation sur Basalte** de `Transport` (application) et de `Port`
-  (bureau) : à l'assemblage, avec l'ABI publiée.
-- Titre et icône de la fenêtre, taille minimale souhaitée, presse-papiers,
-  curseur du pointeur, plusieurs fenêtres : pas dans la version 1.
+  (bureau) : à l'assemblage, avec l'ABI publiée (§ 7).
+- **Le réveil du bureau** quand une application appelle hors de toute
+  entrée : `Platform::wait` doit rendre la main (§ 7).
+- Titre et icône de la fenêtre, taille minimale souhaitée, fermeture
+  refusée par l'application (« un programme tourne encore »), touches
+  brutes, presse-papiers, curseur du pointeur, plusieurs fenêtres : pas
+  dans la version 1.
+
+## 7. Le bureau et la plateforme
+
+`jaspe_desktop::RemoteClient<P: Port>` est une `Client` comme une autre :
+le lanceur (`Shell::launch`) la rend dans `Launched::client`, avec le nom,
+la taille et la taille minimale de la fenêtre, pour une application qu'il
+vient de lancer dans un autre processus.
+
+| Ce que fait `RemoteClient` | Quand |
+|---|---|
+| configure la fenêtre du protocole (taille, échelle, thème, schéma, sens) | au premier événement et à chaque changement du tampon ou de l'allure |
+| met en file `Input`, `Focused`, `CloseRequested` | à chaque événement que le bureau livre à la fenêtre |
+| sert les demandes en attente et recopie les zones validées | à chaque événement, et à chaque tour du bureau (`Client::poll`, appelé par `Session::poll`, que `Session::run` fait avant de dessiner) |
+| demande au bureau de fermer la fenêtre | quand l'application est partie (`Bye`) |
+| laisse fermer une fenêtre dont l'application ne répond pas | à la seconde demande de fermeture restée sans réponse |
+
+Ce que la plateforme doit fournir, par fenêtre d'application isolée :
+
+1. **Un point d'appel** propre à cette application, dont le bureau tient
+   le côté receveur : `Port::receive` rend, sans attendre, le prochain
+   appel de quatre mots et la poignée qui l'accompagne ; `Port::reply` y
+   répond. Un seul appel est en cours à la fois (l'application attend sa
+   réponse).
+2. **La mémoire partagée de la surface**, créée par l'application, que
+   le bureau reçoit en lecture seule avec `Attach` et projette :
+   `SharedRead::len` et `SharedRead::read`. Une par configuration ;
+   l'ancienne est lâchée quand la fenêtre change de taille. Sa taille est
+   `largeur × hauteur × 4` octets, en pixels de l'écran.
+3. **Un réveil vers l'application** : `Port::signal`, sans bloquer, que
+   l'application attend dans `Transport::wait`. Plusieurs signaux avant
+   une attente n'en valent qu'un.
+4. **Un réveil du bureau** : quand un appel arrive sur un de ces points,
+   `Platform::wait` rend la main, que la session fasse son tour
+   (`Session::run` appelle `Session::poll`). Sans lui, ce qu'une
+   application dessine d'elle-même n'apparaît qu'à la prochaine entrée de
+   l'utilisateur ou à la prochaine échéance de l'horloge.
+5. **La mort de l'application** : le lanceur le sait par le noyau ; à lui
+   de faire fermer la fenêtre. `RemoteClient` ne la voit pas : un port
+   muet n'est pas un port mort. *Manque* : le bureau n'a pas encore
+   d'entrée « ferme la fenêtre de cette application » venue de la
+   plateforme — la seconde demande de fermeture de l'utilisateur est le
+   seul recours aujourd'hui.
+
+Côté application, `Transport` demande : créer une mémoire partagée
+(`share`), l'appel synchrone avec une poignée en lecture seule (`call`),
+attendre le signal (`wait`).

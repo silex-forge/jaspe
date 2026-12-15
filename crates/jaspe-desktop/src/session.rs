@@ -52,6 +52,14 @@ pub trait Client {
     /// l'application le redessine en entier.
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect;
 
+    /// Tour du bureau sans événement pour cette fenêtre : une application
+    /// qui vit dans un autre processus ([`crate::RemoteClient`]) y sert ce
+    /// qu'elle a demandé depuis le dernier tour et rend la zone à montrer.
+    /// Appelé par [`Session::poll`] ; par défaut : rien.
+    fn poll(&mut self, _buffer: &mut Surface, _look: Look) -> Rect {
+        Rect::EMPTY
+    }
+
     /// Ce que l'application demande au bureau, lu après chaque événement
     /// qu'elle a reçu ; rien par défaut.
     /// relue jusqu'à `None`, quatre fois au plus par événement.
@@ -455,6 +463,9 @@ impl<'f, 'a> Session<'f, 'a> {
             if size != self.desktop.device() {
                 self.resize(size)?;
             }
+            // Ce que les applications d'autres processus ont dessiné
+            // depuis le dernier tour.
+            self.poll()?;
             self.render(platform.screen())?;
             if !platform.wait(deadline) {
                 return Ok(());
@@ -462,16 +473,40 @@ impl<'f, 'a> Session<'f, 'a> {
         }
     }
 
+    /// Un tour pour chaque application, sans événement ([`Client::poll`]) :
+    /// ce que celles d'autres processus ont dessiné entre dans leurs
+    /// fenêtres, leurs demandes (fermer, titre) sont suivies.
+    /// [`Session::run`] le fait à chaque tour ; qui conduit la session
+    /// lui-même l'appelle quand une application le réveille.
+    ///
+    /// # Errors
+    /// Celles de [`Session::feed`].
+    pub fn poll(&mut self) -> Result<(), DesktopError> {
+        let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
+        for window in windows {
+            self.turn(window, None)?;
+        }
+        self.dispatch()
+    }
+
     /// Donne `event` à l'application de la fenêtre et abîme ce qu'elle a
     /// redessiné.
     fn deliver(&mut self, window: WindowId, event: ClientEvent) -> Result<(), DesktopError> {
+        self.turn(window, Some(event))
+    }
+
+    /// Un tour de l'application de `window` : `event`, ou rien de neuf.
+    fn turn(&mut self, window: WindowId, event: Option<ClientEvent>) -> Result<(), DesktopError> {
         let Some((_, _, client)) = self.clients.iter_mut().find(|c| c.0 == window) else {
             return Ok(());
         };
         let look = self.desktop.look();
         let buffer = self.desktop.buffer(window)?;
         let whole = Rect::from_origin_size(Point::ORIGIN, buffer.logical_size());
-        let drawn = client.event(event, buffer, look);
+        let drawn = match event {
+            Some(event) => client.event(event, buffer, look),
+            None => client.poll(buffer, look),
+        };
         let mut asked = Vec::new();
         for _ in 0..MAX_ASKED {
             match client.request() {
@@ -496,7 +531,7 @@ impl<'f, 'a> Session<'f, 'a> {
         }
         // Un tampon neuf est à montrer en entier, quoi qu'en dise
         // l'application.
-        let damage = if matches!(event, ClientEvent::Resized(_)) {
+        let damage = if matches!(event, Some(ClientEvent::Resized(_))) {
             whole
         } else {
             drawn

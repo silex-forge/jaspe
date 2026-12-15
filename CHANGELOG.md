@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.62.2 — 2026-12-15 · « Miri sous le plafond de la CI »
+
+- **Deux essais allégés sous Miri seulement** (`crates/jaspe-desktop/tests/echelle.rs`), parce que la CI de 0.62.1 a échoué sur la tranche Miri 6/6 sans aucun essai faux : `damage_is_presented_in_pixels_of_the_screen` y a pris 301 s de processeur pour un plafond de 300 s (115 s sur la machine de travail : la CI est deux à trois fois plus lente, la marge de moitié mesurée ici ne la couvrait pas).
+- `damage_is_presented_in_pixels_of_the_screen` : sous Miri, écran de 64 × 48 unités au lieu de 120 × 80 (toujours un seul déplacement du pointeur et la seule échelle 2). 50 s de processeur ici au lieu de 115.
+- `the_band_left_by_the_scale_is_painted_and_presented` (199 s dans la CI) : sous Miri, écran de 81 × 41 unités (163 × 83 pixels) au lieu de 121 × 81 (243 × 163) ; même bande d'un pixel à droite et en bas, pointeur à droite du panneau. 40 s ici au lieu de 107. L'essai est écrit une fois, en fonction de la taille.
+- **Hors Miri, rien ne change** : les deux essais gardent leurs tailles (120 × 80 aux échelles 1, 2 et 3 avec deux déplacements ; 243 × 163), et les mêmes zones attendues au pixel près. Sous Miri, ce qui n'est plus parcouru : l'échelle 3, le second déplacement (déjà depuis 0.61.0) et les grandes tailles — Miri y cherche des fautes de mémoire, pas des pixels.
+- Non touchés, et proches du plafond dans la même CI : `jaspe-widgets --test=incremental a_direction_change_redraws_every_text` (245 s), `jaspe-widgets --test=launcher the_accessible_name_is_the_chosen_tile_with_its_role` (206 s), `jaspe-theme --test=theme values_come_from_tokens_toml` (185 s), `jaspe-desktop --test=desktop a_small_desktop_composes_every_layer` (171 s). Tous sous 150 s ici.
+- Aucun changement de code livré : essais seulement.
+
 ## 0.62.1 — 2026-12-15 · « La police était déjà là »
 
 - **`docs/design/terminal.md` redressé** : le document disait que Jaspe n'embarque qu'une police à chasse variable. C'est faux : JetBrains Mono (variable, 187 208 octets, SIL Open Font License 1.1) est dans `assets/fonts/` depuis les premières versions et le moteur de `jaspe-text` la lit dans ses essais. Aucune application ne s'en sert encore ; son poids dans un binaire de terminal n'est pas mesuré.

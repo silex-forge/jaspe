@@ -212,8 +212,16 @@ fn damage_is_presented_in_pixels_of_the_screen() {
     // des dizaines de secondes, et le second ne parcourt rien de plus.
     let both = [Point::new(30, 20), Point::new(31, 42)];
     let moves: &[Point] = if cfg!(miri) { &both[..1] } else { &both };
+    // Sous Miri, un écran réduit : la CI y a dépassé son plafond de 300 s
+    // en 120 × 80 (trois rendus entiers, dont un à l'échelle 2). Le rapport
+    // entre les zones des deux échelles ne dépend pas de la taille.
+    let units = if cfg!(miri) {
+        Size::new(64, 48)
+    } else {
+        Size::new(120, 80)
+    };
     let run = |k: u8| -> Vec<Rect> {
-        let device = scale(k).size(Size::new(120, 80));
+        let device = scale(k).size(units);
         let mut d = env.desktop(device, scaled(Theme::Dark, k));
         d.set_cursor(true);
         let mut out = Recorder {
@@ -247,21 +255,35 @@ fn damage_is_presented_in_pixels_of_the_screen() {
 #[test]
 fn the_band_left_by_the_scale_is_painted_and_presented() {
     let env = Env::new();
-    let device = Size::new(243, 163);
+    // Sous Miri, un écran de 81 × 41 unités au lieu de 121 × 81 : deux
+    // rendus entiers à l'échelle 2 y coûtaient 199 s dans la CI. Les deux
+    // tailles laissent la même bande d'un pixel à droite et en bas, et le
+    // pointeur y reste à droite du panneau.
+    let (units, clear, corner) = if cfg!(miri) {
+        (Size::new(81, 41), Point::new(60, 10), Point::new(80, 40))
+    } else {
+        (Size::new(121, 81), Point::new(70, 20), Point::new(120, 80))
+    };
+    let device = Size::new(units.width * 2 + 1, units.height * 2 + 1);
+    let w = i32::try_from(device.width).unwrap();
+    let h = i32::try_from(device.height).unwrap();
     let l = scaled(Theme::Dark, 2);
     let mut d = env.desktop(device, l);
-    assert_eq!((d.scale(), d.screen()), (scale(2), Size::new(121, 81)));
+    assert_eq!((d.scale(), d.screen()), (scale(2), units));
     let mut out = screen(device);
     let stats = d.render(&mut out).unwrap();
-    assert_eq!(stats.pixels, 243 * 163);
+    assert_eq!(
+        stats.pixels,
+        u64::from(device.width) * u64::from(device.height)
+    );
     assert!(
         out.data().iter().all(|p| *p != 0xFF00_FF00),
         "tout est peint"
     );
     let band = [
-        Point::new(242, 10),
-        Point::new(10, 162),
-        Point::new(242, 162),
+        Point::new(w - 1, 10),
+        Point::new(10, h - 1),
+        Point::new(w - 1, h - 1),
     ];
     for p in band {
         assert_eq!(out.pixel(p.x, p.y), Some(token(l, Token::Bureau)), "{p:?}");
@@ -284,15 +306,16 @@ fn the_band_left_by_the_scale_is_painted_and_presented() {
         frames: Vec::new(),
     };
     d.set_cursor(true);
-    d.handle(RawInput::PointerMove(Point::new(70, 20))).unwrap();
+    d.handle(RawInput::PointerMove(clear)).unwrap();
     d.render(&mut rec).unwrap();
-    assert_eq!(rec.rects, [Rect::from_ltrb(140, 40, 164, 78)]);
-    d.handle(RawInput::PointerMove(Point::new(120, 80)))
-        .unwrap();
+    // Le curseur : 12 × 19 unités, soit 24 × 38 pixels à l'échelle 2.
+    let (x, y) = (clear.x * 2, clear.y * 2);
+    assert_eq!(rec.rects, [Rect::from_ltrb(x, y, x + 24, y + 38)]);
+    d.handle(RawInput::PointerMove(corner)).unwrap();
     d.render(&mut rec).unwrap();
     assert_eq!(
         rec.rects.last(),
-        Some(&Rect::from_ltrb(240, 160, 243, 163)),
+        Some(&Rect::from_ltrb(w - 3, h - 3, w, h)),
         "le curseur au coin : jusqu'au bord de l'écran"
     );
 }

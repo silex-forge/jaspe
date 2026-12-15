@@ -63,6 +63,9 @@ fn names_and_paths_are_checked() {
     assert_eq!(join("a", ".."), Err(FilesError::BadName));
     assert_eq!(join("a", "b/c"), Err(FilesError::BadName));
     // Le chemin entier est borné, pas seulement le nom.
+    // Un chemin de la longueur limite est admis, un octet de plus non.
+    assert!(valid_path(&"n".repeat(MAX_PATH)));
+    assert!(!valid_path(&format!("a/{}", "n".repeat(MAX_PATH - 1))));
     let long = "n".repeat(MAX_PATH - 2);
     assert_eq!(join("a", &long).map(|p| p.len()), Ok(MAX_PATH));
     assert_eq!(join("ab", &long), Err(FilesError::BadName));

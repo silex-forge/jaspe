@@ -53,7 +53,9 @@ run e-txt $EX 's/end\.eq_ignore_ascii_case\("\.txt"\)/end.eq_ignore_ascii_case("
 run e-txt-len $EX 's/name\.len\(\) > 4\n/name.len() > 40\n/' "${TB[@]}"
 run e-f2 $EX 's/Key::F2 if !mods\.ctrl/Key::F2 if mods.ctrl/' "${TB[@]}"
 run e-delete-confirm $EX 's/if !confirmed \{/if false {/' "${TB[@]}"
-run e-delete-name $EX 's/self\.pending == Some\(Pending::Delete\(name\.clone\(\)\)\)/matches!(self.pending, Some(Pending::Delete(_)))/' "${TB[@]}"
+# (La confirmation est gardée deux fois — le nom comparé, et la demande
+# retirée dès qu'on choisit autre chose — : ôter l'une des deux gardes ne
+# change rien, ces deux mutants-là seraient équivalents et n'y sont pas.)
 run e-refuse-dead $EX 's/if error != FilesError::Unavailable \{/if true {/' "${TB[@]}"
 run e-ask-notes $EX 's/self\.ask = Some\(ClientRequest::Launch\(NOTES\)\);//' "${TB[@]}"
 run f-name-dot $FI 's/&& name != "\.\."/\&\& name != "..."/' "${TB[@]}"
@@ -73,7 +75,7 @@ run i-pci-only $IV 's/if section == Section::Pci \{/if true {/' "${TB[@]}"
 run i-max-lines $IV 's/if out\.len\(\) < MAX_LINES \{/if out.len() <= MAX_LINES {/' "${TB[@]}"
 # Le bureau : fermeture consultée, titre, demandes.
 run ss-consult $SS 's/\.is_none_or\(\|c\| c\.2\.may_close\(\)\)/.is_none_or(|_| true)/' "${TD[@]}"
-run ss-power-held $SS 's/None if self\.requests\.len\(\) < MAX_REQUESTS => \{\n                                self\.requests\.push\(Request::PowerOff\);\n                            \}\n                            None => \{\}/_ => self.requests.push(Request::PowerOff),/' "${TD[@]}"
+run ss-power-held $SS 's/held = Some\(window\);/held = None;/' "${TD[@]}"
 run ss-power-focus $SS 's/Some\(window\) => match self\.desktop\.focus_window\(window\) \{/Some(window) => match Ok::<(), DesktopError>(drop(window)) {/' "${TD[@]}"
 run ss-power-closes $SS 's/if !self\.consult\(window\)\? && held\.is_none\(\) \{\n                                held = Some\(window\);\n                            \}/if !self.consult(window)? \&\& held.is_none() {\n                                held = Some(window);\n                            } else {\n                                self.close(window)?;\n                            }/' "${TD[@]}"
 run ss-title $SS 's/ClientRequest::Title\(title\) => match self\.desktop\.set_title\(window, &title\) \{/ClientRequest::Title(title) => match Ok::<(), DesktopError>(drop(title)) {/' "${TD[@]}"

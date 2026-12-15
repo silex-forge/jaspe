@@ -200,6 +200,17 @@ fn without_a_file_service_notes_say_so() {
     bench.chord(&[CTRL], S);
     session.run(&mut bench).unwrap();
     assert_digest("notes_800x600_sans_service_sombre", &pnm(&bench.display));
+    // « Enregistrer sous » ne demande pas de chemin non plus : ce qu'on
+    // tape ensuite reste une ligne du texte.
+    bench.chord(&[CTRL, SHIFT], S);
+    bench.type_text("lait");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL, SHIFT], S);
+    session.run(&mut bench).unwrap();
+    assert_digest(
+        "notes_800x600_sans_service_sous_sombre",
+        &pnm(&bench.display),
+    );
 }
 
 /// À la souris : le bouton « Ajouter », puis les outils Enregistrer et
@@ -539,7 +550,7 @@ fn an_existing_line_is_edited_in_place() {
 
 /// Ce que « Notes » ne peut pas tenir n'est pas ouvert, et le texte en
 /// cours reste : un fichier de plus de 65 536 octets, de plus de 4096
-/// lignes, un binaire. Une ligne plus longue que le champ ne se corrige
+/// lignes, un binaire, un texte qui porte un octet nul. Une ligne plus longue que le champ ne se corrige
 /// pas (elle y serait coupée). Suppr dans le champ n'ôte pas de ligne.
 #[test]
 #[cfg_attr(
@@ -552,6 +563,7 @@ fn notes_refuse_what_they_cannot_hold() {
     {
         let mut fs = fs.borrow_mut();
         fs.write("gros.txt", &vec![b'a'; 65_537]).unwrap();
+        fs.write("nul.txt", b"a\0b\n").unwrap();
         fs.write("lignes.txt", "x\n".repeat(4097).as_bytes())
             .unwrap();
         fs.write("long.txt", format!("{long}\nfin\n").as_bytes())
@@ -561,7 +573,7 @@ fn notes_refuse_what_they_cannot_hold() {
     let mut bench = Bench::sized(SMALL);
     bench.type_text("à moi");
     bench.tap(ENTER);
-    for path in ["gros.txt", "lignes.txt", "silex.bin"] {
+    for path in ["gros.txt", "lignes.txt", "silex.bin", "nul.txt"] {
         // Texte modifié : « Ne pas enregistrer », puis le chemin, refusé.
         bench.chord(&[CTRL], O);
         bench.tap(TAB);

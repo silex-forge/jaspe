@@ -2,6 +2,11 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.60.1 — 2026-12-15 · « Les trous de la campagne de mutations »
+
+- **Campagne de mutations des applications jouée sur 0.60.0** (`outils/mutants-applications.sh`) : 49 essayées, 44 tuées, 5 survivantes. Trois étaient des trous d'essais, comblés ici : sans service de fichiers, « Enregistrer sous » ne pose pas la question du chemin (image de référence) ; un chemin de la longueur limite est admis, un octet de plus non ; un texte qui porte un octet nul n'est pas ouvert par « Notes ». Deux étaient des mutants mal choisis : celui de l'arrêt retenu ne changeait que la borne du nombre de demandes (remplacé par un mutant qui oublie le refus), et celui de la confirmation de suppression était équivalent — elle est gardée deux fois, par le nom comparé et par la demande retirée dès qu'on choisit autre chose (retiré de la liste, dit dans le script). La liste compte 48 mutants.
+- Aucun changement de comportement : essais et outil seulement.
+
 ## 0.60.0 — 2026-12-15 · « Notes ne perd plus un texte »
 
 - **« Notes » ne perd plus un texte sans le demander.** Fermer la fenêtre, arrêter le bureau ou ouvrir un autre fichier alors que le texte est modifié pose la question « Enregistrer », « Ne pas enregistrer », « Annuler » : trois boutons dans la rangée du bas, au clavier (le premier a le clavier ; Tab, Entrée ; Échap annule) et à la souris. « Enregistrer » demande le chemin si le document n'en a pas ; la fermeture ou l'ouverture qui attendait ne se fait que si l'écriture réussit. Un document intact se ferme sans rien demander.

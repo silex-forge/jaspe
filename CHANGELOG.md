@@ -2,6 +2,13 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.62.1 — 2026-12-15 · « La police était déjà là »
+
+- **`docs/design/terminal.md` redressé** : le document disait que Jaspe n'embarque qu'une police à chasse variable. C'est faux : JetBrains Mono (variable, 187 208 octets, SIL Open Font License 1.1) est dans `assets/fonts/` depuis les premières versions et le moteur de `jaspe-text` la lit dans ses essais. Aucune application ne s'en sert encore ; son poids dans un binaire de terminal n'est pas mesuré.
+- Le même document disait `jaspe-wire` « écrit, jamais compilé » : il est livré et testé sur l'hôte depuis 0.61.0, et le bureau en tient le côté compositeur depuis 0.62.0 (application d'essai dans un autre fil, jamais dans un autre processus ni sur Basalte). Le titre changé par l'application, les touches brutes et le presse-papiers n'y sont pas.
+- L'ordre proposé (§ 9) porte son état : la console minimale n'est pas livrée — travail commencé, jamais compilé, rangé sur une branche locale hors de toute version.
+- Aucun changement de code ni de comportement : version documentaire.
+
 ## 0.62.0 — 2026-12-15 · « Une fenêtre pour une application d'ailleurs »
 
 - **Le bureau ouvre une fenêtre pour une application d'un autre processus** : `jaspe_desktop::RemoteClient<P: Port>` tient le côté compositeur de `jaspe-wire`. Il configure la fenêtre du protocole d'après le tampon et l'allure (taille, échelle, thème, schéma, sens), met en file pour l'application les entrées, le focus et la demande de fermeture, et recopie dans le tampon de la fenêtre les zones qu'elle a validées. La fenêtre part quand l'application s'en va ; une application qui ne répond pas ne la retient pas : la seconde demande de fermeture la ferme.

@@ -50,10 +50,10 @@ transparence) attendent le rendu sur carte graphique
 
 | Besoin | État |
 |---|---|
-| **Protocole d'affichage hors processus** (`jaspe-wire`) : surface partagée, `Commit` avec zone abîmée, `Configure` (taille, échelle, thème), entrées, focus, demande de fermeture | écrit, jamais compilé ; à livrer avant tout |
+| **Protocole d'affichage hors processus** (`jaspe-wire`) : surface partagée, `Commit` avec zone abîmée, `Configure` (taille, échelle, thème), entrées, focus, demande de fermeture | livré et testé sur l'hôte avec un faux transport (0.61.0) ; côté bureau, `jaspe_desktop::RemoteClient` (0.62.0), essayé avec une application d'essai dans un autre fil, jamais dans un autre processus ni sur Basalte. Le titre changé par l'application, les touches brutes et le presse-papiers n'y sont pas encore |
 | **Titre de fenêtre changé par l'application** (`OSC 0/2`) | fait dans le bureau (0.60.0, `ClientRequest::Title`) ; à porter dans `jaspe-wire` |
 | **Fermeture consultée** (« un programme tourne encore ») | fait dans le bureau (0.60.0, `Client::may_close`) ; à porter dans `jaspe-wire` |
-| **Texte à chasse fixe** : une police à chasse fixe embarquée, ou un atlas pré-rendu (`jaspe-atlas`) pour ne pas embarquer le moteur de polices dans chaque terminal | manque : Jaspe n'embarque qu'une police à chasse variable. Choisir une police sous licence permissive, mesurer son poids |
+| **Texte à chasse fixe** : une police à chasse fixe embarquée, ou un atlas pré-rendu (`jaspe-atlas`) pour ne pas embarquer le moteur de polices dans chaque terminal | la police existe : JetBrains Mono (variable, 187 208 octets, SIL Open Font License 1.1) est dans `assets/fonts/` depuis les premières versions, et le moteur de `jaspe-text` la lit dans ses essais. Aucune application ne s'en sert encore, et son poids dans un binaire de terminal n'est pas mesuré ; reste à choisir entre l'embarquer et un atlas pré-rendu |
 | **Dessin de grille** : cellules de taille fixe, fond et encre par cellule, gras, souligné, inversé, curseur (bloc, barre, souligné), 16 + 256 couleurs et couleurs directes | `jaspe-raster` remplit et pose des glyphes ; rien n'est écrit pour une grille. La console minimale (§ 8) le fera une première fois |
 | **Clavier complet** : touches de fonction, Inser, pavé numérique, Ctrl+lettre livré tel quel, Alt comme préfixe | manque : `jaspe_ui::Key` ne connaît que F2 ; `Input::Text` porte le texte saisi. Il faut une touche brute (usage HID + modificateurs) dans les entrées remises par `jaspe-wire`, que rustty encode lui-même (il a déjà `keyboard/encode.rs`) |
 | **Pointeur** : boutons, molette, position en cellules (rapport de souris xterm) | les entrées existent ; la molette est à vérifier de bout en bout |
@@ -184,6 +184,13 @@ dans le bureau et à éprouver `jaspe-wire` avec un vrai client.
 4. rustty : `rustty-vt` sans `std` ; traits de pseudo-terminal, de rendu
    et de fenêtre ; `rustty-silex`.
 5. Un interpréteur aux commandes internes.
+
+État à 0.62.1 : du point 1, `jaspe-wire` est compilé et testé avec un faux
+transport, demande de fermeture comprise ; le titre changé par
+l'application n'y est pas. Le point 3 n'est pas livré : la police existe
+dans le dépôt (§ 3) mais rien ne s'en sert, et la console minimale est un
+travail commencé, jamais compilé, rangé sur une branche locale hors de
+toute version. Les points 2, 4 et 5 ne sont pas de ce dépôt.
 6. Assemblage : terminal au manifeste, scénario « taper `echo`, lire la
    réponse ».
 

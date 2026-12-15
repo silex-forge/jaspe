@@ -208,7 +208,10 @@ impl Screen for Recorder {
 #[test]
 fn damage_is_presented_in_pixels_of_the_screen() {
     let env = Env::new();
-    let moves = [Point::new(30, 20), Point::new(31, 42)];
+    // Sous Miri, un seul déplacement du pointeur : chaque rendu y coûte
+    // des dizaines de secondes, et le second ne parcourt rien de plus.
+    let both = [Point::new(30, 20), Point::new(31, 42)];
+    let moves: &[Point] = if cfg!(miri) { &both[..1] } else { &both };
     let run = |k: u8| -> Vec<Rect> {
         let device = scale(k).size(Size::new(120, 80));
         let mut d = env.desktop(device, scaled(Theme::Dark, k));
@@ -221,7 +224,7 @@ fn damage_is_presented_in_pixels_of_the_screen() {
         d.render(&mut out).unwrap();
         assert_eq!(out.rects, [Rect::from_origin_size(Point::ORIGIN, device)]);
         out.rects.clear();
-        for p in moves {
+        for &p in moves {
             d.handle(RawInput::PointerMove(p)).unwrap();
             d.render(&mut out).unwrap();
         }

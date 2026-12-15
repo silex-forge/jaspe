@@ -130,7 +130,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
         # Le bureau tourne comme processus de Silex : sans `std` lui aussi
         # (docs/interface-bureau.md).
         step "cargo build --target $target (bureau)"
-        cargo build --release --target "$target" -p jaspe-desktop -p jaspe-bureau
+        cargo build --release --target "$target" -p jaspe-desktop -p jaspe-bureau -p jaspe-wire
         step "cargo build --target $target (profil de démarrage, atlas)"
         cargo build --release --target "$target" -p jaspe-boot --no-default-features --features atlas
     done

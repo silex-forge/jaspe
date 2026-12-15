@@ -1,0 +1,18 @@
+[package]
+name = "jaspe-wire"
+description = "Protocole d'affichage de Jaspe : une application dans son processus dessine dans une surface en mémoire partagée, le compositeur la copie dans sa fenêtre ; messages de quatre mots, côté application et côté compositeur, sans dépendre d'un noyau"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-theme = { path = "../jaspe-theme" }
+jaspe-ui = { path = "../jaspe-ui" }
+
+[lints]
+workspace = true

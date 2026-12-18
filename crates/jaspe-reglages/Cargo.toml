@@ -1,0 +1,15 @@
+[package]
+name = "jaspe-reglages"
+description = "Magasin de réglages de Silex : clés typées décrites par un schéma, droits par application, abonnements, format de fichier et protocole du service reglagesd, sans dépendre d'un noyau"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

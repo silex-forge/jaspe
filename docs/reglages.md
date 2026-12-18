@@ -1,6 +1,6 @@
 # Réglages : le magasin et le service `reglagesd`
 
-État : 0.63.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Le processus `reglagesd` (appels de Basalte, fichier sur Ardoise) est dans l'assemblage (`os`) : il ne fait que relier un transport et un disque à la logique décrite ici.
+État : 0.64.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
 
 Le modèle est celui de GSettings et de dconf, en plus simple : les réglages sont des **clés typées décrites par un schéma**, gardées par un **service** séparé de l'interface. L'application Réglages n'est qu'un client parmi d'autres ; le bureau en est un autre, abonné à ses propres clés, et c'est lui qui applique un changement.
 
@@ -63,3 +63,22 @@ Un refus est `[code, détail]` : 1 clé inconnue, 2 refusé, 3 valeur refusée (
 - disque illisible au démarrage, ou écriture refusée ensuite : `Keeping::DiskFailed` — en mémoire seulement jusqu'au prochain démarrage, et un fichier illisible n'est jamais écrasé.
 
 Un fichier partiel (écriture coupée) est relu ligne par ligne, ou ignoré en entier s'il a perdu son en-tête : jamais de valeur hors de son schéma.
+
+## 7. Le bureau suit ses clés (0.64.0)
+
+`jaspe-desktop` a un réglage à appliquer, `Preference` : `Theme`, `Scheme` (l'accent), `Scale(Option<Scale>)`, `Layout`, `Clock(bool)` (l'heure dans le panneau) et `LauncherKey(bool)` (la touche Silex seule ouvre le lanceur ; le bouton-logo l'ouvre toujours, et Silex+lettre garde ses raccourcis). Le `Shell` les dit par `Shell::preferences(&mut Vec<Preference>)` (rien par défaut) ; la session les lit à sa création, avant les applications du démarrage, puis à chaque `Session::poll`, seize au plus par tour, et les applique aussitôt. Un thème ou un schéma changé à échelle égale fait redessiner chaque fenêtre (`ClientEvent::Resized` à sa taille) : tout le bureau change, sans redémarrage.
+
+Dans `jaspe-bureau`, le shell est abonné au préfixe `bureau` du magasin. Au premier tour il relit toutes les clés du bureau ; ensuite il ne reçoit que ce qui change, qui que ce soit qui l'écrive. Si le service ne répond plus, il se réabonne et relit tout quand le service revient. Le magasin vient de la plateforme (`Services::settings`). Sans lui, le bureau en tient un en mémoire dans son processus, qui part de ce que la plateforme a choisi (`Setup`) et que Réglages dit perdu à l'arrêt.
+
+## 8. L'application « Réglages » (0.64.0)
+
+Rang `jaspe_bureau::SETTINGS`, à instance unique, icône `setting-two`. Une fenêtre : à gauche la barre latérale (248 px), avec le champ de recherche puis la liste des catégories ; à droite le titre, une ligne d'état et le panneau, qui défile s'il est plus haut que la fenêtre.
+
+- **Catégories en 0.64.0** : Apparence, Bureau et lanceur, À propos. Les dix autres de la liste prévue (Réseau, Affichage, Clavier et souris, Applications, Confidentialité et autorisations, Utilisateurs, Langue et région, Date et heure, Stockage, Mises à jour) arrivent en 0.65.0.
+- **Apparence** : thème (Sombre, Clair), schéma de couleurs (Galet, Ardoise, Géode, Quartz, Pyrite, Onyx : l'accent des boutons choisis, du focus et des icônes). Le fond d'écran est absent : le bureau n'a pas d'image de fond, et le panneau le dit. Transparence et flou sont montrés grisés, avec « Nécessite le rendu par carte graphique » (`docs/design/effets.md`).
+- **Bureau et lanceur** : heure dans le panneau, touche Silex qui ouvre le lanceur.
+- **À propos** : Jaspe à sa version, puis les lignes que la plateforme donne (`Services::about`, couples libellé et valeur, par exemple chaque brique de Silex à sa version) ; un bouton ouvre « Matériel ».
+- **Recherche** : le champ cherche dans les libellés, les mots-clés et les choix, sans majuscules ni accents (`Store::search`, plus les réglages sans clé comme le fond d'écran) ; la liste montre alors les réglages trouvés, et Entrée ou un clic mène au panneau, focus sur le réglage. Ctrl+F revient au champ, Échap l'efface.
+- **Ce que la ligne d'état dit** : rien quand les réglages sont gardés sur disque ; « gardés en mémoire seulement : aucun volume persistant, ils seront perdus à l'arrêt » ; « le volume a refusé de les garder » ; le refus d'une écriture.
+- **Clavier** : Tab et Maj+Tab parcourent barre latérale et panneau ; flèches dans la liste ; Entrée sur une catégorie mène à son premier réglage ; Espace bascule un interrupteur ; les flèches changent le choix d'une liste. Le focus est l'anneau de la charte.
+- **Identité** : Réglages vit dans le processus du bureau et parle au magasin sous l'identité du bureau (`bureau`), qui a le droit d'écrire ses propres clés. Une application d'un autre processus aura sa propre identité, donnée par sa poignée.

@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.64.0 — 2026-12-18 · « Réglages »
+
+- **Nouvelle application « Réglages »** (`jaspe-bureau`, rang `SETTINGS`, instance unique, icône `setting-two`) : une fenêtre, une barre latérale de catégories avec icônes et une recherche en tête, le panneau à droite. Organisation dans l'esprit de GNOME et de macOS, écrite pour Jaspe, sans rien reprendre de leur code. Décrite dans `docs/reglages.md`, 8.
+- **Trois panneaux** : Apparence (thème sombre ou clair, schéma de couleurs qui porte l'accent ; le fond d'écran dit absent, la transparence et le flou montrés grisés avec « Nécessite le rendu par carte graphique »), Bureau et lanceur (heure dans le panneau, touche Silex qui ouvre le lanceur), À propos (Jaspe et les lignes de la plateforme, bouton « Ouvrir Matériel »). Les dix autres catégories arrivent en 0.65.0.
+- **Recherche** par libellé, mot-clé ou choix, sans majuscules ni accents : Entrée mène au réglage trouvé, focus dessus ; Ctrl+F, Échap. Navigation complète au clavier, focus visible.
+- **Appliqué tout de suite, sans redémarrage** : `jaspe-desktop` gagne `Preference` (thème, schéma, échelle, disposition du clavier, heure du panneau, touche du lanceur) et `Shell::preferences`, lues à la création de la session puis à chaque `poll`. Un thème ou un schéma changé fait redessiner toutes les fenêtres. `Session::set_clock_shown` et `Session::set_launcher_key` ; la touche Silex seule peut ne plus ouvrir le lanceur (le bouton-logo l'ouvre toujours).
+- **Le bureau suit le magasin** : abonné aux clés `bureau.*`, il applique ce que n'importe qui y écrit et relit tout si le service revient. `Services` gagne `settings` (le magasin de la plateforme, `reglagesd` dans Silex) et `about` ; sans magasin, un magasin en mémoire part du `Setup`, et Réglages dit que rien ne survivra à l'arrêt.
+- **Essais** : `jaspe-desktop/tests/preferences.rs` (préférences du démarrage, redessin, heure, disposition, touche du lanceur) ; `jaspe-bureau/tests/reglages.rs` (fenêtre en clair et en sombre, thème et accent changés au clavier seul et appliqués au bureau, recherche par « montre » jusqu'à l'heure du panneau, magasin en mémoire dit, « Matériel » ouvert depuis À propos) ; images de référence du lanceur à cinq applications régénérées.
+- **Rupture de source** : `Services` a deux champs de plus (`..Services::default()`).
+- **Pas de `reglagesd` à part dans Silex** : le bureau a déjà les huit capacités qu'un service de Basalte peut avoir (`MAX_CAPS`), il ne peut pas en appeler un neuvième. L'assemblage tient donc le magasin dans le processus du bureau, son fichier `.reglages` sur le volume de la partition d'essai (`Service` et `Local` de 0.63.0) ; le protocole de 0.63.0 reste prêt pour un service à part.
+
 ## 0.63.0 — 2026-12-18 · « Un magasin pour les réglages »
 
 - **Nouvelle crate `jaspe-reglages`** (`no_std` + `alloc`, sans `unsafe`, sans dépendance), décrite dans `docs/reglages.md` : le magasin de réglages de Silex, séparé de toute interface, sur le modèle de GSettings et dconf en plus simple.

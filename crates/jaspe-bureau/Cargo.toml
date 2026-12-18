@@ -14,6 +14,7 @@ jaspe-geom = { path = "../jaspe-geom" }
 jaspe-iconpark = { path = "../jaspe-iconpark" }
 jaspe-icons = { path = "../jaspe-icons" }
 jaspe-raster = { path = "../jaspe-raster" }
+jaspe-reglages = { path = "../jaspe-reglages" }
 jaspe-text = { path = "../jaspe-text" }
 jaspe-theme = { path = "../jaspe-theme" }
 jaspe-ui = { path = "../jaspe-ui" }

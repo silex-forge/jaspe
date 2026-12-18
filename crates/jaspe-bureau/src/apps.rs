@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use jaspe_desktop::{Client, ClientEvent, ClientRequest, Launched, Look, Shell};
+use jaspe_desktop::{Client, ClientEvent, ClientRequest, Launched, Look, Preference, Setup, Shell};
 use jaspe_geom::{Point, Rect, Region, Size};
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::Surface;
@@ -25,6 +25,9 @@ use crate::explorer::{self, Explorer};
 use crate::files::Files;
 use crate::inventory::{self, Inventory};
 use crate::notes::{self, Notes};
+use crate::prefs::{self, Follower};
+use crate::settings::{self, SettingsApp};
+use jaspe_reglages::Settings;
 
 /// Octets des caches de glyphes et d'icônes d'une application.
 const CACHE: usize = 256 << 10;
@@ -40,6 +43,8 @@ pub(crate) const ABOUT: usize = 1;
 pub(crate) const FILES: usize = 2;
 /// Rang de « Matériel » dans le [`Catalog`].
 pub(crate) const HARDWARE: usize = 3;
+/// Rang de « Réglages » dans le [`Catalog`].
+pub(crate) const SETTINGS: usize = 4;
 
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
@@ -58,6 +63,14 @@ pub struct Services {
     /// mémoire : rien ne survit à l'arrêt »), montré par l'explorateur
     /// dans la ligne d'état du dossier personnel.
     pub files_note: Option<String>,
+    /// Le magasin de réglages (`reglagesd`), que le bureau suit et que
+    /// « Réglages » écrit ; sans lui, un magasin en mémoire dans le
+    /// processus, qui part des choix de la plateforme (et Réglages le
+    /// dit).
+    pub settings: Option<Rc<RefCell<dyn Settings>>>,
+    /// Ce qu'« À propos » de Réglages montre en plus de Jaspe : chaque
+    /// brique et sa version, ou un fait sur la machine.
+    pub about: Vec<(String, String)>,
 }
 
 /// Rangées d'une liste : un texte et, peut-être, une icône de tête.
@@ -87,7 +100,7 @@ impl ListModel for Rows {
 
 /// Applications du lanceur : nom, rôle, icône, dans l'ordre des rangs.
 pub(crate) struct Catalog {
-    rows: [(&'static str, &'static str, Option<IconId>); 4],
+    rows: [(&'static str, &'static str, Option<IconId>); 5],
 }
 
 impl Catalog {
@@ -98,6 +111,7 @@ impl Catalog {
                 ("À propos", "Silex", Some(IconId::of("silex"))),
                 ("Fichiers", "Explorateur", atlas.id("folder-open")),
                 ("Matériel", "Inventaire", atlas.id("cpu")),
+                ("Réglages", "Paramètres", atlas.id("setting-two")),
             ],
         }
     }
@@ -123,14 +137,21 @@ pub(crate) struct BuiltIn {
     assets: Assets,
     services: Services,
     slot: OpenSlot,
+    /// Le magasin de réglages : celui de la plateforme, ou en mémoire.
+    settings: Rc<RefCell<dyn Settings>>,
+    /// Le bureau, abonné à ses clés.
+    follower: Follower,
 }
 
 impl BuiltIn {
-    pub(crate) fn new(assets: Assets, services: Services) -> Self {
+    pub(crate) fn new(assets: Assets, mut services: Services, setup: &Setup) -> Self {
+        let settings = prefs::or_in_memory(services.settings.take(), setup);
         Self {
             assets,
             services,
             slot: Rc::new(RefCell::new(None)),
+            follower: Follower::new(Rc::clone(&settings)),
+            settings,
         }
     }
 
@@ -221,6 +242,29 @@ impl BuiltIn {
         Ok(launched(Box::new(UiClient::new(ui, app))))
     }
 
+    /// « Réglages » : barre latérale, recherche, panneaux.
+    fn settings(&self) -> Result<Launched, UiError> {
+        let mut root = Style::new(Kind::Stack(Axis::Horizontal));
+        root.align = Align::Stretch;
+        let mut ui = Ui::new(self.assets.fonts, root)?;
+        ui.set_atlas(self.assets.atlas.clone());
+        ui.set_icon_draw(crate::draw_logo);
+        let app = SettingsApp::open(
+            &mut ui,
+            Rc::clone(&self.settings),
+            self.services.about.clone(),
+            &self.assets.atlas,
+        )?;
+        Ok(Launched {
+            app: String::from("Réglages"),
+            title: String::new(),
+            icon: self.assets.atlas.id("setting-two"),
+            size: settings::SIZE,
+            min: settings::MIN,
+            client: Box::new(UiClient::new(ui, app)),
+        })
+    }
+
     /// « Notes », sur le texte que l'explorateur vient de déposer s'il y
     /// en a un.
     fn notes(&self) -> Result<Launched, UiError> {
@@ -274,14 +318,21 @@ impl Shell for BuiltIn {
             ABOUT => self.about().ok(),
             FILES => self.files().ok(),
             HARDWARE => self.hardware().ok(),
+            SETTINGS => self.settings().ok(),
             _ => None,
         }
     }
 
-    /// « À propos » et « Matériel » n'ont rien à montrer deux fois ;
-    /// « Notes » ouvre un document par fenêtre, « Fichiers » un dossier.
+    /// « À propos », « Matériel » et « Réglages » n'ont rien à montrer
+    /// deux fois ; « Notes » ouvre un document par fenêtre, « Fichiers » un
+    /// dossier.
     fn single(&self, app: usize) -> bool {
-        app == ABOUT || app == HARDWARE
+        app == ABOUT || app == HARDWARE || app == SETTINGS
+    }
+
+    /// Ce que le magasin de réglages a changé pour le bureau.
+    fn preferences(&mut self, out: &mut Vec<Preference>) {
+        self.follower.changes(out);
     }
 }
 
@@ -402,7 +453,13 @@ mod tests {
             strong: Box::leak(strong.into_boxed_slice()),
         };
         let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
-        BuiltIn::new(Assets { fonts, atlas }, Services::default())
+        let setup = Setup {
+            screen: Size::new(800, 600),
+            look: Look::default(),
+            layout: jaspe_desktop::Layout::Fr,
+            autostart: &[],
+        };
+        BuiltIn::new(Assets { fonts, atlas }, Services::default(), &setup)
     }
 
     /// À la taille qu'elle demande, chaque application montre tout son

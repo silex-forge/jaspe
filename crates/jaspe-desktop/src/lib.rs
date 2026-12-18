@@ -44,7 +44,7 @@ pub use seat::{
     Chrome, ClientEvent, Event, KEY_STEP, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat,
 };
 pub use session::{
-    Client, ClientRequest, Launched, Platform, Request, Session, Setup, Shell, Time,
+    Client, ClientRequest, Launched, Platform, Preference, Request, Session, Setup, Shell, Time,
 };
 pub use stack::{
     CASCADE, CORNER, FRAME_BUTTON, FrameButton, GRIP, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE,

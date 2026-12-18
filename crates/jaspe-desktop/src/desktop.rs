@@ -719,6 +719,12 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.look
     }
 
+    /// La touche Silex seule ouvre-t-elle le lanceur
+    /// ([`Seat::set_launcher_key`]) ?
+    pub const fn set_launcher_key(&mut self, on: bool) {
+        self.seat.set_launcher_key(on);
+    }
+
     /// Change l'apparence : tout est redessiné.
     ///
     /// # Errors

@@ -34,6 +34,7 @@ fn services() -> jaspe_bureau::Services {
         files_note: Some(String::from(
             "Volume en mémoire : rien ne survit à l'arrêt.",
         )),
+        ..jaspe_bureau::Services::default()
     }
 }
 

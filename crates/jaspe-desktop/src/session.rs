@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 use jaspe_geom::{Point, Rect, Scale, Size};
 use jaspe_icons::{Atlas, IconId};
 use jaspe_raster::Surface;
+use jaspe_theme::{Scheme, Theme};
 use jaspe_ui::Fonts;
 use jaspe_widgets::AppList;
 
@@ -115,6 +116,27 @@ pub struct Launched {
     pub client: Box<dyn Client>,
 }
 
+/// Un réglage du bureau à appliquer tout de suite, sans redémarrage : ce
+/// que le magasin de réglages a changé, dit par le [`Shell`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preference {
+    /// Thème clair ou sombre.
+    Theme(Theme),
+    /// Schéma de couleurs (l'accent).
+    Scheme(Scheme),
+    /// Échelle de l'interface ; `None` : déduite de l'écran.
+    Scale(Option<Scale>),
+    /// Disposition du clavier.
+    Layout(Layout),
+    /// L'heure dans le panneau.
+    Clock(bool),
+    /// La touche Silex seule ouvre le lanceur (le bouton-logo, toujours).
+    LauncherKey(bool),
+}
+
+/// Préférences lues au plus par tour.
+const MAX_PREFERENCES: usize = 16;
+
 /// Qui lance les applications (Géode, à terme).
 pub trait Shell {
     /// Lance l'application de rang `app` dans la liste donnée au lanceur.
@@ -129,6 +151,11 @@ pub trait Shell {
     fn single(&self, _app: usize) -> bool {
         false
     }
+
+    /// Les réglages du bureau changés depuis la dernière lecture, dans
+    /// l'ordre : lus à la création de la session (avant les applications
+    /// du démarrage) puis à chaque [`Session::poll`]. Par défaut : aucun.
+    fn preferences(&mut self, _out: &mut Vec<Preference>) {}
 }
 
 /// Les pilotes, vus du bureau.
@@ -205,6 +232,8 @@ pub struct Session<'f, 'a> {
     asked: Vec<usize>,
     /// Fenêtres que leur application demande à fermer.
     closing: Vec<WindowId>,
+    /// L'heure est-elle montrée dans le panneau ?
+    clock_shown: bool,
 }
 
 impl core::fmt::Debug for Session<'_, '_> {
@@ -244,7 +273,11 @@ impl<'f, 'a> Session<'f, 'a> {
             requests: Vec::new(),
             asked: Vec::new(),
             closing: Vec::new(),
+            clock_shown: true,
         };
+        // Les réglages d'abord : les fenêtres du démarrage naissent sous
+        // la bonne apparence.
+        session.preferences()?;
         for app in setup.autostart {
             session.launch(*app)?;
         }
@@ -319,7 +352,7 @@ impl<'f, 'a> Session<'f, 'a> {
         }
         self.dispatch()?;
         let repeat = self.devices.deadline();
-        let Some(day) = time.day else {
+        let Some(day) = time.day.filter(|_| self.clock_shown) else {
             self.desktop.set_clock(None)?;
             return Ok(repeat);
         };
@@ -354,6 +387,47 @@ impl<'f, 'a> Session<'f, 'a> {
         self.devices.set_layout(layout);
     }
 
+    /// Montre ou masque l'heure du panneau.
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::set_clock`].
+    pub fn set_clock_shown(&mut self, shown: bool) -> Result<(), DesktopError> {
+        self.clock_shown = shown;
+        if !shown {
+            self.desktop.set_clock(None)?;
+        }
+        Ok(())
+    }
+
+    /// La touche Silex seule ouvre-t-elle le lanceur ?
+    pub const fn set_launcher_key(&mut self, on: bool) {
+        self.desktop.set_launcher_key(on);
+    }
+
+    /// Applique ce que le [`Shell`] dit des réglages du bureau.
+    ///
+    /// # Errors
+    /// Celles de [`Session::set_look`].
+    fn preferences(&mut self) -> Result<(), DesktopError> {
+        let mut changed = Vec::new();
+        self.shell.preferences(&mut changed);
+        let mut look = self.desktop.look();
+        for preference in changed.into_iter().take(MAX_PREFERENCES) {
+            match preference {
+                Preference::Theme(theme) => look.theme = theme,
+                Preference::Scheme(scheme) => look.scheme = scheme,
+                Preference::Scale(scale) => look.scale = scale,
+                Preference::Layout(layout) => self.set_layout(layout),
+                Preference::Clock(shown) => self.set_clock_shown(shown)?,
+                Preference::LauncherKey(on) => self.set_launcher_key(on),
+            }
+        }
+        if look != self.desktop.look() {
+            self.set_look(look)?;
+        }
+        Ok(())
+    }
+
     /// Nombre d'applications ouvertes.
     #[must_use]
     pub fn windows(&self) -> usize {
@@ -378,8 +452,17 @@ impl<'f, 'a> Session<'f, 'a> {
     /// Celles de [`Desktop::set_look`].
     pub fn set_look(&mut self, look: Look) -> Result<(), DesktopError> {
         let scale = self.desktop.scale();
+        let before = self.desktop.look();
         self.desktop.set_look(look)?;
-        self.rescaled(scale)
+        self.rescaled(scale)?;
+        // Autre palette, même échelle : chaque application redessine tout
+        // sous la nouvelle (le tampon garde l'ancienne image).
+        if (before.theme, before.scheme) != (look.theme, look.scheme)
+            && self.desktop.scale() == scale
+        {
+            self.redraw_all()?;
+        }
+        Ok(())
     }
 
     /// Après un changement d'écran ou d'apparence : le pointeur est ramené
@@ -391,17 +474,24 @@ impl<'f, 'a> Session<'f, 'a> {
             .handle(RawInput::PointerMove(self.devices.pointer()))?;
         self.dispatch()?;
         if self.desktop.scale() != before {
-            let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
-            for id in windows {
-                if let Some(size) = self
-                    .desktop
-                    .seat()
-                    .stack()
-                    .client_rect(id)
-                    .map(|r| r.size())
-                {
-                    self.deliver(id, ClientEvent::Resized(size))?;
-                }
+            self.redraw_all()?;
+        }
+        Ok(())
+    }
+
+    /// Chaque application reçoit [`ClientEvent::Resized`] à sa taille et
+    /// redessine tout.
+    fn redraw_all(&mut self) -> Result<(), DesktopError> {
+        let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
+        for id in windows {
+            if let Some(size) = self
+                .desktop
+                .seat()
+                .stack()
+                .client_rect(id)
+                .map(|r| r.size())
+            {
+                self.deliver(id, ClientEvent::Resized(size))?;
             }
         }
         Ok(())
@@ -473,7 +563,9 @@ impl<'f, 'a> Session<'f, 'a> {
         }
     }
 
-    /// Un tour pour chaque application, sans événement ([`Client::poll`]) :
+    /// Les réglages que le [`Shell`] dit changés sont appliqués
+    /// ([`Shell::preferences`]), puis un tour pour chaque application, sans
+    /// événement ([`Client::poll`]) :
     /// ce que celles d'autres processus ont dessiné entre dans leurs
     /// fenêtres, leurs demandes (fermer, titre) sont suivies.
     /// [`Session::run`] le fait à chaque tour ; qui conduit la session
@@ -482,6 +574,7 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Celles de [`Session::feed`].
     pub fn poll(&mut self) -> Result<(), DesktopError> {
+        self.preferences()?;
         let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
         for window in windows {
             self.turn(window, None)?;

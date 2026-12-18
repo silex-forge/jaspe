@@ -171,6 +171,8 @@ pub struct Seat {
     stack: Stack,
     screen: Size,
     keys: GlobalKeys,
+    /// La touche Silex seule ouvre-t-elle le lanceur ?
+    launcher_key: bool,
     mode: Mode,
     grab: Option<(Grab, Button)>,
     hover: Hover,
@@ -206,6 +208,7 @@ impl Seat {
             stack: Stack::new(split(screen, dir).1, dir),
             screen,
             keys: GlobalKeys::new(),
+            launcher_key: true,
             mode: Mode::Normal,
             grab: None,
             hover: Hover::Nothing,
@@ -238,6 +241,12 @@ impl Seat {
     #[must_use]
     pub const fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// La touche Silex seule ouvre (et ferme) le lanceur, ou non ; ses
+    /// raccourcis avec d'autres touches restent.
+    pub const fn set_launcher_key(&mut self, on: bool) {
+        self.launcher_key = on;
     }
 
     /// Automate des raccourcis globaux (lecture).
@@ -415,7 +424,11 @@ impl Seat {
 
     fn key(&mut self, k: KeyEvent) {
         let verdict = self.keys.key(k.raw, k.pressed);
-        if let Some(a) = verdict.action {
+        // Touche Silex sans le lanceur (réglage) : elle reste avalée, et
+        // le bouton-logo du panneau l'ouvre toujours.
+        if let Some(a) = verdict.action
+            && (self.launcher_key || a != GlobalAction::ToggleLauncher)
+        {
             self.global(a);
         }
         // Touche Silex tenue : les fenêtres se manœuvrent au clavier.

@@ -37,6 +37,8 @@ pub mod fake;
 mod files;
 mod inventory;
 mod notes;
+mod prefs;
+mod settings;
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -50,9 +52,10 @@ use jaspe_theme::AppPalette;
 use jaspe_ui::Fonts;
 
 pub use jaspe_desktop::{
-    DesktopError, DesktopTexts, Device, DeviceEvent, Layout, Look, MAX_SCALE, Platform, Request,
-    Scale, Screen, Session, Setup, Time, fit_scale, scale_for,
+    DesktopError, DesktopTexts, Device, DeviceEvent, Layout, Look, MAX_SCALE, Platform, Preference,
+    Request, Scale, Screen, Session, Setup, Time, fit_scale, scale_for,
 };
+pub use jaspe_reglages::{Keeping, Settings};
 
 /// Rang de « Notes » dans le lanceur, pour [`Setup::autostart`] et
 /// [`Session::launch`].
@@ -63,6 +66,8 @@ pub const ABOUT: usize = apps::ABOUT;
 pub const FILES: usize = apps::FILES;
 /// Rang de « Matériel » dans le lanceur.
 pub const HARDWARE: usize = apps::HARDWARE;
+/// Rang de « Réglages » dans le lanceur.
+pub const SETTINGS: usize = apps::SETTINGS;
 
 pub use apps::Services;
 pub use files::{
@@ -157,7 +162,8 @@ pub fn session(setup: Setup) -> Result<Session<'static, 'static>, BureauError> {
 
 /// [`session`], avec les services de la plateforme derrière les
 /// applications : le système de fichiers de « Fichiers », l'inventaire de
-/// « Matériel ».
+/// « Matériel », le magasin de réglages que le bureau suit et que
+/// « Réglages » écrit.
 ///
 /// # Errors
 /// Celles de [`session`].
@@ -177,7 +183,7 @@ pub fn session_with(
         assets.atlas.clone(),
         setup,
         Box::new(apps::Catalog::new(&assets.atlas)),
-        Box::new(apps::BuiltIn::new(assets, services)),
+        Box::new(apps::BuiltIn::new(assets, services, &setup)),
         &DesktopTexts::FR,
     )?;
     session.desktop_mut().set_icon_draw(draw_logo);

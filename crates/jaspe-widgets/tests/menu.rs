@@ -321,7 +321,14 @@ fn escape_tab_and_a_click_outside_close_the_menu() {
 #[test]
 fn submenus_open_after_their_item_and_close_alone() {
     let env = Env::new();
-    for dir in [Dir::Ltr, Dir::Rtl] {
+    // Sous Miri, le sens droite-à-gauche seul, le miroir : l'autre sens y
+    // doublait le coût, et les autres essais du menu le parcourent.
+    let dirs: &[Dir] = if cfg!(miri) {
+        &[Dir::Rtl]
+    } else {
+        &[Dir::Ltr, Dir::Rtl]
+    };
+    for &dir in dirs {
         let (fwd, bwd) = match dir {
             Dir::Ltr => (Key::Right, Key::Left),
             Dir::Rtl => (Key::Left, Key::Right),

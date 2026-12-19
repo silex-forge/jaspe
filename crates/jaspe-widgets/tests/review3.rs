@@ -171,9 +171,10 @@ fn n2_default_work_covers_every_bounded_text() {
 fn n2_a_short_budget_truncates_long_texts_and_draws_the_rest() {
     let env = Env::new();
     // Sous Miri, un texte, un budget et une fenêtre plus petits : la même
-    // échelle descendue jusqu'au bout.
+    // échelle descendue jusqu'au bout. Chaque image épuisée y coûte en
+    // proportion du budget (13 s pour 1 200) : 900 tient encore le bouton.
     let (bytes, budget, w, h) = if cfg!(miri) {
-        (160, 1_200, 160, 100)
+        (80, 900, 160, 100)
     } else {
         (MAX_TEXT_BYTES, 100_000, 360, 220)
     };

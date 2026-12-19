@@ -129,6 +129,9 @@ fn draw_logo(
 
 const W: u32 = 1240;
 const H: u32 = 736;
+/// Sous Miri, une seule rangée de sept tuiles : mettre en forme les dix-huit
+/// d'un lanceur entier y coûtait la moitié de l'essai.
+const SHORT: (u32, u32) = (W, 420);
 
 fn setup(env: &Env, apps: Apps, w: u32, h: u32) -> (Ui<'_, 'static>, WidgetId) {
     let mut ui = env.ui(Axis::Vertical);
@@ -352,7 +355,8 @@ fn the_query_is_bounded() {
 #[test]
 fn escape_clears_the_search_then_dismisses() {
     let env = Env::new();
-    let (mut ui, l) = setup(&env, desk(), W, H);
+    let (w, h) = if cfg!(miri) { SHORT } else { (W, H) };
+    let (mut ui, l) = setup(&env, desk(), w, h);
     type_text(&mut ui, "zzz");
     assert_eq!(launcher(&ui, l).shown(), 0);
     key(&mut ui, Key::Escape);
@@ -595,7 +599,8 @@ fn empty_and_no_result_states_say_what_to_do() {
 #[test]
 fn the_accessible_name_is_the_chosen_tile_with_its_role() {
     let env = Env::new();
-    let (mut ui, _) = setup(&env, desk(), W, H);
+    let (w, h) = if cfg!(miri) { SHORT } else { (W, H) };
+    let (mut ui, _) = setup(&env, desk(), w, h);
     let tree = |ui: &Ui<'_, '_>| {
         let mut s = String::new();
         ui.write_tree(&mut s).unwrap();
@@ -607,16 +612,16 @@ fn the_accessible_name_is_the_chosen_tile_with_its_role() {
         tree(&ui)
     );
     key(&mut ui, Key::Right);
-    frame(&mut ui, W, H);
+    frame(&mut ui, w, h);
     assert!(tree(&ui).contains("grid \"Basalte, Kernel\""));
     key(&mut ui, Key::End);
-    frame(&mut ui, W, H);
+    frame(&mut ui, w, h);
     assert!(
         tree(&ui).contains("grid \"Journal du système\""),
         "sans rôle : le nom seul"
     );
     type_text(&mut ui, "zzz");
-    frame(&mut ui, W, H);
+    frame(&mut ui, w, h);
     assert!(
         tree(&ui).contains("grid \"Applications\""),
         "aucune tuile : le lanceur"
@@ -626,7 +631,8 @@ fn the_accessible_name_is_the_chosen_tile_with_its_role() {
 #[test]
 fn focus_is_visible_on_the_chosen_tile_only_from_the_keyboard() {
     let env = Env::new();
-    let (mut ui, l) = setup(&env, desk(), W, H);
+    let (w, h) = if cfg!(miri) { SHORT } else { (W, H) };
+    let (mut ui, l) = setup(&env, desk(), w, h);
     let ring = |ui: &Ui<'_, '_>| {
         items(ui, l).iter().find_map(|i| match *i {
             Item::PanRing {
@@ -638,8 +644,8 @@ fn focus_is_visible_on_the_chosen_tile_only_from_the_keyboard() {
             _ => None,
         })
     };
-    let w = wells(&ui, l);
-    assert_eq!(ring(&ui), Some(tile_of(w[0])), "focus au clavier : anneau");
+    let wl = wells(&ui, l);
+    assert_eq!(ring(&ui), Some(tile_of(wl[0])), "focus au clavier : anneau");
     let chosen = |ui: &Ui<'_, '_>| {
         items(ui, l).iter().find_map(|i| match *i {
             Item::Pan {
@@ -650,18 +656,18 @@ fn focus_is_visible_on_the_chosen_tile_only_from_the_keyboard() {
             _ => None,
         })
     };
-    assert_eq!(chosen(&ui), Some(tile_of(w[0])));
+    assert_eq!(chosen(&ui), Some(tile_of(wl[0])));
     // Au pointeur : survol sur une autre tuile, pas d'anneau après le clic.
-    send(&mut ui, Input::PointerMove(center(w[4])));
-    frame(&mut ui, W, H);
+    send(&mut ui, Input::PointerMove(center(wl[4])));
+    frame(&mut ui, w, h);
     assert!(items(&ui, l).contains(&Item::Pan {
-        rect: tile_of(w[4]),
+        rect: tile_of(wl[4]),
         pan: 4,
         color: Token::Survol
     }));
-    send(&mut ui, Input::PointerDown(center(w[4]), Mouse::Primary));
-    frame(&mut ui, W, H);
-    assert_eq!(chosen(&ui), Some(tile_of(w[4])));
+    send(&mut ui, Input::PointerDown(center(wl[4]), Mouse::Primary));
+    frame(&mut ui, w, h);
+    assert_eq!(chosen(&ui), Some(tile_of(wl[4])));
     assert_eq!(ring(&ui), None, "focus au pointeur : pas d'anneau");
 }
 
@@ -772,7 +778,9 @@ fn a_hostile_megabyte_name_costs_a_fixed_budget() {
 #[test]
 fn applications_beyond_the_cap_are_not_taken() {
     let env = Env::new();
-    let (mut ui, l) = setup(&env, many(MAX_APPS + 500), W, H);
+    // Sous Miri, une application de trop suffit à dépasser la borne.
+    let extra = if cfg!(miri) { 1 } else { 500 };
+    let (mut ui, l) = setup(&env, many(MAX_APPS + extra), W, H);
     assert_eq!(launcher(&ui, l).shown(), MAX_APPS);
     key(&mut ui, Key::End);
     assert_eq!(launcher(&ui, l).chosen(), Some(MAX_APPS - 1));
@@ -849,7 +857,8 @@ fn the_display_list_never_overflows() {
 #[test]
 fn effects_are_declared_and_never_change_a_pixel() {
     let env = Env::new();
-    let (w, h) = if cfg!(miri) { (360, 300) } else { (W, H) };
+    // Sous Miri, un petit lanceur : chaque rendu entier y coûte au pixel.
+    let (w, h) = if cfg!(miri) { (200, 140) } else { (W, H) };
     let (mut ui, l) = setup(&env, desk(), w, h);
     assert_eq!(
         launcher(&ui, l).appear(),

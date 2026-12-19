@@ -1,0 +1,12 @@
+[package]
+name = "jaspe-reseau"
+description = "Le réseau vu par l'interface de Silex : état de la connexion, réseaux Wi-Fi visibles, connexion avec phrase secrète, oubli ; protocole entre le service reseau et le bureau, client, et un faux réseau pour les essais"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

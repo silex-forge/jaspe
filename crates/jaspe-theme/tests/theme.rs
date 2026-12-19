@@ -2,6 +2,9 @@
 //! des couples de la charte (2.6), pour chaque schéma et chaque thème.
 #![allow(clippy::cast_precision_loss)]
 
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use jaspe_theme::{
     AppPalette, EffectPrefs, Effects, Rgb, Scheme, Theme, Token, app_palette, font, height, pan,
     space, strate, stroke,
@@ -28,26 +31,30 @@ fn contrast(a: Rgb, b: Rgb) -> f64 {
 
 /// Couleur `key` de la table `[table]` de `design/tokens.toml`, lue telle
 /// qu'écrite (`key = "#RRGGBB"`) : les attentes suivent les jetons, aucune
-/// valeur n'est recopiée ici.
+/// valeur n'est recopiée ici. Le fichier est lu une fois : le relire et le
+/// parcourir à chaque jeton coûtait jusqu'à 352 s sous Miri chargé.
 fn token(table: &str, key: &str) -> Rgb {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens.toml");
-    let text = std::fs::read_to_string(path).unwrap();
-    let mut inside = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            inside = line == format!("[{table}]");
-            continue;
+    static TOKENS: OnceLock<HashMap<(String, String), String>> = OnceLock::new();
+    let tokens = TOKENS.get_or_init(|| {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/tokens.toml");
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut table = "";
+        let mut out = HashMap::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                table = name;
+            } else if let Some((k, v)) = line.split_once('=') {
+                let v = v.trim().trim_matches('"').trim_start_matches('#');
+                out.insert((table.to_owned(), k.trim().to_owned()), v.to_owned());
+            }
         }
-        if let Some((k, v)) = line.split_once('=')
-            && inside
-            && k.trim() == key
-        {
-            let hex = v.trim().trim_matches('"').trim_start_matches('#');
-            return Rgb::from_hex(u32::from_str_radix(hex, 16).unwrap());
-        }
-    }
-    panic!("[{table}] {key} absent de tokens.toml");
+        out
+    });
+    let hex = tokens
+        .get(&(table.to_owned(), key.to_owned()))
+        .unwrap_or_else(|| panic!("[{table}] {key} absent de tokens.toml"));
+    Rgb::from_hex(u32::from_str_radix(hex, 16).unwrap())
 }
 
 #[test]

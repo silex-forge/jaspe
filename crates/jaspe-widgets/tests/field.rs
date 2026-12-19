@@ -513,12 +513,16 @@ fn hover_after_a_cancelled_press_does_not_drag() {
 
 /// Presse-papiers d'essai au contenu virtuel de `len` octets (« a » répété) :
 /// rien n'est alloué en proportion ; garde la plus grande borne demandée.
-/// `hostile` : passe outre la borne (jusqu'à 64 Kio de plus).
+/// `hostile` : passe outre la borne (jusqu'à [`OVER`] octets de plus).
 struct Huge {
     len: usize,
     asked: usize,
     hostile: bool,
 }
+
+/// Ce qu'un presse-papiers hostile rend au-delà de la borne : 64 Kio, et
+/// 1 Kio sous Miri, où relire 64 Kio octet par octet prenait cent secondes.
+const OVER: usize = if cfg!(miri) { 1_024 } else { 65_536 };
 
 impl Clipboard for Huge {
     fn write(&mut self, _text: &[u8]) {}
@@ -526,7 +530,7 @@ impl Clipboard for Huge {
         self.asked = self.asked.max(max);
         out.clear();
         let n = if self.hostile {
-            self.len.min(max + 65_536)
+            self.len.min(max + OVER)
         } else {
             self.len.min(max)
         };
@@ -546,8 +550,18 @@ impl Clipboard for Huge {
 #[test]
 fn huge_paste_reads_only_the_field_bound() {
     let env = Env::new();
+    // Sous Miri, un champ borné à 64 octets : le collage de 64 Mio la
+    // dépasse toujours, le presse-papiers hostile aussi (de 1 Kio).
+    let bound = if cfg!(miri) { 64 } else { MAX_FIELD_BYTES };
     for hostile in [false, true] {
         let (mut ui, f) = setup(&env, "");
+        if bound != MAX_FIELD_BYTES {
+            ui.update::<TextField, _>(f, |t, _| {
+                t.set_max(bound);
+                (jaspe_ui::Reply::HANDLED, ())
+            })
+            .unwrap();
+        }
         let mut clip = Huge {
             len: 64 << 20,
             asked: 0,
@@ -560,10 +574,10 @@ fn huge_paste_reads_only_the_field_bound() {
             &mut work,
         )
         .unwrap();
-        assert_eq!(clip.asked, MAX_FIELD_BYTES, "borne demandée");
-        assert_eq!(value(&ui, f).len(), MAX_FIELD_BYTES);
+        assert_eq!(clip.asked, bound, "borne demandée");
+        assert_eq!(value(&ui, f).len(), bound);
         let kept = ui.get::<TextField>(f).unwrap().retained();
-        assert!(kept <= MAX_FIELD_BYTES, "{hostile} : {kept}");
+        assert!(kept <= bound, "{hostile} : {kept}");
     }
     // Refusé : rien ne change.
     let (mut ui, f) = setup(&env, "abc");

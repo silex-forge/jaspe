@@ -562,14 +562,10 @@ fn switcher_previews_are_still_images_taken_at_opening() {
     assert_eq!(count(&s, BEFORE), 0);
 }
 
-/// Tout le chemin sur un écran minuscule (ce test tourne aussi sous Miri,
-/// d'où ses deux seules comparaisons et son lanceur vide) : une fenêtre
-/// ouverte, redessinée par son application, survolée, le sélecteur ouvert
-/// puis validé, la fenêtre fermée — l'écran suivi zone abîmée par zone
-/// abîmée reste l'image d'une recomposition entière.
-#[test]
-fn a_small_desktop_composes_every_layer() {
-    let env = Env::new();
+/// Bureau minuscule (ces deux essais tournent aussi sous Miri, d'où leurs
+/// seules comparaisons et leur lanceur vide), avec une fenêtre ouverte et
+/// rendue.
+fn small_desktop(env: &Env) -> (Desktop<'_, 'static>, Surface, WindowId) {
     let size = Size::new(120, 80);
     let mut d = Desktop::new(
         env.fonts(),
@@ -592,6 +588,18 @@ fn a_small_desktop_composes_every_layer() {
         })
         .unwrap();
     d.render(&mut followed).unwrap();
+    (d, followed, w)
+}
+
+/// Tout le chemin d'une fenêtre : redessinée par son application, survolée,
+/// fermée — l'écran suivi zone abîmée par zone abîmée reste l'image d'une
+/// recomposition entière. Le sélecteur a son propre essai, juste après :
+/// les deux chemins dans un seul essai dépassaient le plafond de Miri sous
+/// charge (253 s pour 300).
+#[test]
+fn a_small_desktop_composes_every_layer() {
+    let env = Env::new();
+    let (mut d, mut followed, w) = small_desktop(&env);
     let b = d.buffer(w).unwrap();
     let part = Rect::from_ltrb(4, 4, 30, 20);
     b.canvas().fill_rect(part, Color::from_argb(0xFF33_6699));
@@ -605,6 +613,18 @@ fn a_small_desktop_composes_every_layer() {
     .unwrap();
     let stats = d.render(&mut followed).unwrap();
     assert!(stats.pixels > 0 && stats.pixels < 120 * 80, "{stats:?}");
+    d.close_window(w).unwrap();
+    d.render(&mut followed).unwrap();
+    assert!(full(&mut d).data() == followed.data(), "fenêtre fermée");
+    assert_eq!(d.lost_events(), 0);
+}
+
+/// Le sélecteur ouvert puis validé, sur le même bureau minuscule : l'écran
+/// suivi reste l'image d'une recomposition entière, ouvert comme refermé.
+#[test]
+fn a_small_desktop_composes_the_switcher() {
+    let env = Env::new();
+    let (mut d, mut followed, w) = small_desktop(&env);
     hold_alt_tab(&mut d);
     assert_eq!(d.seat().mode(), Mode::Switcher);
     d.render(&mut followed).unwrap();
@@ -612,8 +632,6 @@ fn a_small_desktop_composes_every_layer() {
     release_alt(&mut d);
     assert_eq!(d.seat().stack().focused(), Some(w));
     d.render(&mut followed).unwrap();
-    d.close_window(w).unwrap();
-    d.render(&mut followed).unwrap();
-    assert!(full(&mut d).data() == followed.data(), "fenêtre fermée");
+    assert!(full(&mut d).data() == followed.data(), "sélecteur validé");
     assert_eq!(d.lost_events(), 0);
 }

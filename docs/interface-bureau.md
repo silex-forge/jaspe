@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.64.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.65.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -89,6 +89,8 @@ run_with(&mut platform, setup, services)?;
 
 
 **Depuis 0.64.0 : les réglages.** `Services` gagne `settings: Option<Rc<RefCell<dyn Settings>>>`, le magasin de réglages (`jaspe_reglages::Settings`, en général un `jaspe_reglages::Client` sur le point d'appel de `reglagesd`), et `about: Vec<(String, String)>`, les lignes qu'« À propos » de Réglages montre après Jaspe. Le bureau suit les clés `bureau.*` et les applique tout de suite (thème, schéma, échelle, disposition du clavier, heure du panneau, touche Silex) ; sans magasin, il en tient un en mémoire qui part du `Setup`. Le lanceur a une cinquième application, « Réglages » (rang `SETTINGS`). Voir `docs/reglages.md`, 7 et 8. Qui écrivait `Services { … }` sans `..Services::default()` doit l'ajouter.
+
+**Depuis 0.65.0 : le réseau.** `Services` gagne `network: Option<Rc<RefCell<dyn jaspe_bureau::Network>>>`, le service réseau que le panneau Réseau de Réglages montre et pilote (en général un `jaspe_reseau::Client` sur le point d'appel du service `reseau`) ; voir `docs/reglages.md`, 9. Une application intégrée peut suivre un service à chaque tour du bureau (`Client::poll`).
 
 ## 2. Le trait à implémenter
 

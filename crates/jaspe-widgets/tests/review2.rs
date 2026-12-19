@@ -186,9 +186,10 @@ fn i2_ink_outside_the_line_box_is_damaged() {
 /// irrégulières (1, 7, 13, 33, 61 px, chaque bande sur sa surface et ses
 /// caches neufs) ≡ rendu entier, au pixel, avec du texte replié, un bouton,
 /// un champ mixte et une liste. Sous Miri, la même fenêtre réduite à ses
-/// 60 premiers pixels (texte replié et bouton) en deux bandes de 33 et
-/// 27 px : chaque bande rastérise à nouveau ses glyphes, c'est le coût
-/// dominant (203 s avec des bandes de 13 et 33 px).
+/// 40 premiers pixels (deux lignes du texte replié) en deux bandes de 27
+/// et 13 px : chaque bande rastérise à nouveau ses glyphes, c'est le coût
+/// dominant (203 s avec des bandes de 13 et 33 px, jusqu'à 290 s sous
+/// charge avec 60 px en bandes de 33 et 27).
 #[test]
 fn bands_of_irregular_heights_equal_the_whole_render() {
     use jaspe_geom::{Point, Rect, Region};
@@ -210,15 +211,17 @@ fn bands_of_irregular_heights_equal_the_whole_render() {
         "Factures \u{5e9}\u{5dc}\u{5d5}\u{5dd} 2026",
     )
     .unwrap();
-    let rows: Vec<String> = (0..500).map(|i| format!("Fichier {i}")).collect();
+    // Sous Miri, la liste est sous les pixels rendus : vingt lignes.
+    let n = if cfg!(miri) { 20 } else { 500 };
+    let rows: Vec<String> = (0..n).map(|i| format!("Fichier {i}")).collect();
     List::add(&mut ui, root, Box::new(rows), false).unwrap();
     let (w, h) = if cfg!(miri) {
-        (300u32, 60u32)
+        (300u32, 40u32)
     } else {
         (300, 400)
     };
     let cuts: &[u32] = if cfg!(miri) {
-        &[33]
+        &[27]
     } else {
         &[1, 7, 13, 33, 61]
     };

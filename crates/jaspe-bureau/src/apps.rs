@@ -28,6 +28,7 @@ use crate::notes::{self, Notes};
 use crate::prefs::{self, Follower};
 use crate::settings::{self, SettingsApp};
 use jaspe_reglages::Settings;
+use jaspe_reseau::Network;
 
 /// Octets des caches de glyphes et d'icônes d'une application.
 const CACHE: usize = 256 << 10;
@@ -71,6 +72,9 @@ pub struct Services {
     /// Ce qu'« À propos » de Réglages montre en plus de Jaspe : chaque
     /// brique et sa version, ou un fait sur la machine.
     pub about: Vec<(String, String)>,
+    /// Le service réseau (Wi-Fi, Ethernet) que Réglages montre et pilote ;
+    /// sans lui, le panneau Réseau dit qu'il manque.
+    pub network: Option<Rc<RefCell<dyn Network>>>,
 }
 
 /// Rangées d'une liste : un texte et, peut-être, une icône de tête.
@@ -97,6 +101,16 @@ impl ListModel for Rows {
         self.icons
     }
 }
+
+/// Ce que chaque application du [`Catalog`] atteint, dans l'ordre des
+/// rangs : montré par « Réglages », Confidentialité et autorisations.
+pub(crate) const REACHES: [&str; 5] = [
+    "Fichiers du dossier personnel, en lecture et en écriture.",
+    "Rien.",
+    "Fichiers du dossier personnel, en lecture et en écriture.",
+    "Inventaire de la machine, en lecture.",
+    "Réglages du bureau, en lecture et en écriture.",
+];
 
 /// Applications du lanceur : nom, rôle, icône, dans l'ordre des rangs.
 pub(crate) struct Catalog {
@@ -249,10 +263,28 @@ impl BuiltIn {
         let mut ui = Ui::new(self.assets.fonts, root)?;
         ui.set_atlas(self.assets.atlas.clone());
         ui.set_icon_draw(crate::draw_logo);
+        let catalog = Catalog::new(&self.assets.atlas);
+        let context = settings::Context {
+            about: self.services.about.clone(),
+            apps: catalog
+                .rows
+                .iter()
+                .zip(REACHES)
+                .map(|(row, reach)| (String::from(row.0), String::from(row.1), reach))
+                .collect(),
+            storage: self.services.files.is_some().then(|| {
+                self.services
+                    .files_note
+                    .clone()
+                    .unwrap_or_else(|| String::from("Volume du service de fichiers."))
+            }),
+            hardware: self.services.inventory.is_some(),
+            network: self.services.network.clone(),
+        };
         let app = SettingsApp::open(
             &mut ui,
             Rc::clone(&self.settings),
-            self.services.about.clone(),
+            context,
             &self.assets.atlas,
         )?;
         Ok(Launched {
@@ -356,6 +388,12 @@ pub(crate) trait App {
     fn close(&mut self, _ui: &mut Ui<'static, 'static>) -> bool {
         true
     }
+
+    /// Tour du bureau sans événement : l'application suit un service
+    /// (l'état du réseau) ; `true` si l'interface a changé.
+    fn tick(&mut self, _ui: &mut Ui<'static, 'static>) -> bool {
+        false
+    }
 }
 
 /// Application sans action.
@@ -387,6 +425,38 @@ impl<A: App> UiClient<A> {
     }
 }
 
+impl<A: App> UiClient<A> {
+    /// Met en page et dessine ce qui a changé (tout si `whole`).
+    fn draw(&mut self, buffer: &mut Surface, look: Look, whole: bool) -> Rect {
+        let size = buffer.logical_size();
+        let mut work = self.ui.default_work();
+        if self.ui.frame(size, &mut work).is_err() {
+            return Rect::EMPTY;
+        }
+        let mut region: Region = self.ui.take_damage();
+        if whole {
+            // Tampon neuf : tout est à redessiner.
+            region.add(Rect::from_origin_size(Point::ORIGIN, size));
+        }
+        let mut res = Resources {
+            palette: app_palette(look.scheme, look.theme),
+            glyphs: &mut self.glyphs,
+            icons: &mut self.icons,
+        };
+        let _ = self
+            .ui
+            .render(&mut buffer.canvas(), Point::ORIGIN, &region, &mut res);
+        region.bounds()
+    }
+
+    fn actions(&mut self) {
+        let actions: Vec<Action> = self.ui.drain_actions().collect();
+        for action in actions {
+            self.app.action(&mut self.ui, action);
+        }
+    }
+}
+
 impl<A: App> Client for UiClient<A> {
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         self.ui.set_direction(look.dir);
@@ -401,29 +471,16 @@ impl<A: App> Client for UiClient<A> {
             // est perdue, pas l'application.
             let _ = self.ui.dispatch(input, &mut NoClipboard, &mut work);
         }
-        let actions: Vec<Action> = self.ui.drain_actions().collect();
-        for action in actions {
-            self.app.action(&mut self.ui, action);
-        }
-        let size = buffer.logical_size();
-        let mut work = self.ui.default_work();
-        if self.ui.frame(size, &mut work).is_err() {
+        self.actions();
+        self.draw(buffer, look, matches!(event, ClientEvent::Resized(_)))
+    }
+
+    fn poll(&mut self, buffer: &mut Surface, look: Look) -> Rect {
+        if !self.app.tick(&mut self.ui) {
             return Rect::EMPTY;
         }
-        let mut region: Region = self.ui.take_damage();
-        if matches!(event, ClientEvent::Resized(_)) {
-            // Tampon neuf : tout est à redessiner.
-            region.add(Rect::from_origin_size(Point::ORIGIN, size));
-        }
-        let mut res = Resources {
-            palette: app_palette(look.scheme, look.theme),
-            glyphs: &mut self.glyphs,
-            icons: &mut self.icons,
-        };
-        let _ = self
-            .ui
-            .render(&mut buffer.canvas(), Point::ORIGIN, &region, &mut res);
-        region.bounds()
+        self.actions();
+        self.draw(buffer, look, false)
     }
 
     fn request(&mut self) -> Option<ClientRequest> {

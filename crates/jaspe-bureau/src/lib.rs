@@ -56,6 +56,7 @@ pub use jaspe_desktop::{
     Request, Scale, Screen, Session, Setup, Time, fit_scale, scale_for,
 };
 pub use jaspe_reglages::{Keeping, Settings};
+pub use jaspe_reseau::Network;
 
 /// Rang de « Notes » dans le lanceur, pour [`Setup::autostart`] et
 /// [`Session::launch`].

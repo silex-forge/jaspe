@@ -1,6 +1,6 @@
 # Réglages : le magasin et le service `reglagesd`
 
-État : 0.64.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
+État : 0.65.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
 
 Le modèle est celui de GSettings et de dconf, en plus simple : les réglages sont des **clés typées décrites par un schéma**, gardées par un **service** séparé de l'interface. L'application Réglages n'est qu'un client parmi d'autres ; le bureau en est un autre, abonné à ses propres clés, et c'est lui qui applique un changement.
 
@@ -74,7 +74,10 @@ Dans `jaspe-bureau`, le shell est abonné au préfixe `bureau` du magasin. Au pr
 
 Rang `jaspe_bureau::SETTINGS`, à instance unique, icône `setting-two`. Une fenêtre : à gauche la barre latérale (248 px), avec le champ de recherche puis la liste des catégories ; à droite le titre, une ligne d'état et le panneau, qui défile s'il est plus haut que la fenêtre.
 
-- **Catégories en 0.64.0** : Apparence, Bureau et lanceur, À propos. Les dix autres de la liste prévue (Réseau, Affichage, Clavier et souris, Applications, Confidentialité et autorisations, Utilisateurs, Langue et région, Date et heure, Stockage, Mises à jour) arrivent en 0.65.0.
+- **Treize catégories depuis 0.65.0**, dans cet ordre : Réseau, Affichage, Apparence, Bureau et lanceur, Clavier et souris, Applications, Confidentialité, Utilisateurs, Langue et région, Date et heure, Stockage, Mises à jour, À propos (0.64.0 n'avait qu'Apparence, Bureau et lanceur et À propos).
+- **Réglages qui agissent** : Affichage porte l'échelle de l'interface (Selon l'écran, 100 %, 200 %, 300 %) et Clavier et souris la disposition du clavier (Français AZERTY, anglais américain QWERTY), appliquées tout de suite comme le thème.
+- **Réseau** (§ 9) : l'état, les réseaux Wi-Fi visibles, se connecter, la phrase secrète dans un champ masqué, se déconnecter, oublier, quand la plateforme branche `Services::network` ; sans lui, le panneau dit qu'il manque.
+- **Panneaux qui disent ce qui manque**, sans contrôle qui ne ferait rien : Affichage (résolution choisie au démarrage dans Galet, paysage seulement), Clavier et souris (souris sans réglage), Applications (les cinq applications du bureau ; installer et retirer viendra avec Géode), Confidentialité (ce que chaque application atteint ; réseau, caméra et micro inaccessibles ; révocation impossible tant que les applications partagent le processus du bureau), Utilisateurs (une session sans compte), Langue et région (français seul, formats à la française), Date et heure (horloge de la machine sans fuseau ni réseau), Stockage (ce que la plateforme dit du volume, bouton « Ouvrir Fichiers », où sont gardés les réglages ; place libre non dite), Mises à jour (pas de mise à jour automatique, Géode absent).
 - **Apparence** : thème (Sombre, Clair), schéma de couleurs (Galet, Ardoise, Géode, Quartz, Pyrite, Onyx : l'accent des boutons choisis, du focus et des icônes). Le fond d'écran est absent : le bureau n'a pas d'image de fond, et le panneau le dit. Transparence et flou sont montrés grisés, avec « Nécessite le rendu par carte graphique » (`docs/design/effets.md`).
 - **Bureau et lanceur** : heure dans le panneau, touche Silex qui ouvre le lanceur.
 - **À propos** : Jaspe à sa version, puis les lignes que la plateforme donne (`Services::about`, couples libellé et valeur, par exemple chaque brique de Silex à sa version) ; un bouton ouvre « Matériel ».
@@ -82,3 +85,21 @@ Rang `jaspe_bureau::SETTINGS`, à instance unique, icône `setting-two`. Une fen
 - **Ce que la ligne d'état dit** : rien quand les réglages sont gardés sur disque ; « gardés en mémoire seulement : aucun volume persistant, ils seront perdus à l'arrêt » ; « le volume a refusé de les garder » ; le refus d'une écriture.
 - **Clavier** : Tab et Maj+Tab parcourent barre latérale et panneau ; flèches dans la liste ; Entrée sur une catégorie mène à son premier réglage ; Espace bascule un interrupteur ; les flèches changent le choix d'une liste. Le focus est l'anneau de la charte.
 - **Identité** : Réglages vit dans le processus du bureau et parle au magasin sous l'identité du bureau (`bureau`), qui a le droit d'écrire ses propres clés. Une application d'un autre processus aura sa propre identité, donnée par sa poignée.
+
+## 9. Le réseau (`jaspe-reseau`, 0.65.0)
+
+Crate `no_std` + `alloc`, sans `unsafe` ni dépendance. L'interface voit le réseau par le trait `Network` :
+
+- `status()` : `Status { phase, wifi, ssid, address, prompt, failure }` ; `Phase` : `Disconnected`, `Connecting`, `AwaitingPassphrase`, `Connected` ; `Prompt` : `Missing` ou `Rejected` (la phrase donnée a été refusée) ; `Failure` : `Association`, `Authentication`, `Addressing` ; `Address` s'écrit `192.168.1.42/24` ;
+- `networks(out)` : `Visible { ssid, signal_dbm, security, known }`, du plus fort au plus faible, 64 au plus ; `Security` : ouvert, WEP, WPA2, WPA3, entreprise (seuls ouvert et WPA2 se rejoignent, comme Tourmaline) ; `Strength` traduit le signal (fort au-dessus de −55 dBm, moyen jusqu'à −70, faible en dessous) ;
+- `scan()`, `connect(ssid)`, `passphrase(ssid, phrase, retenir)`, `disconnect()`, `forget(ssid)` ; refus `Error::{Unavailable, Refused, BadPassphrase, Unknown, Malformed}`. Une phrase a de 8 à 63 caractères ASCII imprimables, ou 64 chiffres hexadécimaux.
+
+**Protocole** (`wire`) entre le service `reseau` et le bureau : une demande, une réponse, 256 octets au plus chacune ; codes 1 à 7 (`Status`, `Networks { from }` par pages, `Scan`, `Connect`, `Passphrase`, `Disconnect`, `Forget`) ; réponse `OK` (0) suivie du corps, ou un octet de refus. Le détail est en tête de `crates/jaspe-reseau/src/wire.rs`. Côté service, `serve(réseau, demande, réponse)` fait tout le décodage ; côté bureau, `Client::new(lien)` parle sur un `Link` (un appel d'octets).
+
+**La phrase secrète** ne fait que passer : elle est tapée dans un `SecretField` (un point par caractère, hors de la table des textes de l'interface, donc ni dans l'arbre sémantique, ni dans le presse-papiers, ni dans un journal), rendue par `SecretField::take` qui vide le champ, envoyée, puis mise à zéro dans les tampons du champ, de Réglages et du client. Les formes de débogage de `SecretField` et de `Request::Passphrase` ne la montrent pas, ni sa longueur.
+
+**Le panneau** : la ligne d'état (« Connecté à « Maison » — adresse 192.168.1.42/24. », « Phrase secrète refusée par « Maison » : saisissez-la de nouveau. »…), les réseaux visibles (signal, sécurité, « retenu », « connecté », « pas encore pris en charge »), les boutons Se connecter, Se déconnecter, Oublier, Actualiser. Quand une phrase est attendue, le champ masqué, la case « Retenir ce réseau » (cochée) et Valider apparaissent, et le focus va au champ ; Entrée valide. L'état est relu à chaque tour du bureau (`App::tick`, appelé par `Client::poll`) : le panneau suit la connexion sans qu'on touche à rien.
+
+**Faux réseau** (`fake::SimNetwork`) : « Maison » (WPA2, −48 dBm, phrase `pierre-de-silex`), « Café du coin » (ouvert), « Voisins » (WPA3, refusé). Une connexion passe par `Connecting` le temps d'une lecture de l'état. Une phrase fausse laisse `AwaitingPassphrase` avec `Prompt::Rejected`.
+
+**Dans Silex** : pas encore branché. Le service `reseau` de l'assemblage doit servir ce protocole sur Tourmaline, et le bureau a déjà les huit capacités qu'un service de Basalte peut avoir.

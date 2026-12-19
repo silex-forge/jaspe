@@ -902,7 +902,10 @@ fn a_direction_change_redraws_every_text() {
     };
     let (mut ui, _) = build(&env, &model);
     let size = Size::new(model.width, SHORT);
-    let mut rd = env.renderer(420, SHORT, Theme::Light);
+    // Sous Miri, des écrans de la largeur de l'interface : les 180 pixels
+    // de plus à droite y coûtaient, à chacun des trois rendus.
+    let screen_w = if cfg!(miri) { model.width } else { 420 };
+    let mut rd = env.renderer(screen_w, SHORT, Theme::Light);
     let mut work = ui.default_work();
     ui.frame(size, &mut work).unwrap();
     rd.draw(&mut ui);
@@ -914,7 +917,7 @@ fn a_direction_change_redraws_every_text() {
     let (mut fresh, _) = build(&env, &model);
     let mut work = fresh.default_work();
     fresh.frame(size, &mut work).unwrap();
-    let mut whole = env.renderer(420, SHORT, Theme::Light);
+    let mut whole = env.renderer(screen_w, SHORT, Theme::Light);
     whole.draw_all(&fresh);
     assert_eq!(rd.diff_in(&whole, size), 0);
 }

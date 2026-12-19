@@ -213,3 +213,103 @@ fn without_a_service_it_says_so_and_about_opens_the_hardware() {
     assert_eq!(session.windows(), 2);
     let _ = HARDWARE;
 }
+
+/// Affichage, au clavier : Début mène à « Réseau », la flèche à
+/// « Affichage », Entrée à l'échelle ; deux crans plus bas, 200 % : le
+/// bureau entier passe à l'échelle 2 sans redémarrer.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, tests/preferences.rs de jaspe-desktop applique l'échelle"
+)]
+fn the_scale_changes_from_the_display_panel() {
+    let (_store, settings) = service(None);
+    let mut session = settings_session(
+        Theme::Dark,
+        Services {
+            settings: Some(Rc::clone(&settings)),
+            ..Services::default()
+        },
+    );
+    let mut bench = Bench::sized(SCREEN);
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.desktop().scale().factor(), 1);
+    bench.tap(0x4A);
+    bench.tap(DOWN);
+    bench.tap(ENTER);
+    bench.tap(DOWN);
+    bench.tap(DOWN);
+    session.run(&mut bench).unwrap();
+    assert_eq!(
+        settings.borrow_mut().get(jaspe_reglages::silex::SCALE),
+        Ok(Value::Choice("2".into()))
+    );
+    assert_eq!(session.desktop().scale().factor(), 2);
+}
+
+/// Réseau, au clavier seul, sur le faux réseau : Entrée sur « Maison »
+/// demande la phrase dans un champ masqué ; une phrase fausse est refusée
+/// et redemandée ; la bonne connecte, l'adresse s'affiche ; Se
+/// déconnecter, puis Oublier.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte ; sous Miri, jaspe-reseau parcourt le faux réseau et le protocole"
+)]
+fn wifi_asks_a_passphrase_refuses_a_wrong_one_and_connects() {
+    use jaspe_reseau::fake::{HOME, HOME_SECRET, SimNetwork};
+    use jaspe_reseau::{Network, Phase};
+
+    let net = Rc::new(RefCell::new(SimNetwork::new()));
+    let shared: Rc<RefCell<dyn Network>> = net.clone();
+    let mut session = settings_session(
+        Theme::Dark,
+        Services {
+            network: Some(shared),
+            ..Services::default()
+        },
+    );
+    let mut bench = Bench::sized(SCREEN);
+    session.run(&mut bench).unwrap();
+    // Réseau, premier de la barre ; Entrée : la liste ; Entrée : Maison.
+    bench.tap(0x4A);
+    bench.tap(ENTER);
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(
+        net.borrow_mut().status().unwrap().phase,
+        Phase::AwaitingPassphrase
+    );
+    bench.type_text("pas-la-bonne");
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    session.run(&mut bench).unwrap();
+    let s = net.borrow_mut().status().unwrap();
+    assert_eq!(s.prompt, Some(jaspe_reseau::Prompt::Rejected));
+    assert_digest("reglages_reseau_phrase_refusee", &pnm(&bench.display));
+    bench.type_text(core::str::from_utf8(HOME_SECRET).unwrap());
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    session.run(&mut bench).unwrap();
+    let s = net.borrow_mut().status().unwrap();
+    assert_eq!((s.phase, s.ssid.as_deref()), (Phase::Connected, Some(HOME)));
+    assert_digest("reglages_reseau_connecte", &pnm(&bench.display));
+    let mut seen = Vec::new();
+    net.borrow_mut().networks(&mut seen).unwrap();
+    assert!(seen[0].known, "« Retenir ce réseau » est coché par défaut");
+}
+
+/// Sans service réseau, le panneau le dit.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte"
+)]
+fn without_a_network_service_the_panel_says_so() {
+    let mut session = settings_session(Theme::Light, Services::default());
+    let mut bench = Bench::sized(SCREEN);
+    session.run(&mut bench).unwrap();
+    bench.tap(0x4A);
+    session.run(&mut bench).unwrap();
+    assert_digest("reglages_reseau_absent_clair", &pnm(&bench.display));
+}

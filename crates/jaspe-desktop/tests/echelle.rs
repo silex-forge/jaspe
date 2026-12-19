@@ -89,17 +89,25 @@ fn a_requested_scale_is_kept_within_what_the_desktop_can_draw() {
     assert_eq!(at(1920, 1200, 3), scale(3));
     assert_eq!(at(1920, 1200, 2), scale(2));
     // L'échelle choisie par la plateforme est prise telle quelle, bornée
-    // à la plus grande ; l'échelle déduite passe par `fit_scale`.
+    // à la plus grande ; l'échelle déduite passe par `fit_scale`. Sous
+    // Miri, le seul bureau à l'échelle bornée : chaque bureau y coûte
+    // une quinzaine de secondes, celui de 200 × 1500 le double, et les
+    // deux autres ne passent par aucun autre code que `fit_scale`, vérifié
+    // plus haut.
     let env = Env::new();
-    let d = env.desktop(Size::new(300, 200), scaled(Theme::Light, 3));
-    assert_eq!((d.scale(), d.screen()), (scale(3), Size::new(100, 66)));
+    if !cfg!(miri) {
+        let d = env.desktop(Size::new(300, 200), scaled(Theme::Light, 3));
+        assert_eq!((d.scale(), d.screen()), (scale(3), Size::new(100, 66)));
+    }
     let d = env.desktop(Size::new(300, 200), scaled(Theme::Light, 8));
     assert_eq!(
         (d.scale(), d.screen()),
         (scale(MAX_SCALE), Size::new(100, 66))
     );
-    let d = env.desktop(Size::new(200, 1500), look(Theme::Light, Dir::Ltr));
-    assert_eq!((d.scale(), d.screen()), (scale(1), Size::new(200, 1500)));
+    if !cfg!(miri) {
+        let d = env.desktop(Size::new(200, 1500), look(Theme::Light, Dir::Ltr));
+        assert_eq!((d.scale(), d.screen()), (scale(1), Size::new(200, 1500)));
+    }
 }
 
 /// Part des pixels de `big` qui valent celui de `small` dont ils seraient
@@ -461,6 +469,12 @@ fn a_buffer_of_another_scale_waits_for_its_application() {
     // panneau aux deux échelles : chaque pixel coûte sous Miri.
     let device = Size::new(240, 128);
     let mut d = env.desktop(device, scaled(Theme::Light, 1));
+    // Sous Miri, sans logos des pierres : les rendre depuis leur SVG, à
+    // chaque échelle, y coûtait plus que le reste ; l'essai ne compte que
+    // les pixels de la fenêtre.
+    if cfg!(miri) {
+        d.set_icon_draw(|_, _, _, _, _, _| {});
+    }
     let w = d
         .open_window(&jaspe_desktop::WindowSpec {
             app: "N",
@@ -481,8 +495,17 @@ fn a_buffer_of_another_scale_waits_for_its_application() {
         out
     };
     let reds = |s: &Surface| s.data().iter().filter(|p| **p == red.argb()).count();
-    let before = reds(&fill(&mut d));
-    assert!(before > 0);
+    // La fenêtre entière, montée à l'échelle 1. Sous Miri, le tampon est
+    // rempli sans être rendu : ce premier rendu de tout l'écran y coûtait
+    // une minute, et le tampon à l'ancienne échelle est le même.
+    let before = 40 * 20;
+    if cfg!(miri) {
+        let part = Rect::from_ltrb(0, 0, 40, 20);
+        d.buffer(w).unwrap().canvas().fill_rect(part, red);
+        d.damage_client(w, part);
+    } else {
+        assert_eq!(reds(&fill(&mut d)), before);
+    }
     d.set_look(scaled(Theme::Light, 2)).unwrap();
     let mut out = screen(device);
     d.damage_all();

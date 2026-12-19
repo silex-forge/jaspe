@@ -363,15 +363,18 @@ fn tabs_shrink_to_the_minimum_and_the_active_one_keeps_its_label() {
 #[test]
 fn too_many_tabs_overflow_into_a_menu() {
     let env = Env::new();
-    let names: Vec<String> = (0..12).map(|i| format!("Session {i}")).collect();
+    // Sous Miri, huit onglets : ils débordent encore, et chaque onglet
+    // ajouté y coûtait plusieurs secondes de mise en page.
+    let n = if cfg!(miri) { 8 } else { 12 };
+    let names: Vec<String> = (0..n).map(|i| format!("Session {i}")).collect();
     let labels: Vec<&str> = names.iter().map(String::as_str).collect();
     let (mut ui, t) = setup(&env, &labels, false, 400);
-    // 12 onglets à 64 px ne tiennent pas dans 400 : bouton de débordement de
+    // 8 ou 12 onglets à 64 px ne tiennent pas dans 400 : bouton de débordement de
     // 32 px côté fin, et autant d'onglets que la place en laisse.
     let m = more(&ui, t).expect("bouton de débordement");
     assert_eq!((m.x0(), m.x1(), m.width()), (368, 400, 32));
-    let shown: Vec<usize> = (0..12).filter(|&i| tab(&ui, t, i).is_some()).collect();
-    assert!(shown.len() >= 4 && shown.len() < 12, "{shown:?}");
+    let shown: Vec<usize> = (0..n).filter(|&i| tab(&ui, t, i).is_some()).collect();
+    assert!(shown.len() >= 4 && shown.len() < n, "{shown:?}");
     assert_eq!(shown[0], 0);
     let last = tab(&ui, t, *shown.last().unwrap()).unwrap();
     assert!(last.x1() <= m.x0(), "aucun onglet sous le bouton");
@@ -381,14 +384,14 @@ fn too_many_tabs_overflow_into_a_menu() {
             .all(|&i| tab(&ui, t, i).unwrap().width() == 64)
     );
     // Choisir un onglet caché le montre, par le plus court déplacement.
-    set_active(&mut ui, t, 11);
+    set_active(&mut ui, t, n - 1);
     frame(&mut ui, 400, H);
-    let shown: Vec<usize> = (0..12).filter(|&i| tab(&ui, t, i).is_some()).collect();
-    assert_eq!(*shown.last().unwrap(), 11, "{shown:?}");
+    let shown: Vec<usize> = (0..n).filter(|&i| tab(&ui, t, i).is_some()).collect();
+    assert_eq!(*shown.last().unwrap(), n - 1, "{shown:?}");
     assert!(!shown.contains(&0));
     set_active(&mut ui, t, shown[0] - 1);
     frame(&mut ui, 400, H);
-    let again: Vec<usize> = (0..12).filter(|&i| tab(&ui, t, i).is_some()).collect();
+    let again: Vec<usize> = (0..n).filter(|&i| tab(&ui, t, i).is_some()).collect();
     assert_eq!(again[0], shown[0] - 1, "{again:?}");
     // Le bouton signale `Activated` ; le menu liste les onglets cachés dans
     // leur ordre, et rend le rang de l'élément choisi.
@@ -398,7 +401,7 @@ fn too_many_tabs_overflow_into_a_menu() {
     let mut work = ui.default_work();
     let over = Tabs::open_overflow(&mut ui, t, true, &mut work).unwrap();
     let entries: Vec<WidgetId> = ui.children(over.menu()).collect();
-    let hidden: Vec<usize> = (0..12).filter(|i| !again.contains(i)).collect();
+    let hidden: Vec<usize> = (0..n).filter(|i| !again.contains(i)).collect();
     assert_eq!(entries.len(), hidden.len());
     assert_eq!(
         entries

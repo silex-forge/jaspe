@@ -48,6 +48,8 @@ mod logo;
 pub mod look;
 mod menu;
 pub mod scroll;
+#[cfg(feature = "engine")]
+mod secret;
 mod switch;
 mod switcher;
 mod tabs;
@@ -67,6 +69,8 @@ pub use list::{List, ListModel, MAX_POOL, MAX_ROW_BYTES, MAX_ROWS};
 pub use logo::{LOGO_BUTTON, LogoButton};
 pub use menu::{ItemKind, Menu, MenuItem, MenuSeparator};
 pub use scroll::ScrollBar;
+#[cfg(feature = "engine")]
+pub use secret::{MAX_SECRET, SecretField};
 pub use switch::Switch;
 pub use switcher::{
     CASE_HEIGHT, CASE_WIDTH, MAX_CASES, MAX_TITLE_BYTES, MAX_WINDOWS, PREVIEW, Switcher,

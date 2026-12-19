@@ -25,16 +25,19 @@ use core::cell::RefCell;
 use jaspe_desktop::ClientRequest;
 use jaspe_geom::{Fixed, Size};
 use jaspe_icons::Atlas;
-use jaspe_reglages::silex::{CLOCK, DESKTOP_SCHEMA, SCHEME, SUPER_KEY, THEME};
+use jaspe_reglages::silex::{CLOCK, DESKTOP_SCHEMA, LAYOUT, SCALE, SCHEME, SUPER_KEY, THEME};
 use jaspe_reglages::{Error, Keeping, KeyDef, Kind, Settings, Value, contains_folded, matches};
+use jaspe_reseau::{Error as NetError, Failure, Network, Phase, Prompt, Status, Strength, Visible};
 use jaspe_theme::{Token, font, height};
 use jaspe_ui::{
     Action, ActionKind, Axis, Dim, Edges, Group, Input, Key, Kind as Layout, Reply, Space, Style,
     Ui, UiError, WidgetId,
 };
-use jaspe_widgets::{Button, ButtonKind, Label, List, ScrollArea, Switch, TextField};
+use jaspe_widgets::{
+    Button, ButtonKind, CheckBox, Label, List, ScrollArea, SecretField, Switch, TextField,
+};
 
-use crate::apps::{App, HARDWARE, Rows};
+use crate::apps::{App, FILES, HARDWARE, Rows};
 
 /// Zone cliente que « Réglages » demande.
 pub(crate) const SIZE: Size = Size::new(820, 540);
@@ -46,27 +49,71 @@ const SIDEBAR: i32 = 248;
 /// Une catégorie de la barre latérale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Category {
+    Network,
+    Display,
     Appearance,
     Desktop,
+    Input,
+    Applications,
+    Privacy,
+    Users,
+    Language,
+    Time,
+    Storage,
+    Updates,
     About,
 }
 
 impl Category {
     /// Les catégories, dans l'ordre de la barre.
-    pub(crate) const ALL: [Self; 3] = [Self::Appearance, Self::Desktop, Self::About];
+    pub(crate) const ALL: [Self; 13] = [
+        Self::Network,
+        Self::Display,
+        Self::Appearance,
+        Self::Desktop,
+        Self::Input,
+        Self::Applications,
+        Self::Privacy,
+        Self::Users,
+        Self::Language,
+        Self::Time,
+        Self::Storage,
+        Self::Updates,
+        Self::About,
+    ];
 
     pub(crate) const fn name(self) -> &'static str {
         match self {
+            Self::Network => "Réseau",
+            Self::Display => "Affichage",
             Self::Appearance => "Apparence",
             Self::Desktop => "Bureau et lanceur",
+            Self::Input => "Clavier et souris",
+            Self::Applications => "Applications",
+            Self::Privacy => "Confidentialité",
+            Self::Users => "Utilisateurs",
+            Self::Language => "Langue et région",
+            Self::Time => "Date et heure",
+            Self::Storage => "Stockage",
+            Self::Updates => "Mises à jour",
             Self::About => "À propos",
         }
     }
 
     const fn icon(self) -> &'static str {
         match self {
+            Self::Network => "router",
+            Self::Display => "computer",
             Self::Appearance => "picture",
             Self::Desktop => "view-grid-card",
+            Self::Input => "key",
+            Self::Applications => "application-one",
+            Self::Privacy => "protect",
+            Self::Users => "lock",
+            Self::Language => "earth",
+            Self::Time => "history",
+            Self::Storage => "hard-disk",
+            Self::Updates => "refresh",
             Self::About => "info",
         }
     }
@@ -74,6 +121,15 @@ impl Category {
     /// Mots qui font trouver la catégorie, en plus de son nom.
     const fn keywords(self) -> &'static [&'static str] {
         match self {
+            Self::Network => &[
+                "wi-fi",
+                "wifi",
+                "ethernet",
+                "internet",
+                "connexion",
+                "adresse",
+            ],
+            Self::Display => &["écran", "résolution", "orientation", "taille", "zoom"],
             Self::Appearance => &[
                 "thème",
                 "couleur",
@@ -83,6 +139,35 @@ impl Category {
                 "clair",
             ],
             Self::Desktop => &["panneau", "lanceur", "horloge", "touche silex", "fenêtres"],
+            Self::Input => &[
+                "azerty",
+                "qwerty",
+                "disposition",
+                "pointeur",
+                "souris",
+                "touches",
+            ],
+            Self::Applications => &["installées", "logiciels", "programmes", "géode"],
+            Self::Privacy => &[
+                "autorisations",
+                "permissions",
+                "droits",
+                "caméra",
+                "micro",
+                "révoquer",
+            ],
+            Self::Users => &["compte", "mot de passe", "connexion", "session"],
+            Self::Language => &["français", "langue", "traduction", "format"],
+            Self::Time => &["heure", "date", "fuseau", "horloge", "calendrier"],
+            Self::Storage => &[
+                "disque",
+                "volume",
+                "fichiers",
+                "ardoise",
+                "partition",
+                "place",
+            ],
+            Self::Updates => &["mise à jour", "version", "géode", "nouveautés"],
             Self::About => &["version", "matériel", "système", "silex", "briques"],
         }
     }
@@ -92,6 +177,8 @@ impl Category {
         match key {
             THEME | SCHEME => Some(Self::Appearance),
             CLOCK | SUPER_KEY => Some(Self::Desktop),
+            SCALE => Some(Self::Display),
+            LAYOUT => Some(Self::Input),
             _ => None,
         }
     }
@@ -111,6 +198,27 @@ const ITEMS: &[(Category, &str, &[&str])] = &[
         &["effets", "verre", "givré"],
     ),
     (Category::Appearance, "Flou", &["effets", "arrière-plan"]),
+    (Category::Network, "Wi-Fi", &["sans fil", "tourmaline"]),
+    (Category::Network, "Ethernet", &["câble", "filaire"]),
+    (
+        Category::Display,
+        "Résolution",
+        &["mode", "pixels", "galet"],
+    ),
+    (
+        Category::Display,
+        "Orientation",
+        &["rotation", "portrait", "paysage"],
+    ),
+    (
+        Category::Input,
+        "Souris",
+        &["vitesse", "boutons", "pavé tactile"],
+    ),
+    (Category::Privacy, "Caméra", &["webcam", "vidéo"]),
+    (Category::Privacy, "Micro", &["microphone", "son"]),
+    (Category::Users, "Mot de passe", &["compte", "connexion"]),
+    (Category::Time, "Fuseau horaire", &["heure", "région"]),
     (
         Category::About,
         "Version de Silex",
@@ -152,16 +260,64 @@ enum Control {
     Choices(&'static KeyDef),
     /// Bouton qui lance une application du lanceur.
     Launch(usize),
+    /// Un contrôle du panneau Réseau.
+    Net(Net),
 }
 
-/// Lignes d'« À propos » données par la plateforme : une brique et sa
-/// version, ou un fait sur la machine.
-pub type AboutLines = Vec<(String, String)>;
+/// Les contrôles du panneau Réseau.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Net {
+    /// La liste des réseaux visibles.
+    List,
+    Connect,
+    Disconnect,
+    Forget,
+    Scan,
+    /// Le champ masqué de la phrase secrète.
+    Secret,
+    /// Valider la phrase.
+    Submit,
+}
+
+/// Ce que le panneau Réseau montre en ce moment.
+#[derive(Default)]
+struct NetView {
+    /// La ligne d'état.
+    status: Option<WidgetId>,
+    /// Les réseaux de la liste, dans son ordre.
+    rows: Vec<Visible>,
+    /// Phase et invite montrées : le panneau est rebâti quand elles
+    /// changent.
+    shown: Option<(Phase, Option<Prompt>)>,
+    /// La dernière ligne d'état écrite.
+    line: String,
+    /// La case « Retenir ce réseau ».
+    remember: Option<WidgetId>,
+    /// Le réseau choisi dans la liste, gardé d'un rebâti à l'autre.
+    chosen: Option<String>,
+}
+
+/// Ce que le bureau sait et que les panneaux montrent.
+#[derive(Clone, Default)]
+pub(crate) struct Context {
+    /// Lignes d'« À propos » données par la plateforme : une brique et sa
+    /// version, ou un fait sur la machine.
+    pub(crate) about: Vec<(String, String)>,
+    /// Les applications du lanceur : nom, rôle, ce qu'elles atteignent.
+    pub(crate) apps: Vec<(String, String, &'static str)>,
+    /// Ce que la plateforme dit du volume des fichiers ; `None` : pas de
+    /// service de fichiers.
+    pub(crate) storage: Option<String>,
+    /// La plateforme a-t-elle un inventaire de la machine ?
+    pub(crate) hardware: bool,
+    /// Le service réseau.
+    pub(crate) network: Option<Rc<RefCell<dyn Network>>>,
+}
 
 /// L'application.
 pub(crate) struct SettingsApp {
     settings: Rc<RefCell<dyn Settings>>,
-    about: AboutLines,
+    context: Context,
     atlas: Atlas<'static>,
     search: WidgetId,
     list: WidgetId,
@@ -173,6 +329,7 @@ pub(crate) struct SettingsApp {
     current: Category,
     controls: Vec<(WidgetId, Control)>,
     ask: Option<ClientRequest>,
+    net: NetView,
 }
 
 fn set_label(ui: &mut Ui<'static, 'static>, id: WidgetId, text: &str) {
@@ -222,7 +379,7 @@ impl SettingsApp {
     pub(crate) fn open(
         ui: &mut Ui<'static, 'static>,
         settings: Rc<RefCell<dyn Settings>>,
-        about: AboutLines,
+        context: Context,
         atlas: &Atlas<'static>,
     ) -> Result<Self, UiError> {
         let root = ui.root();
@@ -255,7 +412,7 @@ impl SettingsApp {
         ui.set_style(panel, style)?;
         let mut app = Self {
             settings,
-            about,
+            context,
             atlas: atlas.clone(),
             search,
             list,
@@ -266,6 +423,7 @@ impl SettingsApp {
             current: Category::Appearance,
             controls: Vec::new(),
             ask: None,
+            net: NetView::default(),
         };
         app.refill(ui, "");
         app.show(ui, Category::Appearance);
@@ -336,8 +494,18 @@ impl SettingsApp {
         // Un panneau qui manque de budget reste à moitié bâti, la fenêtre
         // avec : rien n'est perdu de ce qui est écrit au magasin.
         let _ = match category {
+            Category::Network => self.network(ui),
+            Category::Display => self.display(ui),
             Category::Appearance => self.appearance(ui),
             Category::Desktop => self.desktop(ui),
+            Category::Input => self.input_panel(ui),
+            Category::Applications => self.applications(ui),
+            Category::Privacy => self.privacy(ui),
+            Category::Users => self.users(ui),
+            Category::Language => self.language(ui),
+            Category::Time => self.time(ui),
+            Category::Storage => self.storage(ui),
+            Category::Updates => self.updates(ui),
             Category::About => self.about(ui),
         };
     }
@@ -364,7 +532,9 @@ impl SettingsApp {
                 let id = Switch::add(ui, group, "Non", "Oui", *on, &mut work)?;
                 (id, Control::Switch(def))
             }
-            (Kind::Choice(_), Value::Choice(current)) if choices.len() == 2 => {
+            (Kind::Choice(_), Value::Choice(current))
+                if choices.len() == 2 && choices.iter().all(|c| c.label.fr.len() <= 12) =>
+            {
                 let on = choices.get(1).is_some_and(|c| c.id == current);
                 let (off_label, on_label) = (
                     choices.first().map_or("", |c| c.label.fr),
@@ -476,7 +646,7 @@ impl SettingsApp {
         )?;
         let jaspe = format!("Jaspe {} — l'interface", env!("CARGO_PKG_VERSION"));
         Label::add(ui, group, &jaspe, font::CORPS, Token::Texte)?;
-        if self.about.is_empty() {
+        if self.context.about.is_empty() {
             Label::add(
                 ui,
                 group,
@@ -486,6 +656,7 @@ impl SettingsApp {
             )?;
         }
         let lines: Vec<String> = self
+            .context
             .about
             .iter()
             .map(|(name, value)| format!("{name} {value}"))
@@ -502,8 +673,413 @@ impl SettingsApp {
             font::CORPS,
             Token::TexteDoux,
         )?;
+        if !self.context.hardware {
+            Label::add(
+                ui,
+                group,
+                "Cette plateforme ne donne pas d'inventaire : Matériel le dira.",
+                font::CORPS,
+                Token::TexteDoux,
+            )?;
+        }
         let open = Button::add(ui, group, "Ouvrir Matériel", ButtonKind::Normal, false)?;
         self.controls.push((open, Control::Launch(HARDWARE)));
+        Ok(())
+    }
+
+    /// Un paragraphe du panneau : un titre et ses phrases.
+    fn section(
+        &mut self,
+        ui: &mut Ui<'static, 'static>,
+        name: &str,
+        lines: &[&str],
+    ) -> Result<WidgetId, UiError> {
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(ui, group, name, font::CORPS_FORT, Token::Texte)?;
+        for line in lines {
+            Label::add(ui, group, line, font::CORPS, Token::TexteDoux)?;
+        }
+        Ok(group)
+    }
+
+    fn network(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        self.net.status = None;
+        self.net.remember = None;
+        self.net.shown = None;
+        let Some(network) = self.context.network.clone() else {
+            self.section(
+                ui,
+                "Wi-Fi et Ethernet",
+                &[
+                    "Le bureau n'est relié à aucun service réseau : il ne peut ni montrer ni choisir une connexion.",
+                    "Ce panneau montre les réseaux et l'adresse quand la plateforme branche le service réseau de Silex (Tourmaline).",
+                ],
+            )?;
+            return Ok(());
+        };
+        let status = network.try_borrow_mut().ok().map(|mut n| n.status());
+        let status = match status {
+            Some(Ok(s)) => s,
+            _ => {
+                self.section(ui, "État", &["Le service réseau ne répond pas."])?;
+                return Ok(());
+            }
+        };
+        let mut rows = Vec::new();
+        if let Ok(mut n) = network.try_borrow_mut() {
+            let _ = n.networks(&mut rows);
+        }
+        let line = status_line(&status);
+        let group = self.section(ui, "État", &[])?;
+        self.net.status = Some(Label::add(ui, group, &line, font::CORPS, Token::Texte)?);
+        self.net.line = line;
+        self.net.shown = Some((status.phase, status.prompt));
+        if status.phase == Phase::AwaitingPassphrase {
+            let target = status.ssid.clone().unwrap_or_default();
+            let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+            Label::add(
+                ui,
+                group,
+                &format!("Phrase secrète de « {target} »"),
+                font::CORPS_FORT,
+                Token::Texte,
+            )?;
+            let field = SecretField::add(ui, group, "Phrase secrète", "De 8 à 63 caractères")?;
+            let mut style = ui.style(field)?;
+            style.max_width = Fixed::from_int(320);
+            ui.set_style(field, style)?;
+            self.controls.push((field, Control::Net(Net::Secret)));
+            self.net.remember = Some(CheckBox::add(ui, group, "Retenir ce réseau", true)?);
+            let submit = Button::add(ui, group, "Valider", ButtonKind::Primary, false)?;
+            self.controls.push((submit, Control::Net(Net::Submit)));
+        }
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(ui, group, "Réseaux Wi-Fi", font::CORPS_FORT, Token::Texte)?;
+        if rows.is_empty() {
+            Label::add(
+                ui,
+                group,
+                "Aucun réseau visible.",
+                font::CORPS,
+                Token::TexteDoux,
+            )?;
+        } else {
+            let texts = rows.iter().map(|v| (row_text(v, &status), None)).collect();
+            let list = List::add(
+                ui,
+                group,
+                Box::new(Rows {
+                    rows: texts,
+                    icons: false,
+                }),
+                true,
+            )?;
+            let row = i32::try_from(height::LIGNE_DENSE).unwrap_or(28);
+            let tall = row.saturating_mul(i32::try_from(rows.len().min(6)).unwrap_or(1));
+            let mut style = ui.style(list)?;
+            style.height = Dim::Px(Fixed::from_int(tall));
+            ui.set_style(list, style)?;
+            let at = self
+                .net
+                .chosen
+                .as_deref()
+                .or(status.ssid.as_deref())
+                .and_then(|c| rows.iter().position(|v| v.ssid == c))
+                .unwrap_or(0);
+            let _ = ui.update::<List, _>(list, |l, _| {
+                l.select(Some(at));
+                (Reply::REPAINT, ())
+            });
+            self.controls.push((list, Control::Net(Net::List)));
+        }
+        let buttons = stack(ui, group, Axis::Horizontal, Space::S)?;
+        for (label, which) in [
+            ("Se connecter", Net::Connect),
+            ("Se déconnecter", Net::Disconnect),
+            ("Oublier", Net::Forget),
+            ("Actualiser", Net::Scan),
+        ] {
+            let id = Button::add(ui, buttons, label, ButtonKind::Normal, false)?;
+            self.controls.push((id, Control::Net(which)));
+        }
+        self.net.rows = rows;
+        Ok(())
+    }
+
+    /// Le réseau choisi dans la liste.
+    fn chosen(&self) -> Option<String> {
+        self.net
+            .chosen
+            .clone()
+            .or_else(|| self.net.rows.first().map(|v| v.ssid.clone()))
+    }
+
+    /// Une demande au service réseau ; un refus est dit.
+    fn ask_network(
+        &mut self,
+        ui: &mut Ui<'static, 'static>,
+        f: impl FnOnce(&mut dyn Network) -> Result<(), NetError>,
+    ) {
+        let Some(network) = self.context.network.clone() else {
+            return;
+        };
+        let done = network
+            .try_borrow_mut()
+            .map_or(Err(NetError::Unavailable), |mut n| f(&mut *n));
+        if let Err(e) = done {
+            set_label(ui, self.note, net_refusal(e));
+            let _ = ui.set_hidden(self.note, false);
+        } else {
+            self.say_keeping(ui);
+        }
+        self.follow_network(ui, true);
+    }
+
+    /// Relit l'état du réseau : rebâtit le panneau si la phase a changé
+    /// (ou si `rebuild`), sinon met la ligne d'état à jour. `true` si
+    /// l'interface a changé.
+    fn follow_network(&mut self, ui: &mut Ui<'static, 'static>, rebuild: bool) -> bool {
+        if self.current != Category::Network {
+            return false;
+        }
+        let Some(network) = self.context.network.clone() else {
+            return false;
+        };
+        let Ok(Ok(status)) = network.try_borrow_mut().map(|mut n| n.status()) else {
+            return false;
+        };
+        if rebuild || self.net.shown != Some((status.phase, status.prompt)) {
+            let focused = ui.focused();
+            let was = self
+                .controls
+                .iter()
+                .find(|(id, _)| Some(*id) == focused)
+                .map(|c| c.1);
+            self.show(ui, Category::Network);
+            let target = if status.phase == Phase::AwaitingPassphrase {
+                Some(Control::Net(Net::Secret))
+            } else {
+                was
+            };
+            if let Some((id, _)) = target.and_then(|t| self.controls.iter().find(|(_, c)| *c == t))
+            {
+                focus(ui, *id);
+            }
+            return true;
+        }
+        let line = status_line(&status);
+        if line != self.net.line {
+            if let Some(id) = self.net.status {
+                set_label(ui, id, &line);
+            }
+            self.net.line = line;
+            return true;
+        }
+        false
+    }
+
+    /// La phrase tapée part au service ; le champ est vidé, le tampon
+    /// mis à zéro.
+    fn submit_passphrase(&mut self, ui: &mut Ui<'static, 'static>) {
+        let Some(field) = self
+            .controls
+            .iter()
+            .find(|(_, c)| *c == Control::Net(Net::Secret))
+            .map(|c| c.0)
+        else {
+            return;
+        };
+        let mut secret = SecretField::take(ui, field).unwrap_or_default();
+        let remember = self
+            .net
+            .remember
+            .and_then(|id| ui.get::<CheckBox>(id))
+            .is_some_and(CheckBox::is_checked);
+        let ssid = self
+            .context
+            .network
+            .as_ref()
+            .and_then(|n| n.try_borrow_mut().ok().and_then(|mut n| n.status().ok()))
+            .and_then(|s| s.ssid)
+            .unwrap_or_default();
+        self.ask_network(ui, |n| n.passphrase(&ssid, &secret, remember));
+        for b in &mut secret {
+            *b = core::hint::black_box(0);
+        }
+    }
+
+    fn display(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        if let Some(def) = Self::key(SCALE) {
+            self.setting(
+                ui,
+                def,
+                Some("La taille du texte et des contrôles. « Selon l'écran » la déduit de sa hauteur."),
+            )?;
+        }
+        self.section(
+            ui,
+            "Résolution",
+            &["Choisie au démarrage, dans le menu du chargeur (Galet) : elle ne change pas tant que Silex tourne."],
+        )?;
+        self.section(
+            ui,
+            "Orientation",
+            &["Paysage seulement : le compositeur ne tourne pas encore l'image. Un seul écran à la fois."],
+        )?;
+        Ok(())
+    }
+
+    fn input_panel(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        if let Some(def) = Self::key(LAYOUT) {
+            self.setting(
+                ui,
+                def,
+                Some("Appliquée tout de suite aux claviers PS/2 et USB."),
+            )?;
+        }
+        self.section(
+            ui,
+            "Souris",
+            &["Ni vitesse ni boutons réglables : les mouvements arrivent tels que le pilote les lit."],
+        )?;
+        Ok(())
+    }
+
+    fn applications(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        let lines: Vec<String> = self
+            .context
+            .apps
+            .iter()
+            .map(|(name, role, _)| format!("{name} — {role}"))
+            .collect();
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(ui, group, "Installées", font::CORPS_FORT, Token::Texte)?;
+        for line in &lines {
+            Label::add(ui, group, line, font::CORPS, Token::Texte)?;
+        }
+        self.section(
+            ui,
+            "Installer, retirer",
+            &["Ces applications font partie du bureau. Installer et retirer d'autres applications viendra avec Géode."],
+        )?;
+        Ok(())
+    }
+
+    fn privacy(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        let lines: Vec<(String, &'static str)> = self
+            .context
+            .apps
+            .iter()
+            .map(|(name, _, reach)| (name.clone(), *reach))
+            .collect();
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(
+            ui,
+            group,
+            "Ce que chaque application atteint",
+            font::CORPS_FORT,
+            Token::Texte,
+        )?;
+        for (name, reach) in &lines {
+            Label::add(
+                ui,
+                group,
+                &format!("{name} : {reach}"),
+                font::CORPS,
+                Token::Texte,
+            )?;
+        }
+        self.section(
+            ui,
+            "Réseau, caméra, micro",
+            &["Aucune application n'y a accès : le bureau n'a ni réseau, ni caméra, ni micro."],
+        )?;
+        self.section(
+            ui,
+            "Révoquer une autorisation",
+            &["Pas encore possible : ces applications vivent dans le processus du bureau et en partagent les droits. Les autorisations par application, accordées et retirées ici, viendront quand chacune aura son processus."],
+        )?;
+        Ok(())
+    }
+
+    fn users(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        self.section(
+            ui,
+            "Une seule session",
+            &["Silex démarre sur une session sans compte ni mot de passe. Les utilisateurs et l'écran de connexion ne sont pas encore écrits."],
+        )?;
+        Ok(())
+    }
+
+    fn language(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        self.section(
+            ui,
+            "Langue",
+            &["Français, la seule langue de l'interface pour l'instant : les textes n'ont pas encore de catalogue de traduction."],
+        )?;
+        self.section(
+            ui,
+            "Formats",
+            &["Heures sur 24 heures, nombres et tailles à la française. La disposition du clavier est dans Clavier et souris."],
+        )?;
+        Ok(())
+    }
+
+    fn time(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        self.section(
+            ui,
+            "Date et heure",
+            &[
+                "L'heure vient de l'horloge de la machine, telle quelle : pas de fuseau horaire, pas de mise à l'heure par le réseau.",
+                "On ne la règle pas encore ici. L'heure du panneau se montre ou se cache dans Bureau et lanceur.",
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn storage(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        let volume = self.context.storage.clone();
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(ui, group, "Fichiers", font::CORPS_FORT, Token::Texte)?;
+        match &volume {
+            Some(note) => {
+                Label::add(ui, group, note, font::CORPS, Token::Texte)?;
+                let open = Button::add(ui, group, "Ouvrir Fichiers", ButtonKind::Normal, false)?;
+                self.controls.push((open, Control::Launch(FILES)));
+            }
+            None => {
+                Label::add(
+                    ui,
+                    group,
+                    "Aucun service de fichiers : rien n'est gardé.",
+                    font::CORPS,
+                    Token::TexteDoux,
+                )?;
+            }
+        }
+        let keeping = self
+            .settings
+            .try_borrow_mut()
+            .map_or(Err(Error::Link), |mut s| s.keeping());
+        let line = match keeping {
+            Ok(Keeping::Disk) => "Gardés sur le disque, avec les fichiers.",
+            other => keeping_note(other),
+        };
+        self.section(ui, "Réglages", &[line])?;
+        self.section(
+            ui,
+            "Place libre",
+            &["Le service de fichiers ne dit pas encore la place occupée et libre."],
+        )?;
+        Ok(())
+    }
+
+    fn updates(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        self.section(
+            ui,
+            "Mises à jour",
+            &["Silex ne se met pas encore à jour tout seul : une nouvelle version s'installe en remplaçant l'image de démarrage. Géode, qui cherchera et appliquera les mises à jour, n'est pas encore là."],
+        )?;
         Ok(())
     }
 
@@ -542,7 +1118,7 @@ impl SettingsApp {
     fn focus_key(&self, ui: &mut Ui<'static, 'static>, key: &str) -> bool {
         let found = self.controls.iter().find(|(_, c)| match c {
             Control::Switch(d) | Control::Choices(d) => d.id == key,
-            Control::Launch(_) => false,
+            Control::Launch(_) | Control::Net(_) => false,
         });
         if let Some((id, _)) = found {
             focus(ui, *id);
@@ -686,6 +1262,32 @@ impl App for SettingsApp {
                     (Control::Launch(app), ActionKind::Activated) => {
                         self.ask = Some(ClientRequest::Launch(app));
                     }
+                    (Control::Net(Net::List), ActionKind::Selected(i)) => {
+                        self.net.chosen = self.net.rows.get(i).map(|v| v.ssid.clone());
+                    }
+                    (
+                        Control::Net(Net::List) | Control::Net(Net::Connect),
+                        ActionKind::Activated,
+                    ) => {
+                        if let Some(ssid) = self.chosen() {
+                            self.ask_network(ui, |n| n.connect(&ssid));
+                        }
+                    }
+                    (Control::Net(Net::Disconnect), ActionKind::Activated) => {
+                        self.ask_network(ui, |n| n.disconnect());
+                    }
+                    (Control::Net(Net::Forget), ActionKind::Activated) => {
+                        if let Some(ssid) = self.chosen() {
+                            self.ask_network(ui, |n| n.forget(&ssid));
+                        }
+                    }
+                    (Control::Net(Net::Scan), ActionKind::Activated) => {
+                        self.ask_network(ui, |n| n.scan());
+                    }
+                    (Control::Net(Net::Secret), ActionKind::Submitted)
+                    | (Control::Net(Net::Submit), ActionKind::Activated) => {
+                        self.submit_passphrase(ui);
+                    }
                     _ => {}
                 }
             }
@@ -694,5 +1296,254 @@ impl App for SettingsApp {
 
     fn request(&mut self) -> Option<ClientRequest> {
         self.ask.take()
+    }
+
+    fn tick(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        self.follow_network(ui, false)
+    }
+}
+
+/// La ligne d'état du réseau.
+fn status_line(s: &Status) -> String {
+    let name = s.ssid.as_deref().unwrap_or("");
+    match s.phase {
+        Phase::Disconnected => {
+            let why = match s.failure {
+                Some(Failure::Association) => {
+                    " La dernière connexion a échoué : le point d'accès n'a pas répondu."
+                }
+                Some(Failure::Authentication) => {
+                    " La dernière connexion a échoué : phrase secrète refusée."
+                }
+                Some(Failure::Addressing) => {
+                    " La dernière connexion a échoué : aucune adresse obtenue."
+                }
+                None => "",
+            };
+            format!("Déconnecté.{why}")
+        }
+        Phase::Connecting => format!("Connexion à « {name} »…"),
+        Phase::AwaitingPassphrase => match s.prompt {
+            Some(Prompt::Rejected) => {
+                format!("Phrase secrète refusée par « {name} » : saisissez-la de nouveau.")
+            }
+            _ => format!("« {name} » demande une phrase secrète."),
+        },
+        Phase::Connected => {
+            let address = s
+                .address
+                .map(|a| format!(" — adresse {a}"))
+                .unwrap_or_default();
+            if s.wifi {
+                format!("Connecté à « {name} »{address}.")
+            } else {
+                format!("Connecté par câble{address}.")
+            }
+        }
+    }
+}
+
+/// Une rangée de la liste des réseaux.
+fn row_text(v: &Visible, s: &Status) -> String {
+    let mut text = format!(
+        "{} — {}, {}",
+        v.ssid,
+        Strength::of(v.signal_dbm).name(),
+        v.security.name()
+    );
+    if !v.security.is_supported() {
+        text.push_str(" (pas encore pris en charge)");
+    } else if s.phase == Phase::Connected && s.ssid.as_deref() == Some(v.ssid.as_str()) {
+        text.push_str(", connecté");
+    } else if v.known {
+        text.push_str(", retenu");
+    }
+    text
+}
+
+/// Ce que dit un refus du service réseau.
+const fn net_refusal(e: NetError) -> &'static str {
+    match e {
+        NetError::Unavailable => "Le service réseau ne répond pas.",
+        NetError::Refused => {
+            "Ce réseau ne peut pas être rejoint : sécurité pas encore prise en charge, ou rien n'est attendu."
+        }
+        NetError::BadPassphrase => {
+            "Une phrase secrète a de 8 à 63 caractères (ou 64 chiffres hexadécimaux)."
+        }
+        NetError::Unknown => "Ce réseau n'est plus visible.",
+        NetError::Malformed => "Réponse incomprise du service réseau.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::apps::REACHES;
+    use jaspe_text::Font;
+    use jaspe_ui::Fonts;
+    use std::vec;
+
+    /// La fenêtre ouverte sur un magasin neuf, en mémoire.
+    fn open(context: Context) -> (Ui<'static, 'static>, SettingsApp) {
+        let font = Font::parse(crate::FONT).unwrap();
+        let (regular, strong) = (vec![font.with_weight(400)], vec![font.with_weight(600)]);
+        let fonts: Fonts<'static, 'static> = Fonts {
+            regular: Box::leak(regular.into_boxed_slice()),
+            strong: Box::leak(strong.into_boxed_slice()),
+        };
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        let mut root = Style::new(Layout::Stack(Axis::Horizontal));
+        root.align = jaspe_ui::Align::Stretch;
+        let mut ui = Ui::new(fonts, root).unwrap();
+        ui.set_atlas(atlas.clone());
+        let app = SettingsApp::open(&mut ui, crate::prefs::fresh(), context, &atlas).unwrap();
+        (ui, app)
+    }
+
+    fn tree(ui: &mut Ui<'static, 'static>) -> String {
+        let mut work = ui.default_work();
+        ui.frame(SIZE, &mut work).unwrap();
+        let mut out = String::new();
+        ui.write_tree(&mut out).unwrap();
+        out
+    }
+
+    /// Les treize catégories, dans l'ordre prévu, chacune avec son icône
+    /// dans l'atlas.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "lit l'atlas d'icônes entier ; sur l'hôte ; sous Miri, jaspe-icons parcourt l'atlas"
+    )]
+    fn thirteen_categories_in_order_each_with_its_icon() {
+        let names: Vec<&str> = Category::ALL.iter().map(|c| c.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "Réseau",
+                "Affichage",
+                "Apparence",
+                "Bureau et lanceur",
+                "Clavier et souris",
+                "Applications",
+                "Confidentialité",
+                "Utilisateurs",
+                "Langue et région",
+                "Date et heure",
+                "Stockage",
+                "Mises à jour",
+                "À propos",
+            ]
+        );
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        for c in Category::ALL {
+            assert!(atlas.id(c.icon()).is_some(), "{}", c.icon());
+        }
+        // Chaque clé du bureau est dans un panneau.
+        for def in DESKTOP_SCHEMA.keys {
+            assert!(Category::of(def.id).is_some(), "{}", def.id);
+        }
+    }
+
+    /// Chaque panneau se bâtit et dit ce qu'il a : un vrai réglage quand
+    /// une clé existe, sinon ce qui manque, sans contrôle qui ne fait rien.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière, treize panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin"
+    )]
+    fn every_panel_says_what_it_has_and_what_is_missing() {
+        let context = Context {
+            about: vec![(String::from("Silex"), String::from("0.29.0"))],
+            apps: vec![
+                (
+                    String::from("Notes"),
+                    String::from("Bloc-notes"),
+                    REACHES[0],
+                ),
+                (
+                    String::from("Matériel"),
+                    String::from("Inventaire"),
+                    REACHES[3],
+                ),
+            ],
+            storage: Some(String::from("Volume de la partition d'essai.")),
+            hardware: true,
+            network: None,
+        };
+        let (mut ui, mut app) = open(context);
+        let expected: [(Category, &[&str], usize); 13] = [
+            (Category::Network, &["Tourmaline"], 0),
+            (
+                Category::Display,
+                &["Échelle de l'interface", "Galet", "Paysage"],
+                1,
+            ),
+            (Category::Appearance, &["Thème", "carte graphique"], 2),
+            (Category::Desktop, &["Heure dans le panneau"], 2),
+            (
+                Category::Input,
+                &["Disposition du clavier", "PS/2 et USB", "Souris"],
+                1,
+            ),
+            (Category::Applications, &["Notes — Bloc-notes", "Géode"], 0),
+            (
+                Category::Privacy,
+                &["Matériel : Inventaire", "caméra", "processus"],
+                0,
+            ),
+            (Category::Users, &["mot de passe"], 0),
+            (Category::Language, &["Français"], 0),
+            (Category::Time, &["fuseau"], 0),
+            (
+                Category::Storage,
+                &["partition d'essai", "Ouvrir Fichiers", "mémoire seulement"],
+                1,
+            ),
+            (Category::Updates, &["Géode"], 0),
+            (Category::About, &["Silex 0.29.0", "Ouvrir Matériel"], 1),
+        ];
+        for (category, phrases, controls) in expected {
+            app.show(&mut ui, category);
+            let text = tree(&mut ui);
+            for phrase in phrases {
+                assert!(
+                    text.contains(phrase),
+                    "{category:?} sans « {phrase} » :\n{text}"
+                );
+            }
+            assert_eq!(app.controls.len(), controls, "{category:?}");
+        }
+        // Sans service de fichiers : dit, et pas de bouton.
+        let (mut ui, mut app) = open(Context::default());
+        app.show(&mut ui, Category::Storage);
+        assert!(tree(&mut ui).contains("Aucun service de fichiers"));
+        assert!(app.controls.is_empty());
+        app.show(&mut ui, Category::About);
+        assert!(tree(&mut ui).contains("pas d'inventaire"));
+    }
+
+    /// La recherche trouve les nouveaux panneaux par leurs mots.
+    #[test]
+    fn search_reaches_every_new_panel() {
+        for (query, category) in [
+            ("wifi", Category::Network),
+            ("résolution", Category::Display),
+            ("qwerty", Category::Input),
+            ("camera", Category::Privacy),
+            ("mot de passe", Category::Users),
+            ("fuseau", Category::Time),
+            ("disque", Category::Storage),
+            ("mise a jour", Category::Updates),
+            ("echelle", Category::Display),
+        ] {
+            assert!(
+                targets(query).iter().any(|t| t.category() == category),
+                "« {query} »"
+            );
+        }
     }
 }

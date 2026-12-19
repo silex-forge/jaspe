@@ -280,3 +280,31 @@ jaspe-desktop --test=remote a_remote_application_draws_in_a_window_of_the_deskto
 jaspe-desktop --test=remote a_silent_application_does_not_keep_its_window
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720, deux fils et des attentes ; sur l'hôte ; sous Miri, les tests de jaspe-wire parcourent le protocole
 jaspe-desktop --test=remote a_remote_application_runs_in_another_thread
+# Ignoré sous Miri seulement — session complète sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, prefs.rs de jaspe-bureau parcourt le suivi des réglages
+jaspe-desktop --test=preferences preferences_known_at_startup_apply_before_the_first_window
+jaspe-desktop --test=preferences a_changed_theme_is_applied_at_once_and_every_window_redraws
+jaspe-desktop --test=preferences the_same_look_said_again_redraws_nothing
+# Ignoré sous Miri seulement — recompose un bureau de 1280 × 720 deux fois ; sur l'hôte ; sous Miri, tests/echelle.rs parcourt le changement d'échelle
+jaspe-desktop --test=preferences a_chosen_scale_replaces_the_one_from_the_screen
+# Ignoré sous Miri seulement — session complète sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, prefs.rs de jaspe-bureau parcourt le suivi des réglages
+jaspe-desktop --test=preferences the_keyboard_layout_changes_what_a_key_writes
+jaspe-desktop --test=preferences the_panel_clock_hides_and_comes_back
+jaspe-desktop --test=preferences the_silex_key_may_stop_opening_the_launcher
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte ; sous Miri, les essais de jaspe-reglages et de prefs.rs parcourent le magasin et son suivi
+jaspe-bureau --test=reglages the_window_shows_its_categories_and_the_appearance_panel
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, prefs.rs et tests/preferences.rs de jaspe-desktop parcourent le même chemin
+jaspe-bureau --test=reglages theme_and_accent_change_from_the_keyboard_and_apply_at_once
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, les essais de jaspe-reglages parcourent la recherche
+jaspe-bureau --test=reglages search_finds_a_setting_by_a_keyword_and_leads_to_it
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte
+jaspe-bureau --test=reglages without_a_service_it_says_so_and_about_opens_the_hardware
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, tests/preferences.rs de jaspe-desktop applique l'échelle
+jaspe-bureau --test=reglages the_scale_changes_from_the_display_panel
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte ; sous Miri, jaspe-reseau parcourt le faux réseau et le protocole
+jaspe-bureau --test=reglages wifi_asks_a_passphrase_refuses_a_wrong_one_and_connects
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte
+jaspe-bureau --test=reglages without_a_network_service_the_panel_says_so
+# Ignoré sous Miri seulement — lit l'atlas d'icônes entier ; sur l'hôte ; sous Miri, jaspe-icons parcourt l'atlas
+jaspe-bureau --lib settings::tests::thirteen_categories_in_order_each_with_its_icon
+# Ignoré sous Miri seulement — police entière, treize panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin
+jaspe-bureau --lib settings::tests::every_panel_says_what_it_has_and_what_is_missing

@@ -19,8 +19,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use jaspe_geom::{Point, Rect, Scale, Size};
+use jaspe_gpu::{Card, Output, Switch};
 use jaspe_icons::{Atlas, IconId};
-use jaspe_raster::Surface;
+use jaspe_raster::{Pixels, Surface};
 use jaspe_theme::{Scheme, Theme};
 use jaspe_ui::Fonts;
 use jaspe_widgets::AppList;
@@ -178,6 +179,46 @@ pub trait Platform {
     /// à la plateforme d'obéir (et de faire rendre `false` à `wait` si la
     /// machine s'arrête), de demander confirmation ou de refuser.
     fn request(&mut self, request: Request);
+    /// La carte graphique, s'il y a un pilote à qui la demander ; par
+    /// défaut aucune. Avec une carte, [`Session::run`] lui demande à
+    /// chaque battement ([`HEARTBEAT_MS`]) ce qu'elle offre, compose dans
+    /// son image dès qu'elle en prête une (le curseur devient matériel),
+    /// et revient à [`Platform::screen`] quand elle se tait.
+    fn card(&mut self) -> Option<&mut dyn Card> {
+        None
+    }
+}
+
+/// Battement de la carte graphique, en millisecondes : le bureau
+/// redemande au pilote ce qu'il offre (définition changée, pilote relancé,
+/// carte revenue).
+pub const HEARTBEAT_MS: u64 = 250;
+
+/// Plus grande image de carte graphique que le bureau prend : un écran
+/// 4K ; au-delà, il reste sur [`Platform::screen`].
+pub const MAX_CARD: Size = Size::new(3840, 2160);
+
+/// L'écran du tour : l'image de la carte si elle est tenue, sinon celui de
+/// la plateforme.
+struct Shown<'a> {
+    output: &'a mut Output,
+    platform: &'a mut dyn Platform,
+    size: Size,
+}
+
+impl Screen for Shown<'_> {
+    fn size(&self) -> Size {
+        self.size
+    }
+
+    fn present(&mut self, frame: &Pixels<'_>, rect: Rect) {
+        if let Some(card) = self.platform.card()
+            && self.output.write(card, frame, rect)
+        {
+            return;
+        }
+        self.platform.screen().present(frame, rect);
+    }
 }
 
 /// Ce que le bureau demande au système.
@@ -538,28 +579,68 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Celles de [`Session::feed`] et de [`Session::render`].
     pub fn run(&mut self, platform: &mut dyn Platform) -> Result<(), DesktopError> {
+        let mut output = Output::new(MAX_CARD);
         loop {
             while let Some(event) = platform.next_event() {
                 self.feed(event)?;
             }
-            let deadline = self.tick(platform.time())?;
+            let time = platform.time();
+            let mut deadline = self.tick(time)?;
             for request in self.requests.drain(..) {
                 platform.request(request);
             }
-            // L'écran des pilotes peut changer de taille en cours de route
-            // (un bandeau qui rend ses lignes, une autre résolution) : le
-            // bureau le suit avant de dessiner.
-            let size = platform.screen().size();
+            // La carte graphique, à chaque battement : prise dès qu'elle
+            // répond, reprise à une génération nouvelle, quittée quand
+            // elle se tait.
+            if let Some(card) = platform.card() {
+                let switch = output.tick(card);
+                self.switched(switch, &output);
+                let beat = time.now.saturating_add(HEARTBEAT_MS);
+                deadline = Some(deadline.map_or(beat, |at| at.min(beat)));
+            }
+            // L'écran peut changer de taille en cours de route (un
+            // bandeau qui rend ses lignes, une autre résolution, la carte
+            // prise ou quittée) : le bureau le suit avant de dessiner.
+            let size = match output.card() {
+                Some(size) => size,
+                None => platform.screen().size(),
+            };
             if size != self.desktop.device() {
                 self.resize(size)?;
             }
             // Ce que les applications d'autres processus ont dessiné
             // depuis le dernier tour.
             self.poll()?;
-            self.render(platform.screen())?;
+            self.render(&mut Shown {
+                output: &mut output,
+                platform: &mut *platform,
+                size,
+            })?;
+            if let Some(card) = platform.card() {
+                let mut switch = output.finish(card);
+                if switch == Switch::Stay {
+                    let image = self.desktop.cursor_image();
+                    switch = output.cursor(card, &image, self.desktop.pointer());
+                }
+                if switch != Switch::Stay {
+                    // Carte reprise ou quittée : tout est à redessiner,
+                    // tout de suite.
+                    self.switched(switch, &output);
+                    deadline = Some(time.now);
+                }
+            }
             if !platform.wait(deadline) {
                 return Ok(());
             }
+        }
+    }
+
+    /// La carte est prise ou quittée : le curseur est matériel ou dessiné,
+    /// et tout est à redessiner.
+    fn switched(&mut self, switch: Switch, output: &Output) {
+        if switch != Switch::Stay {
+            self.desktop.set_cursor(!output.hardware_cursor());
+            self.desktop.damage_all();
         }
     }
 

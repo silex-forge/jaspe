@@ -308,3 +308,13 @@ jaspe-bureau --test=reglages without_a_network_service_the_panel_says_so
 jaspe-bureau --lib settings::tests::thirteen_categories_in_order_each_with_its_icon
 # Ignoré sous Miri seulement — police entière, treize panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin
 jaspe-bureau --lib settings::tests::every_panel_says_what_it_has_and_what_is_missing
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la conduite de la carte et tests/curseur.rs Desktop::pointer
+jaspe-desktop --test=session the_desktop_moves_to_the_card_with_a_hardware_cursor
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la carte absente
+jaspe-desktop --test=session without_a_card_the_desktop_stays_on_the_firmware_screen
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la mort et la relance du pilote
+jaspe-desktop --test=session a_dead_driver_sends_the_desktop_back_to_the_firmware_until_it_returns
+# Ignoré sous Miri seulement — rend un écran de 2560 × 1600 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la définition changée
+jaspe-desktop --test=session the_desktop_follows_a_card_that_changes_definition
+# Ignoré sous Miri seulement — rend deux bureaux entiers par échelle : plus d'une heure sous Miri ; sur l'hôte ; sous Miri, no_pointer_no_hardware_cursor parcourt Desktop::pointer et jaspe-gpu (tests/output.rs) la forme et la place du curseur matériel
+jaspe-desktop --test=curseur the_hardware_cursor_is_the_drawn_arrow

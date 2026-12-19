@@ -39,12 +39,14 @@ pub use input::{
     Device, DeviceEvent, Devices, Inputs, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS,
 };
 pub use jaspe_geom::Scale;
+pub use jaspe_gpu::CURSOR_SIDE;
 pub use remote::RemoteClient;
 pub use seat::{
     Chrome, ClientEvent, Event, KEY_STEP, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat,
 };
 pub use session::{
-    Client, ClientRequest, Launched, Platform, Preference, Request, Session, Setup, Shell, Time,
+    Client, ClientRequest, HEARTBEAT_MS, Launched, MAX_CARD, Platform, Preference, Request,
+    Session, Setup, Shell, Time,
 };
 pub use stack::{
     CASCADE, CORNER, FRAME_BUTTON, FrameButton, GRIP, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE,

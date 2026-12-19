@@ -18,6 +18,8 @@ use jaspe_desktop::{
     Time,
 };
 use jaspe_geom::{Point, Rect, Size};
+use jaspe_gpu::Card;
+use jaspe_gpu::fake::FakeCard;
 use jaspe_raster::{Color, Surface};
 use jaspe_theme::{Theme, Token, app_palette};
 use jaspe_ui::{Button, Dir, Input};
@@ -302,6 +304,12 @@ struct Bench {
     requests: Vec<Request>,
     /// Taille que l'écran prend pendant la prochaine attente.
     next_display: Option<Size>,
+    /// La carte graphique, s'il y en a une.
+    card: Option<FakeCard>,
+    /// Un écran du micrologiciel mis de côté par le script.
+    firmware: Option<Surface>,
+    /// Joué à chaque attente, avec son rang (depuis 1).
+    script: fn(&mut Bench, u32),
 }
 
 impl Bench {
@@ -315,6 +323,9 @@ impl Bench {
             turns: 1,
             requests: Vec::new(),
             next_display: None,
+            card: None,
+            firmware: None,
+            script: |_, _| {},
         }
     }
 }
@@ -332,9 +343,14 @@ impl Platform for Bench {
     fn request(&mut self, request: Request) {
         self.requests.push(request);
     }
+    fn card(&mut self) -> Option<&mut dyn Card> {
+        self.card.as_mut().map(|card| card as &mut dyn Card)
+    }
     fn wait(&mut self, deadline: Option<u64>) -> bool {
         self.waits += 1;
         self.deadlines.push(deadline);
+        let script = self.script;
+        script(self, self.waits);
         if let Some(size) = self.next_display.take() {
             self.display = screen(size);
         }
@@ -929,4 +945,161 @@ fn an_application_retitles_its_window() {
     let differs = (0..bar.x0())
         .any(|x| (bar.y0()..bar.y1()).any(|y| before.pixel(x, y) != after.pixel(x, y)));
     assert!(differs, "le titre a changé dans la barre");
+}
+
+/// Le bureau entier rendu maintenant, à la taille `size`, sans toucher à
+/// ce qu'il garde abîmé.
+fn whole_at(s: &mut Session<'_, '_>, size: Size) -> Surface {
+    let mut whole = screen(size);
+    s.desktop_mut().damage_all();
+    s.render(&mut whole).unwrap();
+    whole
+}
+
+/// Une carte graphique qui répond : le bureau y compose dès le premier
+/// tour, au pixel ce qu'il aurait présenté à l'écran du micrologiciel ;
+/// le curseur est matériel (la flèche du bureau, à la pointe du
+/// pointeur) ; l'écran du micrologiciel n'est plus écrit ; le battement
+/// borne l'attente.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la conduite de la carte et tests/curseur.rs Desktop::pointer"
+)]
+fn the_desktop_moves_to_the_card_with_a_hardware_cursor() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut bench = Bench::new(vec![DeviceEvent::Motion { dx: 30, dy: 40 }]);
+    bench.card = Some(FakeCard::new(Some(SCREEN)));
+    bench.turns = 2;
+    s.run(&mut bench).unwrap();
+    let card = bench.card.as_ref().unwrap();
+    assert_eq!(card.calls().acquire, 1);
+    assert!(
+        card.screen() == whole_at(&mut s, SCREEN).data(),
+        "même image, sans curseur dessiné"
+    );
+    assert!(
+        bench.display.data() == screen(SCREEN).data(),
+        "micrologiciel laissé"
+    );
+    assert_eq!(card.cursor_at(), s.desktop().pointer());
+    assert!(card.cursor() == s.desktop().cursor_image().as_slice());
+    assert_eq!(card.calls().shapes, 1, "la forme, une fois");
+    assert!(
+        bench.deadlines.iter().all(|d| d.is_some()),
+        "le battement borne chaque attente"
+    );
+}
+
+/// Sans carte (le pilote répond « rien »), le bureau présente à l'écran
+/// du micrologiciel, curseur dessiné, comme avant.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la carte absente"
+)]
+fn without_a_card_the_desktop_stays_on_the_firmware_screen() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut bench = Bench::new(Vec::new());
+    bench.card = Some(FakeCard::new(None));
+    s.run(&mut bench).unwrap();
+    assert!(bench.display.data() == full(&mut s).data());
+    assert_eq!(bench.card.as_ref().unwrap().calls().acquire, 0);
+}
+
+/// Le pilote meurt à la deuxième présentation : le bureau revient à
+/// l'écran du micrologiciel et y redessine tout, curseur compris ; le
+/// pilote relancé, il reprend la carte, y recompose tout et remontre le
+/// curseur.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la mort et la relance du pilote"
+)]
+fn a_dead_driver_sends_the_desktop_back_to_the_firmware_until_it_returns() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut bench = Bench::new(Vec::new());
+    let mut card = FakeCard::new(Some(SCREEN));
+    card.die_at_present(2);
+    bench.card = Some(card);
+    bench.turns = 6;
+    bench.script = |bench, wait| match wait {
+        // Le lanceur s'ouvre : quelque chose à présenter, et le pilote
+        // meurt en le présentant.
+        1 => bench.events.extend([
+            DeviceEvent::Key {
+                usage: 0xE3,
+                pressed: true,
+            },
+            DeviceEvent::Key {
+                usage: 0xE3,
+                pressed: false,
+            },
+        ]),
+        // Relancé aussitôt, comme le fait `init` : le micrologiciel a
+        // quand même une image entière avant que la carte soit reprise.
+        2 => bench.card.as_mut().unwrap().restart(),
+        3 => {
+            let mut drawn = Surface::new(1, 1, Color::from_argb(0)).unwrap();
+            core::mem::swap(&mut drawn, &mut bench.display);
+            bench.next_display = Some(SCREEN);
+            // Ce que le micrologiciel montre pendant que le pilote est mort.
+            bench.firmware = Some(drawn);
+        }
+        _ => {}
+    };
+    s.run(&mut bench).unwrap();
+    let firmware = bench.firmware.take().expect("écran du micrologiciel gardé");
+    let card = bench.card.as_ref().unwrap();
+    assert_eq!(card.calls().acquire, 2, "carte reprise une fois");
+    assert_eq!(card.calls().shapes, 2, "curseur remontré");
+    assert_eq!(card.cursor_at(), s.desktop().pointer());
+    let now = whole_at(&mut s, SCREEN);
+    assert!(card.screen() == now.data(), "tout recomposé sur la carte");
+    s.desktop_mut().set_cursor(true);
+    let drawn = whole_at(&mut s, SCREEN);
+    assert!(
+        firmware.data() == drawn.data(),
+        "le micrologiciel a tout, curseur dessiné"
+    );
+}
+
+/// La carte change de définition : le bureau la suit sans redémarrer,
+/// recomposé à l'échelle de la nouvelle taille (× 2 à 2560 de large).
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend un écran de 2560 × 1600 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la définition changée"
+)]
+fn the_desktop_follows_a_card_that_changes_definition() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut bench = Bench::new(Vec::new());
+    bench.card = Some(FakeCard::new(Some(SCREEN)));
+    bench.turns = 3;
+    bench.script = |bench, wait| {
+        if wait == 1 {
+            bench
+                .card
+                .as_mut()
+                .unwrap()
+                .set_mode(Some(Size::new(2560, 1600)));
+        }
+    };
+    s.run(&mut bench).unwrap();
+    let large = Size::new(2560, 1600);
+    assert_eq!(s.desktop().device(), large);
+    assert_eq!(s.desktop().scale().factor(), 2);
+    let card = bench.card.as_ref().unwrap();
+    assert_eq!(card.calls().acquire, 2);
+    assert!(card.screen() == whole_at(&mut s, large).data());
+    assert_eq!(card.calls().shapes, 2, "curseur redonné à l'échelle 2");
+    assert!(card.cursor() == s.desktop().cursor_image().as_slice());
 }

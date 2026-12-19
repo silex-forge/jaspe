@@ -13,6 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use jaspe_geom::{PanRect, Point, Rect, Region, Scale, Size};
+use jaspe_gpu::CURSOR_SIDE;
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::{Canvas, CanvasError, Color, Pixels, Surface};
 use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette, font};
@@ -645,6 +646,49 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// par-dessus tout, la pointe au point visé.
     pub const fn set_cursor(&mut self, shown: bool) {
         self.cursor_shown = shown;
+    }
+
+    /// La pointe du curseur, en pixels de l'écran ; `None` sans pointeur
+    /// (absent, ou pas encore placé). C'est la place d'un curseur
+    /// matériel : quand une carte graphique le tient, le bureau ne le
+    /// dessine plus ([`Desktop::set_cursor`] à faux).
+    #[must_use]
+    pub fn pointer(&self) -> Option<Point> {
+        self.seat
+            .pointer()
+            .filter(|_| self.pointer_present)
+            .map(|p| self.scale.point(p))
+    }
+
+    /// L'image du curseur pour un curseur matériel : [`CURSOR_SIDE`] ×
+    /// [`CURSOR_SIDE`] pixels `0xAARRGGBB`, rangée par rangée,
+    /// transparents hors de la flèche, point actif (la pointe) en
+    /// `(0, 0)`. C'est la flèche que le bureau dessine, aux mêmes couleurs
+    /// et à la même échelle ; ce qui dépasse l'image (échelle de 4 et
+    /// plus) est rogné.
+    #[must_use]
+    pub fn cursor_image(&self) -> Vec<u32> {
+        let side = CURSOR_SIDE as usize;
+        let mut image = alloc::vec![0; side.saturating_mul(side)];
+        let palette = self.palette;
+        let (ink, fill) = (
+            palette.get(Token::Texte).argb(),
+            palette.get(Token::Surface).argb(),
+        );
+        let k = usize::from(self.scale.factor());
+        for (line, row) in image.chunks_exact_mut(side).enumerate() {
+            let Some(cells) = line.checked_div(k).and_then(|y| CURSOR.get(y)) else {
+                break;
+            };
+            for (column, pixel) in row.iter_mut().enumerate() {
+                *pixel = match column.checked_div(k).and_then(|x| cells.as_bytes().get(x)) {
+                    Some(b'X') => ink,
+                    Some(b'.') => fill,
+                    _ => 0,
+                };
+            }
+        }
+        image
     }
 
     /// Heure montrée par le panneau (heures, minutes).

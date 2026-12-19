@@ -1,0 +1,16 @@
+[package]
+name = "jaspe-gpu"
+description = "Le bureau montré par une carte graphique : l'image de balayage prêtée par le pilote, seules les zones abîmées présentées, curseur matériel, nouvelle définition ou pilote relancé recomposés, retour au tampon du micrologiciel quand la carte se tait ; rendu sur processeur, opaque ; faux pilote pour les essais"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-raster = { path = "../jaspe-raster" }
+
+[lints]
+workspace = true

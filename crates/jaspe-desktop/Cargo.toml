@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 jaspe-geom = { path = "../jaspe-geom" }
+jaspe-gpu = { path = "../jaspe-gpu" }
 jaspe-icons = { path = "../jaspe-icons" }
 jaspe-raster = { path = "../jaspe-raster" }
 jaspe-theme = { path = "../jaspe-theme" }

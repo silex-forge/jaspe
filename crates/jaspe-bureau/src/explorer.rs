@@ -8,7 +8,10 @@
 //! |---|---|
 //! | Flèches, Début, Fin, Page | choisir une entrée |
 //! | Entrée, second clic | ouvrir le dossier ; un `.txt` s'ouvre dans « Notes » ; tout autre texte est lu ici |
-//! | Retour arrière | dossier parent, ou quitter le fichier lu |
+//! | Retour arrière, Alt+↑ | dossier parent, ou quitter le fichier lu |
+//! | Alt+←, Alt+→ | dossier précédent, dossier suivant (l'historique) |
+//! | Ctrl+C, Ctrl+X, Ctrl+V | copier, couper, coller l'entrée choisie |
+//! | Ctrl+H | montrer ou cacher les entrées dont le nom commence par un point |
 //! | Ctrl+N, Ctrl+Maj+N | nouveau fichier, nouveau dossier : le nom, puis Entrée |
 //! | F2, Ctrl+R | renommer : le nom, puis Entrée |
 //! | Suppr, deux fois | supprimer (la première demande, la seconde confirme) |
@@ -36,6 +39,7 @@ use crate::files::{
     FileKind, Files, FilesError, MAX_ENTRIES, Meta, join, read_start, size_text, split, text_of,
     valid_name,
 };
+use crate::ops::{CopyError, History, copy_tree, free_name, is_hidden, is_inside, parent};
 
 /// Zone cliente que « Fichiers » demande.
 pub(crate) const SIZE: Size = Size::new(480, 400);
@@ -63,6 +67,18 @@ enum Pending {
     Delete(String),
 }
 
+/// Ce que l'utilisateur a copié ou coupé.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Clip {
+    /// Coupé (le collage déplace) ou copié (le collage duplique).
+    cut: bool,
+    /// Chemin de l'entrée.
+    path: String,
+}
+
+/// Le presse-papiers des fichiers, partagé entre les fenêtres.
+pub(crate) type ClipSlot = Rc<RefCell<Option<Clip>>>;
+
 /// Entrée montrée.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
@@ -84,9 +100,9 @@ pub(crate) struct Explorer {
     note: Option<String>,
     folder: Option<IconId>,
     file: Option<IconId>,
-    /// Outils : parent, nouveau dossier, nouveau fichier, renommer,
-    /// supprimer.
-    tools: [WidgetId; 5],
+    /// Outils : précédent, suivant, parent, nouveau dossier, nouveau
+    /// fichier, renommer, supprimer.
+    tools: [WidgetId; 7],
     path: WidgetId,
     list: WidgetId,
     status: WidgetId,
@@ -104,6 +120,12 @@ pub(crate) struct Explorer {
     pending: Option<Pending>,
     /// Où déposer le chemin du texte que « Notes » doit ouvrir.
     slot: OpenSlot,
+    /// Ce qui est copié ou coupé, pour toutes les fenêtres.
+    clip: ClipSlot,
+    /// Les dossiers visités.
+    history: History,
+    /// Les entrées dont le nom commence par un point sont montrées.
+    show_hidden: bool,
     /// Demande au bureau, à lire après l'événement.
     ask: Option<ClientRequest>,
 }
@@ -148,12 +170,14 @@ impl Explorer {
         ui: &mut Ui<'static, 'static>,
         files: Rc<RefCell<dyn Files>>,
         note: Option<String>,
-        slot: OpenSlot,
+        (slot, clip): (OpenSlot, ClipSlot),
         atlas: &Atlas<'_>,
     ) -> Result<Self, UiError> {
         let root = ui.root();
         let bar = Toolbar::add(ui, root)?;
         let tools = [
+            Toolbar::add_directional_tool(ui, bar, "left", "right", "Précédent (Alt+←)")?,
+            Toolbar::add_directional_tool(ui, bar, "right", "left", "Suivant (Alt+→)")?,
             Toolbar::add_tool(ui, bar, "up", "Dossier parent (Retour arrière)")?,
             Toolbar::add_tool(ui, bar, "folder-plus", "Nouveau dossier (Ctrl+Maj+N)")?,
             Toolbar::add_tool(ui, bar, "plus", "Nouveau fichier (Ctrl+N)")?,
@@ -185,6 +209,9 @@ impl Explorer {
             view: None,
             pending: None,
             slot,
+            clip,
+            history: History::default(),
+            show_hidden: false,
             ask: None,
         };
         explorer.reload(ui, &Choose::First);
@@ -266,7 +293,7 @@ impl Explorer {
                     return false;
                 }
                 // Un nom hors des règles ne pourrait pas être rouvert.
-                if valid_name(name) {
+                if valid_name(name) && (self.show_hidden || !is_hidden(name)) {
                     entries.push(Entry {
                         name: String::from(name),
                         meta,
@@ -468,10 +495,167 @@ impl Explorer {
             self.say(ui, "Rien au-dessus du dossier personnel.");
             return;
         }
-        let (parent, name) = split(&self.dir);
-        let (parent, name) = (String::from(parent), String::from(name));
-        self.dir = parent;
+        let (above, name) = split(&self.dir);
+        let (above, name) = (String::from(above), String::from(name));
+        self.history.visit(&self.dir);
+        self.dir = above;
         self.reload(ui, &Choose::Name(&name));
+    }
+
+    /// Alt+← ou Alt+→ : va au dossier d'avant ou d'après. Un fichier lu
+    /// est d'abord quitté. Un dossier qui ne s'ouvre plus est oublié.
+    fn go(&mut self, ui: &mut Ui<'static, 'static>, back: bool) {
+        self.finish(ui);
+        if let Some(name) = self.view.take() {
+            self.reload(ui, &Choose::Name(&name));
+            return;
+        }
+        let target = if back {
+            self.history.peek_back()
+        } else {
+            self.history.peek_forward()
+        };
+        let Some(target) = target.map(String::from) else {
+            let way = if back { "précédent" } else { "suivant" };
+            self.say(ui, &format!("Pas de dossier {way}."));
+            return;
+        };
+        let from = core::mem::replace(&mut self.dir, target.clone());
+        // On retrouve, si on vient d'un sous-dossier, celui qu'on quittait.
+        let left = from
+            .strip_prefix(target.as_str())
+            .map(|rest| rest.trim_start_matches('/'))
+            .and_then(|rest| rest.split('/').next())
+            .filter(|n| !n.is_empty())
+            .map(String::from);
+        let choose = left.as_deref().map_or(Choose::First, Choose::Name);
+        match self.load(ui, &choose) {
+            Ok(()) => {
+                if back {
+                    self.history.step_back(&from);
+                } else {
+                    self.history.step_forward(&from);
+                }
+                self.describe(ui);
+            }
+            Err(e) => {
+                self.dir = from;
+                self.history.forget(&target);
+                let _ = self.load(ui, &Choose::First);
+                self.refuse(ui, e);
+            }
+        }
+    }
+
+    /// Ctrl+H : montre ou cache les entrées qui commencent par un point.
+    fn toggle_hidden(&mut self, ui: &mut Ui<'static, 'static>) {
+        if self.view.is_some() {
+            self.say(ui, READING);
+            return;
+        }
+        self.finish(ui);
+        self.show_hidden = !self.show_hidden;
+        let chosen = self.chosen(ui).map(|(_, e)| e.name.clone());
+        let choose = chosen.as_deref().map_or(Choose::First, Choose::Name);
+        match self.load(ui, &choose) {
+            Ok(()) => {
+                let text = if self.show_hidden {
+                    "Fichiers cachés montrés."
+                } else {
+                    "Fichiers cachés masqués."
+                };
+                self.say(ui, text);
+            }
+            Err(e) => self.refuse(ui, e),
+        }
+    }
+
+    /// Ctrl+C ou Ctrl+X : retient l'entrée choisie pour la coller.
+    fn remember(&mut self, ui: &mut Ui<'static, 'static>, cut: bool) {
+        if self.view.is_some() {
+            self.say(ui, READING);
+            return;
+        }
+        self.finish(ui);
+        let Some(name) = self.chosen(ui).map(|(_, e)| e.name.clone()) else {
+            self.say(ui, "Rien à copier.");
+            return;
+        };
+        match join(&self.dir, &name) {
+            Ok(path) => {
+                *self.clip.borrow_mut() = Some(Clip { cut, path });
+                let what = if cut { "coupé" } else { "copié" };
+                self.say(ui, &format!("« {name} » {what} : Ctrl+V pour le coller."));
+            }
+            Err(e) => self.say(ui, e.text()),
+        }
+    }
+
+    /// Ctrl+V : déplace ou copie ce qui a été retenu dans le dossier
+    /// montré. Rien n'est jamais écrasé ; un échec défait la copie.
+    fn paste(&mut self, ui: &mut Ui<'static, 'static>) {
+        if self.view.is_some() {
+            self.say(ui, READING);
+            return;
+        }
+        self.finish(ui);
+        let Some(clip) = self.clip.borrow().clone() else {
+            self.say(ui, "Rien à coller : copiez ou coupez d'abord.");
+            return;
+        };
+        let name = String::from(split(&clip.path).1);
+        let dir = self.dir.clone();
+        if clip.cut && parent(&clip.path) == dir {
+            self.say(ui, &format!("« {name} » est déjà dans ce dossier."));
+            return;
+        }
+        let outcome = if clip.cut {
+            self.move_here(&clip.path, &dir, &name)
+        } else {
+            self.copy_here(&clip.path, &dir, &name)
+        };
+        match outcome {
+            Ok(new) => {
+                if clip.cut {
+                    *self.clip.borrow_mut() = None;
+                }
+                let done = match (clip.cut, new == name) {
+                    (true, _) => format!("« {name} » déplacé ici."),
+                    (false, true) => format!("« {name} » copié ici."),
+                    (false, false) => format!("« {name} » copié ici, sous le nom « {new} »."),
+                };
+                // Une entrée cachée collée sans les cachés n'est pas montrée.
+                match self.load(ui, &Choose::Name(&new)) {
+                    Ok(()) => self.say(ui, &done),
+                    Err(e) => self.refuse(ui, e),
+                }
+            }
+            Err(CopyError::Files(e)) => self.refuse(ui, e),
+            Err(e) => self.say(ui, e.text()),
+        }
+    }
+
+    /// Déplace `from` dans `dir` sous `name`, sans rien écraser.
+    fn move_here(&self, from: &str, dir: &str, name: &str) -> Result<String, CopyError> {
+        if is_inside(dir, from) {
+            return Err(CopyError::Inside);
+        }
+        let to = join(dir, name)?;
+        self.with(|f| f.rename(from, &to))?;
+        Ok(String::from(name))
+    }
+
+    /// Copie `from` dans `dir`, sous `name` ou, s'il est pris, sous un nom
+    /// de copie.
+    fn copy_here(&self, from: &str, dir: &str, name: &str) -> Result<String, CopyError> {
+        let new = self.with(|f| free_name(f, dir, name))?;
+        let to = join(dir, &new)?;
+        let mut files = self
+            .files
+            .try_borrow_mut()
+            .map_err(|_| CopyError::Files(FilesError::Unavailable))?;
+        copy_tree(&mut *files, from, &to)?;
+        Ok(new)
     }
 
     /// Entrée : ouvre le dossier choisi, lit le fichier choisi.
@@ -496,6 +680,7 @@ impl Explorer {
                     let _ = self.load(ui, &Choose::Name(&entry.name));
                     self.refuse(ui, e);
                 } else {
+                    self.history.visit(&from);
                     self.describe(ui);
                 }
             }
@@ -556,8 +741,17 @@ impl App for Explorer {
         let Input::KeyDown(key, mods) = input else {
             return false;
         };
-        if mods.alt || mods.logo {
+        if mods.logo || mods.ctrl && mods.alt {
             return false;
+        }
+        if mods.alt {
+            match key {
+                Key::Left if !mods.shift => self.go(ui, true),
+                Key::Right if !mods.shift => self.go(ui, false),
+                Key::Up if !mods.shift => self.up(ui),
+                _ => return false,
+            }
+            return true;
         }
         let on_list = ui.focused() == Some(self.list);
         match key {
@@ -571,6 +765,11 @@ impl App for Explorer {
                 ('n', true) => self.begin(ui, Pending::NewDir),
                 ('n', false) => self.begin(ui, Pending::NewFile),
                 ('r', false) => self.begin_rename(ui),
+                ('h', false) => self.toggle_hidden(ui),
+                // Dans le champ du nom, Ctrl+C, X et V sont au champ.
+                ('c', false) if on_list => self.remember(ui, false),
+                ('x', false) if on_list => self.remember(ui, true),
+                ('v', false) if on_list => self.paste(ui),
                 _ => return false,
             },
             Key::F2 if !mods.ctrl && !mods.shift => self.begin_rename(ui),
@@ -586,7 +785,7 @@ impl App for Explorer {
     }
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {
-        let [up, new_dir, new_file, rename, delete] = self.tools;
+        let [back, forward, up, new_dir, new_file, rename, delete] = self.tools;
         match action.kind {
             ActionKind::Selected(_) if action.id == self.list => {
                 // Choisir autre chose retire la demande de suppression.
@@ -598,6 +797,8 @@ impl App for Explorer {
                 }
             }
             ActionKind::Activated if action.id == self.list => self.enter(ui),
+            ActionKind::Activated if action.id == back => self.go(ui, true),
+            ActionKind::Activated if action.id == forward => self.go(ui, false),
             ActionKind::Activated if action.id == up => self.up(ui),
             ActionKind::Activated if action.id == new_dir => self.begin(ui, Pending::NewDir),
             ActionKind::Activated if action.id == new_file => self.begin(ui, Pending::NewFile),

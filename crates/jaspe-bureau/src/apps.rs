@@ -21,7 +21,7 @@ use jaspe_ui::{
 use jaspe_widgets::{AppList, Label, List, ListModel};
 
 use crate::Assets;
-use crate::explorer::{self, Explorer};
+use crate::explorer::{self, ClipSlot, Explorer};
 use crate::files::Files;
 use crate::inventory::{self, Inventory};
 use crate::notes::{self, Notes};
@@ -168,6 +168,8 @@ pub(crate) struct BuiltIn {
     assets: Assets,
     services: Services,
     slot: OpenSlot,
+    /// Ce que « Fichiers » a copié ou coupé, partagé entre ses fenêtres.
+    clip: ClipSlot,
     /// Le magasin de réglages : celui de la plateforme, ou en mémoire.
     settings: Rc<RefCell<dyn Settings>>,
     /// Le bureau, abonné à ses clés.
@@ -184,6 +186,7 @@ impl BuiltIn {
             assets,
             services,
             slot: Rc::new(RefCell::new(None)),
+            clip: ClipSlot::default(),
             follower: Follower::new(Rc::clone(&settings)),
             settings,
             clipboard: Rc::new(RefCell::new(MemoryClipboard::default())),
@@ -273,7 +276,8 @@ impl BuiltIn {
         let mut ui = self.list_ui()?;
         let note = self.services.files_note.clone();
         let slot = Rc::clone(&self.slot);
-        let app = Explorer::open(&mut ui, files, note, slot, &self.assets.atlas)?;
+        let clip = ClipSlot::clone(&self.clip);
+        let app = Explorer::open(&mut ui, files, note, (slot, clip), &self.assets.atlas)?;
         Ok(launched(Box::new(UiClient::new(ui, app))))
     }
 

@@ -342,3 +342,11 @@ jaspe-vt --lib links::tests::the_table_is_bounded
 jaspe-vt --lib reflow::perf::reflowing_ten_thousand_short_lines_is_fast
 # Ignoré sous Miri seulement — mesure chronométrée sur 10 000 lignes : sans objet sous Miri ; sur l'hôte ; sous Miri, les essais de reflow/tests.rs parcourent le même repli
 jaspe-vt --lib reflow::perf::reflowing_ten_thousand_long_lines_stays_bounded
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, ops::tests parcourt les copies, les noms de copie et l'historique
+jaspe-bureau --test=explorateur copy_and_paste_make_a_copy_beside_or_elsewhere
+jaspe-bureau --test=explorateur cut_and_paste_move_without_overwriting
+jaspe-bureau --test=explorateur alt_arrows_walk_the_history
+jaspe-bureau --test=explorateur hidden_files_are_shown_on_demand
+jaspe-bureau --test=explorateur a_refused_copy_is_undone_and_the_explorer_lives
+# Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=explorateur the_explorer_is_drawn_on_both_screens

@@ -37,6 +37,7 @@ pub mod fake;
 mod files;
 mod inventory;
 mod notes;
+mod ops;
 mod prefs;
 mod settings;
 pub mod terminal;

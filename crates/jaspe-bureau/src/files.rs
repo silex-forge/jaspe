@@ -57,8 +57,13 @@ pub enum FilesError {
     NotEmpty,
     /// Le service refuse cette opération à l'application.
     Denied,
-    /// Plus de place.
+    /// Plus de place sur le volume.
     Full,
+    /// La part de place de l'application est épuisée (le volume, lui, peut
+    /// en avoir encore).
+    QuotaExceeded,
+    /// Le volume est en lecture seule.
+    ReadOnly,
     /// Nom ou chemin hors des règles.
     BadName,
     /// Le service ne répond pas, ou répond n'importe quoi.
@@ -76,7 +81,11 @@ impl FilesError {
             Self::IsDir => "C'est un dossier.",
             Self::NotEmpty => "Le dossier n'est pas vide.",
             Self::Denied => "Accès refusé.",
-            Self::Full => "Plus de place.",
+            Self::Full => "Plus de place sur le volume.",
+            Self::QuotaExceeded => {
+                "Votre part de place est épuisée : supprimez des fichiers, puis recommencez."
+            }
+            Self::ReadOnly => "Le volume est en lecture seule : rien ne peut y être écrit.",
             Self::BadName => "Nom refusé : ni vide, ni « / », ni « . », ni « .. ».",
             Self::Unavailable => "Le service de fichiers ne répond pas.",
         }
@@ -118,7 +127,8 @@ pub trait Files {
     ///
     /// # Errors
     /// [`FilesError::IsDir`], [`FilesError::NotFound`] (dossier parent),
-    /// [`FilesError::Full`], ou tout autre refus du service.
+    /// [`FilesError::Full`], [`FilesError::QuotaExceeded`],
+    /// [`FilesError::ReadOnly`], ou tout autre refus du service.
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError>;
 
     /// Crée le fichier vide `path`.

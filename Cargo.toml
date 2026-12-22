@@ -23,12 +23,13 @@ members = [
     "crates/jaspe-testkit",
     "crates/jaspe-text",
     "crates/jaspe-ui",
+    "crates/jaspe-vt",
     "crates/jaspe-widgets",
     "crates/jaspe-wire",
 ]
 
 [workspace.package]
-version = "0.66.0"
+version = "0.67.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/silex-forge/jaspe"

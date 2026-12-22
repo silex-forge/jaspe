@@ -126,7 +126,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
         step "cargo build --target $target (sous-ensemble de démarrage)"
         cargo build --release --target "$target" \
             -p jaspe-geom -p jaspe-raster -p jaspe-theme -p jaspe-display -p jaspe-atlas -p jaspe-text \
-            -p jaspe-icons -p jaspe-iconpark -p jaspe-layout -p jaspe-ui -p jaspe-widgets
+            -p jaspe-icons -p jaspe-iconpark -p jaspe-layout -p jaspe-ui -p jaspe-widgets -p jaspe-vt
         # Le bureau tourne comme processus de Silex : sans `std` lui aussi
         # (docs/interface-bureau.md).
         step "cargo build --target $target (bureau)"

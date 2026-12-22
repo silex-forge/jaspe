@@ -1,0 +1,36 @@
+jaspe-vt — émulateur de terminal VT/xterm de Jaspe
+Copyright (c) 2026 yrbane
+Sous licence MIT ou Apache-2.0, au choix (LICENSE-MIT, LICENSE-APACHE).
+
+Origine
+-------
+Copie de la crate rustty-vt du terminal rustty (MIT OR Apache-2.0,
+Copyright (c) 2026 yrbane), révision fe3fe12 du dépôt rustty. Le dépôt
+rustty n'a pas été modifié : Jaspe en garde une copie adaptée.
+
+Repris : la grille, les lignes et leurs cellules, les attributs, les
+couleurs, le défilement (historique, région), le curseur, les modes, les
+jeux de caractères, les tabulations, les liens OSC 8, le redimensionnement
+avec reflux, les réponses au programme (outbox), les instantanés, et tout
+le traitement des séquences (term/*.rs), avec leurs essais.
+
+Laissé : le rendu sur carte graphique, la configuration, le pty, les
+images (Sixel, Kitty, iTerm2 : graphics/, apc.rs, line_images.rs,
+term/graphics*.rs, term/image_budget*.rs) et leurs essais.
+
+Modifié :
+  - no_std + alloc (std remplacé par core et alloc, HashMap par BTreeMap) ;
+  - analyseur d'octets réécrit (src/parser.rs, machine d'états de Paul
+    Williams) à la place de la crate vte, mêmes rappels (trait Perform) ;
+  - largeur des caractères (src/width.rs) : tables tirées d'unicode-width
+    0.2.2 (Unicode 17), à la place de la crate ;
+  - décodeur base64 maison (src/base64.rs) à la place de la crate base64 ;
+  - attributs (src/cell.rs) écrits à la main à la place de bitflags ;
+  - DECALN (ESC # 8) ajouté ;
+  - documentation en français, conversions sans troncature.
+
+Tables de largeur
+-----------------
+src/width.rs est dérivé des tables de la crate unicode-width 0.2.2
+(MIT OR Apache-2.0, © The Rust Project Developers), elles-mêmes tirées de
+la base de caractères Unicode 17 (Unicode License v3, © Unicode, Inc.).

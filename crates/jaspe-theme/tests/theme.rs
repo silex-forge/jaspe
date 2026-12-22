@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use jaspe_theme::{
     AppPalette, EffectPrefs, Effects, Rgb, Scheme, Theme, Token, app_palette, font, height, pan,
-    space, strate, stroke,
+    space, strate, stroke, terminal_palette,
 };
 
 /// Luminance relative WCAG 2.1 d'une couleur sRGB.
@@ -354,4 +354,29 @@ fn text_on_frost_keeps_its_contrast_over_any_background() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Palette du terminal (charte 2.5) : fond, texte et les seize couleurs
+/// ANSI dans l'ordre des index 0 à 15, lus de `[theme.<thème>.terminal]`.
+#[test]
+fn terminal_palette_comes_from_tokens_toml() {
+    const ANSI: [&str; 8] = [
+        "noir", "rouge", "vert", "jaune", "bleu", "magenta", "cyan", "blanc",
+    ];
+    for (theme, name) in [(Theme::Dark, "sombre"), (Theme::Light, "clair")] {
+        let table = format!("theme.{name}.terminal");
+        let p = terminal_palette(theme);
+        assert_eq!(p.background, token(&table, "fond"));
+        assert_eq!(p.foreground, token(&table, "texte"));
+        for (i, color) in ANSI.iter().enumerate() {
+            assert_eq!(p.ansi[i], token(&table, color), "{name} {color}");
+            assert_eq!(
+                p.ansi[i + 8],
+                token(&table, &format!("{color}_vif")),
+                "{name} {color}_vif"
+            );
+        }
+        // Le texte se lit sur le fond (charte 2.6 : 4,5:1 au moins).
+        assert!(contrast(p.foreground, p.background) >= 4.5);
+    }
 }

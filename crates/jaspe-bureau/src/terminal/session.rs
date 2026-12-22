@@ -1,0 +1,401 @@
+//! Le programme derrière un Terminal : le trait [`TermSession`] et deux
+//! sessions sans processus — l'écho, pour les essais, et le journal du
+//! système, en lecture seule.
+//!
+//! Silex n'a pas encore de pty ni d'interpréteur de commandes : la
+//! plateforme branchera un vrai programme derrière ce trait
+//! ([`crate::Services::terminal`]).
+
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use alloc::rc::Rc;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+
+/// Taille de la grille, en cellules (ce qu'un pty appelle `winsize`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GridSize {
+    /// Colonnes.
+    pub cols: u16,
+    /// Lignes.
+    pub rows: u16,
+}
+
+/// Un programme vu du terminal : des octets qui en sortent (ce qu'il
+/// écrit, séquences VT comprises), des octets qui y entrent (ce que
+/// l'utilisateur tape, les réponses du terminal), une taille, une fin.
+pub trait TermSession {
+    /// Ajoute à `out` ce que le programme a écrit depuis le dernier appel,
+    /// `max` octets au plus ; n'attend jamais.
+    fn read(&mut self, out: &mut Vec<u8>, max: usize);
+    /// Donne au programme ce que l'utilisateur tape (ou ce que le terminal
+    /// répond à une requête).
+    fn write(&mut self, bytes: &[u8]);
+    /// La grille change de taille (le terminal l'appelle aussi à
+    /// l'ouverture).
+    fn resize(&mut self, size: GridSize);
+    /// Le programme a fini : plus rien à lire, rien à lui écrire.
+    fn ended(&self) -> bool;
+}
+
+/// Octets en attente d'une session d'écho, au plus : au-delà, ce qui est
+/// tapé est perdu (personne ne lit).
+const ECHO_PENDING: usize = 64 << 10;
+/// Octets d'une ligne d'écho, au plus.
+const ECHO_LINE: usize = 4096;
+
+const ECHO_BANNER: &[u8] =
+    "Session d'écho : aucun programme, ce que vous tapez revient.\r\nCtrl+D sur une ligne vide la termine.\r\n"
+        .as_bytes();
+const ECHO_PROMPT: &[u8] = b"> ";
+
+/// Où en est la lecture d'une séquence d'échappement tapée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Escape {
+    None,
+    /// ESC vient d'arriver.
+    Start,
+    /// Dans `ESC [` ou `ESC O` : jusqu'à l'octet final.
+    Sequence,
+}
+
+/// Session d'écho, pour les essais : une petite discipline de ligne,
+/// comme un tty en mode canonique. Les caractères reviennent, Entrée passe
+/// à la ligne, Retour arrière efface, Ctrl+C abandonne la ligne, Ctrl+D
+/// sur une ligne vide termine ; les séquences des touches spéciales
+/// (flèches…) sont ignorées.
+pub struct EchoSession {
+    pending: VecDeque<u8>,
+    line: Vec<u8>,
+    escape: Escape,
+    size: GridSize,
+    ended: bool,
+}
+
+impl Default for EchoSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EchoSession {
+    /// Session neuve : la bannière et l'invite attendent d'être lues.
+    pub fn new() -> Self {
+        let mut pending = VecDeque::new();
+        pending.extend(ECHO_BANNER);
+        pending.extend(ECHO_PROMPT);
+        Self {
+            pending,
+            line: Vec::new(),
+            escape: Escape::None,
+            size: GridSize::default(),
+            ended: false,
+        }
+    }
+
+    /// Dernière taille reçue.
+    pub fn size(&self) -> GridSize {
+        self.size
+    }
+
+    fn say(&mut self, bytes: &[u8]) {
+        let room = ECHO_PENDING.saturating_sub(self.pending.len());
+        self.pending
+            .extend(bytes.get(..room.min(bytes.len())).unwrap_or(&[]));
+    }
+
+    fn byte(&mut self, byte: u8) {
+        match self.escape {
+            Escape::Start => {
+                self.escape = if matches!(byte, b'[' | b'O') {
+                    Escape::Sequence
+                } else {
+                    Escape::None
+                };
+                return;
+            }
+            Escape::Sequence => {
+                if (0x40..=0x7E).contains(&byte) {
+                    self.escape = Escape::None;
+                }
+                return;
+            }
+            Escape::None => {}
+        }
+        match byte {
+            0x1B => self.escape = Escape::Start,
+            b'\r' | b'\n' => {
+                self.line.clear();
+                self.say(b"\r\n");
+                self.say(ECHO_PROMPT);
+            }
+            0x7F | 0x08 => {
+                // Le dernier caractère entier, pas le dernier octet.
+                while let Some(b) = self.line.pop() {
+                    if b & 0xC0 != 0x80 {
+                        self.say(b"\x08 \x08");
+                        break;
+                    }
+                }
+            }
+            0x03 => {
+                self.line.clear();
+                self.say(b"^C\r\n");
+                self.say(ECHO_PROMPT);
+            }
+            0x04 if self.line.is_empty() => {
+                self.say(b"\r\n");
+                self.ended = true;
+            }
+            0x00..=0x1F => {}
+            _ if self.line.len() < ECHO_LINE => {
+                self.line.push(byte);
+                self.say(&[byte]);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl TermSession for EchoSession {
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+        let n = max.min(self.pending.len());
+        out.extend(self.pending.drain(..n));
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if self.ended {
+                return;
+            }
+            self.byte(b);
+        }
+    }
+
+    fn resize(&mut self, size: GridSize) {
+        self.size = size;
+    }
+
+    fn ended(&self) -> bool {
+        self.ended && self.pending.is_empty()
+    }
+}
+
+/// Le journal du système, tel que la plateforme le donne : du texte, ligne
+/// par ligne.
+pub trait Journal {
+    /// Ajoute à `out` ce qui s'est écrit au journal depuis le dernier
+    /// appel, `max` octets au plus ; n'attend jamais.
+    fn read(&mut self, out: &mut Vec<u8>, max: usize);
+}
+
+/// Octets gardés par un [`MemoryJournal`] : au-delà, les plus anciens
+/// partent.
+pub const MEMORY_JOURNAL_BYTES: usize = 64 << 10;
+
+/// Journal en mémoire, partagé : qui le tient y écrit
+/// ([`MemoryJournal::push_line`]), chaque session du journal en lit la
+/// suite.
+#[derive(Clone, Default)]
+pub struct MemoryJournal {
+    bytes: Rc<RefCell<VecDeque<u8>>>,
+}
+
+impl MemoryJournal {
+    /// Journal vide.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ajoute une ligne (le saut de ligne est ajouté).
+    pub fn push_line(&self, line: &str) {
+        let Ok(mut bytes) = self.bytes.try_borrow_mut() else {
+            return;
+        };
+        bytes.extend(line.as_bytes());
+        bytes.push_back(b'\n');
+        let over = bytes.len().saturating_sub(MEMORY_JOURNAL_BYTES);
+        bytes.drain(..over);
+    }
+}
+
+impl Journal for MemoryJournal {
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+        let Ok(mut bytes) = self.bytes.try_borrow_mut() else {
+            return;
+        };
+        let n = max.min(bytes.len());
+        out.extend(bytes.drain(..n));
+    }
+}
+
+/// Bannière du journal ; le curseur est caché : rien ne s'y tape.
+const JOURNAL_BANNER: &[u8] =
+    "\x1b[?25lJournal du système, en lecture seule (aucun programme).\r\n\r\n".as_bytes();
+
+/// Session du journal du système : son texte défile, rien de ce qui est
+/// tapé n'est lu. Le texte est assaini : ses contrôles et ses séquences
+/// d'échappement (un service pourrait en écrire) deviennent visibles au
+/// lieu d'agir sur le terminal ; chaque fin de ligne devient CR LF.
+pub struct JournalSession {
+    journal: Box<dyn Journal>,
+    /// Octets de la bannière déjà rendus.
+    banner: usize,
+    scratch: Vec<u8>,
+}
+
+impl JournalSession {
+    /// Session qui lit `journal`.
+    pub fn new(journal: Box<dyn Journal>) -> Self {
+        Self {
+            journal,
+            banner: 0,
+            scratch: Vec::new(),
+        }
+    }
+}
+
+impl TermSession for JournalSession {
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+        let start = out.len();
+        let limit = start.saturating_add(max);
+        let rest = JOURNAL_BANNER.get(self.banner..).unwrap_or(&[]);
+        let n = max.min(rest.len());
+        out.extend_from_slice(rest.get(..n).unwrap_or(&[]));
+        self.banner = self.banner.saturating_add(n);
+        // Chaque octet lu en donne deux au plus.
+        let room = limit.saturating_sub(out.len()) / 2;
+        self.scratch.clear();
+        self.journal.read(&mut self.scratch, room);
+        for &b in &self.scratch {
+            match b {
+                b'\n' => out.extend_from_slice(b"\r\n"),
+                b'\t' => out.push(b'\t'),
+                // Contrôles C0 et DEL : montrés, jamais exécutés.
+                0x00..=0x1F => out.extend_from_slice(&[b'^', b.wrapping_add(0x40)]),
+                0x7F => out.extend_from_slice(b"^?"),
+                _ => out.push(b),
+            }
+        }
+    }
+
+    fn write(&mut self, _bytes: &[u8]) {}
+
+    fn resize(&mut self, _size: GridSize) {}
+
+    fn ended(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::string::String;
+
+    fn drain(s: &mut dyn TermSession) -> String {
+        let mut out = Vec::new();
+        s.read(&mut out, usize::MAX);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn echo_greets_then_echoes_a_line() {
+        let mut s = EchoSession::new();
+        let hello = drain(&mut s);
+        assert!(hello.starts_with("Session d'écho"));
+        assert!(hello.ends_with("> "));
+        s.write("été\r".as_bytes());
+        assert_eq!(drain(&mut s), "été\r\n> ");
+        assert!(!s.ended());
+    }
+
+    #[test]
+    fn echo_erases_whole_characters_and_ignores_key_sequences() {
+        let mut s = EchoSession::new();
+        drain(&mut s);
+        s.write("aé".as_bytes());
+        s.write(b"\x7f");
+        s.write(b"\x1b[A\x1bOB\x1b[1;5C\x1b[3~");
+        s.write(b"\x7f\x7f");
+        assert_eq!(drain(&mut s), "aé\x08 \x08\x08 \x08");
+        s.write(b"x\x03");
+        assert_eq!(drain(&mut s), "x^C\r\n> ");
+    }
+
+    #[test]
+    fn echo_ends_on_ctrl_d_at_an_empty_line() {
+        let mut s = EchoSession::new();
+        drain(&mut s);
+        s.write(b"a\x04");
+        assert!(!s.ended(), "Ctrl+D sur une ligne non vide ne fait rien");
+        s.write(b"\r\x04");
+        assert!(!s.ended(), "il reste à lire");
+        drain(&mut s);
+        assert!(s.ended());
+        s.write(b"apres");
+        assert_eq!(drain(&mut s), "");
+    }
+
+    #[test]
+    fn echo_keeps_the_size_and_bounds_what_waits() {
+        let mut s = EchoSession::new();
+        s.resize(GridSize { cols: 80, rows: 24 });
+        assert_eq!(s.size(), GridSize { cols: 80, rows: 24 });
+        // 17 lignes de 4 097 octets : un peu plus que ECHO_PENDING (64 Kio).
+        for _ in 0..17 {
+            s.write(&[b'x'; 4096]);
+            s.write(b"\r");
+        }
+        let mut out = Vec::new();
+        s.read(&mut out, usize::MAX);
+        assert_eq!(out.len(), ECHO_PENDING, "plein, et pas plus");
+        // `max` est respecté.
+        s.write(b"abc");
+        out.clear();
+        s.read(&mut out, 2);
+        assert_eq!(out, b"ab");
+    }
+
+    #[test]
+    fn journal_scrolls_sanitized_lines() {
+        let journal = MemoryJournal::new();
+        let mut s = JournalSession::new(Box::new(journal.clone()));
+        journal.push_line("basalte : démarré");
+        journal.push_line("pirate \x1b]0;titre\x07 \x1b[2J fin\x7f");
+        let text = drain(&mut s);
+        assert!(text.starts_with("\x1b[?25lJournal du système"));
+        assert!(text.ends_with("basalte : démarré\r\npirate ^[]0;titre^G ^[[2J fin^?\r\n"));
+        s.write(b"ignored");
+        assert_eq!(drain(&mut s), "");
+        journal.push_line("suite");
+        assert_eq!(drain(&mut s), "suite\r\n");
+        assert!(!s.ended());
+    }
+
+    #[test]
+    fn journal_respects_max_and_its_own_bound() {
+        let journal = MemoryJournal::new();
+        for _ in 0..1000 {
+            journal.push_line(&"x".repeat(200));
+        }
+        let mut s = JournalSession::new(Box::new(journal.clone()));
+        let mut out = Vec::new();
+        s.read(&mut out, 10);
+        assert!(out.len() <= 10);
+        out.clear();
+        let mut total = 0;
+        loop {
+            out.clear();
+            s.read(&mut out, 4096);
+            assert!(out.len() <= 4096);
+            if out.is_empty() {
+                break;
+            }
+            total += out.len();
+        }
+        assert!(total <= 2 * MEMORY_JOURNAL_BYTES);
+    }
+}

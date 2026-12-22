@@ -88,6 +88,8 @@ jaspe-text --test=bench bench_nominal_french
 jaspe-text --test=bench bench_paragraph_8000_chars
 # Ignoré partout (mesure à lancer à la main) — mesure chronométrée : à lancer en --release
 jaspe-widgets --test=bench typical_frame_cost
+# Ignoré partout (mesure à lancer à la main) — mesure, à lancer en --release
+jaspe-vt --test=bench bench_parser_and_terminal
 # Ignoré sous Miri seulement — contre-exemple réduit entre 125 et 175 s sous Miri selon la charge, au ras du plafond de 150 s ; sur l'hôte ; sous Miri, a_direction_change_redraws_every_text
 jaspe-widgets --test=incremental an_exhausted_widening_draws_kept_lists_in_their_clip
 # Ignoré sous Miri seulement — lit et écrit des fichiers : Miri isole le système de fichiers ; sur l'hôte
@@ -318,3 +320,25 @@ jaspe-desktop --test=session a_dead_driver_sends_the_desktop_back_to_the_firmwar
 jaspe-desktop --test=session the_desktop_follows_a_card_that_changes_definition
 # Ignoré sous Miri seulement — rend deux bureaux entiers par échelle : plus d'une heure sous Miri ; sur l'hôte ; sous Miri, no_pointer_no_hardware_cursor parcourt Desktop::pointer et jaspe-gpu (tests/output.rs) la forme et la place du curseur matériel
 jaspe-desktop --test=curseur the_hardware_cursor_is_the_drawn_arrow
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, police entière ; sur l'hôte ; sous Miri, les essais de terminal::keys parcourent les mêmes encodages
+jaspe-bureau --test=terminal keys_reach_the_program_as_xterm_sends_them
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, metrics_follow_the_scale vérifie le calcul de la grille
+jaspe-bureau --test=terminal the_program_learns_each_new_size
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, selection_text_joins_wrapped_lines_and_trims parcourt la sélection
+jaspe-bureau --test=terminal a_dragged_selection_is_copied_and_pasted_back
+# Ignoré sous Miri seulement — bureau complet sur des écrans de 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, colors_of_the_256_palette et les essais de jaspe-vt couvrent couleurs et grille
+jaspe-bureau --test=terminal the_grid_is_drawn_to_the_pixel_on_both_screens
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, comparé à une image ; sur l'hôte ; sous Miri, les essais de jaspe-vt parcourent l'historique
+jaspe-bureau --test=terminal the_wheel_scrolls_back_into_history
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les essais de terminal::session parcourent l'écho et le journal
+jaspe-bureau --test=terminal the_end_of_the_program_is_said_and_the_journal_can_be_read
+# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_keeps_the_links_of_the_history et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
+jaspe-vt --lib term::osc::tests::a_saturated_table_is_not_rescanned_for_every_refused_link
+# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_keeps_the_links_of_the_history et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
+jaspe-vt --lib term::osc::tests::a_full_table_is_compacted_before_refusing
+# Ignoré sous Miri seulement — 65 535 liens insérés : trop long sous Miri ; sur l'hôte ; sous Miri, retain_remapped_keeps_only_used_links_and_renumbers parcourt la table
+jaspe-vt --lib links::tests::the_table_is_bounded
+# Ignoré sous Miri seulement — mesure chronométrée sur 10 000 lignes : sans objet sous Miri ; sur l'hôte ; sous Miri, les essais de reflow/tests.rs parcourent le même repli
+jaspe-vt --lib reflow::perf::reflowing_ten_thousand_short_lines_is_fast
+# Ignoré sous Miri seulement — mesure chronométrée sur 10 000 lignes : sans objet sous Miri ; sur l'hôte ; sous Miri, les essais de reflow/tests.rs parcourent le même repli
+jaspe-vt --lib reflow::perf::reflowing_ten_thousand_long_lines_stays_bounded

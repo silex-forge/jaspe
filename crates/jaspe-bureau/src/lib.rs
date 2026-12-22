@@ -39,6 +39,7 @@ mod inventory;
 mod notes;
 mod prefs;
 mod settings;
+pub mod terminal;
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -69,8 +70,10 @@ pub const FILES: usize = apps::FILES;
 pub const HARDWARE: usize = apps::HARDWARE;
 /// Rang de « Réglages » dans le lanceur.
 pub const SETTINGS: usize = apps::SETTINGS;
+/// Rang de « Terminal » dans le lanceur.
+pub const TERMINAL: usize = apps::TERMINAL;
 
-pub use apps::Services;
+pub use apps::{OpenJournal, Services, SpawnProgram};
 pub use files::{
     FileKind, Files, FilesError, MAX_ENTRIES, MAX_PATH, MAX_PREVIEW, Meta, join, split, valid_name,
     valid_path,

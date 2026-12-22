@@ -19,6 +19,7 @@ jaspe-reseau = { path = "../jaspe-reseau" }
 jaspe-text = { path = "../jaspe-text" }
 jaspe-theme = { path = "../jaspe-theme" }
 jaspe-ui = { path = "../jaspe-ui" }
+jaspe-vt = { path = "../jaspe-vt" }
 jaspe-widgets = { path = "../jaspe-widgets" }
 
 [build-dependencies]

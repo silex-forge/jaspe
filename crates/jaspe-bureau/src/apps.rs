@@ -15,8 +15,8 @@ use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::Surface;
 use jaspe_theme::{Token, app_palette, font};
 use jaspe_ui::{
-    Action, Align, Axis, Edges, GlyphCache, Input, Kind, NoClipboard, Resources, Space, Style, Ui,
-    UiError,
+    Action, Align, Axis, Clipboard, Edges, GlyphCache, Input, Kind, MemoryClipboard, NoClipboard,
+    Resources, Space, Style, Ui, UiError,
 };
 use jaspe_widgets::{AppList, Label, List, ListModel};
 
@@ -27,6 +27,7 @@ use crate::inventory::{self, Inventory};
 use crate::notes::{self, Notes};
 use crate::prefs::{self, Follower};
 use crate::settings::{self, SettingsApp};
+use crate::terminal::{self, EchoSession, Journal, JournalSession, TermSession, Terminal};
 use jaspe_reglages::Settings;
 use jaspe_reseau::Network;
 
@@ -46,11 +47,18 @@ pub(crate) const FILES: usize = 2;
 pub(crate) const HARDWARE: usize = 3;
 /// Rang de « Réglages » dans le [`Catalog`].
 pub(crate) const SETTINGS: usize = 4;
+/// Rang de « Terminal » dans le [`Catalog`].
+pub(crate) const TERMINAL: usize = 5;
 
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
 /// Zone cliente que « Matériel » demande : quinze rangées entières.
 const HARDWARE_SIZE: Size = Size::new(620, 436);
+
+/// Lance le programme d'une fenêtre de « Terminal » (`None` : refusé).
+pub type SpawnProgram = Box<dyn FnMut() -> Option<Box<dyn TermSession>>>;
+/// Ouvre un lecteur du journal du système.
+pub type OpenJournal = Box<dyn FnMut() -> Box<dyn Journal>>;
 
 /// Ce que la plateforme branche derrière les applications : sans service,
 /// l'application s'ouvre et dit qu'elle n'a rien à montrer.
@@ -75,6 +83,13 @@ pub struct Services {
     /// Le service réseau (Wi-Fi, Ethernet) que Réglages montre et pilote ;
     /// sans lui, le panneau Réseau dit qu'il manque.
     pub network: Option<Rc<RefCell<dyn Network>>>,
+    /// Le programme d'un « Terminal » (un interpréteur de commandes sur un
+    /// pty), lancé à chaque fenêtre ; `None` (ou un refus) : la session du
+    /// journal si la plateforme en donne un, sinon une session d'écho.
+    pub terminal: Option<SpawnProgram>,
+    /// Le journal du système, lu par « Terminal » quand il n'a pas de
+    /// programme ; un lecteur neuf par fenêtre.
+    pub journal: Option<OpenJournal>,
 }
 
 /// Rangées d'une liste : un texte et, peut-être, une icône de tête.
@@ -104,17 +119,18 @@ impl ListModel for Rows {
 
 /// Ce que chaque application du [`Catalog`] atteint, dans l'ordre des
 /// rangs : montré par « Réglages », Confidentialité et autorisations.
-pub(crate) const REACHES: [&str; 5] = [
+pub(crate) const REACHES: [&str; 6] = [
     "Fichiers du dossier personnel, en lecture et en écriture.",
     "Rien.",
     "Fichiers du dossier personnel, en lecture et en écriture.",
     "Inventaire de la machine, en lecture.",
     "Réglages du bureau, en lecture et en écriture.",
+    "Le programme de sa session (ou le journal du système, en lecture).",
 ];
 
 /// Applications du lanceur : nom, rôle, icône, dans l'ordre des rangs.
 pub(crate) struct Catalog {
-    rows: [(&'static str, &'static str, Option<IconId>); 5],
+    rows: [(&'static str, &'static str, Option<IconId>); 6],
 }
 
 impl Catalog {
@@ -126,6 +142,7 @@ impl Catalog {
                 ("Fichiers", "Explorateur", atlas.id("folder-open")),
                 ("Matériel", "Inventaire", atlas.id("cpu")),
                 ("Réglages", "Paramètres", atlas.id("setting-two")),
+                ("Terminal", "Console", atlas.id("terminal")),
             ],
         }
     }
@@ -155,6 +172,9 @@ pub(crate) struct BuiltIn {
     settings: Rc<RefCell<dyn Settings>>,
     /// Le bureau, abonné à ses clés.
     follower: Follower,
+    /// Le presse-papiers des terminaux, partagé entre leurs fenêtres (le
+    /// bureau n'en a pas encore pour tous).
+    clipboard: Rc<RefCell<dyn Clipboard>>,
 }
 
 impl BuiltIn {
@@ -166,6 +186,7 @@ impl BuiltIn {
             slot: Rc::new(RefCell::new(None)),
             follower: Follower::new(Rc::clone(&settings)),
             settings,
+            clipboard: Rc::new(RefCell::new(MemoryClipboard::default())),
         }
     }
 
@@ -315,6 +336,26 @@ impl BuiltIn {
         })
     }
 
+    /// « Terminal », devant le programme de la plateforme, ou le journal,
+    /// ou une session d'écho.
+    fn terminal(&mut self) -> Option<Launched> {
+        let program = self.services.terminal.as_mut().and_then(|spawn| spawn());
+        let session: Box<dyn TermSession> = match (program, self.services.journal.as_mut()) {
+            (Some(program), _) => program,
+            (None, Some(journal)) => Box::new(JournalSession::new(journal())),
+            (None, None) => Box::new(EchoSession::new()),
+        };
+        let client = Terminal::new(session, Rc::clone(&self.clipboard))?;
+        Some(Launched {
+            app: String::from("Terminal"),
+            title: String::new(),
+            icon: self.assets.atlas.id("terminal"),
+            size: terminal::SIZE,
+            min: terminal::MIN,
+            client: Box::new(client),
+        })
+    }
+
     /// Interface d'« À propos ».
     fn about_ui(&self) -> Result<Ui<'static, 'static>, UiError> {
         let mut ui = self.ui()?;
@@ -351,6 +392,7 @@ impl Shell for BuiltIn {
             FILES => self.files().ok(),
             HARDWARE => self.hardware().ok(),
             SETTINGS => self.settings().ok(),
+            TERMINAL => self.terminal(),
             _ => None,
         }
     }

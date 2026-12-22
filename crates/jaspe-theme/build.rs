@@ -426,6 +426,35 @@ fn main() {
     }
     writeln!(w, "];\n").unwrap();
     writeln!(w, "/// Palette d'application du schéma et du thème.\n#[must_use]\npub const fn app_palette(scheme: Scheme, theme: Theme) -> AppPalette {{\n    APP[scheme as usize][theme as usize]\n}}\n").unwrap();
+
+    // Palette du terminal (charte 2.5) : `[theme.<thème>.terminal]`, les
+    // seize couleurs ANSI dans l'ordre des index 0 à 15.
+    const ANSI: [&str; 8] = [
+        "noir", "rouge", "vert", "jaune", "bleu", "magenta", "cyan", "blanc",
+    ];
+    writeln!(w, "/// Palette du terminal d'un thème (charte 2.5) : le terminal n'applique\n/// pas l'accent du schéma, sauf au curseur.\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct TerminalPalette {{\n    /// Fond (`fond`).\n    pub background: Rgb,\n    /// Texte par défaut (`texte`).\n    pub foreground: Rgb,\n    /// Les seize couleurs ANSI, index 0 à 15 (`noir` … `blanc`, puis les\n    /// mêmes en `_vif`).\n    pub ansi: [Rgb; 16],\n}}\n").unwrap();
+    writeln!(w, "const TERMINAL: [TerminalPalette; {}] = [", themes.len()).unwrap();
+    for th in &themes {
+        let name = format!("theme.{th}.terminal");
+        let t = table(&doc, &name);
+        let hex = |k: &str| color(get(t, k, &name), &format!("[{name}] {k}"));
+        let ansi: Vec<String> = ANSI
+            .iter()
+            .map(|c| hex(c))
+            .chain(ANSI.iter().map(|c| hex(&format!("{c}_vif"))))
+            .map(|v| format!("Rgb::from_hex(0x{v:06X})"))
+            .collect();
+        writeln!(
+            w,
+            "    TerminalPalette {{\n        background: Rgb::from_hex(0x{:06X}),\n        foreground: Rgb::from_hex(0x{:06X}),\n        ansi: [{}],\n    }},",
+            hex("fond"),
+            hex("texte"),
+            ansi.join(", ")
+        )
+        .unwrap();
+    }
+    writeln!(w, "];\n").unwrap();
+    writeln!(w, "/// Palette du terminal du thème.\n#[must_use]\npub const fn terminal_palette(theme: Theme) -> TerminalPalette {{\n    TERMINAL[theme as usize]\n}}\n").unwrap();
     writeln!(
         w,
         "#[cfg(feature = \"system\")]\nconst SYSTEM_FRAME: [Rgb; {}] = [{}];\n",

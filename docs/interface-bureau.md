@@ -92,6 +92,26 @@ run_with(&mut platform, setup, services)?;
 
 **Depuis 0.65.0 : le réseau.** `Services` gagne `network: Option<Rc<RefCell<dyn jaspe_bureau::Network>>>`, le service réseau que le panneau Réseau de Réglages montre et pilote (en général un `jaspe_reseau::Client` sur le point d'appel du service `reseau`) ; voir `docs/reglages.md`, 9. Une application intégrée peut suivre un service à chaque tour du bureau (`Client::poll`).
 
+**Depuis 0.67.0 : le terminal.** Le lanceur a une sixième application, « Terminal » (rang `TERMINAL`, plusieurs fenêtres possibles), qui émule un terminal VT/xterm (crate `jaspe-vt`, copiée de `rustty-vt`) dans une fenêtre de Jaspe : JetBrains Mono, palette `[theme.*.terminal]` de la charte, curseur en pavé à l'accent. `Services` gagne deux champs :
+
+- `terminal: Option<SpawnProgram>`, où `SpawnProgram = Box<dyn FnMut() -> Option<Box<dyn TermSession>>>` : appelé à chaque fenêtre ouverte, il rend la session d'un programme (en général un pty de Basalte avec un shell derrière), ou `None` si aucun ne démarre.
+- `journal: Option<OpenJournal>`, où `OpenJournal = Box<dyn FnMut() -> Box<dyn Journal>>` : le journal du système, montré en lecture seule quand aucun programme n'est fourni.
+
+Sans l'un ni l'autre, le terminal ouvre une **session d'écho** (une petite discipline de ligne qui renvoie ce qu'on tape, Ctrl+D la termine), et le dit.
+
+**`TermSession`** ([`crates/jaspe-bureau/src/terminal/session.rs`](../crates/jaspe-bureau/src/terminal/session.rs)) — quatre appels, jamais bloquants :
+
+- `read(out, max)` : ajoute à `out` au plus `max` octets que le programme a écrits (rien s'il n'a rien écrit) ; le terminal en lit 64 Kio au plus par tour du bureau ;
+- `write(bytes)` : ce que l'utilisateur tape, déjà encodé comme xterm l'envoie (UTF-8, `\r` pour Entrée, `0x7f` pour Retour arrière, `ESC [ A` pour la flèche haute, `ESC O A` en mode curseur application, Ctrl+lettre en octet de contrôle, Alt en préfixe `ESC`, collage encadré `ESC [ 200~ … ESC [ 201~` si le programme l'a demandé), et les réponses du terminal (position du curseur, attributs du terminal) ;
+- `resize(GridSize { cols, rows })` : la taille de la grille, dite à l'ouverture (80 × 24) puis à chaque changement de la fenêtre ;
+- `ended()` : le programme est fini ; le terminal écrit « [Programme terminé] » et n'envoie plus rien.
+
+**`Journal`** : `read(out, max)` ajoute les octets nouveaux du journal ; le terminal remplace les fins de ligne et masque les caractères de contrôle. `MemoryJournal` en est un en mémoire (64 Kio, partagé par clonage). Basalte n'a pas encore d'appel pour relire son journal : l'assemblage le tient, ou n'en branche pas.
+
+**Le réveil.** Le terminal lit sa session à chaque tour du bureau (`Client::poll`). `Platform::wait` doit donc rendre la main quand un programme a écrit (en plus des pilotes), sinon sa sortie n'apparaît qu'au prochain événement.
+
+**Le presse-papiers.** Ctrl+Maj+C copie la sélection, Ctrl+Maj+V et le clic du milieu collent. Le presse-papiers est en mémoire, partagé entre les terminaux du bureau : pas encore de presse-papiers du système.
+
 ## 2. Le trait à implémenter
 
 ```rust
@@ -229,4 +249,4 @@ Rien à faire côté plateforme, sinon annoncer la souris absente (`Presence`, 2
 
 - **Applications dans d'autres processus** : aujourd'hui les applications (`Notes`, `À propos`) sont des `Client` du processus du bureau. Le protocole d'affichage fournira un `Client` qui parle à un autre processus par mémoire partagée ; `Shell::launch` sera alors rendu par Géode. Ni `Platform` ni `Screen` ne changeront.
 - Échelles fractionnaires (125 %, 150 %) : la charte les exclut (4.1). Échelle par écran.
-- Curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers, glisser-déposer. Touches mortes : seuls l'accent circonflexe et le tréma de l'AZERTY (ni « ~ » ni « ` » en AltGr, qui tapent leur caractère).
+- Curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers du système (le terminal en a un en mémoire, partagé entre ses fenêtres), glisser-déposer. Touches de fonction autres que F2, et Insert (absentes de `jaspe_ui::Key` : le terminal ne peut pas les envoyer). Touches mortes : seuls l'accent circonflexe et le tréma de l'AZERTY (ni « ~ » ni « ` » en AltGr, qui tapent leur caractère).

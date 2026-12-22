@@ -56,3 +56,18 @@ Dossier : third_party/unicode/
   la construction. Les jeux de tests de conformité bidi (BidiTest.txt,
   BidiCharacterTest.txt) sont téléchargés par
   third_party/unicode/recuperer-tests-bidi.sh, sous la même licence.
+
+4. Émulateur de terminal — MIT ou Apache-2.0
+--------------------------------------------
+Dossier : crates/jaspe-vt/ (détail dans crates/jaspe-vt/NOTICE, textes
+des licences dans crates/jaspe-vt/LICENSE-MIT et LICENSE-APACHE)
+
+  rustty-vt, crate du terminal rustty, © 2026 yrbane
+    Révision : fe3fe12 du dépôt rustty
+    Licence  : MIT OR Apache-2.0
+    Copiée puis adaptée (no_std + alloc, analyseur et tables de largeur
+    réécrits, images retirées) ; rustty lui-même n'est pas modifié.
+
+  Tables de largeur (crates/jaspe-vt/src/width.rs), dérivées de la crate
+  unicode-width 0.2.2 (MIT OR Apache-2.0, © The Rust Project Developers)
+  et de la base Unicode 17 (Unicode License v3, © Unicode, Inc.).

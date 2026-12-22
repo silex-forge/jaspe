@@ -258,7 +258,7 @@ impl Bench {
 }
 
 /// Touche (et modificateur à tenir) qui tape `c` en disposition française.
-fn find_key(c: char) -> Option<(u8, Option<u8>)> {
+pub fn find_key(c: char) -> Option<(u8, Option<u8>)> {
     for held in [None, Some(0xE1), Some(0xE6)] {
         for usage in 0x04..=0x64 {
             let mut d = Devices::new(SCREEN, Layout::Fr);

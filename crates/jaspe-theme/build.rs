@@ -455,6 +455,34 @@ fn main() {
     }
     writeln!(w, "];\n").unwrap();
     writeln!(w, "/// Palette du terminal du thème.\n#[must_use]\npub const fn terminal_palette(theme: Theme) -> TerminalPalette {{\n    TERMINAL[theme as usize]\n}}\n").unwrap();
+    // Couleurs de données (charte 2.5b) : `[theme.<thème>.donnees]`, dans
+    // l'ordre du fichier.
+    const DATA: [&str; 8] = [
+        "bleu", "violet", "sarcelle", "orange", "rose", "vert", "ambre", "ardoise",
+    ];
+    writeln!(w, "/// Les huit couleurs de données d'un thème (charte 2.5b), dans l'ordre :\n/// bleu, violet, sarcelle, orange, rose, vert, ambre, ardoise.\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub struct DataPalette {{\n    /// Les couleurs.\n    pub colors: [Rgb; 8],\n}}\n").unwrap();
+    writeln!(w, "const DATA: [DataPalette; {}] = [", themes.len()).unwrap();
+    for th in &themes {
+        let name = format!("theme.{th}.donnees");
+        let t = table(&doc, &name);
+        let colors: Vec<String> = DATA
+            .iter()
+            .map(|k| {
+                format!(
+                    "Rgb::from_hex(0x{:06X})",
+                    color(get(t, k, &name), &format!("[{name}] {k}"))
+                )
+            })
+            .collect();
+        writeln!(
+            w,
+            "    DataPalette {{\n        colors: [{}],\n    }},",
+            colors.join(", ")
+        )
+        .unwrap();
+    }
+    writeln!(w, "];\n").unwrap();
+    writeln!(w, "/// Les couleurs de données du thème.\n#[must_use]\npub const fn data_palette(theme: Theme) -> DataPalette {{\n    DATA[theme as usize]\n}}\n").unwrap();
     writeln!(
         w,
         "#[cfg(feature = \"system\")]\nconst SYSTEM_FRAME: [Rgb; {}] = [{}];\n",

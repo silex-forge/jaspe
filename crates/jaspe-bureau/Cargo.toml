@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+jaspe-charts = { path = "../jaspe-charts" }
 jaspe-desktop = { path = "../jaspe-desktop" }
 jaspe-geom = { path = "../jaspe-geom" }
 jaspe-iconpark = { path = "../jaspe-iconpark" }

@@ -6,7 +6,10 @@
 # REQUIRE_MIRI=1 : échec si la chaîne de Miri manque (au lieu de sauter).
 # Compilation bornée à 8 tâches par défaut (CARGO_BUILD_JOBS pour changer) ;
 # Miri, 8 tests à la fois (MIRI_JOBS pour changer), plafond de 150 s de
-# processeur par test (MIRI_MAX_SECS), tranche k sur n (MIRI_SHARD=k/n).
+# processeur par test (MIRI_MAX_SECS), tranche k sur n (MIRI_SHARD=k/n ; sans
+# MIRI_SHARD, toutes les tranches l'une après l'autre). Le découpage en
+# MIRI_SLICES tranches est celui de la matrice de la CI (outils/tranches-miri.sh,
+# vérifié à chaque passage) ; chaque tranche doit finir en MIRI_SLICE_SECONDS.
 # Un test ignoré sous Miri est compté à part, jamais comme vert, et doit être
 # inscrit dans outils/miri-ignores.txt.
 set -Eeuo pipefail
@@ -21,6 +24,20 @@ export RUST_TEST_THREADS="${RUST_TEST_THREADS:-8}"
 # Chaîne nocturne figée qui porte Miri (la chaîne stable vient de
 # `rust-toolchain.toml`).
 MIRI_TOOLCHAIN="${MIRI_TOOLCHAIN:-nightly-2026-12-06}"
+# Tranches de Miri : le même nombre que la matrice de la CI
+# (`.github/workflows/ci.yml`, un travail de 20 minutes par tranche), vérifié
+# par outils/tranches-miri.sh. Les tests y sont répartis selon leurs durées
+# mesurées (outils/miri-durees.txt, mises à jour par outils/miri-durees.sh),
+# pas dans l'ordre de la liste : en 0.68.0, six tranches par ordre de liste
+# allaient de 688 s à 1 149 s en CI. Visée : 600 s par tranche en CI.
+# Localement, chaque tranche doit finir en MIRI_SLICE_SECONDS (720 s, 60 %
+# du délai de 1 200 s : la CI est plus lente, et irrégulière) ; la CI,
+# elle, échoue à 1 080 s avec un message clair plutôt que par annulation.
+MIRI_SLICES=12
+# Les essais de la porte (outils/essais-porte.sh) jouent la porte sur un faux
+# cargo et un seul test par cible : un autre nombre de tranches, pour eux seuls.
+MIRI_SLICES="${MIRI_SLICES_ESSAI:-$MIRI_SLICES}"
+MIRI_SLICE_SECONDS="${MIRI_SLICE_SECONDS:-720}"
 
 step() { printf '\n== %s\n' "$*"; }
 
@@ -43,6 +60,9 @@ case "$MODE" in
     "" | --no-miri | --miri-only) ;;
     *) echo "usage : $0 [--no-miri | --miri-only]" >&2; exit 2 ;;
 esac
+
+# Le découpage de Miri de la porte est celui de la CI, quel que soit le mode.
+outils/tranches-miri.sh accord check.sh .github/workflows/ci.yml
 
 if [[ "$MODE" != "--miri-only" ]]; then
     # Jetons dérivés de leurs sources (charte 2.3) : divergence ou contraste
@@ -130,7 +150,7 @@ if [[ "$MODE" != "--miri-only" ]]; then
         # Le bureau tourne comme processus de Silex : sans `std` lui aussi
         # (docs/interface-bureau.md).
         step "cargo build --target $target (bureau)"
-        cargo build --release --target "$target" -p jaspe-desktop -p jaspe-bureau -p jaspe-wire -p jaspe-reglages -p jaspe-reseau
+        cargo build --release --target "$target" -p jaspe-desktop -p jaspe-bureau -p jaspe-wire -p jaspe-reglages -p jaspe-reseau -p jaspe-charts
         step "cargo build --target $target (profil de démarrage, atlas)"
         cargo build --release --target "$target" -p jaspe-boot --no-default-features --features atlas
     done
@@ -153,10 +173,14 @@ fi
 miri() {
     export MIRIFLAGS="${MIRIFLAGS:-} -Zmiri-disable-isolation"
     local cargo=(cargo "+${MIRI_TOOLCHAIN}" miri test --quiet)
-    local jobs="${MIRI_JOBS:-8}" max="${MIRI_MAX_SECS:-150}" shard="${MIRI_SHARD:-1/1}"
+    local jobs="${MIRI_JOBS:-8}" max="${MIRI_MAX_SECS:-150}" shard="${MIRI_SHARD:-1/$MIRI_SLICES}"
     local k="${shard%/*}" n="${shard#*/}" dir pkg t name target
     if ! [[ "$k" =~ ^[0-9]+$ && "$n" =~ ^[0-9]+$ ]] || ((n < 1 || k < 1 || k > n)); then
         echo "MIRI_SHARD invalide : $shard (attendu k/n, 1 ≤ k ≤ n)" >&2
+        return 2
+    fi
+    if ((n != MIRI_SLICES)); then
+        echo "MIRI_SHARD $shard : la porte et la CI découpent en $MIRI_SLICES tranches" >&2
         return 2
     fi
     # Journaux sous target/ (et non sous /tmp) : ils restent lisibles après
@@ -187,7 +211,13 @@ miri() {
         [[ -f "${dir}src/lib.rs" ]] && printf '%s\t--doc\t\n' "$pkg" >>"$work/all"
     done
     bounded "$work/all"
-    awk -v k="$k" -v n="$n" '(NR - 1) % n == k - 1' "$work/all" >"$work/list"
+    # Répartition par durées mesurées, vérifiée (tout test dans une seule
+    # tranche, aucune vide, charges équilibrées) avant d'en prendre une.
+    local durations="${MIRI_DURATIONS:-outils/miri-durees.txt}"
+    bounded "$durations"
+    outils/tranches-miri.sh verifier "$n" "$durations" "$work/all"
+    outils/tranches-miri.sh repartir "$n" "$durations" <"$work/all" >"$work/assigned"
+    awk -F'\t' -v k="$k" '$1 == k { print $2 "\t" $3 "\t" $4 }' "$work/assigned" >"$work/list"
     bounded "$work/list"
     # Durée comptée en temps de processeur (utilisateur + système, enfants
     # compris) : elle ne dépend pas de la charge de la machine, le
@@ -268,6 +298,10 @@ miri() {
     # sed lit toute l'entrée : avec head, sort peut mourir de SIGPIPE et
     # pipefail ferait échouer le script alors que tout est vert.
     sort -rn "$work/times" | sed -n 1,8p
+    # Les durées de la tranche, gardées pour outils/miri-durees.sh.
+    local times_dir="${MIRI_TIMES:-target/miri-times}"
+    mkdir -p "$times_dir"
+    cp "$work/times" "$times_dir/$k-$n.txt"
     local status=0
     if ((green == 0)); then
         echo "Miri : aucun test vert" >&2
@@ -304,12 +338,42 @@ miri() {
     return "$status"
 }
 
+# Une tranche, chronométrée : au-delà de MIRI_SLICE_SECONDS, échec (la CI
+# l'annulerait au délai de son travail, 1 200 s).
+miri_timed() {
+    local start=$SECONDS took status=0
+    miri || status=$?
+    took=$((SECONDS - start))
+    echo "Miri : tranche ${MIRI_SHARD:-} en $took s (au plus $MIRI_SLICE_SECONDS s)"
+    if ((took > MIRI_SLICE_SECONDS)); then
+        echo "Miri : tranche ${MIRI_SHARD:-} trop longue ($took s > $MIRI_SLICE_SECONDS s) : à répartir autrement ou à alléger" >&2
+        status=1
+    fi
+    return "$status"
+}
+
+# Toutes les tranches, l'une après l'autre, ou la seule demandée (MIRI_SHARD).
+miri_all() {
+    local k
+    if [[ -n "${MIRI_SHARD:-}" ]]; then
+        miri_timed
+        return
+    fi
+    for ((k = 1; k <= MIRI_SLICES; k++)); do
+        (
+            export MIRI_SHARD="$k/$MIRI_SLICES"
+            MIRI_WORK="target/miri-check/$k-$MIRI_SLICES"
+            miri_timed
+        ) || return 1
+    done
+}
+
 if [[ "$MODE" == "--no-miri" ]]; then
     step "Miri sauté (--no-miri)"
 elif cargo "+${MIRI_TOOLCHAIN}" miri --version >/dev/null 2>&1; then
     step "cargo +${MIRI_TOOLCHAIN} miri test (un processus par test)"
     # Isolation levée : les tests d'images de référence lisent `tests/ref/`.
-    miri
+    miri_all
 elif [[ "${REQUIRE_MIRI:-0}" == "1" || "$MODE" == "--miri-only" ]]; then
     echo "Miri absent pour ${MIRI_TOOLCHAIN} alors qu'il est exigé" >&2
     exit 1

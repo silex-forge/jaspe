@@ -86,6 +86,8 @@ jaspe-text --test=bench bench_font
 jaspe-text --test=bench bench_8000_glyphs
 jaspe-text --test=bench bench_nominal_french
 jaspe-text --test=bench bench_paragraph_8000_chars
+# Ignoré partout (mesure à lancer à la main) — mesure, pas une vérification : à lancer à la main en release
+jaspe-bureau --test=moniteur render_time_of_one_frame
 # Ignoré partout (mesure à lancer à la main) — mesure chronométrée : à lancer en --release
 jaspe-widgets --test=bench typical_frame_cost
 # Ignoré partout (mesure à lancer à la main) — mesure, à lancer en --release
@@ -350,3 +352,22 @@ jaspe-bureau --test=explorateur hidden_files_are_shown_on_demand
 jaspe-bureau --test=explorateur a_refused_copy_is_undone_and_the_explorer_lives
 # Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
 jaspe-bureau --test=explorateur the_explorer_is_drawn_on_both_screens
+
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
+jaspe-bureau --test=moniteur it_opens_with_a_full_history_and_paints_every_pixel
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
+jaspe-bureau --test=moniteur the_desktop_wakes_every_second_while_it_is_open
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
+jaspe-bureau --test=moniteur the_keyboard_drives_every_view
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
+jaspe-bureau --test=moniteur the_mouse_picks_ranges_tabs_columns_and_rows
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
+jaspe-bureau --test=moniteur a_hostile_source_does_not_panic
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, monitor::history::tests parcourt l'historique vide
+jaspe-bureau --test=moniteur a_silent_source_leaves_an_empty_but_drawn_window
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
+jaspe-bureau --test=moniteur the_platform_source_replaces_the_simulation
+# Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
+jaspe-bureau --test=moniteur the_monitor_is_drawn_on_both_screens
+# Ignoré sous Miri seulement — planche entière de toutes les briques, comparée à son empreinte ; sur l'hôte ; sous Miri, les jumeaux a_line_is_antialiased_and_opaque, a_faded_area_gets_paler_downwards_without_transparency, the_end_marker_says_its_value_next_to_the_last_point, a_legend_wraps_and_reports_its_height, frame_grades_in_one_unit_and_leaves_a_plot et hostile_curves_never_panic tracent les mêmes briques sur de petits canevas
+jaspe-charts --test=bricks the_sheet_matches_its_digest

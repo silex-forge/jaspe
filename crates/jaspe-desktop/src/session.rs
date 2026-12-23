@@ -157,6 +157,15 @@ pub trait Shell {
     /// l'ordre : lus à la création de la session (avant les applications
     /// du démarrage) puis à chaque [`Session::poll`]. Par défaut : aucun.
     fn preferences(&mut self, _out: &mut Vec<Preference>) {}
+
+    /// L'heure monotone (ms), donnée à chaque tour du bureau : les
+    /// applications qui suivent le temps (un moniteur) la lisent par là,
+    /// puisqu'un client n'a pas d'horloge. Rend l'échéance (même horloge)
+    /// à laquelle le bureau doit se réveiller pour elles, ou `None`.
+    /// Par défaut : rien à suivre.
+    fn tick(&mut self, _now: u64) -> Option<u64> {
+        None
+    }
 }
 
 /// Les pilotes, vus du bureau.
@@ -392,7 +401,12 @@ impl<'f, 'a> Session<'f, 'a> {
             self.desktop.handle(input)?;
         }
         self.dispatch()?;
+        let wake = self.shell.tick(time.now);
         let repeat = self.devices.deadline();
+        let repeat = match (repeat, wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let Some(day) = time.day.filter(|_| self.clock_shown) else {
             self.desktop.set_clock(None)?;
             return Ok(repeat);

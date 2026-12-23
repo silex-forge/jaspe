@@ -54,6 +54,32 @@ magenta_vif = "#FBAAF3"
 cyan = "#30C8CF"
 cyan_vif = "#3AE4EC"
 
+# Couleurs de données (graphes, charte 2.5b) : huit teintes, une par domaine
+# (processeur, mémoire, réseau, disque, interruptions, IPC, puis ambre et
+# ardoise), [L, C, teinte] OKLCH. La clarté varie d'une teinte à l'autre :
+# elles se distinguent aussi sans la couleur (daltonisme). Chacune tient 3:1
+# sur `surface` et `champ` ; deux à deux, ΔE OK ≥ 10, et ≥ 5 sous
+# protanopie et deutéranopie complètes.
+[donnees.sombre]
+bleu = [0.68, 0.15, 255]
+violet = [0.80, 0.18, 305]
+sarcelle = [0.84, 0.18, 195]
+orange = [0.84, 0.15, 55]
+rose = [0.68, 0.15, 350]
+vert = [0.68, 0.12, 150]
+ambre = [0.68, 0.15, 90]
+ardoise = [0.76, 0.03, 240]
+
+[donnees.clair]
+bleu = [0.46, 0.15, 255]
+violet = [0.62, 0.18, 305]
+sarcelle = [0.46, 0.15, 195]
+orange = [0.62, 0.18, 55]
+rose = [0.54, 0.18, 350]
+vert = [0.58, 0.15, 150]
+ambre = [0.46, 0.15, 90]
+ardoise = [0.62, 0.03, 240]
+
 [neutre.clair]
 teinte = 66
 chroma = 0.005

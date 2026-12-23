@@ -145,7 +145,7 @@ chmod +x "$fake/miri/cargo"
 echo "jaspe-geom --lib deux" >"$work/inscrit.txt"
 miri_gate() {
     local mode="$1" list="$2"
-    ESSAI_MIRI="$mode" MIRI_IGNORES="$list" MIRI_WORK="$work/miri-$mode" MIRI_JOBS=8 MIRI_SHARD=1/1 \
+    ESSAI_MIRI="$mode" MIRI_IGNORES="$list" MIRI_WORK="$work/miri-$mode" MIRI_JOBS=8 MIRI_SHARD=1/1 MIRI_SLICES_ESSAI=1 MIRI_TIMES="$work/miri-times" \
         PATH="$fake/miri:$PATH" "$root/check.sh" --miri-only
 }
 expect 0 ' verts, 0 ignorés .*, 0 en échec' "Miri tout vert" -- miri_gate vert "$work/aucun-ignore.txt"
@@ -192,5 +192,43 @@ echo "MUTANT seule : TUÉE (test borne FAILED)" >"$work/mut/tuees"
 expect 0 '1 essayées, 1 tuées, 0 survivantes, 0 qui ne compilent pas' "bilan tout tué" -- "$root/outils/bilan-mutations.sh" "$work/mut/tuees"
 echo "MUTANT casse : NE COMPILE PAS" >"$work/mut/casse"
 expect 1 '1 essayées, 0 tuées, .* 1 qui ne compilent pas' "bilan : seul mutant non construit, jamais vert" -- "$root/outils/bilan-mutations.sh" "$work/mut/casse"
+
+# ---- 4. Tranches de Miri : la porte découpe comme la CI -------------------
+t="$root/outils/tranches-miri.sh"
+expect 0 'tranches Miri : 12 tranches, d.accord' "tranches : check.sh et ci.yml d'accord" -- \
+    "$t" accord "$root/check.sh" "$root/.github/workflows/ci.yml"
+mkdir -p "$work/tranches"
+sed 's/shard: \[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12\]/shard: [1, 2, 3, 4, 5, 6]/' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-six.yml"
+expect 1 'check.sh en annonce 12 .*la matrice .* dit « 1, 2, 3, 4, 5, 6 »' "tranches : matrice de la CI à six" -- \
+    "$t" accord "$root/check.sh" "$work/tranches/ci-six.yml"
+sed 's|MIRI_SHARD: "${{ matrix.shard }}/12"|MIRI_SHARD: "${{ matrix.shard }}/6"|' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-shard.yml"
+expect 1 'MIRI_SHARD de .* ne dit pas /12' "tranches : MIRI_SHARD de la CI à six" -- \
+    "$t" accord "$root/check.sh" "$work/tranches/ci-shard.yml"
+grep -v 'MIRI_SLICE_SECONDS' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-libre.yml"
+expect 1 'ne chronomètre pas ses tranches' "tranches : la CI sans chronomètre" -- \
+    "$t" accord "$root/check.sh" "$work/tranches/ci-libre.yml"
+sed 's/^MIRI_SLICES=12$/MIRI_SLICES=7/' "$root/check.sh" >"$work/tranches/check-sept.sh"
+expect 1 'check.sh en annonce 7' "tranches : check.sh à sept" -- \
+    "$t" accord "$work/tranches/check-sept.sh" "$root/.github/workflows/ci.yml"
+sed 's/timeout-minutes: 20/timeout-minutes: 40/' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-delai.yml"
+expect 1 'délai de 20 minutes .* a bougé' "tranches : délai du travail relevé" -- \
+    "$t" accord "$root/check.sh" "$work/tranches/ci-delai.yml"
+# Répartition : 60 tests, dont quelques longs ; chacun dans une seule tranche.
+: >"$work/tranches/liste"
+: >"$work/tranches/durees"
+for i in $(seq 1 60); do
+    printf 'p\t--lib\tt%02d\n' "$i" >>"$work/tranches/liste"
+    printf '%d p --lib t%02d\n' "$(((i * 37) % 53 + 3))" "$i" >>"$work/tranches/durees"
+done
+expect 0 'tranches Miri : 60 tests en 12 tranches' "tranches : partition exacte et équilibrée" -- \
+    "$t" verifier 12 "$work/tranches/durees" "$work/tranches/liste"
+# Un test plus lourd que la moyenne de tranche, seul : refusé d'équilibre.
+printf '999 p --lib t01\n' >"$work/tranches/lourd"
+expect 0 'tranches Miri : 60 tests' "tranches : un test long reste seul" -- \
+    "$t" verifier 12 "$work/tranches/lourd" "$work/tranches/liste"
+# Moins de tests que de tranches : une tranche vide est refusée.
+head -n 5 "$work/tranches/liste" >"$work/tranches/court"
+expect 1 'la tranche .* est vide' "tranches : tranche vide" -- \
+    "$t" verifier 12 "$work/tranches/durees" "$work/tranches/court"
 
 echo "essais-porte : $tests essais verts"

@@ -147,6 +147,10 @@ Le focus (2 px) a l'épaisseur du contour d'une pierre de 32 px (2 unités sur 3
 
 Seize couleurs dérivées (teintes fixes : rouge 25, vert 145, jaune 88, bleu 255, magenta 330, cyan 200 ; L 0,76 / vif 0,84 / C 0,12 en sombre ; L 0,50 / vif 0,44 / C 0,14 en clair). `noir`, `blanc`, `blanc_vif` échouent volontairement contre le fond du terminal dans un des deux thèmes : ce sont des couleurs de fond dans les programmes qui les emploient, pas des couleurs de texte. Le terminal n'applique pas l'accent du schéma, sauf au curseur (`accent`).
 
+### 2.5b Les couleurs de données
+
+Huit teintes pour les graphes (`[theme.*.donnees]`, `jaspe_theme::data_palette`), à part des schémas : un graphe ne change pas de couleur quand on change de pierre. Une couleur par domaine, tenue partout : **bleu** le processeur, **violet** la mémoire, **sarcelle** le réseau, **orange** le disque, **rose** les interruptions, **vert** les appels IPC ; **ambre** et **ardoise** complètent les séries d'un domaine (couches de la mémoire, seconde série d'un graphe). Dérivées en OKLCH (L, C, teinte dans `sources.toml`) : la clarté varie d'une teinte à l'autre, pour qu'elles se distinguent aussi sans la couleur. Chacune tient 3:1 sur `surface` et sur `champ` ; deux à deux, ΔE OK ≥ 10 en vision normale et ≥ 5 sous protanopie et deutéranopie complètes (tableau en 2.6). Le rouge d'un graphe est toujours `danger`, jamais une couleur de données.
+
 ### 2.6 Contrastes mesurés
 
 Seuils : 4,5:1 pour le texte (WCAG 2.1, 1.4.3), 3:1 pour les contours de contrôles, les anneaux de focus et les éléments graphiques nécessaires à la compréhension (1.4.11). `texte_inactif` est exempté par WCAG (contrôle inactif) ; il reste au-dessus de 3:1 sur `surface` dans les deux thèmes. Le cœur des icônes (`icone_3`) n'est jamais seul porteur de sens ; il n'est donc soumis qu'à l'écart visible avec le corps (tableau ΔE).
@@ -246,6 +250,28 @@ Seuil 3:1 (WCAG 1.4.11, éléments graphiques). « min. fonds » = pire cas de `
 | `magenta_vif` | 9.79 | 8.50 |
 | `cyan` | 8.30 | 5.80 |
 | `cyan_vif` | 10.88 | 7.45 |
+
+#### Couleurs de données (sur `surface` et `champ`)
+
+Seuil 3:1 (éléments graphiques). ΔE min. : le plus petit écart OKLab (×100) entre deux couleurs de la palette, en vision normale, sous protanopie et sous deutéranopie (seuils 10, 5, 5).
+
+| Couleur | `surface` sombre | `champ` sombre | `surface` clair | `champ` clair |
+|---|---|---|---|---|
+| `bleu` | 5.46 | 5.86 | 6.71 | 7.22 |
+| `violet` | 8.08 | 8.67 | 3.65 | 3.93 |
+| `sarcelle` | 10.21 | 10.95 | 6.39 | 6.88 |
+| `orange` | 9.43 | 10.12 | 3.55 | 3.82 |
+| `rose` | 5.10 | 5.47 | 5.20 | 5.60 |
+| `vert` | 5.77 | 6.19 | 3.72 | 4.00 |
+| `ambre` | 5.46 | 5.86 | 6.64 | 7.15 |
+| `ardoise` | 7.39 | 7.93 | 3.37 | 3.62 |
+
+| Vision | ΔE min. sombre | ΔE min. clair |
+|---|---|---|
+| normale | 12.3 | 12.9 |
+| protanopie | 7.9 | 5.8 |
+| deuteranopie | 6.5 | 7.3 |
+| tritanopie | 4.5 | 2.9 |
 <!-- contrastes:fin -->
 
 ---

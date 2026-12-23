@@ -1,0 +1,21 @@
+[package]
+name = "jaspe-charts"
+description = "Les graphes de Jaspe : courbe, aire, aire empilée, barres, jauge, mini-courbe, axes et graduations, légende, tampon circulaire borné ; tracé anticrénelé sur le processeur, couleurs du thème, sans dépendance tierce"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaspe-geom = { path = "../jaspe-geom" }
+jaspe-raster = { path = "../jaspe-raster" }
+jaspe-text = { path = "../jaspe-text" }
+jaspe-theme = { path = "../jaspe-theme" }
+
+[dev-dependencies]
+jaspe-testkit = { path = "../jaspe-testkit" }
+
+[lints]
+workspace = true

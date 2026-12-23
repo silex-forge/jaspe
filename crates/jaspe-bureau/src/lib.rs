@@ -36,6 +36,7 @@ mod explorer;
 pub mod fake;
 mod files;
 mod inventory;
+mod monitor;
 mod notes;
 mod ops;
 mod prefs;
@@ -73,16 +74,22 @@ pub const HARDWARE: usize = apps::HARDWARE;
 pub const SETTINGS: usize = apps::SETTINGS;
 /// Rang de « Terminal » dans le lanceur.
 pub const TERMINAL: usize = apps::TERMINAL;
+/// Rang de « Moniteur » dans le lanceur.
+pub const MONITOR: usize = apps::MONITOR;
 
-pub use apps::{OpenJournal, Services, SpawnProgram};
+pub use apps::{OpenJournal, OpenMetrics, Services, SpawnProgram};
 pub use files::{
     FileKind, Files, FilesError, MAX_ENTRIES, MAX_PATH, MAX_PREVIEW, Meta, join, split, valid_name,
     valid_path,
 };
 pub use inventory::{Inventory, MAX_LINES, MAX_TEXT, Section};
+pub use monitor::{
+    MAX_CORES, MAX_PROCESSES, MetricsSource, ProcessSample, Sample, SimulatedMetrics,
+};
 
 /// Police de l'interface (Atkinson Hyperlegible Next, graisses 400 et 600).
-static FONT: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
+pub(crate) static FONT: &[u8] =
+    include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext[wght].ttf");
 
 /// Logo pré-rendu d'une pierre : poids par plan et couleur de chaque plan.
 struct Logo {

@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use jaspe_desktop::{Client, ClientEvent, ClientRequest, Launched, Look, Preference, Setup, Shell};
 use jaspe_geom::{Point, Rect, Region, Size};
@@ -24,6 +24,7 @@ use crate::Assets;
 use crate::explorer::{self, ClipSlot, Explorer};
 use crate::files::Files;
 use crate::inventory::{self, Inventory};
+use crate::monitor::{self, Monitor};
 use crate::notes::{self, Notes};
 use crate::prefs::{self, Follower};
 use crate::settings::{self, SettingsApp};
@@ -49,6 +50,8 @@ pub(crate) const HARDWARE: usize = 3;
 pub(crate) const SETTINGS: usize = 4;
 /// Rang de « Terminal » dans le [`Catalog`].
 pub(crate) const TERMINAL: usize = 5;
+/// Rang de « Moniteur » dans le [`Catalog`].
+pub(crate) const MONITOR: usize = 6;
 
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
@@ -59,6 +62,8 @@ const HARDWARE_SIZE: Size = Size::new(620, 436);
 pub type SpawnProgram = Box<dyn FnMut() -> Option<Box<dyn TermSession>>>;
 /// Ouvre un lecteur du journal du système.
 pub type OpenJournal = Box<dyn FnMut() -> Box<dyn Journal>>;
+/// Ouvre une source de mesures pour une fenêtre de « Moniteur ».
+pub type OpenMetrics = Box<dyn FnMut() -> Box<dyn monitor::MetricsSource>>;
 
 /// Ce que la plateforme branche derrière les applications : sans service,
 /// l'application s'ouvre et dit qu'elle n'a rien à montrer.
@@ -90,6 +95,10 @@ pub struct Services {
     /// Le journal du système, lu par « Terminal » quand il n'a pas de
     /// programme ; un lecteur neuf par fenêtre.
     pub journal: Option<OpenJournal>,
+    /// Les mesures de la machine, lues par « Moniteur » (une source par
+    /// fenêtre) ; sans elles, des mesures simulées, que la fenêtre
+    /// annonce comme telles.
+    pub metrics: Option<OpenMetrics>,
 }
 
 /// Rangées d'une liste : un texte et, peut-être, une icône de tête.
@@ -119,18 +128,19 @@ impl ListModel for Rows {
 
 /// Ce que chaque application du [`Catalog`] atteint, dans l'ordre des
 /// rangs : montré par « Réglages », Confidentialité et autorisations.
-pub(crate) const REACHES: [&str; 6] = [
+pub(crate) const REACHES: [&str; 7] = [
     "Fichiers du dossier personnel, en lecture et en écriture.",
     "Rien.",
     "Fichiers du dossier personnel, en lecture et en écriture.",
     "Inventaire de la machine, en lecture.",
     "Réglages du bureau, en lecture et en écriture.",
     "Le programme de sa session (ou le journal du système, en lecture).",
+    "Les mesures de la machine (processeur, mémoire, réseau, disque, processus), en lecture.",
 ];
 
 /// Applications du lanceur : nom, rôle, icône, dans l'ordre des rangs.
 pub(crate) struct Catalog {
-    rows: [(&'static str, &'static str, Option<IconId>); 6],
+    rows: [(&'static str, &'static str, Option<IconId>); 7],
 }
 
 impl Catalog {
@@ -143,6 +153,7 @@ impl Catalog {
                 ("Matériel", "Inventaire", atlas.id("cpu")),
                 ("Réglages", "Paramètres", atlas.id("setting-two")),
                 ("Terminal", "Console", atlas.id("terminal")),
+                ("Moniteur", "Système", atlas.id("dashboard-one")),
             ],
         }
     }
@@ -177,6 +188,11 @@ pub(crate) struct BuiltIn {
     /// Le presse-papiers des terminaux, partagé entre leurs fenêtres (le
     /// bureau n'en a pas encore pour tous).
     clipboard: Rc<RefCell<dyn Clipboard>>,
+    /// L'heure du bureau (ms), lue par les fenêtres de « Moniteur ».
+    clock: monitor::Clock,
+    /// Fenêtres de « Moniteur » ouvertes : le bureau se réveille chaque
+    /// seconde tant qu'il y en a.
+    watchers: Rc<Cell<usize>>,
 }
 
 impl BuiltIn {
@@ -190,6 +206,8 @@ impl BuiltIn {
             follower: Follower::new(Rc::clone(&settings)),
             settings,
             clipboard: Rc::new(RefCell::new(MemoryClipboard::default())),
+            clock: Rc::new(Cell::new(None)),
+            watchers: Rc::new(Cell::new(0)),
         }
     }
 
@@ -360,6 +378,27 @@ impl BuiltIn {
         })
     }
 
+    /// « Moniteur » : les mesures de la plateforme, ou simulées.
+    fn monitor(&mut self) -> Option<Launched> {
+        let source = match self.services.metrics.as_mut() {
+            Some(open) => open(),
+            None => Box::new(monitor::SimulatedMetrics::new(2026)),
+        };
+        let client = Monitor::new(
+            source,
+            self.assets.atlas.clone(),
+            (Rc::clone(&self.clock), Rc::clone(&self.watchers)),
+        )?;
+        Some(Launched {
+            app: String::from("Moniteur"),
+            title: String::new(),
+            icon: self.assets.atlas.id("dashboard-one"),
+            size: monitor::SIZE,
+            min: monitor::MIN,
+            client: Box::new(client),
+        })
+    }
+
     /// Interface d'« À propos ».
     fn about_ui(&self) -> Result<Ui<'static, 'static>, UiError> {
         let mut ui = self.ui()?;
@@ -397,6 +436,7 @@ impl Shell for BuiltIn {
             HARDWARE => self.hardware().ok(),
             SETTINGS => self.settings().ok(),
             TERMINAL => self.terminal(),
+            MONITOR => self.monitor(),
             _ => None,
         }
     }
@@ -406,6 +446,15 @@ impl Shell for BuiltIn {
     /// dossier.
     fn single(&self, app: usize) -> bool {
         app == ABOUT || app == HARDWARE || app == SETTINGS
+    }
+
+    /// Donne l'heure aux fenêtres de « Moniteur » et demande un réveil à
+    /// la seconde suivante tant qu'il y en a une.
+    fn tick(&mut self, now: u64) -> Option<u64> {
+        self.clock.set(Some(now));
+        (self.watchers.get() > 0).then(|| {
+            now.saturating_add(1000_u64.saturating_sub(now.checked_rem(1000).unwrap_or(0)))
+        })
     }
 
     /// Ce que le magasin de réglages a changé pour le bureau.

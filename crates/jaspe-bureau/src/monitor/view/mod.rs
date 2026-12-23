@@ -1,0 +1,900 @@
+//! Le dessin de « Moniteur » : en-tête, puis la vue d'ensemble, les
+//! processus ou le détail. Tout passe par les briques de `jaspe-charts` sur
+//! un canevas à l'échelle 1 (des pixels) ; `k` est l'échelle de
+//! l'interface. Les pièces que les vues partagent — carte à icône et à
+//! valeur, carte de graphe, tuile de synthèse, état vide — sont ici, une
+//! seule fois.
+
+#![allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "mise en page : les tailles en pixels (au plus 16 384) et les comptes (cœurs, processus, au plus 256) tiennent dans un i32 ; les coordonnées négatives sont écartées avant d'être converties"
+)]
+
+mod detail;
+mod overview;
+mod processes;
+
+pub(crate) use processes::sorted;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jaspe_charts::{
+    Align, Axes, Axis, Colors, Face, Fill, Plot, Quantity, Series, TextPainter, Trend, arrow, card,
+    frame, legend, legend_height, mix, series, trend,
+};
+use jaspe_desktop::Look;
+use jaspe_geom::{PanRect, Point, Rect};
+use jaspe_icons::{Atlas, IconCache, IconSize, Paint};
+use jaspe_raster::{Canvas, Color, Surface};
+
+use super::domain::Domain;
+use super::history::{History, Range};
+use super::{Sort, View};
+
+/// Zone cliquable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hit {
+    Tab(View),
+    Range(Range),
+    Column(Sort),
+    Row(u32),
+    Back,
+}
+
+/// Ce que le dessin lit de l'application.
+pub(crate) struct State {
+    pub view: View,
+    pub range: Range,
+    pub sort: Sort,
+    pub reverse: bool,
+    pub selected: Option<u32>,
+    pub hover: Option<u32>,
+    pub scroll: usize,
+    pub simulated: bool,
+    /// Secondes sans mesure nouvelle, quand elles durent.
+    pub stale: Option<u64>,
+    /// Redessiner tout (en-tête compris) ou seulement le corps.
+    pub whole: bool,
+}
+
+/// Les icônes de l'atlas, rendues une fois par taille et par couleur.
+pub(crate) struct Icons {
+    atlas: Atlas<'static>,
+    cache: IconCache,
+}
+
+impl Icons {
+    pub(crate) const fn new(atlas: Atlas<'static>) -> Self {
+        Self {
+            atlas,
+            cache: IconCache::new(64 << 10),
+        }
+    }
+
+    /// Pose l'icône `name` de seize unités, coin haut gauche en `at`, au trait
+    /// de `color`.
+    fn draw(&mut self, cv: &mut Canvas<'_>, name: &str, at: Point, k: i32, color: Color) {
+        let Some(id) = self.atlas.id(name) else {
+            return;
+        };
+        let scale = u32::try_from(k).unwrap_or(1);
+        if let Ok(img) =
+            self.cache
+                .image(&self.atlas, id, IconSize::S16, scale, &Paint::Line(color))
+        {
+            img.draw(cv, at);
+        }
+    }
+}
+
+/// Un nombre à dire, et d'où il va.
+pub(super) struct Value {
+    pub text: String,
+    pub trend: Option<(Trend, String)>,
+}
+
+impl Value {
+    /// La dernière valeur de `values` et sa tendance sur dix secondes.
+    pub(super) fn of(values: &[i64], q: Quantity) -> Self {
+        let peak = values.iter().copied().max().unwrap_or(0);
+        let trend =
+            trend(values, 10, (peak / 50).max(1)).map(|(sense, delta)| (sense, q.delta(delta)));
+        Self {
+            text: q.value(values.last().copied().unwrap_or(0)),
+            trend,
+        }
+    }
+}
+
+/// Une tuile de synthèse.
+pub(super) struct Tile {
+    pub domain: Domain,
+    pub label: &'static str,
+    pub value: Value,
+    /// Couleur de la valeur (le texte courant par défaut).
+    pub color: Option<Color>,
+}
+
+/// Une courbe d'un graphe.
+pub(super) struct Line<'a> {
+    pub values: &'a [i64],
+    pub color: Color,
+    pub fill: Fill,
+    /// Dit-elle sa dernière valeur au bout ?
+    pub marker: Option<String>,
+}
+
+/// Une carte de graphe : domaine, titres, valeur, légende, courbes.
+pub(super) struct Metric<'a> {
+    pub domain: Domain,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub value: Value,
+    pub legend: Vec<(Color, String)>,
+    pub lines: Vec<Line<'a>>,
+    pub quantity: Quantity,
+    pub axis: Axis,
+    pub range: Range,
+}
+
+pub(super) struct Ctx<'a, 'b> {
+    pub cv: &'a mut Canvas<'b>,
+    pub t: &'a mut TextPainter,
+    pub icons: &'a mut Icons,
+    pub c: Colors,
+    pub k: i32,
+    pub hits: &'a mut Vec<(Rect, Hit)>,
+}
+
+/// Dessine tout et rend le nombre de rangées que la liste montre, avec le
+/// haut du corps (pixels), d'où part ce qui change à chaque seconde.
+pub(crate) fn paint(
+    buffer: &mut Surface,
+    look: Look,
+    (text, icons): (&mut TextPainter, &mut Icons),
+    history: &History,
+    st: &State,
+    hits: &mut Vec<(Rect, Hit)>,
+) -> (usize, i32) {
+    let k = i32::from(buffer.scale().factor());
+    let mut cv = buffer.canvas();
+    cv.set_scale(jaspe_geom::Scale::ONE);
+    let colors = Colors::new(look.scheme, look.theme);
+    let (w, h) = (
+        i32::try_from(cv.width()).unwrap_or(0),
+        i32::try_from(cv.height()).unwrap_or(0),
+    );
+    let mut cx = Ctx {
+        cv: &mut cv,
+        t: text,
+        icons,
+        c: colors,
+        k,
+        hits,
+    };
+    let pad = 16 * k;
+    let top = 14 * k + 28 * k;
+    let body = Rect::from_ltrb(pad, top + 12 * k, w - pad, h - pad);
+    if st.whole {
+        cx.cv.fill_rect(cx.cv.bounds(), cx.c.window);
+        cx.header(st, w);
+    } else {
+        cx.cv.fill_rect(Rect::from_ltrb(0, top, w, h), cx.c.window);
+    }
+    let shown = if history.now().is_none() {
+        cx.waiting(body);
+        0
+    } else {
+        match st.view {
+            View::Overview => {
+                cx.overview(history, st.range, body);
+                0
+            }
+            View::Processes => cx.processes(history, st, body),
+            View::Detail(pid) => {
+                cx.detail(history, st, pid, body);
+                0
+            }
+        }
+    };
+    (shown, top)
+}
+
+impl Ctx<'_, '_> {
+    /// Texte sur la ligne de milieu `at.1`, calé sur `at.0`.
+    pub(super) fn txt(
+        &mut self,
+        face: Face,
+        size: i32,
+        s: &str,
+        at: (i32, i32),
+        align: Align,
+        color: Color,
+    ) {
+        self.t
+            .line(self.cv, face, size * self.k, s, at, align, color);
+    }
+
+    pub(super) fn width(&self, face: Face, size: i32, s: &str) -> i32 {
+        self.t.width(face, size * self.k, s)
+    }
+
+    fn pan(&self, units: i32) -> u32 {
+        u32::try_from(units * self.k).unwrap_or(1)
+    }
+
+    /// Onglets, état des mesures et durées.
+    fn header(&mut self, st: &State, width: i32) {
+        let k = self.k;
+        let (y0, h) = (14 * k, 28 * k);
+        let mut x = 16 * k;
+        for (view, label) in [
+            (View::Overview, "Vue d'ensemble"),
+            (View::Processes, "Processus"),
+        ] {
+            let w = self.width(Face::Strong, 13, label) + 28 * k;
+            let rect = Rect::from_ltrb(x, y0, x + w, y0 + h);
+            let active = match st.view {
+                View::Detail(_) => view == View::Processes,
+                v => v == view,
+            };
+            jaspe_charts::pill(self.cv, self.t, rect, k, &self.c, label, active);
+            self.hits.push((rect, Hit::Tab(view)));
+            x += w + 6 * k;
+        }
+        let mut right = width - 16 * k;
+        if st.view != View::Processes {
+            let shown = if matches!(st.view, View::Detail(_)) && st.range == Range::Hour {
+                Range::Five
+            } else {
+                st.range
+            };
+            for range in Range::ALL.iter().rev() {
+                let rect = Rect::from_ltrb(right - 58 * k, y0, right, y0 + h);
+                jaspe_charts::pill(
+                    self.cv,
+                    self.t,
+                    rect,
+                    k,
+                    &self.c,
+                    range.name(),
+                    *range == shown,
+                );
+                self.hits.push((rect, Hit::Range(*range)));
+                right -= 64 * k;
+            }
+        }
+        let (label, color) = match (st.stale, st.simulated) {
+            (Some(secs), _) => (
+                format!("Mesure indisponible depuis {secs} s"),
+                self.c.danger,
+            ),
+            (None, true) => (
+                String::from("Mesures simulées"),
+                self.c.data(jaspe_charts::hue::AMBER),
+            ),
+            (None, false) => return,
+        };
+        let need = self.width(Face::Regular, 12, &label) + 30 * k;
+        if right - need > x + 16 * k {
+            let rect = Rect::from_ltrb(right - need, y0, right - 6 * k, y0 + h);
+            let cy = y0 + h / 2;
+            let dot = Rect::from_ltrb(
+                rect.x0() + 6 * k,
+                cy - 3 * k,
+                rect.x0() + 12 * k,
+                cy + 3 * k,
+            );
+            self.cv.fill_pan(&PanRect::new(dot, self.pan(1)), color);
+            self.txt(
+                Face::Regular,
+                12,
+                &label,
+                (rect.x0() + 20 * k, cy),
+                Align::Start,
+                if st.stale.is_some() {
+                    color
+                } else {
+                    self.c.soft
+                },
+            );
+        }
+    }
+
+    /// Pastille carrée à l'icône du domaine, sur une teinte de sa couleur.
+    pub(super) fn badge(&mut self, at: Point, side: i32, domain: Domain) {
+        let k = self.k;
+        let color = self.c.data(domain.hue);
+        let rect = Rect::from_ltrb(at.x, at.y, at.x + side * k, at.y + side * k);
+        self.cv.fill_pan(
+            &PanRect::new(rect, self.pan(5)),
+            mix(color, self.c.card, 190),
+        );
+        let inset = (side - 16) * k / 2;
+        self.icons.draw(
+            self.cv,
+            domain.icon,
+            Point::new(at.x + inset, at.y + inset),
+            k,
+            color,
+        );
+    }
+
+    /// Le texte d'une tendance : la flèche puis l'écart, calés à droite.
+    pub(super) fn trend_line(&mut self, right: i32, cy: i32, value: &Value, color: Color) {
+        let k = self.k;
+        let Some((sense, delta)) = &value.trend else {
+            return;
+        };
+        let w = self.width(Face::Mono, 11, delta);
+        self.txt(Face::Mono, 11, delta, (right, cy), Align::End, self.c.soft);
+        arrow(
+            self.cv,
+            Point::new(right - w - 8 * k, cy),
+            7 * k,
+            *sense,
+            color,
+        );
+    }
+
+    /// L'en-tête commun des cartes : icône, titre, sous-titre, valeur et
+    /// tendance à droite. Rend le haut du contenu.
+    pub(super) fn head(
+        &mut self,
+        rect: Rect,
+        domain: Domain,
+        (title, subtitle): (&str, &str),
+        value: &Value,
+    ) -> i32 {
+        let k = self.k;
+        card(self.cv, rect, k, &self.c);
+        self.badge(
+            Point::new(rect.x0() + 14 * k, rect.y0() + 12 * k),
+            28,
+            domain,
+        );
+        let tx = rect.x0() + 52 * k;
+        self.txt(
+            Face::Strong,
+            14,
+            title,
+            (tx, rect.y0() + 21 * k),
+            Align::Start,
+            self.c.text,
+        );
+        self.txt(
+            Face::Regular,
+            12,
+            subtitle,
+            (tx, rect.y0() + 38 * k),
+            Align::Start,
+            self.c.soft,
+        );
+        let right = rect.x1() - 16 * k;
+        self.txt(
+            Face::Mono,
+            20,
+            &value.text,
+            (right, rect.y0() + 21 * k),
+            Align::End,
+            self.c.text,
+        );
+        let hue = self.c.data(domain.hue);
+        self.trend_line(right, rect.y0() + 39 * k, value, hue);
+        rect.y0() + 52 * k
+    }
+
+    /// Axes et courbes dans `outer`.
+    pub(super) fn chart(
+        &mut self,
+        outer: Rect,
+        lines: &[Line<'_>],
+        quantity: Quantity,
+        axis: Axis,
+        range: Range,
+    ) -> Option<Plot> {
+        let axes = Axes {
+            axis,
+            slots: range.slots(),
+            quantity,
+            time: Some(range.labels()),
+        };
+        let plot = frame(self.cv, self.t, &self.c, self.k, outer, &axes)?;
+        for line in lines {
+            let mut s = Series::new(line.values, line.color)
+                .filled(line.fill)
+                .thick(8);
+            if let Some(text) = &line.marker {
+                s = s.ending(text);
+            }
+            series(self.cv, self.t, &plot, &self.c, &s);
+        }
+        Some(plot)
+    }
+
+    /// Légende sous l'en-tête d'une carte ; rend le haut de ce qui reste.
+    pub(super) fn legend_row(&mut self, rect: Rect, top: i32, items: &[(Color, String)]) -> i32 {
+        if items.is_empty() {
+            return top;
+        }
+        let k = self.k;
+        let refs: Vec<(Color, &str)> = items.iter().map(|(c, s)| (*c, s.as_str())).collect();
+        let width = rect.width() as i32 - 28 * k;
+        let height = legend_height(self.t, width, k, &refs);
+        legend(
+            self.cv,
+            self.t,
+            Point::new(rect.x0() + 14 * k, top - 4 * k),
+            rect.x1() - 14 * k,
+            k,
+            &self.c,
+            &refs,
+        );
+        top + height - 4 * k
+    }
+
+    /// Une carte de graphe entière.
+    pub(super) fn metric(&mut self, rect: Rect, m: &Metric<'_>) {
+        let k = self.k;
+        let top = self.head(rect, m.domain, (m.title, m.subtitle), &m.value);
+        let top = self.legend_row(rect, top, &m.legend);
+        let chart = Rect::from_ltrb(
+            rect.x0() + 14 * k,
+            top,
+            rect.x1() - 12 * k,
+            rect.y1() - 10 * k,
+        );
+        self.chart(chart, &m.lines, m.quantity, m.axis, m.range);
+    }
+
+    /// Une rangée de tuiles de synthèse.
+    pub(super) fn tiles(&mut self, row: Rect, tiles: &[Tile]) {
+        let k = self.k;
+        let gap = 12 * k;
+        let n = tiles.len() as i32;
+        let w = (row.width() as i32 - gap * (n - 1)) / n.max(1);
+        for (i, tile) in tiles.iter().enumerate() {
+            let x = row.x0() + i as i32 * (w + gap);
+            let rect = Rect::from_ltrb(x, row.y0(), x + w, row.y1());
+            card(self.cv, rect, k, &self.c);
+            let color = self.c.data(tile.domain.hue);
+            // Un filet de la couleur du domaine, au bord gauche.
+            self.cv.fill_pan(
+                &PanRect::new(
+                    Rect::from_ltrb(
+                        rect.x0() + k,
+                        rect.y0() + 10 * k,
+                        rect.x0() + 4 * k,
+                        rect.y1() - 10 * k,
+                    ),
+                    self.pan(1),
+                ),
+                color,
+            );
+            self.badge(Point::new(x + 14 * k, rect.y0() + 14 * k), 28, tile.domain);
+            let tx = x + 52 * k;
+            self.txt(
+                Face::Regular,
+                12,
+                tile.label,
+                (tx, rect.y0() + 21 * k),
+                Align::Start,
+                self.c.soft,
+            );
+            let value = tile.color.unwrap_or(self.c.text);
+            self.txt(
+                Face::Mono,
+                19,
+                &tile.value.text,
+                (tx, rect.y0() + 42 * k),
+                Align::Start,
+                value,
+            );
+            self.trend_line(rect.x1() - 14 * k, rect.y0() + 21 * k, &tile.value, color);
+        }
+    }
+
+    /// L'état vide : pas encore de mesure.
+    fn waiting(&mut self, body: Rect) {
+        let k = self.k;
+        card(self.cv, body, k, &self.c);
+        let (mx, my) = ((body.x0() + body.x1()) / 2, (body.y0() + body.y1()) / 2);
+        self.badge(Point::new(mx - 14 * k, my - 56 * k), 28, super::domain::CPU);
+        self.txt(
+            Face::Strong,
+            15,
+            "En attente des premières mesures",
+            (mx, my - 4 * k),
+            Align::Center,
+            self.c.text,
+        );
+        self.txt(
+            Face::Regular,
+            12,
+            "Le moniteur affiche une mesure par seconde, dès que le système en donne.",
+            (mx, my + 18 * k),
+            Align::Center,
+            self.c.soft,
+        );
+    }
+}
+
+/// Atlas sans aucune icône (l'en-tête d'un atlas, zéro entrée) : les
+/// pastilles se dessinent sans interpréter les icônes. Pour les essais.
+#[cfg(test)]
+pub(super) static EMPTY_ATLAS: [u8; 8] = *b"JPIC\x01\x00\x00\x00";
+
+/// Jumeaux, sous Miri, des essais de rendu du bureau (`tests/moniteur.rs`) :
+/// le même code de tracé, par morceau et sur une surface juste assez grande
+/// pour lui. Miri interprète chaque trait en secondes (une ligne de texte :
+/// 0,6 s, une carte : 3 s, une série avec dégradé : 10 s) ; chaque essai
+/// reste donc sous soixante secondes, et le texte est réduit au minimum
+/// (trois cœurs, trois processus, une seule durée).
+///
+/// Correspondance fonction → jumeau :
+/// - `overview_layout`, `table_geometry`, `geo_strip` : `layouts_hold_their_rectangles` (rien n'est tracé) ;
+/// - `Icons::draw`, `Ctx::badge` : `an_icon_is_drawn_in_its_badge` ;
+/// - `paint`, `Ctx::header`, `Ctx::waiting`, `Ctx::txt`, `Ctx::width`, `Ctx::pan` : `the_empty_window_says_it_waits` ;
+/// - `Ctx::cpu_card`, `Ctx::head`, `Ctx::trend_line`, `Ctx::chart` : `the_processor_card_draws_its_core_grid` ;
+/// - `Ctx::memory_card` : `the_memory_card_draws_its_segmented_bar` ;
+/// - `Ctx::pair`, `Ctx::metric`, `Ctx::legend_row` : `a_two_series_card_draws_arrows_in_its_legend` ;
+/// - `Ctx::single` : `a_one_series_card_draws_its_end_marker` ;
+/// - `Ctx::tiles`, `Ctx::process_strip` : `the_process_strip_draws_its_tiles` ;
+/// - `Ctx::process_table`, `Ctx::head_row`, `Ctx::row`, `Ctx::scrollbar` : `the_process_table_draws_rows_and_a_scrollbar` ;
+/// - `Ctx::processes`, `Ctx::detail` (colle, et processus disparu) : `the_glue_runs_and_a_vanished_process_is_said` ;
+/// - `Ctx::detail_head` : `the_detail_head_names_the_process` ;
+/// - `Ctx::detail_tiles` : `the_detail_tiles_draw_five_values` ;
+/// - `Ctx::series_card`, `Ctx::quota_card` : `the_quota_card_draws_its_meter_and_curve`.
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use crate::monitor::history::History;
+    use crate::monitor::source::{MetricsSource, SimulatedMetrics};
+    use jaspe_charts::nice_axis;
+    use jaspe_theme::{Scheme, Theme};
+
+    fn empty_atlas() -> Atlas<'static> {
+        Atlas::parse(&super::EMPTY_ATLAS).unwrap()
+    }
+
+    /// Historique de `seconds` mesures (au moins 2), `cores` cœurs et
+    /// `procs` processus.
+    fn history(seconds: usize, cores: usize, procs: usize) -> History {
+        let mut h = History::new();
+        let mut s = SimulatedMetrics::new(5);
+        for mut sample in s.backlog(0, seconds) {
+            sample.cpu.truncate(cores);
+            sample.processes.truncate(procs);
+            h.push(sample);
+        }
+        h
+    }
+
+    fn state() -> State {
+        State {
+            view: View::Overview,
+            range: Range::Minute,
+            sort: Sort::Cpu,
+            reverse: false,
+            selected: None,
+            hover: None,
+            scroll: 0,
+            simulated: false,
+            stale: None,
+            whole: true,
+        }
+    }
+
+    /// Un `Ctx` sur une surface `w × h`, et ce que `f` y dessine.
+    fn with_ctx(
+        size: (u32, u32),
+        theme: Theme,
+        icons: Icons,
+        f: impl FnOnce(&mut Ctx<'_, '_>, Rect),
+    ) -> Surface {
+        let mut buffer = Surface::new(size.0, size.1, Color::rgb(1, 2, 3)).unwrap();
+        let mut text = TextPainter::new(crate::FONT, crate::terminal::MONO).unwrap();
+        let mut icons = icons;
+        let mut hits = Vec::new();
+        {
+            let mut cv = buffer.canvas();
+            let rect = Rect::from_ltrb(0, 0, size.0 as i32, size.1 as i32);
+            let mut cx = Ctx {
+                cv: &mut cv,
+                t: &mut text,
+                icons: &mut icons,
+                c: Colors::new(Scheme::DEFAULT, theme),
+                k: 1,
+                hits: &mut hits,
+            };
+            f(&mut cx, rect.inset(4));
+        }
+        buffer
+    }
+
+    fn painted(buffer: &Surface) -> bool {
+        buffer
+            .data()
+            .iter()
+            .any(|p| *p != 0xFF01_0203 && *p != 0x0001_0203)
+    }
+
+    #[test]
+    fn layouts_hold_their_rectangles() {
+        for k in [1, 2, 3] {
+            for (w, h) in [(260, 160), (1000, 600), (2400, 1400)] {
+                let body = Rect::from_ltrb(16 * k, 54 * k, w * k, h * k);
+                let l = overview::overview_layout(body, k);
+                let cards = [l.cpu, l.memory, l.row[0], l.row[1], l.row[2], l.row[3]];
+                for (i, a) in cards.iter().enumerate() {
+                    assert!(
+                        a.x0() >= body.x0() && a.x1() <= body.x1() && a.y1() <= body.y1(),
+                        "{a:?} dans {body:?}"
+                    );
+                    for b in &cards[i + 1..] {
+                        let apart = a.x1() <= b.x0()
+                            || b.x1() <= a.x0()
+                            || a.y1() <= b.y0()
+                            || b.y1() <= a.y0();
+                        assert!(apart, "{a:?} chevauche {b:?}");
+                    }
+                }
+                for rows in [0, 1, 3, 14, 200] {
+                    let g = processes::table_geometry(body, k, rows);
+                    assert!(g.shown >= 1);
+                    assert!(g.row_h >= 32 * k && g.row_h <= 42 * k);
+                    assert!(
+                        g.table.y1() <= body.y1().max(g.table.y0()),
+                        "{:?} sous {body:?}",
+                        g.table
+                    );
+                    assert!(g.table.y0() >= processes::geo_strip(body, k).y1());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_icon_is_drawn_in_its_badge() {
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        let b = with_ctx((40, 40), Theme::Light, Icons::new(atlas), |cx, r| {
+            cx.badge(Point::new(r.x0(), r.y0()), 28, super::super::domain::CPU);
+        });
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn the_empty_window_says_it_waits() {
+        let mut buffer = Surface::new(300, 150, Color::rgb(1, 2, 3)).unwrap();
+        let mut text = TextPainter::new(crate::FONT, crate::terminal::MONO).unwrap();
+        let mut icons = Icons::new(empty_atlas());
+        let mut hits = Vec::new();
+        let look = Look {
+            theme: Theme::Dark,
+            ..Look::default()
+        };
+        let st = State {
+            stale: Some(7),
+            ..state()
+        };
+        let (shown, top) = paint(
+            &mut buffer,
+            look,
+            (&mut text, &mut icons),
+            &History::new(),
+            &st,
+            &mut hits,
+        );
+        assert_eq!(shown, 0);
+        assert!(top > 0 && painted(&buffer));
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Tab(_))));
+        assert!(hits.iter().any(|(_, h)| matches!(h, Hit::Range(_))));
+    }
+
+    #[test]
+    fn the_processor_card_draws_its_core_grid() {
+        let h = history(8, 3, 3);
+        let b = with_ctx(
+            (330, 170),
+            Theme::Dark,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                cx.cpu_card(&h, Range::Minute, r);
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn the_memory_card_draws_its_segmented_bar() {
+        let h = history(8, 3, 3);
+        let b = with_ctx(
+            (300, 180),
+            Theme::Light,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                cx.memory_card(&h, Range::Minute, r);
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn a_two_series_card_draws_arrows_in_its_legend() {
+        let h = history(8, 3, 3);
+        let b = with_ctx(
+            (250, 140),
+            Theme::Dark,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                cx.pair(
+                    &h,
+                    Range::Minute,
+                    r,
+                    (
+                        super::super::domain::NETWORK,
+                        "Réseau",
+                        ["↓ Reçu", "↑ Émis", "reçu + émis"],
+                    ),
+                    super::super::domain::NETWORK_SERIES,
+                    |t| (t.rx, t.tx),
+                );
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn a_one_series_card_draws_its_end_marker() {
+        let h = history(8, 3, 3);
+        let b = with_ctx(
+            (240, 130),
+            Theme::Light,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                cx.single(
+                    &h,
+                    Range::Minute,
+                    r,
+                    (super::super::domain::IRQ, "Interruptions"),
+                    |t| t.irq,
+                );
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    fn procs(h: &History) -> Vec<&crate::monitor::history::ProcHist> {
+        h.processes().collect()
+    }
+
+    #[test]
+    fn the_process_strip_draws_its_tiles() {
+        let h = history(8, 3, 3);
+        let b = with_ctx(
+            (420, 70),
+            Theme::Dark,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                cx.process_strip(&h, &procs(&h), r);
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn the_process_table_draws_rows_and_a_scrollbar() {
+        let h = history(8, 3, 2);
+        let st = State {
+            view: View::Processes,
+            selected: Some(1),
+            hover: Some(2),
+            ..state()
+        };
+        // Un seul rang tient sur deux : la barre de défilement.
+        let b = with_ctx(
+            (420, 190),
+            Theme::Dark,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                let shown = cx.process_table(&st, &procs(&h), r.inset(0));
+                assert_eq!(shown, 1);
+                assert!(cx.hits.iter().any(|(_, hit)| matches!(hit, Hit::Row(_))));
+                assert!(cx.hits.iter().any(|(_, hit)| matches!(hit, Hit::Column(_))));
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn the_glue_runs_and_a_vanished_process_is_said() {
+        let h = history(8, 3, 3);
+        // Surfaces trop petites pour tracer plus que les colles : les tuiles
+        // et le tableau sortent de la zone, le message du détail reste.
+        let b = with_ctx(
+            (60, 30),
+            Theme::Light,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                let st = State {
+                    view: View::Processes,
+                    ..state()
+                };
+                cx.processes(&h, &st, r);
+                cx.detail(&h, &st, 4_000_000, r);
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn the_detail_head_names_the_process() {
+        let h = history(8, 3, 3);
+        let p = procs(&h)[0];
+        let st = State {
+            range: Range::Hour,
+            ..state()
+        };
+        let b = with_ctx(
+            (330, 40),
+            Theme::Light,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                // Une heure demandée : le détail ne montre que cinq minutes.
+                assert_eq!(cx.detail_head(p, p.last.pid, &st, r), Range::Five);
+                assert!(cx.hits.iter().any(|(_, hit)| matches!(hit, Hit::Back)));
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn the_detail_tiles_draw_five_values() {
+        let h = history(8, 3, 3);
+        let p = procs(&h)[0];
+        let b = with_ctx(
+            (430, 110),
+            Theme::Dark,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                let [cpu, mem, ipc, quota] = cx.detail_tiles(p, Range::Minute, r);
+                assert!(!cpu.is_empty() && !mem.is_empty() && !ipc.is_empty() && !quota.is_empty());
+            },
+        );
+        assert!(painted(&b));
+    }
+
+    #[test]
+    fn the_quota_card_draws_its_meter_and_curve() {
+        let h = history(8, 3, 3);
+        let p = h.processes().find(|p| p.last.quota > 0).unwrap();
+        let used: Vec<i64> = p.quota.recent(8).copied().collect();
+        let b = with_ctx(
+            (250, 160),
+            Theme::Dark,
+            Icons::new(empty_atlas()),
+            |cx, r| {
+                cx.quota_card(r, p, &used, Range::Minute);
+            },
+        );
+        assert!(painted(&b));
+        // La carte de courbe des trois autres graphes : construite, sans la dessiner.
+        let m = Ctx::series_card(
+            super::super::domain::CPU,
+            ("t", "s"),
+            &used,
+            (
+                Colors::new(Scheme::DEFAULT, Theme::Dark).data(0),
+                Quantity::Percent,
+            ),
+            nice_axis(10, 3),
+            Range::Minute,
+        );
+        assert_eq!(m.lines.len(), 1);
+    }
+}

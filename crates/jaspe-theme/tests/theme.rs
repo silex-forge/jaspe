@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use jaspe_theme::{
-    AppPalette, EffectPrefs, Effects, Rgb, Scheme, Theme, Token, app_palette, font, height, pan,
-    space, strate, stroke, terminal_palette,
+    AppPalette, EffectPrefs, Effects, Rgb, Scheme, Theme, Token, app_palette, data_palette, font,
+    height, pan, space, strate, stroke, terminal_palette,
 };
 
 /// Luminance relative WCAG 2.1 d'une couleur sRGB.
@@ -378,5 +378,34 @@ fn terminal_palette_comes_from_tokens_toml() {
         }
         // Le texte se lit sur le fond (charte 2.6 : 4,5:1 au moins).
         assert!(contrast(p.foreground, p.background) >= 4.5);
+    }
+}
+
+/// Couleurs de données (charte 2.5b) : lues de `[theme.<thème>.donnees]`
+/// dans l'ordre, chacune tient 3:1 sur la surface et sur les cartes, et
+/// deux d'entre elles ne se confondent pas.
+#[test]
+fn data_palette_comes_from_tokens_toml_and_is_readable() {
+    const NAMES: [&str; 8] = [
+        "bleu", "violet", "sarcelle", "orange", "rose", "vert", "ambre", "ardoise",
+    ];
+    for (theme, name) in [(Theme::Dark, "sombre"), (Theme::Light, "clair")] {
+        let table = format!("theme.{name}.donnees");
+        let neutral = format!("theme.{name}.neutre");
+        let colors = data_palette(theme).colors;
+        for (i, color) in NAMES.iter().enumerate() {
+            assert_eq!(colors[i], token(&table, color), "{name} {color}");
+            for ground in ["surface", "champ"] {
+                assert!(
+                    contrast(colors[i], token(&neutral, ground)) >= 3.0,
+                    "{name} {color} sur {ground}"
+                );
+            }
+        }
+        for (i, a) in colors.iter().enumerate() {
+            for b in &colors[i + 1..] {
+                assert_ne!(a, b, "{name} : deux couleurs de données identiques");
+            }
+        }
     }
 }

@@ -63,6 +63,16 @@ magenta_vif = "#FBAAF3"
 cyan = "#30C8CF"
 cyan_vif = "#3AE4EC"
 
+[theme.sombre.donnees]
+bleu = "#539AF2"
+violet = "#D1A8FF"
+sarcelle = "#00E7E7"
+orange = "#FFB989"
+rose = "#DB6EA5"
+vert = "#5DAD70"
+ambre = "#BA9300"
+ardoise = "#A1B4C3"
+
 [theme.clair.neutre]
 bureau = "#D2CFCC"
 surface = "#F9F6F3"
@@ -102,6 +112,16 @@ magenta = "#8E4088"
 magenta_vif = "#7E287A"
 cyan = "#007176"
 cyan_vif = "#005F63"
+
+[theme.clair.donnees]
+bleu = "#0256A9"
+violet = "#A064DB"
+sarcelle = "#006566"
+orange = "#CA6800"
+rose = "#B5347D"
+vert = "#1B9247"
+ambre = "#6C5500"
+ardoise = "#768997"
 
 [schema.galet]
 nom = "Galet"

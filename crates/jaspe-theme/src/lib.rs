@@ -6,7 +6,8 @@
 //! ([`Token`], lus dans une palette par [`AppPalette::get`]) et échelle
 //! typographique ([`font`]) ; palette du terminal par thème
 //! ([`TerminalPalette`], [`terminal_palette`] : fond, texte et seize couleurs
-//! ANSI de `[theme.*.terminal]`).
+//! ANSI de `[theme.*.terminal]`) ; huit couleurs de données pour les graphes
+//! ([`DataPalette`], [`data_palette`], `[theme.*.donnees]`, charte 2.5b).
 //!
 //! **Séparation vérifiée par le compilateur** (charte, principe 3) :
 //! `AppPalette` n'a pas de champ `cadre_systeme`. Le cadre des surfaces

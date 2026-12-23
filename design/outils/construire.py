@@ -19,6 +19,7 @@ Usage, depuis la racine du dépôt :
                                                       # contraste manque
 Aucune dépendance hors de la bibliothèque standard (Python ≥ 3.11).
 """
+import itertools
 import pathlib
 import sys
 import tomllib
@@ -169,10 +170,12 @@ def deriver(src):
         # Le fond et le texte du terminal suivent les neutres (champ, texte).
         term[t] = {"fond": neu[t]["champ"], "texte": neu[t]["texte"], **src["terminal"][t]}
     sch = {n: schema(src["schema"][n], neu) for n in src["meta"]["schemas"]}
-    return neu, etat, term, sch
+    # Couleurs de données : [L, C, teinte] OKLCH -> hexadécimal, dans l'ordre du fichier.
+    don = {t: {k: oklch(*v) for k, v in src["donnees"][t].items()} for t in neu}
+    return neu, etat, term, sch, don
 
 
-def verifier(src, neu, etat, term, sch):
+def verifier(src, neu, etat, term, sch, don):
     defauts, mesures = [], []
     for a, b, seuil in COUPLES:
         for t in neu:
@@ -190,6 +193,18 @@ def verifier(src, neu, etat, term, sch):
             defauts.append(f"interdit {a}/{b} ({usage}) : tient {pire:.2f} ≥ {seuil} partout, "
                            "le retirer des couples interdits")
     for t in neu:
+        # Couleurs de données : 3:1 sur la surface et sur les cartes, distinctes
+        # deux à deux, aussi sous protanopie et deutéranopie.
+        for nom, hexa in don[t].items():
+            for fond in ("surface", "champ"):
+                r = contraste(hexa, neu[t][fond])
+                if r < 3:
+                    defauts.append(f"donnees {nom} {t} / {fond} : {r:.2f} < 3")
+        for (na, a), (nb, b) in itertools.combinations(don[t].items(), 2):
+            for vis, seuil in (("normale", 10), ("protanopie", 5), ("deuteranopie", 5)):
+                d = delta_e(simuler(a, vis), simuler(b, vis))
+                if d < seuil:
+                    defauts.append(f"donnees {na}/{nb} {t} {vis} : ΔE {d:.1f} < {seuil}")
         for nom in COUPLES_TERMINAL:
             r = contraste(term[t][nom], term[t]["fond"])
             if r < 4.5:
@@ -203,7 +218,7 @@ def verifier(src, neu, etat, term, sch):
     return defauts, mesures
 
 
-def toml_tokens(src, neu, etat, term, sch):
+def toml_tokens(src, neu, etat, term, sch, don):
     entete = ENTETE
     geo = DIMENSIONS.read_text(encoding="utf-8")
     m = src["meta"]
@@ -219,6 +234,8 @@ def toml_tokens(src, neu, etat, term, sch):
         o += [f'{k} = "{v}"' for k, v in etat[t].items()]
         o += ["", f"[theme.{t}.terminal]"]
         o += [f'{k} = "{v}"' for k, v in term[t].items()]
+        o += ["", f"[theme.{t}.donnees]"]
+        o += [f'{k} = "{v}"' for k, v in don[t].items()]
         o.append("")
     for n in m["schemas"]:
         s = src["schema"][n]
@@ -265,7 +282,7 @@ TERMINAL = ["texte", "noir", "blanc", "noir_vif", "blanc_vif", "rouge", "rouge_v
             "cyan", "cyan_vif"]
 
 
-def tableaux(src, neu, etat, term, sch):
+def tableaux(src, neu, etat, term, sch, don):
     """Le bloc de la charte 2.6, de `DEBUT` (exclu) à `FIN` (exclu)."""
     pal = {n: {t: {**neu[t], **etat[t], **sch[n][t]} for t in neu} for n in sch}
     base = {t: {**neu[t], **etat[t]} for t in neu}
@@ -327,6 +344,22 @@ def tableaux(src, neu, etat, term, sch):
     for k in TERMINAL:
         so, cl = (contraste(term[t][k], term[t]["fond"]) for t in ("sombre", "clair"))
         o.append(f"| `{k}` | {f(so)} | {f(cl)} |")
+    o += ["", "#### Couleurs de données (sur `surface` et `champ`)", "",
+          "Seuil 3:1 (éléments graphiques). ΔE min. : le plus petit écart OKLab (×100) entre deux "
+          "couleurs de la palette, en vision normale, sous protanopie et sous deutéranopie "
+          "(seuils 10, 5, 5).", "",
+          "| Couleur | `surface` sombre | `champ` sombre | `surface` clair | `champ` clair |",
+          "|---|---|---|---|---|"]
+    for k in don["sombre"]:
+        cells = [f(contraste(don[t][k], neu[t][fond])) for t in ("sombre", "clair")
+                 for fond in ("surface", "champ")]
+        o.append(f"| `{k}` | " + " | ".join(cells) + " |")
+    o += ["", "| Vision | ΔE min. sombre | ΔE min. clair |", "|---|---|---|"]
+    for vis in ("normale", "protanopie", "deuteranopie", "tritanopie"):
+        mins = [min(delta_e(simuler(a, vis), simuler(b, vis))
+                    for a, b in itertools.combinations(don[t].values(), 2))
+                for t in ("sombre", "clair")]
+        o.append(f"| {vis} | {mins[0]:.1f} | {mins[1]:.1f} |")
     return "\n".join(o) + "\n"
 
 
@@ -408,15 +441,15 @@ def main():
         print(__doc__)
         sys.exit(2)
     src = tomllib.loads(SOURCES.read_text(encoding="utf-8"))
-    neu, etat, term, sch = deriver(src)
-    defauts, _ = verifier(src, neu, etat, term, sch)
-    texte = toml_tokens(src, neu, etat, term, sch)
+    neu, etat, term, sch, don = deriver(src)
+    defauts, _ = verifier(src, neu, etat, term, sch, don)
+    texte = toml_tokens(src, neu, etat, term, sch, don)
     if defauts:
         print("DÉFAUT :\n  " + "\n  ".join(defauts))
         sys.exit(1)
     bilan = f"{len(COUPLES)} couples x 2 thèmes x {len(sch)} schémas tenus"
     charte = CHARTE.read_text(encoding="utf-8")
-    charte_neuve = charte_jetons(charte_avec(charte, tableaux(src, neu, etat, term, sch)),
+    charte_neuve = charte_jetons(charte_avec(charte, tableaux(src, neu, etat, term, sch, don)),
                                  blocs_jetons(src, neu, etat, sch))
     if args == ["--verifier"]:
         ecarts = [nom for nom, ok in (("design/tokens.toml", JETONS.read_text(encoding="utf-8")

@@ -59,7 +59,7 @@ const ENDED: &[u8] = "\r\n\x1b[0;2m[Programme terminé]\x1b[m\x1b[?25l".as_bytes
 /// Marge autour de la grille (unités).
 const PAD: u32 = space::S;
 /// Police à chasse fixe (JetBrains Mono, charte 3.1).
-static MONO: &[u8] = include_bytes!("../../../../assets/fonts/JetBrainsMono[wght].ttf");
+pub(crate) static MONO: &[u8] = include_bytes!("../../../../assets/fonts/JetBrainsMono[wght].ttf");
 /// Identifiants des deux graisses dans le cache de glyphes.
 const REGULAR_ID: u32 = 0;
 const BOLD_ID: u32 = 1;

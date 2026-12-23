@@ -124,6 +124,20 @@ Sans l'un ni l'autre, le terminal ouvre une **session d'écho** (une petite disc
 
 **Le presse-papiers.** Ctrl+Maj+C copie la sélection, Ctrl+Maj+V et le clic du milieu collent. Le presse-papiers est en mémoire, partagé entre les terminaux du bureau : pas encore de presse-papiers du système.
 
+**Depuis 0.69.0 : le moniteur système.** Le lanceur a une septième application, « Moniteur » (rang `MONITOR`, plusieurs fenêtres possibles), dessinée avec les briques de `jaspe-charts` (`docs/architecture.md`) : opaque, sans animation ni transparence, les valeurs changent une fois par seconde.
+
+| Vue | Contenu |
+|---|---|
+| Vue d'ensemble | Processeur (courbe du total, une mini-courbe par cœur, cœur au-delà de 85 % en rouge), mémoire (jauge et aire empilée : noyau, services, tampons de fichiers, pilotes), réseau (reçu, émis), disque (lecture, écriture), interruptions et appels IPC |
+| Processus | Quatre totaux, puis la liste : nom, processeur avec mini-courbe de 60 s, mémoire résidente, quota utilisé (barre, rouge au-delà de 85 %), capacités |
+| Détail | Un processus : cinq valeurs et quatre graphes (processeur, mémoire, appels IPC, quota) sur cinq minutes au plus |
+
+Clavier : Tab passe d'une vue à l'autre ; ← et → règlent la durée (60 s, 5 min, 1 h) dans la vue d'ensemble et le détail, la colonne de tri dans la liste ; R inverse le tri ; ↑, ↓, Début, Fin, Page ↑ et Page ↓ choisissent un processus ; Entrée ouvre le détail ; Échap ou Retour arrière revient à la liste. À la souris : les pastilles, les en-têtes de colonnes (un second clic inverse), une rangée (un second clic ouvre le détail), la molette.
+
+**Les mesures.** `Services` gagne `metrics: Option<OpenMetrics>`, où `OpenMetrics = Box<dyn FnMut() -> Box<dyn MetricsSource>>` : une source par fenêtre. `MetricsSource::sample(now_ms)` rend une `Sample` quand une seconde est écoulée (jamais bloquante, `None` sinon) ; `backlog(now_ms, max)` peut redonner le passé à l'ouverture ; `simulated()` dit si les mesures sont inventées. Les compteurs (octets réseau et disque, interruptions, appels IPC, temps processeur) sont **cumulatifs** : le moniteur en tire les débits, un compteur qui recule donne zéro. Toute valeur est ramenée à un pébioctet, 64 cœurs et 256 processus au plus, noms de 32 caractères. Sans `metrics`, une source simulée et déterministe (`SimulatedMetrics`, 16 cœurs, 14 processus) alimente la fenêtre, qui affiche « Mesures simulées ». Ce que Basalte et l'assemblage doivent fournir (mesures exactes, unités, cadence) est écrit dans le journal de l'explorateur, section « POUR BASALTE ».
+
+**L'heure.** Un client n'a pas d'horloge : `Shell::tick(now)` (nouveau, par défaut sans effet) donne l'heure du bureau à l'application et rend l'échéance où se réveiller ; tant qu'un moniteur est ouvert, `Session::tick` demande le début de la seconde suivante, et `Platform::wait(deadline)` doit donc rendre la main à cette échéance.
+
 ## 2. Le trait à implémenter
 
 ```rust

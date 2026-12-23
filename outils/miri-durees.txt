@@ -1092,6 +1092,7 @@
 30 jaspe-widgets --test=widgets large_button_fills_the_width_and_wraps
 88 jaspe-widgets --test=widgets steady_state_widgets_do_not_allocate
 23 jaspe-widgets --test=widgets switch_chooses_by_pointer_and_visual_arrows
+0 jaspe-wipe --doc 
 1 jaspe-wipe --lib tests::wipe_pod_empties_a_vector_of_plain_values
 1 jaspe-wipe --lib tests::wipe_zeroes_what_the_vector_held_in_place_and_empties_it
 1 jaspe-wipe --lib tests::zero_clears_every_byte

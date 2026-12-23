@@ -2,6 +2,13 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.72.2 — 2026-12-23 · « Le registre de Miri à jour »
+
+Correctif de la CI, sans changement de code.
+
+- La 0.72.1 n'a pas été étiquetée : sa CI était rouge sur les 20 tranches Miri (« essais sans durée mesurée ni inscription aux ignorés : jaspe-wipe --doc »). La crate `jaspe-wipe`, neuve en 0.72.1, n'avait pas l'inscription de son doctest (zéro essai, comme les autres crates) dans `outils/miri-durees.txt` ; ni le `compile_error!` ni la documentation de `pods_of` n'y sont pour rien. Inscrit (`0 jaspe-wipe --doc`). La 0.72.1 et la 0.72.2 ont le même code ; seule la 0.72.2 est publiée.
+- Rejoué comme la CI : contrôle des durées sur les 20 tranches, une tranche entière de Miri, `check.sh --no-miri`.
+
 ## 0.72.1 — 2026-12-23 · « Effacer pour de bon »
 
 Retouche de sécurité demandée par la relecture de Silex 0.45.0.

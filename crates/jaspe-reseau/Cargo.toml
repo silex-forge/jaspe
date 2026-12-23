@@ -8,5 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+jaspe-wipe = { path = "../jaspe-wipe" }
+
 [lints]
 workspace = true

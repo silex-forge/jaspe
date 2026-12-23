@@ -46,7 +46,9 @@ impl KeysError {
     pub const fn text(self) -> &'static str {
         match self {
             Self::WrongSecret => "Phrase incorrecte. Essayez à nouveau.",
-            Self::NoEntropy => "Cette machine ne peut pas chiffrer pour l'instant.",
+            Self::NoEntropy => {
+                "Cette machine ne peut pas tirer de hasard pour l'instant : rien n'a été changé."
+            }
             Self::Denied => "Ce bureau n'a pas le droit de gérer les clés.",
             Self::Unavailable => "Le service des clés ne répond pas.",
             Self::Busy => "Une demande précédente est encore en cours. Patientez un instant.",

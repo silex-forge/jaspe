@@ -108,7 +108,7 @@ fn zero_overwrites_every_byte() {
 fn the_text_store_holds_the_phrase_only_while_it_is_shown() {
     let env = Env::new();
     let (mut ui, id) = typed(&env, Alphabet::Phrase, "pierre à feu");
-    let masked = SecretField::displayed(&ui, id).unwrap();
+    let masked = SecretField::displayed(&ui, id).unwrap().to_vec();
     assert_eq!(masked, "•".repeat(12).into_bytes());
     SecretField::reveal(&mut ui, id, true);
     assert_eq!(
@@ -116,7 +116,7 @@ fn the_text_store_holds_the_phrase_only_while_it_is_shown() {
         "pierre à feu".as_bytes()
     );
     SecretField::reveal(&mut ui, id, false);
-    assert_eq!(SecretField::displayed(&ui, id).unwrap(), masked);
+    assert_eq!(SecretField::displayed(&ui, id).unwrap(), masked.as_slice());
     SecretField::reveal(&mut ui, id, true);
     assert_eq!(
         SecretField::take(&mut ui, id).unwrap(),
@@ -124,6 +124,28 @@ fn the_text_store_holds_the_phrase_only_while_it_is_shown() {
     );
     assert_eq!(SecretField::displayed(&ui, id).unwrap(), b"");
     assert!(ui.get::<SecretField>(id).unwrap().is_empty());
+}
+
+/// Montrée, la saisie est mise en forme (glyphes, lignes) et la mise en forme
+/// est gardée avec le texte ; masquée ou prise, aucune n'en reste.
+#[test]
+fn what_the_layout_keeps_of_a_shown_phrase_is_dropped_with_it() {
+    let env = Env::new();
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, "MOTIF-DISTINCTIF");
+    SecretField::reveal(&mut ui, id, true);
+    frame(&mut ui, 400, 100);
+    assert!(
+        SecretField::shapes_kept(&ui, id) > 0,
+        "mise en forme gardée"
+    );
+    SecretField::reveal(&mut ui, id, false);
+    assert_eq!(SecretField::shapes_kept(&ui, id), 0, "masqué : effacée");
+    SecretField::reveal(&mut ui, id, true);
+    frame(&mut ui, 400, 100);
+    assert!(SecretField::shapes_kept(&ui, id) > 0);
+    let taken = SecretField::take(&mut ui, id).unwrap();
+    jaspe_widgets::wipe(&mut { taken });
+    assert_eq!(SecretField::shapes_kept(&ui, id), 0, "pris : effacée");
 }
 
 /// Jamais de copie depuis un champ masqué : ni Ctrl+C, ni Ctrl+X, ni
@@ -159,5 +181,99 @@ fn copy_and_cut_never_leave_a_masked_field() {
         ui.get::<SecretField>(id).unwrap().len(),
         15,
         "rien n'est coupé"
+    );
+}
+
+const MOTIF: &str = "MOTIF-DISTINCTIF";
+
+/// Pendant la frappe d'une saisie montrée, chaque caractère remplace la mise
+/// en forme du précédent : l'ancienne est effacée en tombant (un `Drop` sur
+/// la mise en forme), pas seulement celles que `scrub` trouve à la fin.
+#[test]
+fn every_layout_replaced_while_typing_a_shown_phrase_is_wiped() {
+    let env = Env::new();
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, "");
+    SecretField::reveal(&mut ui, id, true);
+    frame(&mut ui, 400, 100);
+    jaspe_wipe::witness::reset();
+    let more = "pierre-de-silex";
+    for c in more.chars() {
+        send(&mut ui, Input::Text(c));
+        frame(&mut ui, 400, 100);
+    }
+    // Chaque préfixe de la saisie a été mis en forme puis lâché : la liste
+    // de glyphes du préfixe de k caractères pèse k fois celle d'un seul.
+    // Un autre appelant de `wipe_pod` ne produit pas cette progression.
+    let sizes = jaspe_wipe::witness::pod_sizes();
+    let one = sizes.iter().copied().filter(|b| *b > 0).min().unwrap();
+    for k in 1..more.len() {
+        assert!(
+            sizes.contains(&one.saturating_mul(k)),
+            "préfixe de {k} caractères non effacé (tailles vues : {sizes:?})"
+        );
+    }
+}
+
+/// Le texte du magasin est réservé à sa taille maximale à la création : la
+/// frappe, montrée ou masquée, ne le déplace jamais (une réallocation
+/// laisserait une copie en clair du préfixe dans le tas libéré).
+#[test]
+fn the_displayed_text_never_moves_while_typing() {
+    let env = Env::new();
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, "");
+    let at = SecretField::displayed(&ui, id).unwrap().as_ptr();
+    for shown in [false, true] {
+        SecretField::reveal(&mut ui, id, shown);
+        for c in "une phrase assez longue pour dépasser les petites capacités".chars() {
+            send(&mut ui, Input::Text(c));
+            assert_eq!(SecretField::displayed(&ui, id).unwrap().as_ptr(), at);
+        }
+        frame(&mut ui, 400, 100);
+    }
+}
+
+/// Au-delà de la réserve, la saisie est refusée : le texte montré garde sa
+/// place, sa longueur ne dépasse jamais ce qui a été réservé.
+#[test]
+fn typing_or_pasting_past_the_reserve_is_refused_not_reallocated() {
+    let env = Env::new();
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, "");
+    let at = SecretField::displayed(&ui, id).unwrap().as_ptr();
+    let room = jaspe_widgets::MAX_PHRASE.saturating_mul(3);
+    for shown in [false, true] {
+        SecretField::reveal(&mut ui, id, shown);
+        for _ in 0..jaspe_widgets::MAX_PHRASE.saturating_mul(2) {
+            send(&mut ui, Input::Text('é'));
+        }
+        let shown_text = SecretField::displayed(&ui, id).unwrap();
+        assert!(shown_text.len() <= room, "{} > {room}", shown_text.len());
+        assert_eq!(shown_text.as_ptr(), at, "le texte n'a pas bougé");
+    }
+}
+
+/// Un champ retiré de l'interface (bascule phrase ↔ clé de secours,
+/// reconstruction) et une interface détruite (fermeture de la fenêtre) ne
+/// lâchent pas la saisie montrée : le texte du magasin est effacé, en plus du
+/// tampon du champ (deux effacements voient le motif).
+#[test]
+fn a_removed_field_and_a_dropped_ui_wipe_the_shown_phrase() {
+    let env = Env::new();
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, MOTIF);
+    SecretField::reveal(&mut ui, id, true);
+    frame(&mut ui, 400, 100);
+    jaspe_wipe::witness::reset();
+    ui.remove(id).unwrap();
+    assert!(
+        jaspe_wipe::witness::count(MOTIF.as_bytes()) >= 2,
+        "retiré : tampon du champ et texte du magasin"
+    );
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, MOTIF);
+    SecretField::reveal(&mut ui, id, true);
+    frame(&mut ui, 400, 100);
+    jaspe_wipe::witness::reset();
+    drop(ui);
+    assert!(
+        jaspe_wipe::witness::count(MOTIF.as_bytes()) >= 2,
+        "détruite : tampon du champ et texte du magasin"
     );
 }

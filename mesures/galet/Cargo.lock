@@ -21,17 +21,18 @@ dependencies = [
 
 [[package]]
 name = "jaspe-atlas"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-atlas-build",
  "jaspe-geom",
  "jaspe-raster",
  "jaspe-theme",
+ "jaspe-wipe",
 ]
 
 [[package]]
 name = "jaspe-atlas-build"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-text",
@@ -39,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-boot"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-iconpark",
@@ -53,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-display"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-icons",
@@ -63,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "jaspe-geom"
-version = "0.72.0"
+version = "0.72.1"
 
 [[package]]
 name = "jaspe-iconpark"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-icons",
  "jaspe-svg-subset",
@@ -75,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-icons"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -85,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-layout"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-text",
@@ -94,14 +95,15 @@ dependencies = [
 
 [[package]]
 name = "jaspe-raster"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
+ "jaspe-wipe",
 ]
 
 [[package]]
 name = "jaspe-svg-subset"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -109,19 +111,20 @@ dependencies = [
 
 [[package]]
 name = "jaspe-text"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
+ "jaspe-wipe",
 ]
 
 [[package]]
 name = "jaspe-theme"
-version = "0.72.0"
+version = "0.72.1"
 
 [[package]]
 name = "jaspe-ui"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-atlas",
  "jaspe-display",
@@ -131,15 +134,21 @@ dependencies = [
  "jaspe-raster",
  "jaspe-text",
  "jaspe-theme",
+ "jaspe-wipe",
 ]
 
 [[package]]
 name = "jaspe-widgets"
-version = "0.72.0"
+version = "0.72.1"
 dependencies = [
  "jaspe-geom",
  "jaspe-icons",
  "jaspe-text",
  "jaspe-theme",
  "jaspe-ui",
+ "jaspe-wipe",
 ]
+
+[[package]]
+name = "jaspe-wipe"
+version = "0.72.1"

@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+jaspe-wipe = { path = "../jaspe-wipe" }
 jaspe-geom = { path = "../jaspe-geom" }
 jaspe-icons = { path = "../jaspe-icons" }
 jaspe-text = { path = "../jaspe-text", optional = true }
@@ -24,6 +25,7 @@ engine = ["jaspe-ui/engine", "dep:jaspe-text"]
 atlas = ["jaspe-ui/atlas"]
 
 [dev-dependencies]
+jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
 jaspe-atlas = { path = "../jaspe-atlas" }
 jaspe-text = { path = "../jaspe-text" }
 jaspe-iconpark = { path = "../jaspe-iconpark" }

@@ -1793,6 +1793,63 @@ mod tests {
         assert!(b.asked().is_empty(), "rien ne se ferme sans confirmation");
     }
 
+    /// Les chemins qui lâchent un champ ou une fenêtre sans `hush` : la
+    /// bascule phrase ↔ clé de secours (reconstruction) et la fenêtre
+    /// détruite après un volume refermé dessous. La phrase montrée est
+    /// effacée du magasin de textes dans les deux (deux effacements voient le
+    /// motif : le tampon du champ et le texte du magasin).
+    #[test]
+    fn a_shown_phrase_is_wiped_when_the_window_switches_screen_or_is_dropped() {
+        const MOTIF: &str = "MOTIF-DISTINCTIF";
+        let shown = |b: &mut Bench| {
+            b.type_text(MOTIF);
+            let show = b.app.id_of(Control::Show).unwrap();
+            b.app.action(
+                &mut b.ui,
+                Action {
+                    id: show,
+                    kind: ActionKind::Activated,
+                },
+            );
+            let mut work = b.ui.default_work();
+            b.ui.frame(Size::new(WIDTH, 400), &mut work).unwrap();
+        };
+        // Bascule : la phrase montrée n'est plus là, rien ne l'a « prise ».
+        let mut b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        shown(&mut b);
+        jaspe_wipe::witness::reset();
+        let switch = b.app.id_of(Control::Switch).unwrap();
+        b.app.action(
+            &mut b.ui,
+            Action {
+                id: switch,
+                kind: ActionKind::Activated,
+            },
+        );
+        assert!(
+            jaspe_wipe::witness::count(MOTIF.as_bytes()) >= 2,
+            "bascule : {}",
+            jaspe_wipe::witness::count(MOTIF.as_bytes())
+        );
+        // Volume refermé sous « Sécurité » : la fenêtre se ferme sans `hush`,
+        // puis la session détruit l'application et son interface.
+        let mut b = security(
+            MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY),
+            Screen::Change,
+        );
+        shown(&mut b);
+        b.keys.borrow_mut().lock().unwrap();
+        assert!(b.app.tick(&mut b.ui));
+        assert_eq!(b.asked(), [ClientRequest::Close]);
+        jaspe_wipe::witness::reset();
+        drop(b);
+        assert!(
+            jaspe_wipe::witness::count(MOTIF.as_bytes()) >= 2,
+            "fermeture : {}",
+            jaspe_wipe::witness::count(MOTIF.as_bytes())
+        );
+    }
+
     /// Le volume se verrouille pendant que « Sécurité » est ouverte : la
     /// fenêtre n'a plus de sens, elle se ferme.
     #[test]
@@ -2091,6 +2148,13 @@ mod tests {
         assert_eq!(
             KeysError::WrongSecret.text(),
             "Phrase incorrecte. Essayez à nouveau."
+        );
+        // Pas d'aléa : la machine ne peut pas tirer de clé, rien n'a bougé
+        // (même début que `FilesError::NoEntropy`, qui finit par « rien n'a
+        // été écrit » : ici rien n'a été changé).
+        assert_eq!(
+            KeysError::NoEntropy.text(),
+            "Cette machine ne peut pas tirer de hasard pour l'instant : rien n'a été changé."
         );
     }
 

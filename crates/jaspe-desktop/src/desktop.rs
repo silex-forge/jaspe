@@ -1019,6 +1019,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.seat.close(id);
         self.panel.remove(button)?;
         if let Some(place) = self.frames.get_mut(id.slot()) {
+            // Le tampon a pu porter un secret montré : effacé avant d'être lâché.
+            if let Some(frame) = place.as_mut() {
+                frame.buffer.wipe();
+            }
             *place = None;
         }
         self.pump()
@@ -1074,7 +1078,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let scale = self.scale;
         let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
         if f.buffer.logical_size() != size || f.buffer.scale() != scale {
-            f.buffer = Surface::scaled(size, scale, fill)?;
+            let fresh = Surface::scaled(size, scale, fill)?;
+            // L'ancien tampon a pu porter un secret montré : effacé avant d'être lâché.
+            f.buffer.wipe();
+            f.buffer = fresh;
         }
         Ok(&mut f.buffer)
     }

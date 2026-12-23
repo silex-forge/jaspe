@@ -20,6 +20,7 @@ jaspe-widgets = { path = "../jaspe-widgets" }
 jaspe-wire = { path = "../jaspe-wire" }
 
 [dev-dependencies]
+jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
 jaspe-iconpark = { path = "../jaspe-iconpark" }
 jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 jaspe-testkit = { path = "../jaspe-testkit" }

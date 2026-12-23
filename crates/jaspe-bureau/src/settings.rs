@@ -980,9 +980,7 @@ impl SettingsApp {
             .and_then(|s| s.ssid)
             .unwrap_or_default();
         self.ask_network(ui, |n| n.passphrase(&ssid, &secret, remember));
-        for b in &mut secret {
-            *b = core::hint::black_box(0);
-        }
+        jaspe_widgets::wipe(&mut secret);
     }
 
     fn display(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {

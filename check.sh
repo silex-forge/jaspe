@@ -115,6 +115,20 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "cargo clippy (source atlas)"
     cargo clippy "${ATLAS[@]}" --all-targets -- -D warnings
 
+    # Le témoin d'effacement (essais) garde les secrets en mémoire : une
+    # construction sans assertions de débogage qui l'unifie (dev-dependencies
+    # de `--all-targets`) doit échouer, et pour cette raison.
+    step "jaspe-wipe : témoin refusé hors essais (--release --all-targets)"
+    if witness_out=$(cargo build --release -p jaspe-wipe --all-targets 2>&1); then
+        echo "check.sh : witness compilé dans une construction livrée" >&2
+        exit 1
+    fi
+    if ! grep -q 'fonctionnalité `witness`' <<<"$witness_out"; then
+        echo "check.sh : l'échec n'est pas celui du témoin :" >&2
+        echo "$witness_out" | tail -20 >&2
+        exit 1
+    fi
+
     # Fichiers de conformité du bidirectionnel (15 Mo, non versés) :
     # récupérés s'ils manquent, sommes SHA-256 vérifiées.
     step "third_party/unicode/recuperer-tests-bidi.sh"

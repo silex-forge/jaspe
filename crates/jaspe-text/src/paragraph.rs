@@ -173,6 +173,16 @@ pub struct Paragraph {
     fonts: u64,
 }
 
+impl Paragraph {
+    /// Efface la mise en forme (glyphes, niveaux, lignes) : elle porte l'ordre
+    /// des glyphes d'un texte, donc d'un secret montré.
+    pub fn scrub(&mut self) {
+        jaspe_wipe::wipe_pod(&mut self.glyphs);
+        jaspe_wipe::wipe_pod(&mut self.levels);
+        self.lines.clear();
+    }
+}
+
 /// [`Paragraph::draw`] a reçu une autre pile de polices que celle de sa
 /// mise en forme : rien n'est dessiné.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

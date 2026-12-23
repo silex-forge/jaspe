@@ -299,14 +299,9 @@ pub trait Link {
     fn call(&mut self, request: &[u8], reply: &mut Vec<u8>) -> Result<(), LinkError>;
 }
 
-/// Met à zéro puis vide.
-pub(crate) fn wipe(bytes: &mut Vec<u8>) {
-    for b in bytes.iter_mut() {
-        // `black_box` : l'écriture n'est pas ôtée comme inutile.
-        *b = core::hint::black_box(0);
-    }
-    bytes.clear();
-}
+/// Met à zéro puis vide : l'effacement de `jaspe-wipe`, que le compilateur ne
+/// retire pas.
+pub(crate) use jaspe_wipe::wipe;
 
 /// [`Network`] par le protocole, sur un [`Link`].
 pub struct Client<L> {

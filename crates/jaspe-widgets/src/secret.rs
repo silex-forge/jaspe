@@ -86,29 +86,14 @@ impl fmt::Debug for SecretField {
     }
 }
 
-/// Met à zéro puis vide.
-/// Met `bytes` à zéro, sans que le compilateur puisse ôter l'écriture
-/// comme inutile.
-pub fn zero(bytes: &mut [u8]) {
-    for b in bytes.iter_mut() {
-        *b = core::hint::black_box(0);
-    }
-}
-
-/// Met à zéro, puis vide.
-pub fn wipe(bytes: &mut Vec<u8>) {
-    zero(bytes);
-    bytes.clear();
-}
+/// Les effacements de secrets de Jaspe passent tous par `jaspe-wipe` : une
+/// seule fonction écrit en volatile, que le compilateur ne retire pas.
+pub use jaspe_wipe::{wipe, zero};
 
 /// Efface un texte de la table de l'interface : ses octets sont remplacés
 /// par des zéros sur place avant qu'il soit vidé.
 pub fn scrub(texts: &mut jaspe_ui::TextStore<'_, '_>, id: TextId) {
-    let len = texts.get(id).map_or(0, <[u8]>::len);
-    if len > 0 {
-        texts.set(id, &alloc::vec![0u8; len]);
-    }
-    texts.set(id, b"");
+    texts.scrub(id);
 }
 
 /// Le tampon de la saisie : inline, de taille fixe et bornée
@@ -159,7 +144,7 @@ impl Buffer {
             self.len = self.len.saturating_sub(1);
             let first = self.bytes.get(self.len).is_none_or(|b| (*b & 0xC0) != 0x80);
             if let Some(b) = self.bytes.get_mut(self.len) {
-                *b = core::hint::black_box(0);
+                zero(core::slice::from_mut(b));
             }
             if first {
                 break;
@@ -211,6 +196,10 @@ impl SecretField {
         alphabet: Alphabet,
     ) -> Result<WidgetId, UiError> {
         let dots = ui.add_text(b"", TextStyle::user(font::CORPS), 1)?;
+        // Réservé d'un coup, jamais réalloué : trois octets par puce au plus,
+        // la saisie elle-même au plus `max` octets.
+        ui.texts_mut()
+            .reserve(dots, alphabet.max().saturating_mul(DOT.len()));
         let name = match ui.add_text(name.as_bytes(), TextStyle::label(font::CORPS), 1) {
             Ok(t) => t,
             Err(e) => {
@@ -298,11 +287,21 @@ impl SecretField {
 
     /// Le texte que le champ donne au rendu : des puces tant qu'il est
     /// masqué, la saisie elle-même une fois montrée. Rien d'autre du
-    /// secret n'entre dans le magasin de textes.
+    /// secret n'entre dans le magasin de textes. Un emprunt du magasin :
+    /// aucune copie qui échapperait à l'effacement.
     #[must_use]
-    pub fn displayed(ui: &Ui<'_, '_>, id: WidgetId) -> Option<Vec<u8>> {
+    pub fn displayed<'u>(ui: &'u Ui<'_, '_>, id: WidgetId) -> Option<&'u [u8]> {
         let dots = ui.get::<Self>(id)?.dots;
-        ui.texts().get(dots).map(<[u8]>::to_vec)
+        ui.texts().get(dots)
+    }
+
+    /// Mises en forme que le magasin de textes garde de ce que le champ
+    /// montre (zéro une fois le champ masqué ou pris : elles portent l'ordre
+    /// des glyphes d'une saisie montrée).
+    #[must_use]
+    pub fn shapes_kept(ui: &Ui<'_, '_>, id: WidgetId) -> usize {
+        ui.get::<Self>(id)
+            .map_or(0, |f| ui.texts().kept_shapes(f.dots))
     }
 
     /// Deux champs portent-ils la même saisie ? Rien n'est copié ni pris.

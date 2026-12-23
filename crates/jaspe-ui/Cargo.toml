@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+jaspe-wipe = { path = "../jaspe-wipe" }
 jaspe-display = { path = "../jaspe-display" }
 jaspe-geom = { path = "../jaspe-geom" }
 jaspe-icons = { path = "../jaspe-icons" }

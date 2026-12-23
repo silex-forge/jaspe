@@ -539,3 +539,12 @@ fn a_scaled_canvas_leaves_pixel_operations_alone() {
     c.fill_rect(r(0, 0, 8, 8), ink);
     assert_eq!(painted(&s, back), vec![(2, 2), (3, 2), (2, 3), (3, 3)]);
 }
+
+/// Un tampon qui a porté un secret montré est mis à zéro avant d'être lâché.
+#[test]
+fn a_wiped_surface_holds_only_zeros() {
+    let mut s = Surface::new(8, 4, Color::from_argb(0xFF33_6699)).unwrap();
+    assert!(s.data().iter().any(|p| *p != 0));
+    s.wipe();
+    assert!(s.data().iter().all(|p| *p == 0));
+}

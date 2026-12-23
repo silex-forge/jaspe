@@ -82,6 +82,15 @@ pub struct Paragraph {
     rtl: bool,
 }
 
+impl Paragraph {
+    /// Efface la mise en forme (glyphes, lignes) : elle porte l'ordre des
+    /// glyphes d'un texte, donc d'un secret montré.
+    pub fn scrub(&mut self) {
+        jaspe_wipe::wipe_pod(&mut self.glyphs);
+        self.lines.clear();
+    }
+}
+
 fn char_at(text: &[u8], at: usize) -> Option<char> {
     let rest = text.get(at..at.saturating_add(4).min(text.len()))?;
     let chunk = rest.utf8_chunks().next()?;

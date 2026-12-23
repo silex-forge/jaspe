@@ -71,6 +71,15 @@ struct Shaped {
     ink: Option<Rect>,
 }
 
+/// Une mise en forme lâchée est effacée : elle porte l'ordre des glyphes du
+/// texte, donc d'un secret montré. Aucun chemin (remplacement pendant la
+/// frappe, retrait, chute du magasin) ne peut l'oublier.
+impl Drop for Shaped {
+    fn drop(&mut self) {
+        self.para.scrub();
+    }
+}
+
 impl Shaped {
     fn is(&self, rev: u32, width: Option<Fixed>, lines: u8, dir: Dir) -> bool {
         self.rev == rev && self.width == width && self.lines == lines && self.dir == dir
@@ -106,6 +115,17 @@ struct Entry {
     pending: Option<Shaped>,
     drawn: Option<Shaped>,
     owner: Option<WidgetId>,
+    /// Place réservée ([`TextStore::reserve`]) : un texte plus long est
+    /// refusé plutôt que de laisser le vecteur se réallouer en silence.
+    fixed: Option<usize>,
+}
+
+/// Le texte d'une entrée est mis à zéro quand elle tombe (retrait, magasin
+/// détruit, case réutilisée) : un secret montré n'en reste pas dans le tas.
+impl Drop for Entry {
+    fn drop(&mut self) {
+        jaspe_wipe::wipe(&mut self.text);
+    }
 }
 
 impl Entry {
@@ -322,6 +342,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
             pending: None,
             drawn: None,
             owner: None,
+            fixed: None,
         };
         let id = if let Some(index) = self.free.pop() {
             let e = self.entries.get_mut(usize::try_from(index).ok()?)?;
@@ -365,6 +386,7 @@ impl<'f, 'a> TextStore<'f, 'a> {
     pub fn remove(&mut self, id: TextId) {
         if let Some(e) = self.at_mut(id) {
             e.live = false;
+            jaspe_wipe::wipe(&mut e.text);
             e.text = Vec::new();
             e.layout = None;
             e.pending = None;
@@ -374,13 +396,52 @@ impl<'f, 'a> TextStore<'f, 'a> {
         }
     }
 
-    /// Remplace le texte (s'il change) ; `true` s'il a changé.
+    /// Efface un texte secret : ses octets sont mis à zéro, ses mises en
+    /// forme gardées (mise en page, dessin) sont effacées puis lâchées, et la
+    /// révision avance. Le texte reste vivant, vide.
+    pub fn scrub(&mut self, id: TextId) {
+        let Some(e) = self.at_mut(id) else {
+            return;
+        };
+        jaspe_wipe::wipe(&mut e.text);
+        // Lâchées, les mises en forme s'effacent d'elles-mêmes (`Drop`).
+        e.layout = None;
+        e.pending = None;
+        e.drawn = None;
+        e.bump();
+    }
+
+    /// Réserve la place de `bytes` octets pour ce texte, d'un coup : un texte
+    /// secret qui grandit sans jamais se réallouer ne laisse aucune copie du
+    /// préfixe dans le tas libéré.
+    pub fn reserve(&mut self, id: TextId, bytes: usize) {
+        if let Some(e) = self.at_mut(id) {
+            e.text.reserve_exact(bytes.saturating_sub(e.text.len()));
+            e.fixed = Some(bytes.max(e.text.len()));
+        }
+    }
+
+    /// Mises en forme (mise en page, dessin) gardées pour ce texte : zéro
+    /// après [`TextStore::scrub`].
+    #[must_use]
+    pub fn kept_shapes(&self, id: TextId) -> usize {
+        self.at(id).map_or(0, |e| {
+            [&e.layout, &e.pending, &e.drawn]
+                .into_iter()
+                .filter(|s| s.is_some())
+                .count()
+        })
+    }
+
+    /// Remplace le texte (s'il change) ; `true` s'il a changé. Un texte
+    /// réservé ([`TextStore::reserve`]) plus long que sa réserve est
+    /// refusé (`false`, l'ancien texte reste) : il ne se réalloue jamais.
     pub fn set(&mut self, id: TextId, text: &[u8]) -> bool {
         let text = clamp_len(text);
         let Some(e) = self.at_mut(id) else {
             return false;
         };
-        if e.text == text {
+        if e.text == text || e.fixed.is_some_and(|room| text.len() > room) {
             return false;
         }
         e.text.clear();
@@ -771,6 +832,27 @@ impl TextStore<'_, '_> {
 #[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
+
+    /// Un texte réservé ne grandit pas au-delà de sa réserve : `set` refuse
+    /// plutôt que de laisser le vecteur se réallouer (copie dans le tas).
+    #[test]
+    fn a_reserved_text_refuses_what_exceeds_its_room() {
+        let fonts = Fonts {
+            regular: &[],
+            strong: &[],
+        };
+        let mut store = TextStore::new(fonts);
+        let id = store
+            .add(b"", TextStyle::label(jaspe_theme::font::CORPS), 1)
+            .unwrap();
+        store.reserve(id, 8);
+        let at = store.get(id).unwrap().as_ptr();
+        assert!(store.set(id, b"12345678"));
+        assert!(!store.set(id, b"123456789"), "un octet de trop : refusé");
+        assert_eq!(store.get(id).unwrap(), b"12345678", "l'ancien texte reste");
+        assert_eq!(store.get(id).unwrap().as_ptr(), at, "jamais déplacé");
+        assert!(store.set(id, b"abc"));
+    }
 
     /// S3 : quand la révision boucle (2³² modifications), une mise en
     /// forme gardée d'une vieille révision ne passe pas pour la nouvelle.

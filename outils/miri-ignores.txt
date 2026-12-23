@@ -414,6 +414,8 @@ jaspe-bureau --lib settings::tests::security_offers_what_the_volume_state_allows
 jaspe-bureau --lib settings::tests::the_security_panel_follows_the_volume_state
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
 jaspe-desktop --test=session an_ordinary_application_cannot_launch_a_system_surface
+# Ignoré sous Miri seulement — recompose un écran de 2560 × 1600 ; sur l'hôte ; sous Miri, jaspe-raster a_wiped_surface_holds_only_zeros parcourt l'effacement du tampon
+jaspe-desktop --test=desktop a_replaced_or_closed_window_buffer_is_wiped_first
 # Réduit sous Miri — antérieur à la règle du 2026-12-23 (on ne réduit jamais ce qu'un essai couvre pour tenir un plafond : on le scinde) ; les nouveaux ne passent plus
 réduit crates/jaspe-atlas/tests/atlas.rs 4
 réduit crates/jaspe-boot/tests/boot.rs 4

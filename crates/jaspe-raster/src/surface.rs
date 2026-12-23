@@ -30,6 +30,13 @@ pub struct Surface {
 }
 
 impl Surface {
+    /// Met tous les pixels à zéro, sans que l'écriture soit retirée : pour un
+    /// tampon qui a porté un secret montré (phrase, clé de secours) avant
+    /// qu'il soit lâché.
+    pub fn wipe(&mut self) {
+        jaspe_wipe::zero_words(&mut self.px);
+    }
+
     /// Surface `width × height` remplie de `fill`.
     ///
     /// # Errors

@@ -650,3 +650,48 @@ fn a_small_desktop_composes_the_validated_switcher() {
     assert!(full(&mut d).data() == followed.data(), "sélecteur validé");
     assert_eq!(d.lost_events(), 0);
 }
+
+/// Le tampon d'une fenêtre remplacé au redimensionnement, comme celui d'une
+/// fenêtre fermée, est mis à zéro avant d'être lâché (il a pu porter un
+/// secret montré).
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "recompose un écran de 2560 × 1600 ; sur l'hôte ; sous Miri, jaspe-raster a_wiped_surface_holds_only_zeros parcourt l'effacement du tampon"
+)]
+fn a_replaced_or_closed_window_buffer_is_wiped_first() {
+    let env = Env::new();
+    let (mut d, _followed, w) = small_desktop(&env);
+    let before = d.buffer(w).unwrap().logical_size();
+    // Octets du premier tampon (échelle 1) : l'effacement à attendre.
+    let old_bytes = usize::try_from(before.width)
+        .unwrap()
+        .saturating_mul(usize::try_from(before.height).unwrap())
+        .saturating_mul(4);
+    // Un grand écran change l'échelle : le tampon est refait.
+    d.resize(Size::new(2560, 1600)).unwrap();
+    jaspe_wipe::witness::reset();
+    let again = d.buffer(w).unwrap();
+    let after = (again.logical_size(), again.scale());
+    let (lw, lh) = (again.logical_size().width, again.logical_size().height);
+    let new_bytes = usize::try_from(again.scale().length(lw))
+        .unwrap()
+        .saturating_mul(usize::try_from(again.scale().length(lh)).unwrap())
+        .saturating_mul(4);
+    assert_ne!(
+        after,
+        (before, jaspe_geom::Scale::ONE),
+        "le tampon est refait"
+    );
+    assert_eq!(
+        jaspe_wipe::witness::pods_of(old_bytes),
+        1,
+        "remplacé : l'ancien tampon ({old_bytes} octets) est effacé"
+    );
+    jaspe_wipe::witness::reset();
+    d.close_window(w).unwrap();
+    assert!(
+        jaspe_wipe::witness::pods_of(new_bytes) >= 1,
+        "fermé : le tampon ({new_bytes} octets) est effacé"
+    );
+}

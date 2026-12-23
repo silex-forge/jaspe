@@ -219,6 +219,11 @@ impl Ctx<'_, '_> {
             .line(self.cv, face, size * self.k, s, at, align, color);
     }
 
+    /// `s` raccourci par « … » pour tenir dans `room` pixels écran.
+    pub(super) fn fit(&self, face: Face, size: i32, s: &str, room: i32) -> alloc::string::String {
+        self.t.fit(face, size * self.k, s, room)
+    }
+
     pub(super) fn width(&self, face: Face, size: i32, s: &str) -> i32 {
         self.t.width(face, size * self.k, s)
     }
@@ -477,24 +482,38 @@ impl Ctx<'_, '_> {
             );
             self.badge(Point::new(x + 14 * k, rect.y0() + 14 * k), 28, tile.domain);
             let tx = x + 52 * k;
+            let right = rect.x1() - 14 * k;
+            let room = right - tx;
+            // Rien ne déborde sur le voisin : le libellé et la valeur se
+            // raccourcissent par « … » ; la tendance, à droite de la valeur,
+            // n'est posée que si elle tient à côté.
+            let label = self.fit(Face::Regular, 12, tile.label, room);
             self.txt(
                 Face::Regular,
                 12,
-                tile.label,
+                &label,
                 (tx, rect.y0() + 21 * k),
                 Align::Start,
                 self.c.soft,
             );
             let value = tile.color.unwrap_or(self.c.text);
+            let value_w = self.width(Face::Mono, 19, &tile.value.text);
+            let trend = tile.value.trend.as_ref().filter(|(_, delta)| {
+                let w = self.width(Face::Mono, 11, delta) + 15 * k;
+                value_w + 10 * k + w <= room
+            });
+            let shown = self.fit(Face::Mono, 19, &tile.value.text, room);
             self.txt(
                 Face::Mono,
                 19,
-                &tile.value.text,
+                &shown,
                 (tx, rect.y0() + 42 * k),
                 Align::Start,
                 value,
             );
-            self.trend_line(rect.x1() - 14 * k, rect.y0() + 21 * k, &tile.value, color);
+            if trend.is_some() {
+                self.trend_line(right, rect.y0() + 44 * k, &tile.value, color);
+            }
         }
     }
 
@@ -747,6 +766,80 @@ mod tests {
             },
         );
         assert!(painted(&b));
+    }
+
+    /// Les boîtes de tous les textes d'une rangée de tuiles ne se
+    /// recouvrent jamais, et aucune ne sort de sa tuile : la légende
+    /// « Mémoire résidente » et la tendance « +524 ko » du relevé d'audit.
+    #[test]
+    fn no_two_texts_of_a_tile_overlap_at_any_size() {
+        let trend = Some((Trend::Up, alloc::string::String::from("+524 ko")));
+        let tiles: Vec<Tile> = [
+            "Processeur",
+            "Mémoire résidente",
+            "Quota utilisé",
+            "Capacités",
+            "Appels IPC",
+        ]
+        .iter()
+        .map(|label| Tile {
+            domain: super::super::domain::MEMORY,
+            label,
+            value: Value {
+                text: "1 524 Mio".into(),
+                trend: trend.clone(),
+            },
+            color: None,
+        })
+        .take(if cfg!(miri) { 2 } else { 5 })
+        .collect();
+        // (largeur de la fenêtre en pixels logiques, échelle)
+        // Sous Miri, la seule largeur la plus étroite : chaque ligne de texte
+        // y coûte des secondes.
+        let sizes: &[(i32, i32)] = if cfg!(miri) {
+            &[(640, 1)]
+        } else {
+            &[(640, 1), (1360, 1), (1280, 2), (2560, 1)]
+        };
+        for &(width, k) in sizes {
+            let size = (
+                u32::try_from(width * k).unwrap(),
+                120 * u32::try_from(k).unwrap(),
+            );
+            let mut buffer = Surface::new(size.0, size.1, Color::rgb(1, 2, 3)).unwrap();
+            let mut text = TextPainter::new(crate::FONT, crate::terminal::MONO).unwrap();
+            text.trace();
+            let mut icons = Icons::new(empty_atlas());
+            let mut hits = Vec::new();
+            let row = Rect::from_ltrb(16 * k, 8 * k, (width - 16) * k, 64 * k);
+            {
+                let mut cv = buffer.canvas();
+                let mut cx = Ctx {
+                    cv: &mut cv,
+                    t: &mut text,
+                    icons: &mut icons,
+                    c: Colors::new(Scheme::DEFAULT, Theme::Light),
+                    k,
+                    hits: &mut hits,
+                };
+                cx.tiles(row, &tiles);
+            }
+            let boxes = text.take_trace();
+            assert!(!boxes.is_empty());
+            let boxes: Vec<_> = boxes.into_iter().filter(|(_, t)| !t.is_empty()).collect();
+            for (i, (a, ta)) in boxes.iter().enumerate() {
+                assert!(
+                    a.x1() <= row.x1() && a.x0() >= row.x0(),
+                    "« {ta} » sort de la rangée à {width}"
+                );
+                for (b, tb) in &boxes[i + 1..] {
+                    assert!(
+                        !a.intersects(b),
+                        "« {ta} » {a:?} recouvre « {tb} » {b:?} à {width} × {k}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

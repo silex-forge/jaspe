@@ -47,6 +47,7 @@ pub use plot::Plot;
 pub use ring::Ring;
 pub use scale::{Axis, Quantity, bytes, count, nice_axis, percent, rate, span};
 pub use series::{
-    Fill, Series, area, bars, cumulate, line, line_area, series, sparkline, stacked_area,
+    Fill, Series, area, bars, cumulate, curve_hits, line, line_area, series, sparkline,
+    stacked_area,
 };
 pub use text::{Align, Face, TextPainter};

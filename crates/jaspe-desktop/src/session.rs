@@ -153,6 +153,14 @@ pub trait Shell {
         false
     }
 
+    /// L'application de rang `app` est une **surface du système** : le
+    /// compositeur la signe (cadre `cadre_systeme`, au centre, sans
+    /// réduire ni agrandir). Le [`Shell`] est le seul à le décider : une
+    /// application ne peut pas s'en donner l'air. Par défaut : non.
+    fn system(&self, _app: usize) -> bool {
+        false
+    }
+
     /// Les réglages du bureau changés depuis la dernière lecture, dans
     /// l'ordre : lus à la création de la session (avant les applications
     /// du démarrage) puis à chaque [`Session::poll`]. Par défaut : aucun.
@@ -837,13 +845,18 @@ impl<'f, 'a> Session<'f, 'a> {
         launched: Launched,
         app: Option<usize>,
     ) -> Result<WindowId, DesktopError> {
-        let id = self.desktop.open_window(&WindowSpec {
+        let spec = WindowSpec {
             app: &launched.app,
             title: &launched.title,
             icon: launched.icon,
             size: launched.size,
             min: launched.min,
-        })?;
+        };
+        let id = if app.is_some_and(|a| self.shell.system(a)) {
+            self.desktop.open_system_window(&spec)?
+        } else {
+            self.desktop.open_window(&spec)?
+        };
         self.clients.push((id, app, launched.client));
         let size = self
             .desktop

@@ -13,7 +13,8 @@ jaspe-geom = { path = "../jaspe-geom" }
 jaspe-gpu = { path = "../jaspe-gpu" }
 jaspe-icons = { path = "../jaspe-icons" }
 jaspe-raster = { path = "../jaspe-raster" }
-jaspe-theme = { path = "../jaspe-theme" }
+# `system` : le compositeur seul lit `cadre_systeme` (charte, principe 3).
+jaspe-theme = { path = "../jaspe-theme", features = ["system"] }
 jaspe-ui = { path = "../jaspe-ui" }
 jaspe-widgets = { path = "../jaspe-widgets" }
 jaspe-wire = { path = "../jaspe-wire" }

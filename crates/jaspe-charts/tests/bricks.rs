@@ -14,8 +14,8 @@
 
 use jaspe_charts::{
     Align, Axes, Axis, Colors, Face, Fill, Plot, Quantity, Series, TextPainter, Trend, area, arrow,
-    bars, card, frame, gauge, gauge_segments, hue, legend, line, line_area, meter, pill, series,
-    sparkline, stacked_area, trend, x_axis, y_axis,
+    bars, card, curve_hits, frame, gauge, gauge_segments, hue, legend, line, line_area, meter,
+    pill, series, sparkline, stacked_area, trend, x_axis, y_axis,
 };
 use jaspe_geom::{Point, Rect};
 use jaspe_raster::{Color, Surface};
@@ -739,4 +739,65 @@ fn the_sheet_matches_its_digest() {
             assert_digest(&format!("charts_planche_{label}_{name}"), &sheet(k, theme));
         }
     }
+}
+
+#[test]
+fn a_long_text_is_cut_with_an_ellipsis_to_its_room() {
+    let t = TextPainter::new(UI, MONO).unwrap();
+    let text = "Mémoire résidente";
+    let whole = t.width(Face::Regular, 12, text);
+    // Il tient : rien ne change.
+    assert_eq!(t.fit(Face::Regular, 12, text, whole), text);
+    // Il ne tient pas : le début, puis « … », dans la place donnée.
+    let cut = t.fit(Face::Regular, 12, text, whole - 1);
+    assert!(cut.ends_with('…') && cut.len() < text.len() + 3);
+    assert!(t.width(Face::Regular, 12, &cut) < whole);
+    for room in (0..whole).step_by(9) {
+        let cut = t.fit(Face::Regular, 12, text, room);
+        assert!(t.width(Face::Regular, 12, &cut) <= room, "à {room}");
+    }
+    // Pas même la place de l'ellipse : vide.
+    assert_eq!(t.fit(Face::Regular, 12, text, 1), "");
+}
+
+#[test]
+fn the_end_marker_never_sits_on_the_curve() {
+    let c = Colors::new(Scheme::DEFAULT, Theme::Dark);
+    let mut t = TextPainter::new(UI, MONO).unwrap();
+    t.trace();
+    let p = plot(1);
+    // La courbe arrive du haut : l'étiquette passe sous le point.
+    // Elle arrive du bas : elle passe au-dessus.
+    for values in [[100, 100, 100, 80, 60], [10, 10, 10, 30, 50]] {
+        let mut s = Surface::new(200, 120, c.card).unwrap();
+        series(
+            &mut s.canvas(),
+            &mut t,
+            &p,
+            &c,
+            &Series::new(&values, FG).ending("50 %"),
+        );
+        let boxes = t.take_trace();
+        let (label, _) = boxes.last().expect("l'étiquette est notée");
+        let tag = label.inset(-5);
+        assert_eq!(
+            curve_hits(&p.points(&values), &tag, 1),
+            0,
+            "{values:?} : l'étiquette {tag:?} recouvre la courbe"
+        );
+    }
+}
+
+#[test]
+fn counting_curve_hits_costs_the_tag_not_the_segment() {
+    use jaspe_geom::{Fixed, PointF};
+    let far = |x: i32, y: i32| PointF::new(Fixed::from_int(x), Fixed::from_int(y));
+    let tag = Rect::from_ltrb(10, 10, 60, 30);
+    // Des segments d'un million de pixels : instantané, et compté juste.
+    let across = [far(-1_000_000, 20), far(1_000_000, 20)];
+    assert_eq!(curve_hits(&across, &tag, 0), 50);
+    let steep = [far(30, -1_000_000), far(30, 1_000_000)];
+    assert_eq!(curve_hits(&steep, &tag, 0), 20);
+    let away = [far(-1_000_000, -1_000_000), far(-900_000, 1_000_000)];
+    assert_eq!(curve_hits(&away, &tag, 0), 0);
 }

@@ -24,11 +24,13 @@ use crate::Assets;
 use crate::explorer::{self, ClipSlot, Explorer};
 use crate::files::Files;
 use crate::inventory::{self, Inventory};
+use crate::keys::Keys;
 use crate::monitor::{self, Monitor};
 use crate::notes::{self, Notes};
 use crate::prefs::{self, Follower};
 use crate::settings::{self, SettingsApp};
 use crate::terminal::{self, EchoSession, Journal, JournalSession, TermSession, Terminal};
+use crate::unlock::{self, UnlockApp};
 use jaspe_reglages::Settings;
 use jaspe_reseau::Network;
 
@@ -52,6 +54,11 @@ pub(crate) const SETTINGS: usize = 4;
 pub(crate) const TERMINAL: usize = 5;
 /// Rang de « Moniteur » dans le [`Catalog`].
 pub(crate) const MONITOR: usize = 6;
+
+/// Rang du dialogue de déverrouillage : il n'est pas au lanceur (rien
+/// à y lancer sans phrase à demander), le bureau l'ouvre au démarrage et
+/// les applications qui attendent le volume le rappellent.
+pub(crate) const UNLOCK: usize = 7;
 
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
@@ -99,6 +106,10 @@ pub struct Services {
     /// fenêtre) ; sans elles, des mesures simulées, que la fenêtre
     /// annonce comme telles.
     pub metrics: Option<OpenMetrics>,
+    /// Le service des clés du volume des fichiers ; sans lui, pas de
+    /// dialogue de déverrouillage (volume en clair, ou chiffrement
+    /// absent).
+    pub keys: Option<Rc<RefCell<dyn Keys>>>,
 }
 
 /// Rangées d'une liste : un texte et, peut-être, une icône de tête.
@@ -193,6 +204,9 @@ pub(crate) struct BuiltIn {
     /// Fenêtres de « Moniteur » ouvertes : le bureau se réveille chaque
     /// seconde tant qu'il y en a.
     watchers: Rc<Cell<usize>>,
+    /// Une demande du dialogue de déverrouillage attend son tour : le
+    /// bureau se réveille tout de suite.
+    asking: Rc<Cell<bool>>,
 }
 
 impl BuiltIn {
@@ -208,6 +222,7 @@ impl BuiltIn {
             clipboard: Rc::new(RefCell::new(MemoryClipboard::default())),
             clock: Rc::new(Cell::new(None)),
             watchers: Rc::new(Cell::new(0)),
+            asking: Rc::new(Cell::new(false)),
         }
     }
 
@@ -378,6 +393,23 @@ impl BuiltIn {
         })
     }
 
+    /// « Déverrouillage », si le service des clés dit qu'il y a quelque
+    /// chose à demander (volume fermé, ou encore en clair).
+    fn unlock(&self) -> Option<Launched> {
+        let keys = Rc::clone(self.services.keys.as_ref()?);
+        let state = keys.try_borrow_mut().ok()?.state().ok()?;
+        let mut ui = self.ui().ok()?;
+        let app = UnlockApp::open(&mut ui, keys, state, Rc::clone(&self.asking)).ok()??;
+        Some(Launched {
+            app: String::from("Déverrouillage"),
+            title: String::new(),
+            icon: self.assets.atlas.id("lock"),
+            size: unlock::SIZE,
+            min: unlock::MIN,
+            client: Box::new(UiClient::new(ui, app)),
+        })
+    }
+
     /// « Moniteur » : les mesures de la plateforme, ou simulées.
     fn monitor(&mut self) -> Option<Launched> {
         let source = match self.services.metrics.as_mut() {
@@ -437,24 +469,33 @@ impl Shell for BuiltIn {
             SETTINGS => self.settings().ok(),
             TERMINAL => self.terminal(),
             MONITOR => self.monitor(),
+            UNLOCK => self.unlock(),
             _ => None,
         }
+    }
+
+    /// Le déverrouillage demande la phrase secrète : c'est le système qui
+    /// parle, le compositeur le signe.
+    fn system(&self, app: usize) -> bool {
+        app == UNLOCK
     }
 
     /// « À propos », « Matériel » et « Réglages » n'ont rien à montrer
     /// deux fois ; « Notes » ouvre un document par fenêtre, « Fichiers » un
     /// dossier.
     fn single(&self, app: usize) -> bool {
-        app == ABOUT || app == HARDWARE || app == SETTINGS
+        app == ABOUT || app == HARDWARE || app == SETTINGS || app == UNLOCK
     }
 
     /// Donne l'heure aux fenêtres de « Moniteur » et demande un réveil à
     /// la seconde suivante tant qu'il y en a une.
     fn tick(&mut self, now: u64) -> Option<u64> {
         self.clock.set(Some(now));
-        (self.watchers.get() > 0).then(|| {
+        let second = (self.watchers.get() > 0).then(|| {
             now.saturating_add(1000_u64.saturating_sub(now.checked_rem(1000).unwrap_or(0)))
-        })
+        });
+        // Une demande en attente : tout de suite.
+        if self.asking.get() { Some(now) } else { second }
     }
 
     /// Ce que le magasin de réglages a changé pour le bureau.

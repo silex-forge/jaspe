@@ -64,6 +64,9 @@ pub enum FilesError {
     QuotaExceeded,
     /// Le volume est en lecture seule.
     ReadOnly,
+    /// Le volume est chiffré et fermé : rien ne se lit ni ne s'écrit avant
+    /// le déverrouillage. Ce n'est ni une absence ni une panne.
+    Locked,
     /// Nom ou chemin hors des règles.
     BadName,
     /// Le service ne répond pas, ou répond n'importe quoi.
@@ -86,6 +89,7 @@ impl FilesError {
                 "Votre part de place est épuisée : supprimez des fichiers, puis recommencez."
             }
             Self::ReadOnly => "Le volume est en lecture seule : rien ne peut y être écrit.",
+            Self::Locked => "Vos fichiers sont verrouillés : déverrouillez-les pour y accéder.",
             Self::BadName => "Nom refusé : ni vide, ni « / », ni « . », ni « .. ».",
             Self::Unavailable => "Le service de fichiers ne répond pas.",
         }

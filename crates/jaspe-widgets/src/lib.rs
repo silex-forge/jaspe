@@ -70,7 +70,7 @@ pub use logo::{LOGO_BUTTON, LogoButton};
 pub use menu::{ItemKind, Menu, MenuItem, MenuSeparator};
 pub use scroll::ScrollBar;
 #[cfg(feature = "engine")]
-pub use secret::{MAX_SECRET, SecretField};
+pub use secret::{Alphabet, MAX_PHRASE, MAX_RECOVERY, MAX_SECRET, SecretField, scrub, wipe, zero};
 pub use switch::Switch;
 pub use switcher::{
     CASE_HEIGHT, CASE_WIDTH, MAX_CASES, MAX_TITLE_BYTES, MAX_WINDOWS, PREVIEW, Switcher,

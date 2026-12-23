@@ -228,11 +228,21 @@ impl Widget for TitleBar {
             ),
             color: Token::Bordure,
         });
-        self.button(cx, out, FrameButton::Minimize, "minus");
-        self.button(cx, out, FrameButton::Maximize, "full-screen");
+        if !self.chrome.fixed {
+            self.button(cx, out, FrameButton::Minimize, "minus");
+            self.button(cx, out, FrameButton::Maximize, "full-screen");
+        }
         self.button(cx, out, FrameButton::Close, "close-small");
         // La place du texte : de la marge du début au premier bouton.
-        let first = button_slot(r, cx.dir(), FrameButton::Minimize);
+        let first = button_slot(
+            r,
+            cx.dir(),
+            if self.chrome.fixed {
+                FrameButton::Close
+            } else {
+                FrameButton::Minimize
+            },
+        );
         // `at(d, w)` : tranche large de `w` à `d` px du début de la barre.
         let at = |d: i32, w: i32| -> (i32, i32) {
             if rtl {

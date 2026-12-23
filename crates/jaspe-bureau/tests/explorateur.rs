@@ -351,6 +351,7 @@ fn every_refusal_has_its_own_sentence() {
         FilesError::Full,
         FilesError::QuotaExceeded,
         FilesError::ReadOnly,
+        FilesError::Locked,
         FilesError::BadName,
         FilesError::Unavailable,
     ];
@@ -360,6 +361,38 @@ fn every_refusal_has_its_own_sentence() {
     assert_eq!(texts.len(), all.len());
     assert!(FilesError::QuotaExceeded.text().contains("part de place"));
     assert!(FilesError::ReadOnly.text().contains("lecture seule"));
+    assert!(FilesError::Locked.text().contains("verrouillés"));
+}
+
+/// Un volume fermé se dit : ni « vide » ni erreur fatale ; ouvert, Échap
+/// relit le dossier et les fichiers reviennent.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, fake::tests::a_locked_volume_refuses_everything_and_resumes_when_opened trace le refus et la reprise"
+)]
+fn a_locked_volume_is_said_and_reading_resumes_when_it_opens() {
+    let fs = memory();
+    let (mut session, mut bench) = small(fs.clone());
+    session.run(&mut bench).unwrap();
+    let open = bench.display.data().to_vec();
+    fs.borrow_mut().set_locked(true);
+    bench.tap(ESCAPE);
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 1);
+    let locked = bench.display.data().to_vec();
+    assert!(locked != open, "le refus se lit à l'écran");
+    // Une copie, un renommage, un dossier neuf : refusés, rien ne casse.
+    bench.chord(&[CTRL], C);
+    bench.chord(&[CTRL], V);
+    bench.chord(&[CTRL], N);
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 1);
+    fs.borrow_mut().set_locked(false);
+    bench.tap(ESCAPE);
+    bench.tap(ESCAPE);
+    session.run(&mut bench).unwrap();
+    assert!(bench.display.data() != &locked[..]);
 }
 
 /// L'explorateur dessiné, sur l'écran du portable et sur un écran 2560 ×

@@ -36,12 +36,14 @@ mod explorer;
 pub mod fake;
 mod files;
 mod inventory;
+mod keys;
 mod monitor;
 mod notes;
 mod ops;
 mod prefs;
 mod settings;
 pub mod terminal;
+mod unlock;
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -76,6 +78,8 @@ pub const SETTINGS: usize = apps::SETTINGS;
 pub const TERMINAL: usize = apps::TERMINAL;
 /// Rang de « Moniteur » dans le lanceur.
 pub const MONITOR: usize = apps::MONITOR;
+/// Rang du dialogue de déverrouillage (hors du lanceur).
+pub const UNLOCK: usize = apps::UNLOCK;
 
 pub use apps::{OpenJournal, OpenMetrics, Services, SpawnProgram};
 pub use files::{
@@ -83,6 +87,7 @@ pub use files::{
     valid_path,
 };
 pub use inventory::{Inventory, MAX_LINES, MAX_TEXT, Section};
+pub use keys::{KeyState, Keys, KeysError};
 pub use monitor::{
     MAX_CORES, MAX_PROCESSES, MetricsSource, ProcessSample, Sample, SimulatedMetrics,
 };
@@ -183,6 +188,7 @@ pub fn session_with(
     setup: Setup,
     services: Services,
 ) -> Result<Session<'static, 'static>, BureauError> {
+    let has_keys = services.keys.is_some();
     let font = Font::parse(FONT).map_err(|_| BureauError::Font)?;
     let regular: &'static [Font<'static>] = Box::leak(vec![font.with_weight(400)].into());
     let strong: &'static [Font<'static>] = Box::leak(vec![font.with_weight(600)].into());
@@ -199,6 +205,12 @@ pub fn session_with(
         &DesktopTexts::FR,
     )?;
     session.desktop_mut().set_icon_draw(draw_logo);
+    // Le bureau est là : le dialogue s'ouvre devant, si le volume attend
+    // une phrase. Ce qui dépend du dossier personnel attend, lui, sans
+    // erreur fatale.
+    if has_keys {
+        session.launch(UNLOCK)?;
+    }
     Ok(session)
 }
 

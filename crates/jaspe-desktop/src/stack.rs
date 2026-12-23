@@ -106,6 +106,9 @@ struct Slot {
     restore: Option<Rect>,
     minimized: bool,
     min: Size,
+    /// Surface du système : au centre, sans réduire ni agrandir, sans
+    /// poignées.
+    fixed: bool,
 }
 
 /// La pile des fenêtres.
@@ -265,10 +268,43 @@ impl Stack {
         self.get(id).is_some_and(|s| s.restore.is_some())
     }
 
+    /// La fenêtre est-elle une surface du système (fixe, au centre) ?
+    #[must_use]
+    pub fn is_fixed(&self, id: WindowId) -> bool {
+        self.get(id).is_some_and(|s| s.fixed)
+    }
+
+    /// Ouvre une surface du système : [`Stack::open`], puis au centre de
+    /// la zone des fenêtres ; elle ne se réduit pas, ne s'agrandit pas et
+    /// ne se redimensionne pas (son bouton de fermeture reste).
+    pub fn open_fixed(&mut self, size: Size, min: Size) -> Option<WindowId> {
+        let id = self.open(size, min)?;
+        let area = self.area;
+        let slot = self.get_mut(id)?;
+        slot.fixed = true;
+        let (w, h) = (px(slot.rect.width()), px(slot.rect.height()));
+        let x = area
+            .x0()
+            .saturating_add(area.x1().saturating_sub(area.x0()).saturating_sub(w) / 2);
+        let y = area
+            .y0()
+            .saturating_add(area.y1().saturating_sub(area.y0()).saturating_sub(h) / 2);
+        let rect = Rect::from_origin_size(
+            Point::new(x.max(area.x0()), y.max(area.y0())),
+            slot.rect.size(),
+        );
+        self.set_rect(id, rect);
+        Some(id)
+    }
+
     /// Rectangle du bouton `button` de la barre de titre : 32 × 28 px,
-    /// côté fin, dans l'ordre réduire, agrandir, fermer.
+    /// côté fin, dans l'ordre réduire, agrandir, fermer. Une surface du
+    /// système n'a que le bouton de fermeture.
     #[must_use]
     pub fn button_rect(&self, id: WindowId, button: FrameButton) -> Option<Rect> {
+        if button != FrameButton::Close && self.is_fixed(id) {
+            return None;
+        }
         Some(button_slot(self.rect(id)?, self.dir, button))
     }
 
@@ -320,6 +356,7 @@ impl Stack {
             restore: None,
             minimized: false,
             min,
+            fixed: false,
         };
         let index = match self.slots.iter().position(|s| !s.live) {
             Some(i) => {
@@ -396,6 +433,9 @@ impl Stack {
         let Some(s) = self.get_mut(id) else {
             return false;
         };
+        if s.fixed {
+            return true;
+        }
         if s.minimized {
             return true;
         }
@@ -411,6 +451,9 @@ impl Stack {
 
     /// Agrandit la fenêtre à toute la zone, ou lui rend son rectangle.
     pub fn toggle_maximize(&mut self, id: WindowId) -> bool {
+        if self.is_fixed(id) {
+            return self.get(id).is_some();
+        }
         let area = self.area;
         let Some(restore) = self.get(id).map(|s| s.restore) else {
             return false;
@@ -462,7 +505,7 @@ impl Stack {
         let Some(s) = self.get(id).copied() else {
             return false;
         };
-        if s.restore.is_some() {
+        if s.restore.is_some() || s.fixed {
             return true;
         }
         let (min_w, min_h) = (px(s.min.width), px(s.min.height));
@@ -520,7 +563,7 @@ impl Stack {
 
     fn zone(&self, id: WindowId, s: &Slot, p: Point) -> Zone {
         let r = s.rect;
-        if s.restore.is_none() {
+        if s.restore.is_none() && !s.fixed {
             let left = p.x.saturating_sub(r.x0());
             let right = r.x1().saturating_sub(1).saturating_sub(p.x);
             let top = p.y.saturating_sub(r.y0());

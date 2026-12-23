@@ -245,6 +245,7 @@ fn the_three_buttons_minimize_maximize_and_ask_to_close() {
         Chrome {
             active: true,
             maximized: false,
+            fixed: false,
             hover: Some(FrameButton::Close),
             pressed: None
         }
@@ -891,4 +892,47 @@ fn the_keyboard_alone_moves_resizes_and_closes_the_focused_window() {
     s.handle(key(RawKey::Silex, None, true));
     s.handle(with_silex(Key::Right, false));
     assert_eq!(rect(&s, front), before);
+}
+
+/// Une surface du système s'ouvre au centre, sans réduire, agrandir ni
+/// redimensionner : seul le bouton de fermeture répond.
+#[test]
+fn a_system_surface_is_centered_and_only_closes() {
+    let mut s = seat();
+    let id = s
+        .open_fixed(Size::new(400, 300), Size::new(300, 200))
+        .unwrap();
+    let area = s.stack().area();
+    let r = s.stack().rect(id).unwrap();
+    let (cx, cy) = ((area.x0() + area.x1()) / 2, (area.y0() + area.y1()) / 2);
+    assert!(
+        (r.x0() + r.x1()) / 2 - cx <= 1 && (cx - (r.x0() + r.x1()) / 2) <= 1,
+        "{r:?}"
+    );
+    assert!(
+        (r.y0() + r.y1()) / 2 - cy <= 1 && (cy - (r.y0() + r.y1()) / 2) <= 1,
+        "{r:?}"
+    );
+    assert!(s.chrome(id).unwrap().fixed);
+    // Ni réduire ni agrandir : sans effet.
+    assert!(s.stack().button_rect(id, FrameButton::Minimize).is_none());
+    assert!(s.stack().button_rect(id, FrameButton::Maximize).is_none());
+    assert!(s.stack().button_rect(id, FrameButton::Close).is_some());
+    s.minimize(id);
+    s.toggle_maximize(id);
+    assert_eq!(s.stack().rect(id), Some(r));
+    assert!(!s.stack().is_minimized(id) && !s.stack().is_maximized(id));
+    // Pas de poignée : le bord ne redimensionne pas.
+    let edge = Point::new(r.x1() - 1, r.y0() + 100);
+    s.handle(RawInput::PointerDown(edge, Button::Primary));
+    s.handle(RawInput::PointerMove(Point::new(edge.x + 60, edge.y)));
+    s.handle(RawInput::PointerUp(
+        Point::new(edge.x + 60, edge.y),
+        Button::Primary,
+    ));
+    assert_eq!(s.stack().rect(id), Some(r));
+    // Une fenêtre ordinaire garde ses trois boutons.
+    let w = s.open(Size::new(400, 300), Size::new(0, 0)).unwrap();
+    assert!(!s.chrome(w).unwrap().fixed);
+    assert!(s.stack().button_rect(w, FrameButton::Minimize).is_some());
 }

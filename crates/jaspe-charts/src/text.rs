@@ -1,7 +1,9 @@
 //! Texte des graphes : trois faces (interface en 400 et en 600, chiffres
 //! en chasse fixe) posées au pixel près sur un canevas à l'échelle 1.
 
-use jaspe_geom::{Fixed, Point};
+use alloc::string::String;
+use alloc::vec::Vec;
+use jaspe_geom::{Fixed, Point, Rect};
 use jaspe_raster::{Canvas, Color};
 use jaspe_text::{Font, GlyphCache};
 
@@ -37,6 +39,7 @@ pub struct TextPainter {
     strong: Font<'static>,
     mono: Font<'static>,
     cache: GlyphCache,
+    trace: Option<Vec<(Rect, String)>>,
 }
 
 impl core::fmt::Debug for TextPainter {
@@ -58,7 +61,19 @@ impl TextPainter {
             strong: ui.with_weight(600),
             mono: mono.with_weight(500),
             cache: GlyphCache::new(CACHE),
+            trace: None,
         })
+    }
+
+    /// Se met à noter la boîte de chaque ligne posée par [`TextPainter::line`] :
+    /// de quoi essayer qu'aucun texte n'en recouvre un autre.
+    pub fn trace(&mut self) {
+        self.trace = Some(Vec::new());
+    }
+
+    /// Les boîtes notées depuis la dernière prise (et le texte de chacune).
+    pub fn take_trace(&mut self) -> Vec<(Rect, String)> {
+        self.trace.as_mut().map(core::mem::take).unwrap_or_default()
     }
 
     fn face(&self, face: Face) -> (u32, &Font<'static>) {
@@ -86,6 +101,36 @@ impl TextPainter {
         text.chars()
             .map(|c| Self::advance(font, c, px))
             .fold(0i32, i32::saturating_add)
+    }
+
+    /// `text` raccourci par une ellipse « … » pour tenir dans `room`
+    /// pixels ; tel quel s'il tient, vide si même l'ellipse déborde.
+    #[must_use]
+    pub fn fit(&self, face: Face, px: i32, text: &str, room: i32) -> String {
+        if self.width(face, px, text) <= room {
+            return String::from(text);
+        }
+        let ellipsis = "…";
+        let dots = self.width(face, px, ellipsis);
+        if dots > room {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut used = dots;
+        for c in text.chars() {
+            let mut buf = [0u8; 4];
+            let w = self.width(face, px, c.encode_utf8(&mut buf));
+            if used.saturating_add(w) > room {
+                break;
+            }
+            used = used.saturating_add(w);
+            out.push(c);
+        }
+        while out.ends_with(' ') {
+            out.pop();
+        }
+        out.push_str(ellipsis);
+        out
     }
 
     /// Dessine `text` à partir de `x` sur la ligne de base `baseline`.
@@ -141,6 +186,18 @@ impl TextPainter {
         // La ligne de base d'un texte centré sur `mid_y` : 35 % du corps
         // sous le milieu (hauteur d'x des deux polices).
         let baseline = at.1.saturating_add(px.saturating_mul(35) / 100);
+        if let Some(trace) = self.trace.as_mut() {
+            let half = px / 2;
+            trace.push((
+                Rect::from_ltrb(
+                    left,
+                    at.1.saturating_sub(half),
+                    left.saturating_add(w),
+                    at.1.saturating_add(half),
+                ),
+                String::from(text),
+            ));
+        }
         self.draw(canvas, face, px, text, left, baseline, color);
     }
 

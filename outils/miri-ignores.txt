@@ -371,3 +371,25 @@ jaspe-bureau --test=moniteur the_platform_source_replaces_the_simulation
 jaspe-bureau --test=moniteur the_monitor_is_drawn_on_both_screens
 # Ignoré sous Miri seulement — planche entière de toutes les briques, comparée à son empreinte ; sur l'hôte ; sous Miri, les jumeaux a_line_is_antialiased_and_opaque, a_faded_area_gets_paler_downwards_without_transparency, the_end_marker_says_its_value_next_to_the_last_point, a_legend_wraps_and_reports_its_height, frame_grades_in_one_unit_and_leaves_a_plot et hostile_curves_never_panic tracent les mêmes briques sur de petits canevas
 jaspe-charts --test=bricks the_sheet_matches_its_digest
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage the_desktop_opens_it_in_front_when_the_volume_is_locked
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage a_wrong_phrase_says_so_plainly_and_the_right_one_opens_the_files
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage the_recovery_key_opens_it_too_and_escape_says_later
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage the_show_button_reveals_the_letters_and_hides_them_again
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage the_first_activation_asks_twice_then_shows_the_key_to_write_down
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage the_key_goes_away_once_it_is_ticked_and_finished
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage a_machine_without_entropy_refuses_with_a_sentence_and_stays_open
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage a_service_that_does_not_answer_gives_a_sentence_not_a_panic
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 et 2560 × 1600 ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind trace les mêmes écrans, sans les comparer à des images
+jaspe-bureau --test=deverrouillage the_screens_match_their_digests_in_both_sizes_and_both_themes
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, fake::tests::a_locked_volume_refuses_everything_and_resumes_when_opened trace le refus et la reprise
+jaspe-bureau --test=explorateur a_locked_volume_is_said_and_reading_resumes_when_it_opens
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
+jaspe-bureau --test=deverrouillage the_screen_says_it_is_checking_before_the_service_is_asked

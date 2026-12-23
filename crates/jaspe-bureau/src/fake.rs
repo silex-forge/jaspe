@@ -50,6 +50,7 @@ pub struct MemoryFiles {
     nodes: BTreeMap<String, Node>,
     capacity: usize,
     used: usize,
+    locked: bool,
 }
 
 impl Default for MemoryFiles {
@@ -72,6 +73,7 @@ impl MemoryFiles {
             nodes: BTreeMap::new(),
             capacity,
             used: 0,
+            locked: false,
         }
     }
 
@@ -141,6 +143,20 @@ impl MemoryFiles {
     }
 
     /// Remplace un coût de `old` octets par un coût de `new`, s'il tient.
+    /// Ferme ou rouvre le volume, comme le service des clés : fermé,
+    /// chaque appel répond [`FilesError::Locked`] et rien ne change.
+    pub const fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+    }
+
+    fn ready(&self) -> Result<(), FilesError> {
+        if self.locked {
+            Err(FilesError::Locked)
+        } else {
+            Ok(())
+        }
+    }
+
     fn charge(&mut self, new: usize, old: usize) -> Result<(), FilesError> {
         let used = self.used.saturating_sub(old).saturating_add(new);
         if used > self.capacity {
@@ -208,6 +224,7 @@ impl Files for MemoryFiles {
         dir: &str,
         entry: &mut dyn FnMut(&str, Meta) -> bool,
     ) -> Result<(), FilesError> {
+        self.ready()?;
         self.dir(dir)?;
         for (path, node) in &self.nodes {
             let Some(name) = inside(path, dir) else {
@@ -221,10 +238,12 @@ impl Files for MemoryFiles {
     }
 
     fn stat(&mut self, path: &str) -> Result<Meta, FilesError> {
+        self.ready()?;
         self.node(path).map(Node::meta)
     }
 
     fn read(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, FilesError> {
+        self.ready()?;
         let Node::File(bytes) = self.node(path)? else {
             return Err(FilesError::IsDir);
         };
@@ -240,14 +259,17 @@ impl Files for MemoryFiles {
     }
 
     fn create_file(&mut self, path: &str) -> Result<(), FilesError> {
+        self.ready()?;
         self.create(path, Node::File(Vec::new()))
     }
 
     fn create_dir(&mut self, path: &str) -> Result<(), FilesError> {
+        self.ready()?;
         self.create(path, Node::Dir)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), FilesError> {
+        self.ready()?;
         if from.is_empty() {
             return Err(FilesError::Denied);
         }
@@ -274,10 +296,12 @@ impl Files for MemoryFiles {
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+        self.ready()?;
         Self::write(self, path, data)
     }
 
     fn remove(&mut self, path: &str) -> Result<(), FilesError> {
+        self.ready()?;
         if path.is_empty() {
             return Err(FilesError::Denied);
         }
@@ -333,5 +357,172 @@ impl Inventory for SampleInventory {
         for (section, label, value) in LINES {
             line(section, label, value);
         }
+    }
+}
+
+/// Un service des clés en mémoire, pour l'hôte et les essais : il
+/// reconnaît la phrase et la clé de secours qu'on lui a données, compte
+/// les essais ratés et n'écrit, ne journalise ni ne garde rien d'autre.
+/// Le texte de la clé de secours qu'il fabrique est un modèle, pas une
+/// clé.
+#[derive(Debug)]
+pub struct MemoryKeys {
+    state: crate::keys::KeyState,
+    phrase: Vec<u8>,
+    recovery: Vec<u8>,
+    misses: u32,
+    entropy: bool,
+    activations: u32,
+}
+
+/// La clé de secours que fabrique [`MemoryKeys::activate`].
+pub const SAMPLE_RECOVERY: &str =
+    "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9-0123-4567-89AB-CDEF-FEDC-BA98-7654-3210";
+
+impl MemoryKeys {
+    /// Un volume chiffré, fermé, qui s'ouvre par `phrase` ou `recovery`.
+    #[must_use]
+    pub fn locked(phrase: &str, recovery: &str) -> Self {
+        Self {
+            state: crate::keys::KeyState::Locked,
+            phrase: phrase.as_bytes().to_vec(),
+            recovery: recovery.as_bytes().to_vec(),
+            misses: 0,
+            entropy: true,
+            activations: 0,
+        }
+    }
+
+    /// Un volume en clair, qui peut être protégé.
+    #[must_use]
+    pub fn clear() -> Self {
+        let mut keys = Self::locked("", "");
+        keys.state = crate::keys::KeyState::Clear;
+        keys
+    }
+
+    /// Sans hasard : l'activation est refusée ([`crate::KeysError::NoEntropy`]).
+    #[must_use]
+    pub const fn without_entropy(mut self) -> Self {
+        self.entropy = false;
+        self
+    }
+
+    /// Essais ratés depuis le début.
+    #[must_use]
+    pub const fn misses(&self) -> u32 {
+        self.misses
+    }
+
+    /// Activations menées à terme.
+    #[must_use]
+    pub const fn activations(&self) -> u32 {
+        self.activations
+    }
+
+    /// Le volume est-il ouvert ?
+    #[must_use]
+    pub fn is_unlocked(&self) -> bool {
+        self.state == crate::keys::KeyState::Unlocked
+    }
+
+    fn open(&mut self, good: bool) -> Result<(), crate::keys::KeysError> {
+        if self.state != crate::keys::KeyState::Locked {
+            return Err(crate::keys::KeysError::Denied);
+        }
+        if good {
+            self.state = crate::keys::KeyState::Unlocked;
+            Ok(())
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            Err(crate::keys::KeysError::WrongSecret)
+        }
+    }
+}
+
+impl crate::keys::Keys for MemoryKeys {
+    fn state(&mut self) -> Result<crate::keys::KeyState, crate::keys::KeysError> {
+        Ok(self.state)
+    }
+
+    fn unlock(&mut self, phrase: &[u8]) -> Result<(), crate::keys::KeysError> {
+        let good = !self.phrase.is_empty() && phrase == self.phrase;
+        self.open(good)
+    }
+
+    fn unlock_with_recovery(&mut self, key: &[u8]) -> Result<(), crate::keys::KeysError> {
+        // Le service lit la clé sans tenir compte des tirets, des espaces
+        // ni de la casse.
+        let clean = |t: &[u8]| -> Vec<u8> {
+            t.iter()
+                .filter(|b| **b != b'-' && **b != b' ')
+                .map(u8::to_ascii_uppercase)
+                .collect()
+        };
+        let good = !self.recovery.is_empty() && clean(key) == clean(&self.recovery);
+        self.open(good)
+    }
+
+    fn activate(&mut self, phrase: &[u8]) -> Result<Vec<u8>, crate::keys::KeysError> {
+        if self.state != crate::keys::KeyState::Clear {
+            return Err(crate::keys::KeysError::Denied);
+        }
+        if !self.entropy {
+            return Err(crate::keys::KeysError::NoEntropy);
+        }
+        self.phrase = phrase.to_vec();
+        self.recovery = SAMPLE_RECOVERY.as_bytes().to_vec();
+        self.state = crate::keys::KeyState::Unlocked;
+        self.activations = self.activations.saturating_add(1);
+        Ok(self.recovery.clone())
+    }
+}
+
+impl Drop for MemoryKeys {
+    fn drop(&mut self) {
+        jaspe_widgets::wipe(&mut self.phrase);
+        jaspe_widgets::wipe(&mut self.recovery);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_volume_refuses_everything_and_resumes_when_opened() {
+        let mut fs = MemoryFiles::sample();
+        let first = {
+            let mut name = String::new();
+            fs.list("", &mut |n, _| {
+                name = String::from(n);
+                false
+            })
+            .unwrap();
+            name
+        };
+        fs.set_locked(true);
+        let mut seen = 0;
+        assert_eq!(
+            fs.list("", &mut |_, _| {
+                seen += 1;
+                true
+            }),
+            Err(FilesError::Locked)
+        );
+        assert_eq!(seen, 0, "rien n'est dit d'un dossier fermé");
+        assert_eq!(fs.stat(&first), Err(FilesError::Locked));
+        assert_eq!(fs.read(&first, 0, &mut [0; 4]), Err(FilesError::Locked));
+        assert_eq!(Files::write(&mut fs, "x", b"y"), Err(FilesError::Locked));
+        assert_eq!(Files::create_file(&mut fs, "x"), Err(FilesError::Locked));
+        assert_eq!(Files::create_dir(&mut fs, "d"), Err(FilesError::Locked));
+        assert_eq!(Files::rename(&mut fs, &first, "z"), Err(FilesError::Locked));
+        assert_eq!(Files::remove(&mut fs, &first), Err(FilesError::Locked));
+        fs.set_locked(false);
+        assert!(fs.stat(&first).is_ok());
+        assert!(
+            Files::create_file(&mut fs, "x").is_ok(),
+            "rien n'a été écrit en route"
+        );
     }
 }

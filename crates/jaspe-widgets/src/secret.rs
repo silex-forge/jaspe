@@ -2,7 +2,14 @@
 //! n'entre jamais dans la table des textes de l'interface (ni arbre
 //! sémantique, ni presse-papiers, ni journal) ; l'écran n'en montre
 //! qu'un point par caractère. Seuls les caractères ASCII imprimables sont
-//! pris (ceux d'une phrase WPA), [`MAX_SECRET`] au plus.
+//! pris (ceux d'une phrase WPA), [`MAX_SECRET`] au plus ; une autre
+//! [`Alphabet`] ouvre la phrase de déverrouillage (tout caractère
+//! imprimable, accents compris) et la clé de secours (chiffres
+//! hexadécimaux, tirets, espaces).
+//!
+//! [`SecretField::reveal`] montre les caractères à la place des points, à
+//! la demande de l'utilisateur ; chaque réécriture du texte met d'abord à
+//! zéro les octets qu'il portait.
 //!
 //! Retour arrière efface le dernier caractère, Ctrl+Retour arrière tout ;
 //! Entrée émet [`ActionKind::Submitted`]. Ni copie, ni coupe, ni collage.
@@ -24,6 +31,39 @@ use crate::look;
 
 /// Octets gardés au plus (une phrase WPA en a 63, une clé brute 64).
 pub const MAX_SECRET: usize = 64;
+/// Octets d'une phrase de déverrouillage, au plus.
+pub const MAX_PHRASE: usize = 128;
+/// Octets d'une clé de secours tapée (64 chiffres et 15 tirets), au plus.
+pub const MAX_RECOVERY: usize = 79;
+
+/// Ce qu'un champ accepte de taper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alphabet {
+    /// ASCII imprimable, [`MAX_SECRET`] octets (une phrase WPA).
+    Ascii,
+    /// Tout caractère qui n'est pas de contrôle, [`MAX_PHRASE`] octets.
+    Phrase,
+    /// Chiffres hexadécimaux, `-` et espace, [`MAX_RECOVERY`] octets.
+    Recovery,
+}
+
+impl Alphabet {
+    fn accepts(self, c: char) -> bool {
+        match self {
+            Self::Ascii => matches!(c, ' '..='~'),
+            Self::Phrase => !c.is_control(),
+            Self::Recovery => c.is_ascii_hexdigit() || c == '-' || c == ' ',
+        }
+    }
+
+    const fn max(self) -> usize {
+        match self {
+            Self::Ascii => MAX_SECRET,
+            Self::Phrase => MAX_PHRASE,
+            Self::Recovery => MAX_RECOVERY,
+        }
+    }
+}
 
 /// Ce qui remplace chaque caractère à l'écran.
 const DOT: &str = "•";
@@ -34,7 +74,9 @@ pub struct SecretField {
     hint: Option<TextId>,
     /// Les points montrés, un par caractère.
     dots: TextId,
-    secret: Vec<u8>,
+    secret: Buffer,
+    alphabet: Alphabet,
+    revealed: bool,
 }
 
 impl fmt::Debug for SecretField {
@@ -45,19 +87,101 @@ impl fmt::Debug for SecretField {
 }
 
 /// Met à zéro puis vide.
-fn wipe(bytes: &mut Vec<u8>) {
+/// Met `bytes` à zéro, sans que le compilateur puisse ôter l'écriture
+/// comme inutile.
+pub fn zero(bytes: &mut [u8]) {
     for b in bytes.iter_mut() {
-        // `black_box` empêche le compilateur d'ôter l'écriture comme
-        // inutile.
         *b = core::hint::black_box(0);
     }
+}
+
+/// Met à zéro, puis vide.
+pub fn wipe(bytes: &mut Vec<u8>) {
+    zero(bytes);
     bytes.clear();
 }
 
-impl Drop for SecretField {
-    fn drop(&mut self) {
-        wipe(&mut self.secret);
+/// Efface un texte de la table de l'interface : ses octets sont remplacés
+/// par des zéros sur place avant qu'il soit vidé.
+pub fn scrub(texts: &mut jaspe_ui::TextStore<'_, '_>, id: TextId) {
+    let len = texts.get(id).map_or(0, <[u8]>::len);
+    if len > 0 {
+        texts.set(id, &alloc::vec![0u8; len]);
     }
+    texts.set(id, b"");
+}
+
+/// Le tampon de la saisie : inline, de taille fixe et bornée
+/// ([`MAX_PHRASE`] octets au plus), jamais réalloué — donc jamais copié —
+/// tant qu'on tape ; mis à zéro en entier quand on le vide et quand il
+/// tombe.
+struct Buffer {
+    bytes: [u8; MAX_PHRASE],
+    len: usize,
+}
+
+impl Buffer {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; MAX_PHRASE],
+            len: 0,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&[])
+    }
+
+    const fn len(&self) -> usize {
+        self.len
+    }
+
+    const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Ajoute `more` ; `false` (rien n'est ajouté) au-delà de `max`.
+    fn push(&mut self, more: &[u8], max: usize) -> bool {
+        let end = self.len.saturating_add(more.len());
+        if end > max.min(MAX_PHRASE) {
+            return false;
+        }
+        if let Some(room) = self.bytes.get_mut(self.len..end) {
+            room.copy_from_slice(more);
+        }
+        self.len = end;
+        true
+    }
+
+    /// Retire le dernier caractère entier.
+    fn pop_char(&mut self) {
+        while self.len > 0 {
+            self.len = self.len.saturating_sub(1);
+            let first = self.bytes.get(self.len).is_none_or(|b| (*b & 0xC0) != 0x80);
+            if let Some(b) = self.bytes.get_mut(self.len) {
+                *b = core::hint::black_box(0);
+            }
+            if first {
+                break;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        zero(&mut self.bytes);
+        self.len = 0;
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// Caractères d'un texte UTF-8 : les octets qui n'en sont pas la suite.
+fn chars_in(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|b| (**b & 0xC0) != 0x80).count()
 }
 
 impl SecretField {
@@ -71,6 +195,20 @@ impl SecretField {
         parent: WidgetId,
         name: &str,
         hint: &str,
+    ) -> Result<WidgetId, UiError> {
+        Self::with(ui, parent, name, hint, Alphabet::Ascii)
+    }
+
+    /// Un champ qui accepte l'[`Alphabet`] donnée.
+    ///
+    /// # Errors
+    /// [`UiError`] si l'interface est pleine.
+    pub fn with(
+        ui: &mut Ui<'_, '_>,
+        parent: WidgetId,
+        name: &str,
+        hint: &str,
+        alphabet: Alphabet,
     ) -> Result<WidgetId, UiError> {
         let dots = ui.add_text(b"", TextStyle::user(font::CORPS), 1)?;
         let name = match ui.add_text(name.as_bytes(), TextStyle::label(font::CORPS), 1) {
@@ -107,7 +245,9 @@ impl SecretField {
             name,
             hint,
             dots,
-            secret: Vec::with_capacity(MAX_SECRET),
+            secret: Buffer::new(),
+            alphabet,
+            revealed: false,
         };
         ui.add(parent, style, field).inspect_err(|_| {
             ui.texts_mut().remove(dots);
@@ -134,24 +274,73 @@ impl SecretField {
     /// n'est pas un champ masqué.
     pub fn take(ui: &mut Ui<'_, '_>, id: WidgetId) -> Option<Vec<u8>> {
         ui.update::<Self, _>(id, |field, texts| {
-            let mut out = Vec::with_capacity(MAX_SECRET);
-            out.extend_from_slice(&field.secret);
-            wipe(&mut field.secret);
-            texts.set(field.dots, b"");
+            let mut out = Vec::with_capacity(field.alphabet.max());
+            out.extend_from_slice(field.secret.as_slice());
+            field.secret.clear();
+            scrub(texts, field.dots);
             (Reply::RELAYOUT, out)
         })
         .ok()
     }
 
-    /// Les points qui montrent le secret.
-    fn show(&self, cx: &mut EventCx<'_, '_, '_>) -> Reply {
-        let n = self.secret.len();
-        if let Some(bytes) = cx.text_bytes(self.dots) {
-            bytes.clear();
-            for _ in 0..n {
-                bytes.extend_from_slice(DOT.as_bytes());
+    /// Montre (ou recache) les caractères tapés.
+    pub fn reveal(ui: &mut Ui<'_, '_>, id: WidgetId, shown: bool) {
+        let _ = ui.update::<Self, _>(id, |field, texts| {
+            field.revealed = shown;
+            scrub(texts, field.dots);
+            let mut text = Vec::with_capacity(field.secret.len().saturating_mul(3).max(1));
+            field.render(&mut text);
+            texts.set(field.dots, &text);
+            wipe(&mut text);
+            (Reply::RELAYOUT, ())
+        });
+    }
+
+    /// Le texte que le champ donne au rendu : des puces tant qu'il est
+    /// masqué, la saisie elle-même une fois montrée. Rien d'autre du
+    /// secret n'entre dans le magasin de textes.
+    #[must_use]
+    pub fn displayed(ui: &Ui<'_, '_>, id: WidgetId) -> Option<Vec<u8>> {
+        let dots = ui.get::<Self>(id)?.dots;
+        ui.texts().get(dots).map(<[u8]>::to_vec)
+    }
+
+    /// Deux champs portent-ils la même saisie ? Rien n'est copié ni pris.
+    #[must_use]
+    pub fn same(ui: &Ui<'_, '_>, a: WidgetId, b: WidgetId) -> bool {
+        match (ui.get::<Self>(a), ui.get::<Self>(b)) {
+            (Some(a), Some(b)) => a.secret.as_slice() == b.secret.as_slice(),
+            _ => false,
+        }
+    }
+
+    /// Les caractères tapés (pas les octets).
+    #[must_use]
+    pub fn chars(&self) -> usize {
+        chars_in(self.secret.as_slice())
+    }
+
+    /// Le texte à l'écran : points, ou les caractères eux-mêmes.
+    fn render(&self, out: &mut Vec<u8>) {
+        if self.revealed {
+            out.extend_from_slice(self.secret.as_slice());
+        } else {
+            for _ in 0..chars_in(self.secret.as_slice()) {
+                out.extend_from_slice(DOT.as_bytes());
             }
         }
+    }
+
+    /// Les points qui montrent le secret.
+    fn show(&self, cx: &mut EventCx<'_, '_, '_>) -> Reply {
+        let mut text = Vec::with_capacity(self.secret.len().saturating_mul(3).max(1));
+        self.render(&mut text);
+        if let Some(bytes) = cx.text_bytes(self.dots) {
+            zero(bytes);
+            bytes.clear();
+            bytes.extend_from_slice(&text);
+        }
+        wipe(&mut text);
         cx.text_changed(self.dots);
         cx.emit(ActionKind::Changed);
         Reply::REPAINT
@@ -160,14 +349,11 @@ impl SecretField {
     fn key(&mut self, cx: &mut EventCx<'_, '_, '_>, key: Key, ctrl: bool) -> Reply {
         match key {
             Key::Backspace if ctrl => {
-                wipe(&mut self.secret);
+                self.secret.clear();
                 self.show(cx)
             }
             Key::Backspace => {
-                if let Some(last) = self.secret.last_mut() {
-                    *last = 0;
-                }
-                self.secret.pop();
+                self.secret.pop_char();
                 self.show(cx)
             }
             Key::Enter => {
@@ -191,13 +377,13 @@ impl Widget for SecretField {
     fn event(&mut self, event: &Event, cx: &mut EventCx<'_, '_, '_>) -> Reply {
         match *event {
             Event::Key(key, mods) if !mods.alt && !mods.logo => self.key(cx, key, mods.ctrl),
-            Event::Text(c) if (' '..='~').contains(&c) => {
-                if self.secret.len() >= MAX_SECRET {
-                    return Reply::HANDLED;
-                }
-                // Caractère ASCII : un octet.
-                self.secret.push(u8::try_from(u32::from(c)).unwrap_or(b' '));
-                self.show(cx)
+            Event::Text(c) if self.alphabet.accepts(c) => {
+                let mut utf8 = [0u8; 4];
+                let bytes = c.encode_utf8(&mut utf8).as_bytes();
+                // Au-delà de la taille : refusé, sans rien déplacer.
+                let taken = self.secret.push(bytes, self.alphabet.max());
+                zero(&mut utf8);
+                if taken { self.show(cx) } else { Reply::HANDLED }
             }
             Event::Text(_) => Reply::HANDLED,
             Event::FocusIn | Event::FocusOut => Reply::REPAINT,
@@ -282,5 +468,53 @@ impl Widget for SecretField {
         if let Some(t) = self.hint {
             out.push(t);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_buffer_is_fixed_bounded_and_never_moves() {
+        let mut b = Buffer::new();
+        let at = b.bytes.as_ptr();
+        // Rempli à ras, un octet de plus est refusé, rien ne bouge.
+        assert!(b.push(&[b'a'; MAX_PHRASE], MAX_PHRASE));
+        assert!(!b.push(b"b", MAX_PHRASE));
+        assert_eq!(b.len(), MAX_PHRASE);
+        assert_eq!(b.bytes.as_ptr(), at, "aucune réallocation, aucune copie");
+        // La borne d'un alphabet plus étroit tient aussi.
+        b.clear();
+        assert!(b.push(&[b'a'; MAX_SECRET], MAX_SECRET));
+        assert!(!b.push(b"b", MAX_SECRET));
+    }
+
+    #[test]
+    fn clearing_and_dropping_zero_the_whole_buffer() {
+        let mut b = Buffer::new();
+        assert!(b.push("pierre à feu".as_bytes(), MAX_PHRASE));
+        assert!(b.bytes.starts_with(b"pierre"));
+        b.pop_char();
+        assert!(
+            b.bytes.iter().skip(b.len()).all(|x| *x == 0),
+            "le retiré est écrasé"
+        );
+        b.clear();
+        assert!(b.bytes.iter().all(|x| *x == 0), "tout le tampon est à zéro");
+        assert!(b.is_empty());
+    }
+
+    #[test]
+    fn a_letter_is_removed_whole() {
+        let mut b = Buffer::new();
+        assert!(b.push("aé€".as_bytes(), MAX_PHRASE));
+        b.pop_char();
+        assert_eq!(b.as_slice(), "aé".as_bytes());
+        b.pop_char();
+        b.pop_char();
+        assert!(b.is_empty());
+        b.pop_char();
+        assert!(b.is_empty());
     }
 }

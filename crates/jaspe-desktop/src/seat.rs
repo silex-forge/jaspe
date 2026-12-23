@@ -122,6 +122,8 @@ pub struct Chrome {
     pub active: bool,
     /// Elle est agrandie.
     pub maximized: bool,
+    /// Surface du système : seul le bouton de fermeture existe.
+    pub fixed: bool,
     /// Bouton survolé.
     pub hover: Option<FrameButton>,
     /// Bouton enfoncé (pointeur dessus).
@@ -291,6 +293,13 @@ impl Seat {
         Some(id)
     }
 
+    /// Ouvre une surface du système ([`Stack::open_fixed`]).
+    pub fn open_fixed(&mut self, size: Size, min: Size) -> Option<WindowId> {
+        let id = self.stack.open_fixed(size, min)?;
+        self.settle();
+        Some(id)
+    }
+
     /// Ferme une fenêtre ([`Stack::close`]).
     pub fn close(&mut self, id: WindowId) -> bool {
         if self.grab.is_some_and(|(g, _)| grabbed(g) == Some(id)) {
@@ -348,6 +357,7 @@ impl Seat {
         Some(Chrome {
             active: self.told == Some(id),
             maximized: self.stack.is_maximized(id),
+            fixed: self.stack.is_fixed(id),
             // Pendant un appui, seul le bouton enfoncé réagit.
             hover: if self.grab.is_some() { None } else { over },
             pressed: held.filter(|b| over == Some(*b)),

@@ -16,7 +16,7 @@ use jaspe_geom::{PanRect, Point, Rect, Region, Scale, Size};
 use jaspe_gpu::CURSOR_SIDE;
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::{Canvas, CanvasError, Color, Pixels, Surface};
-use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette, font};
+use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette, font, system_palette};
 use jaspe_ui::display::ImageId;
 use jaspe_ui::{
     ActionKind, Align, Axis, Dim, Dir, Edges, Fonts, GlobalAction, GlyphCache, Group, IconDraw,
@@ -912,6 +912,25 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// [`DesktopError::Canvas`] si sa décoration ou son tampon sont
     /// refusés (rien n'est alors ouvert).
     pub fn open_window(&mut self, spec: &WindowSpec<'_>) -> Result<WindowId, DesktopError> {
+        self.open_window_as(spec, false)
+    }
+
+    /// [`Desktop::open_window`] d'une **surface du système** : au centre,
+    /// cadre de 2 px en `cadre_systeme`, sans réduire ni agrandir ni
+    /// redimensionner. Seul le compositeur la demande (par le
+    /// [`crate::Shell`], jamais par une application).
+    ///
+    /// # Errors
+    /// Celles de [`Desktop::open_window`].
+    pub fn open_system_window(&mut self, spec: &WindowSpec<'_>) -> Result<WindowId, DesktopError> {
+        self.open_window_as(spec, true)
+    }
+
+    fn open_window_as(
+        &mut self,
+        spec: &WindowSpec<'_>,
+        system: bool,
+    ) -> Result<WindowId, DesktopError> {
         let outer = |s: Size| {
             Size::new(
                 s.width.saturating_add(2),
@@ -920,10 +939,12 @@ impl<'f, 'a> Desktop<'f, 'a> {
                     .saturating_add(1),
             )
         };
-        let id = self
-            .seat
-            .open(outer(spec.size), outer(spec.min))
-            .ok_or(DesktopError::TooManyWindows)?;
+        let opened = if system {
+            self.seat.open_fixed(outer(spec.size), outer(spec.min))
+        } else {
+            self.seat.open(outer(spec.size), outer(spec.min))
+        };
+        let id = opened.ok_or(DesktopError::TooManyWindows)?;
         match self.build(id, spec) {
             Ok(frame) => {
                 let slot = id.slot();
@@ -1550,9 +1571,16 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 }
                 render_ui(&f.ui, &mut canvas, bar, d, &mut res, None);
                 canvas.set_clip(PanRect::plain(d));
-                canvas.stroke_pan(&shape, 1, color(Token::Bordure));
+                if self.seat.chrome(id).is_some_and(|c| c.fixed) {
+                    // Surface du système : cadre de 2 px, signé par le
+                    // compositeur (charte, principe 3).
+                    let frame = system_palette(self.look.scheme, self.look.theme).cadre_systeme;
+                    canvas.stroke_pan(&shape, 2, Color::from_argb(frame.argb()));
+                } else {
+                    canvas.stroke_pan(&shape, 1, color(Token::Bordure));
+                }
                 // Arête de la fenêtre active : 2 px `encre` en haut.
-                if self.seat.chrome(id).is_some_and(|c| c.active) {
+                if self.seat.chrome(id).is_some_and(|c| c.active && !c.fixed) {
                     let edge = Rect::from_ltrb(
                         rect.x0(),
                         rect.y0(),

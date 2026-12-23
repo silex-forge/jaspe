@@ -95,7 +95,7 @@ pub fn series(
     stroke(canvas, &points, false, width_of(plot, s.width), s.color);
     canvas.reset_clip();
     if let (Some(last), Some(label)) = (points.last().copied(), s.marker) {
-        end_marker(canvas, text, plot, colors, last, label, s.color);
+        end_marker(canvas, text, plot, colors, (&points, last), label, s.color);
     }
 }
 
@@ -165,7 +165,7 @@ fn end_marker(
     text: &mut TextPainter,
     plot: &Plot,
     colors: &Colors,
-    at: PointF,
+    (points, at): (&[PointF], PointF),
     label: &str,
     color: Color,
 ) {
@@ -193,18 +193,42 @@ fn end_marker(
     );
     let right = plot.rect.x1().saturating_sub(k.saturating_mul(9));
     let dot_y = at.y.round();
-    let above = dot_y.saturating_sub(h).saturating_sub(k.saturating_mul(5));
-    let top = if above >= plot.rect.y0() {
-        above
-    } else {
-        dot_y.saturating_add(k.saturating_mul(7))
+    let tag_at = |top: i32| {
+        Rect::from_ltrb(
+            right.saturating_sub(w).saturating_sub(k.saturating_mul(5)),
+            top,
+            right.saturating_add(k.saturating_mul(5)),
+            top.saturating_add(h),
+        )
     };
-    let tag = Rect::from_ltrb(
-        right.saturating_sub(w).saturating_sub(k.saturating_mul(5)),
-        top,
-        right.saturating_add(k.saturating_mul(5)),
-        top.saturating_add(h),
+    // Au-dessus du point, ou dessous : du côté où la courbe ne passe pas
+    // sous l'étiquette ; le haut du tracé est préféré, puis le bas.
+    let above = dot_y.saturating_sub(h).saturating_sub(k.saturating_mul(5));
+    let below = dot_y.saturating_add(k.saturating_mul(7));
+    let fits = |top: i32| top >= plot.rect.y0() && top.saturating_add(h) <= plot.rect.y1();
+    let (up, down) = (tag_at(above), tag_at(below));
+    let (hit_up, hit_down) = (
+        if fits(above) {
+            curve_hits(points, &up, k)
+        } else {
+            usize::MAX
+        },
+        if fits(below) {
+            curve_hits(points, &down, k)
+        } else {
+            usize::MAX
+        },
     );
+    let tag = if hit_up == usize::MAX && hit_down == usize::MAX {
+        // Ni l'un ni l'autre ne tient : au plus près du point, dans le tracé.
+        let top = above.max(plot.rect.y0());
+        tag_at(top)
+    } else if hit_up <= hit_down {
+        up
+    } else {
+        down
+    };
+    let top = tag.y0();
     let pan = u32::try_from(k.saturating_mul(2)).unwrap_or(2);
     canvas.fill_pan(&PanRect::new(tag, pan), color);
     canvas.fill_pan(
@@ -220,6 +244,55 @@ fn end_marker(
         Align::End,
         colors.text,
     );
+}
+
+/// Combien de pixels de la courbe passent dans `tag` (marge de deux
+/// unités) : l'étiquette ne doit pas masquer le trait. Le travail est
+/// borné par la taille de l'étiquette, jamais par la longueur des
+/// segments : une courbe hostile (coordonnées démesurées) ne le prolonge pas.
+#[must_use]
+pub fn curve_hits(points: &[PointF], tag: &Rect, k: i32) -> usize {
+    let tag = tag.inset(k.saturating_mul(-2));
+    let (tx0, tx1) = (i64::from(tag.x0()), i64::from(tag.x1()));
+    let (ty0, ty1) = (i64::from(tag.y0()), i64::from(tag.y1()));
+    let mut hits = 0usize;
+    for pair in points.windows(2) {
+        let [a, b] = pair else { continue };
+        let (x0, y0) = (i64::from(a.x.round()), i64::from(a.y.round()));
+        let (x1, y1) = (i64::from(b.x.round()), i64::from(b.y.round()));
+        // Le segment vu de l'étiquette : rien à compter hors de sa boîte.
+        if x0.max(x1) < tx0 || x0.min(x1) >= tx1 || y0.max(y1) < ty0 || y0.min(y1) >= ty1 {
+            continue;
+        }
+        if x0 == x1 {
+            // Vertical : les lignes de l'étiquette que le segment couvre.
+            let lo = y0.min(y1).max(ty0);
+            let hi = y0.max(y1).min(ty1.saturating_sub(1));
+            if x0 >= tx0 && x0 < tx1 && hi >= lo {
+                hits = hits.saturating_add(usize::try_from(hi - lo + 1).unwrap_or(0));
+            }
+            continue;
+        }
+        // Une colonne par abscisse de l'étiquette que le segment traverse.
+        let (left, right) = (x0.min(x1).max(tx0), x0.max(x1).min(tx1.saturating_sub(1)));
+        let mut x = left;
+        while x <= right {
+            let y = y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+            if y >= ty0 && y < ty1 {
+                hits = hits.saturating_add(1);
+            }
+            x += 1;
+        }
+    }
+    if let [only] = points
+        && only.x.round() >= tag.x0()
+        && only.x.round() < tag.x1()
+        && only.y.round() >= tag.y0()
+        && only.y.round() < tag.y1()
+    {
+        hits = 1;
+    }
+    hits
 }
 
 /// Courbe de `values`.

@@ -1,0 +1,24 @@
+# Plafonds de durée propres à quelques essais insécables sous Miri. Le
+# plafond général (150 s de processeur par essai, MIRI_MAX_SECS) reste celui de
+# tous les autres. Chaque entrée : une raison, puis « secondes paquet cible
+# nom » ; le plafond vaut deux fois la plus longue durée mesurée de l'essai
+# (seul ou en tranche), arrondi ; jamais plus de 400 s. `verifier` refuse une
+# entrée sans raison, un plafond au-dessus de 400 s ou illisible, et un essai
+# qui n'existe plus ; check.sh applique le plafond à cet essai seul, jamais à
+# la tranche (720 s, inchangé). Mesures du 2026-12-23, charge 3 à 9.
+# Plafond propre — un rendu entier du bureau minuscule comparé à une recomposition entière après la validation du sélecteur : l'état du sélecteur validé ne s'atteint qu'en passant par l'ouverture, et la comparaison finale est le sens de l'essai (141 s seul, mesuré)
+282 jaspe-desktop --test=desktop a_small_desktop_composes_the_validated_switcher
+# Plafond propre — un seul interface à quatre contrôles dont les allocations se comptent d'un cycle à l'autre : l'état du premier cycle conditionne le suivant, et le rendu partiel final est comparé au rendu entier (117 s seul, mesuré)
+234 jaspe-widgets --test=widgets steady_state_widgets_do_not_allocate
+# Plafond propre — une heure d'historique construite échantillon par échantillon puis rejouée : les bornes se vérifient sur l'état cumulé, pas sur des morceaux (96 s seul, mesuré)
+192 jaspe-bureau --lib monitor::history::tests::the_hour_keeps_one_point_per_ten_seconds_and_everything_is_bounded
+# Plafond propre — deux rendus entiers du même menu, avec et sans effets réservés, comparés l'un à l'autre : un seul des deux ne dit rien (83 s seul, mesuré)
+166 jaspe-widgets --test=menu reserved_effects_leave_the_menu_pixels_unchanged
+# Plafond propre — les largeurs d'une barre de quatre onglets se comparent d'une taille à l'autre (naturelle, puis 600 px) : la seconde mesure dépend de la première, et chaque mise en page de quatre longs libellés coûte une vingtaine de secondes (104 s en tranche, mesuré)
+208 jaspe-widgets --test=tabs tabs_shrink_to_the_minimum_and_the_active_one_keeps_its_label
+# Plafond propre — l'assertion finale porte sur l'ensemble des libellés (au moins un atteint la colonne au-delà de sa boîte) : par libellé elle ne dit plus la même chose (106 s en tranche, mesuré)
+212 jaspe-ui --test=ui text_a_fraction_wider_than_its_box_is_clipped_to_it
+# Plafond propre — une seule planche d'icônes sous Miri (les deux autres sont sautées) : il n'y a rien de plus petit qu'une planche à comparer (144 s en tranche, mesuré)
+288 jaspe-icons --test=icons icon_sheets_match_reference
+# Plafond propre — le même bureau change de thème, et la bande laissée par l'échelle doit être repeinte : le second état ne se vérifie qu'après le premier (111 s en tranche, mesuré)
+222 jaspe-desktop --test=echelle the_band_left_by_the_scale_is_painted_and_presented

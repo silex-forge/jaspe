@@ -316,6 +316,7 @@ fn a_refused_copy_is_undone_and_the_explorer_lives() {
         (FilesError::QuotaExceeded, 2),
         (FilesError::ReadOnly, 0),
         (FilesError::Full, 1),
+        (FilesError::NoEntropy, 1),
     ] {
         let svc = Rc::new(RefCell::new(Refusing {
             inner: MemoryFiles::sample(),
@@ -352,6 +353,7 @@ fn every_refusal_has_its_own_sentence() {
         FilesError::QuotaExceeded,
         FilesError::ReadOnly,
         FilesError::Locked,
+        FilesError::NoEntropy,
         FilesError::BadName,
         FilesError::Unavailable,
     ];
@@ -362,6 +364,12 @@ fn every_refusal_has_its_own_sentence() {
     assert!(FilesError::QuotaExceeded.text().contains("part de place"));
     assert!(FilesError::ReadOnly.text().contains("lecture seule"));
     assert!(FilesError::Locked.text().contains("verrouillés"));
+    // Pas d'aléa n'est ni une lecture seule ni un volume plein : la phrase
+    // dit que la machine ne peut pas tirer de hasard, et que rien n'est
+    // perdu.
+    let no_entropy = FilesError::NoEntropy.text();
+    assert!(no_entropy.contains("hasard"), "{no_entropy}");
+    assert!(!no_entropy.contains("lecture seule"));
 }
 
 /// Un volume fermé se dit : ni « vide » ni erreur fatale ; ouvert, Échap

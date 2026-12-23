@@ -57,6 +57,16 @@ pub trait Settings {
     /// # Errors
     /// [`Error::Link`].
     fn keeping(&mut self) -> Result<Keeping, Error>;
+    /// Relit le fichier des réglages : à appeler quand le volume qui le
+    /// porte vient de s'ouvrir (il était fermé au démarrage du service).
+    /// Rend où les réglages sont gardés ensuite. Par défaut : ne relit rien
+    /// et dit où ils sont.
+    ///
+    /// # Errors
+    /// [`Error::Link`].
+    fn reload(&mut self) -> Result<Keeping, Error> {
+        self.keeping()
+    }
 }
 
 /// Relevés au plus par [`Settings::changes`] : assez pour toutes les clés
@@ -147,6 +157,13 @@ impl<L: Link> Settings for Client<L> {
 
     fn keeping(&mut self) -> Result<Keeping, Error> {
         self.call(&Request::Status)?
+            .byte()
+            .and_then(Keeping::of)
+            .ok_or(Error::Malformed)
+    }
+
+    fn reload(&mut self) -> Result<Keeping, Error> {
+        self.call(&Request::Reload)?
             .byte()
             .and_then(Keeping::of)
             .ok_or(Error::Malformed)

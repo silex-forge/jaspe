@@ -305,7 +305,13 @@ fn chosen_row_and_focus_follow_the_charter() {
     ui.set_direction(Dir::Rtl);
     frame(&mut ui, W, H);
     assert!(items(&ui, l).iter().any(|i| matches!(i, Item::Rect { rect, color: Token::Encre } if rect.width() == 3 && rect.x1() == r.x1())));
-    // Dense : 28 px.
+}
+
+/// La liste dense : rangées de 28 px (l'autre moitié de l'essai précédent,
+/// coupé en deux pour tenir sous Miri).
+#[test]
+fn a_dense_list_has_rows_of_28_px() {
+    let env = Env::new();
     let (ui, l, _) = setup(&env, 10, true);
     let first = items(&ui, l)
         .into_iter()

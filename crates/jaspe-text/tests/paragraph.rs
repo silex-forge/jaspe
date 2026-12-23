@@ -1109,21 +1109,28 @@ fn a_scaled_canvas_draws_text_at_the_multiplied_body() {
 
 /// Le cadre d'un glyphe manquant est une forme : le canevas le multiplie,
 /// trait compris.
-#[test]
-fn a_scaled_canvas_enlarges_the_missing_glyph_box() {
+fn enlarged_missing_box(k: u8) {
     let back = Color::rgb(0, 0, 0);
     let text = "\u{10FFFD}";
     let plain = drawn_at_scale(text, 1, Point::new(3, 5), 1);
     assert!(painted_box(&plain, back).is_some(), "cadre dessiné");
-    for k in [2u8, 3] {
-        let n = i32::from(k);
-        let scaled = drawn_at_scale(text, 1, Point::new(3, 5), k);
-        for y in 0..scaled.height() as i32 {
-            for x in 0..scaled.width() as i32 {
-                assert_eq!(scaled.pixel(x, y), plain.pixel(x / n, y / n), "({x}, {y})");
-            }
+    let n = i32::from(k);
+    let scaled = drawn_at_scale(text, 1, Point::new(3, 5), k);
+    for y in 0..scaled.height() as i32 {
+        for x in 0..scaled.width() as i32 {
+            assert_eq!(scaled.pixel(x, y), plain.pixel(x / n, y / n), "({x}, {y})");
         }
     }
+}
+
+#[test]
+fn a_scaled_canvas_enlarges_the_missing_glyph_box() {
+    enlarged_missing_box(2);
+}
+
+#[test]
+fn a_canvas_scaled_three_times_enlarges_the_missing_glyph_box() {
+    enlarged_missing_box(3);
 }
 
 /// Le décalage vertical d'une marque est multiplié comme le reste : sous

@@ -1172,3 +1172,47 @@ fn the_power_button_asks_first_and_only_the_system_surface_can_confirm() {
     click(&mut s, POWER);
     assert_eq!(s.take_requests().collect::<Vec<_>>(), [Request::PowerOff]);
 }
+
+/// Une application ordinaire ne peut pas faire surgir une surface du
+/// système (la demande de phrase, par exemple) : seule une surface du
+/// système, ou une application que le shell nomme, le peut.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn an_ordinary_application_cannot_launch_a_system_surface() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = Session::new(
+        env.fonts(),
+        env.atlas.clone(),
+        Setup {
+            screen: SCREEN,
+            look: look(Theme::Light, Dir::Ltr),
+            layout: Layout::Us,
+            autostart: &[],
+        },
+        Box::new(stones()),
+        Box::new(Probes {
+            log: Rc::clone(&log),
+            refuse: None,
+            single: None,
+            power: Some(2),
+        }),
+        &DesktopTexts::FR,
+    )
+    .unwrap();
+    s.launch(0).unwrap();
+    assert_eq!(s.windows(), 1);
+    // « 2 » : l'application demande le rang 2, qui est une surface du système.
+    tap(&mut s, 0x1F);
+    assert_eq!(
+        s.windows(),
+        1,
+        "refusé : une application n'ouvre pas le système"
+    );
+    // Une application ordinaire peut en lancer une autre.
+    tap(&mut s, 0x1E);
+    assert_eq!(s.windows(), 2);
+}

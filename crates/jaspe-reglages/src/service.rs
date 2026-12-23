@@ -64,6 +64,12 @@ impl Keeping {
 pub struct Service {
     store: Store,
     backend: Option<Box<dyn Backend>>,
+    /// Le disque qui ne s'est pas lu au démarrage (volume fermé, par
+    /// exemple) : gardé pour [`Service::reload`], jamais écrit d'ici là.
+    retry: Option<Box<dyn Backend>>,
+    /// Les clés changées tant que le fichier n'était pas lu : elles
+    /// l'emportent sur lui à la relecture.
+    dirty: Vec<alloc::string::String>,
     keeping: Keeping,
     loaded: Loaded,
     /// Changements relevés mais pas encore dits, par abonnement : une
@@ -87,6 +93,7 @@ impl Service {
     #[must_use]
     pub fn new(mut store: Store, backend: Option<Box<dyn Backend>>) -> Self {
         let mut loaded = Loaded::default();
+        let mut retry = None;
         let (backend, keeping) = match backend {
             None => (None, Keeping::Memory),
             Some(mut b) => match b.load() {
@@ -95,12 +102,17 @@ impl Service {
                     (Some(b), Keeping::Disk)
                 }
                 Ok(None) => (Some(b), Keeping::Disk),
-                Err(BackendError) => (None, Keeping::DiskFailed),
+                Err(BackendError) => {
+                    retry = Some(b);
+                    (None, Keeping::DiskFailed)
+                }
             },
         };
         Self {
             store,
             backend,
+            retry,
+            dirty: Vec::new(),
             keeping,
             loaded,
             held: Vec::new(),
@@ -159,6 +171,7 @@ impl Service {
             Request::Set(key, value) => {
                 if self.store.set(caller, key, value)? {
                     self.save();
+                    self.note_dirty(key);
                 }
                 reply.push(OK);
                 Ok(())
@@ -166,6 +179,7 @@ impl Service {
             Request::Reset(key) => {
                 if self.store.reset(caller, key)? {
                     self.save();
+                    self.note_dirty(key);
                 }
                 reply.push(OK);
                 Ok(())
@@ -187,6 +201,11 @@ impl Service {
             }
             Request::Changes(id) => self.changes(caller, id, reply),
             Request::Status => {
+                reply.extend_from_slice(&[OK, self.keeping.code()]);
+                Ok(())
+            }
+            Request::Reload => {
+                self.reload();
                 reply.extend_from_slice(&[OK, self.keeping.code()]);
                 Ok(())
             }
@@ -235,13 +254,81 @@ impl Service {
         Ok(())
     }
 
-    /// Écrit le fichier ; un refus fait passer en mémoire seule.
+    /// Retient qu'une clé a changé tant que le fichier n'est pas lu.
+    fn note_dirty(&mut self, key: &str) {
+        if self.retry.is_some() && !self.dirty.iter().any(|k| k == key) {
+            self.dirty.push(alloc::string::String::from(key));
+        }
+    }
+
+    /// Relit le fichier d'un disque qui ne s'était pas lu au démarrage
+    /// (volume fermé) : à appeler quand il s'ouvre. Les valeurs du fichier
+    /// arrivent (les abonnés l'apprennent), sauf pour les clés changées
+    /// entre-temps, qui l'emportent et sont alors écrites. **Jamais le
+    /// fichier n'est écrasé par les valeurs de départ** : rien n'est écrit
+    /// si rien n'a changé, ni si le fichier est refusé en entier. Sans
+    /// disque en attente, ou si le disque ne se lit toujours pas : rien ne
+    /// change. Rend le bilan de la lecture quand elle a eu lieu.
+    pub fn reload(&mut self) -> Option<Loaded> {
+        let mut disk = self.retry.take()?;
+        let found = match disk.load() {
+            Ok(found) => found,
+            Err(BackendError) => {
+                self.retry = Some(disk);
+                return None;
+            }
+        };
+        // Les valeurs choisies pendant que le fichier était illisible.
+        let mine: Vec<(alloc::string::String, Value)> = self
+            .dirty
+            .drain(..)
+            .filter_map(|key| {
+                self.store
+                    .entries()
+                    .find(|(def, _)| def.id == key)
+                    .map(|(_, value)| (key.clone(), value.clone()))
+            })
+            .collect();
+        let loaded = match found {
+            Some(bytes) => file::decode(&mut self.store, &bytes),
+            None => Loaded::default(),
+        };
+        self.loaded = loaded;
+        if loaded.applied == 0 && loaded.rejected > 0 {
+            // Un fichier refusé en entier : on n'y touche pas, mais le disque
+            // n'est pas abandonné (le fichier peut être réparé) et les clés
+            // changées restent à reporter.
+            self.retry = Some(disk);
+            for (key, _) in &mine {
+                self.note_dirty(key);
+            }
+            return Some(loaded);
+        }
+        for (key, value) in &mine {
+            let _ = self.store.load(key, value.clone());
+        }
+        self.backend = Some(disk);
+        self.keeping = Keeping::Disk;
+        if !mine.is_empty() {
+            self.save();
+            // L'écriture a échoué (reverrouillé entre-temps) : ces clés
+            // restent à reporter à la prochaine relecture.
+            for (key, _) in &mine {
+                self.note_dirty(key);
+            }
+        }
+        Some(loaded)
+    }
+
+    /// Écrit le fichier ; un refus fait passer en mémoire seule, mais le
+    /// disque n'est pas abandonné : il attend dans `retry` (volume verrouillé
+    /// entre-temps), et [`Service::reload`] le relira à la réouverture.
     fn save(&mut self) {
         let Some(backend) = self.backend.as_mut() else {
             return;
         };
         if backend.save(&file::encode(&self.store)).is_err() {
-            self.backend = None;
+            self.retry = self.backend.take();
             self.keeping = Keeping::DiskFailed;
         }
     }

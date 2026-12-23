@@ -159,6 +159,182 @@ fn an_unreadable_disk_starts_in_memory_without_overwriting_it() {
     );
 }
 
+/// Un volume protégé démarre fermé : le fichier existe mais ne se lit pas.
+/// À l'ouverture, `Reload` le relit : ses valeurs arrivent (et les abonnés
+/// les apprennent), le fichier n'est ni écrasé par les valeurs de départ ni
+/// réécrit tant que rien n'a changé ; ce que l'utilisateur a réglé pendant
+/// que le volume était fermé l'emporte et est écrit à ce moment.
+#[test]
+fn reloading_after_the_volume_opens_reads_the_file_and_never_overwrites_it_with_defaults() {
+    let disk = Shared::default();
+    let saved = b"# reglages 1\nbureau.horloge=false\nbureau.nom=Atelier\n".to_vec();
+    disk.0.borrow_mut().bytes = Some(saved.clone());
+    disk.0.borrow_mut().broken_read = true;
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut desk = client(&service, "bureau");
+    let id = desk.subscribe("bureau").unwrap();
+    let mut c = client(&service, "reglages");
+    assert_eq!(c.keeping(), Ok(Keeping::DiskFailed));
+    // Fermé : les valeurs de départ, le fichier intact.
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Silex".into())));
+    assert_eq!(disk.0.borrow().writes, 0);
+    // Relire un volume encore fermé : rien ne change, et on le dit.
+    assert_eq!(c.reload(), Ok(Keeping::DiskFailed));
+    assert_eq!(disk.0.borrow().writes, 0);
+    // Le volume s'ouvre : le fichier est lu, les abonnés l'apprennent.
+    disk.0.borrow_mut().broken_read = false;
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Atelier".into())));
+    assert_eq!(c.get("bureau.horloge"), Ok(Value::Bool(false)));
+    let mut changes = Vec::new();
+    desk.changes(id, &mut changes).unwrap();
+    assert!(
+        changes.iter().any(|(k, _)| k == "bureau.nom"),
+        "{changes:?}"
+    );
+    // Rien n'a changé depuis : le fichier n'a pas été touché.
+    assert_eq!(disk.0.borrow().writes, 0);
+    assert_eq!(disk.0.borrow().bytes.as_deref(), Some(saved.as_slice()));
+    // Une fois relu, les changements s'écrivent à nouveau.
+    c.set("bureau.nom", &Value::Text("Bureau".into())).unwrap();
+    assert_eq!(disk.0.borrow().writes, 1);
+}
+
+/// Ce que l'utilisateur a changé pendant que le volume était fermé n'est
+/// pas perdu : il l'emporte sur le fichier, qui le reçoit à l'ouverture ; le
+/// reste du fichier est gardé.
+#[test]
+fn what_was_changed_while_the_volume_was_closed_wins_over_the_file() {
+    let disk = Shared::default();
+    disk.0.borrow_mut().bytes =
+        Some(b"# reglages 1\nbureau.horloge=false\nbureau.nom=Atelier\n".to_vec());
+    disk.0.borrow_mut().broken_read = true;
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut c = client(&service, "reglages");
+    c.set("bureau.nom", &Value::Text("Maison".into())).unwrap();
+    assert_eq!(disk.0.borrow().writes, 0, "fermé : rien n'est écrit");
+    disk.0.borrow_mut().broken_read = false;
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Maison".into())));
+    assert_eq!(
+        c.get("bureau.horloge"),
+        Ok(Value::Bool(false)),
+        "le reste vient du fichier"
+    );
+    let written = disk.0.borrow().bytes.clone().unwrap();
+    let text = String::from_utf8(written).unwrap();
+    assert!(
+        text.contains("bureau.nom=Maison") && text.contains("bureau.horloge=false"),
+        "{text}"
+    );
+}
+
+/// Un fichier refusé en entier n'abandonne pas le disque : une fois le
+/// fichier réparé, la relecture suivante le lit et y écrit ce qui a été réglé.
+#[test]
+fn a_file_refused_as_a_whole_is_read_again_once_repaired() {
+    let disk = Shared::default();
+    disk.0.borrow_mut().bytes = Some(b"pas un fichier de reglages".to_vec());
+    disk.0.borrow_mut().broken_read = true;
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut c = client(&service, "reglages");
+    c.set("bureau.nom", &Value::Text("Maison".into())).unwrap();
+    disk.0.borrow_mut().broken_read = false;
+    assert_eq!(c.reload(), Ok(Keeping::DiskFailed));
+    // Le fichier est réparé (ou remplacé par un bon).
+    disk.0.borrow_mut().bytes = Some(b"# reglages 1\nbureau.horloge=false\n".to_vec());
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    assert_eq!(c.get("bureau.horloge"), Ok(Value::Bool(false)));
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Maison".into())));
+    let text = String::from_utf8(disk.0.borrow().bytes.clone().unwrap()).unwrap();
+    assert!(
+        text.contains("bureau.nom=Maison") && text.contains("bureau.horloge=false"),
+        "{text}"
+    );
+}
+
+/// Volume ouvert, puis verrouillé : l'écriture suivante échoue ; le disque
+/// n'est pas abandonné. À la réouverture, le fichier est relu, ce qui a été
+/// réglé pendant le verrouillage l'emporte, et ce qui est réglé ensuite part
+/// bien sur le disque.
+#[test]
+fn locking_then_setting_then_reopening_keeps_every_change_on_disk() {
+    let disk = Shared::default();
+    disk.0.borrow_mut().bytes = Some(b"# reglages 1\nbureau.nom=Atelier\n".to_vec());
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut c = client(&service, "reglages");
+    assert_eq!(c.keeping(), Ok(Keeping::Disk));
+    // Verrouillé : ni lecture ni écriture.
+    disk.0.borrow_mut().broken_read = true;
+    disk.0.borrow_mut().broken_write = true;
+    c.set("bureau.horloge", &Value::Bool(false)).unwrap();
+    assert_eq!(c.keeping(), Ok(Keeping::DiskFailed));
+    c.set("bureau.nom", &Value::Text("Maison".into())).unwrap();
+    // Rouvert.
+    disk.0.borrow_mut().broken_read = false;
+    disk.0.borrow_mut().broken_write = false;
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    c.set("bureau.horloge", &Value::Bool(true)).unwrap();
+    // « Redémarrage » : un service neuf relit le disque.
+    let again = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut c2 = client(&again, "reglages");
+    assert_eq!(c2.get("bureau.nom"), Ok(Value::Text("Maison".into())));
+    assert_eq!(c2.get("bureau.horloge"), Ok(Value::Bool(true)));
+}
+
+/// Un fichier refusé en entier à la relecture n'est jamais écrasé.
+#[test]
+fn a_file_refused_as_a_whole_at_reload_is_never_overwritten() {
+    let disk = Shared::default();
+    disk.0.borrow_mut().bytes = Some(b"pas un fichier de reglages".to_vec());
+    disk.0.borrow_mut().broken_read = true;
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut c = client(&service, "reglages");
+    c.set("bureau.nom", &Value::Text("Maison".into())).unwrap();
+    disk.0.borrow_mut().broken_read = false;
+    assert_eq!(c.reload(), Ok(Keeping::DiskFailed));
+    assert_eq!(disk.0.borrow().writes, 0);
+    assert_eq!(
+        disk.0.borrow().bytes.as_deref(),
+        Some(b"pas un fichier de reglages".as_slice())
+    );
+}
+
+/// Sans disque ou avec un disque qui s'est lu : relire ne fait rien.
+#[test]
+fn reloading_when_nothing_failed_changes_nothing() {
+    let service = Rc::new(RefCell::new(Service::new(store(), None)));
+    let mut c = client(&service, "reglages");
+    assert_eq!(c.reload(), Ok(Keeping::Memory));
+    let disk = Shared::default();
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut c = client(&service, "reglages");
+    c.set("bureau.nom", &Value::Text("Maison".into())).unwrap();
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Maison".into())));
+}
+
 #[test]
 fn rights_are_those_of_the_caller_seen_by_the_service() {
     let service = Rc::new(RefCell::new(Service::new(store(), None)));
@@ -218,6 +394,7 @@ fn requests_round_trip_through_bytes() {
         Request::Unsubscribe(7),
         Request::Changes(3),
         Request::Status,
+        Request::Reload,
     ];
     for request in requests {
         let mut bytes = Vec::new();

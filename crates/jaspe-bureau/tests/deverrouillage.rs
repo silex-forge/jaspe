@@ -461,3 +461,156 @@ fn the_screens_match_their_digests_in_both_sizes_and_both_themes() {
         }
     }
 }
+
+/// Un service lent : la fenêtre ne se fige pas. Pendant l'attente, le
+/// bureau tourne (il dit « Vérification… », se réveille dans les 50 ms,
+/// ne tient pas le processeur) ; la réponse venue, la fenêtre se ferme.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::a_slow_service_leaves_the_window_alive_and_the_answer_comes_later trace la même attente"
+)]
+fn a_slow_service_does_not_freeze_the_desktop() {
+    let keys = MemoryKeys::locked(PHRASE, SAMPLE_RECOVERY).slow(4);
+    let (mut session, mut bench, keys) = desk_with(keys, Size::new(1360, 768), 1, Theme::Dark);
+    session.run(&mut bench).unwrap();
+    enter(&mut session, &mut bench, PHRASE);
+    assert_eq!(keys.borrow().waits(), 1, "la demande est partie");
+    assert_eq!(session.windows(), 1, "la réponse n'est pas encore là");
+    // L'échéance demandée est proche : le bureau relève la réponse sans
+    // tourner à vide (l'heure du banc est figée : on lit l'écart).
+    session.run(&mut bench).unwrap();
+    let now = bench.time.now;
+    let deadline = bench.deadline.expect("une échéance");
+    assert!(
+        deadline > now && deadline <= now + 50,
+        "réveil dans les 50 ms : {now} → {deadline}"
+    );
+    // L'écran vit : « Vérification… » et un bouton inactif, déjà montrés.
+    let waiting = frame(&mut session, &mut bench);
+    for _ in 0..6 {
+        session.run(&mut bench).unwrap();
+    }
+    assert_eq!(session.windows(), 0, "la réponse venue, la fenêtre part");
+    assert!(keys.borrow().is_unlocked());
+    assert!(!waiting.is_empty());
+}
+
+/// Un disque de réglages qui ne se lit qu'une fois le volume ouvert, et qui
+/// compte ses écritures.
+struct LockedDisk {
+    keys: Handle,
+    bytes: Vec<u8>,
+    writes: Rc<std::cell::Cell<u32>>,
+}
+
+impl jaspe_reglages::Backend for LockedDisk {
+    fn load(&mut self) -> Result<Option<Vec<u8>>, jaspe_reglages::BackendError> {
+        if self.keys.borrow().is_unlocked() {
+            Ok(Some(self.bytes.clone()))
+        } else {
+            Err(jaspe_reglages::BackendError)
+        }
+    }
+    fn save(&mut self, bytes: &[u8]) -> Result<(), jaspe_reglages::BackendError> {
+        self.writes.set(self.writes.get() + 1);
+        self.bytes = bytes.to_vec();
+        Ok(())
+    }
+}
+
+/// Le service des réglages démarre avant la phrase : fichier illisible, les
+/// valeurs de départ. Le dialogue ouvre le volume et le service relit son
+/// fichier : le thème du fichier s'applique, et le fichier n'est pas réécrit.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-reglages (test service) parcourt la relecture et unlock::tests le dialogue"
+)]
+fn the_settings_are_read_again_when_the_volume_opens_without_being_overwritten() {
+    use jaspe_reglages::silex::{DESKTOP_SCHEMA, THEME};
+    use jaspe_reglages::{Client, Local, Service, Settings, Store, Value};
+    let keys = Rc::new(RefCell::new(MemoryKeys::locked(PHRASE, SAMPLE_RECOVERY)));
+    // Le fichier dit « clair » ; les valeurs de départ disent « sombre ».
+    let saved_choice = "clair";
+    let file = format!("# reglages 1\n{THEME}={saved_choice}\n").into_bytes();
+    let writes = Rc::new(std::cell::Cell::new(0));
+    let disk = LockedDisk {
+        keys: keys.clone(),
+        bytes: file.clone(),
+        writes: writes.clone(),
+    };
+    let store = Store::new(&[&DESKTOP_SCHEMA]).unwrap();
+    let service = Rc::new(RefCell::new(Service::new(store, Some(Box::new(disk)))));
+    let client = Rc::new(RefCell::new(Client::new(Local::new(
+        service,
+        DESKTOP_SCHEMA.owner,
+    ))));
+    let before = client.borrow_mut().get(THEME).unwrap();
+    assert_ne!(
+        before,
+        Value::Choice(saved_choice.into()),
+        "fermé : le départ"
+    );
+
+    let mut setup = setup_for(Size::new(1360, 768), Theme::Dark);
+    setup.autostart = &[];
+    let settings: Rc<RefCell<dyn Settings>> = client.clone();
+    let services = Services {
+        keys: Some(keys.clone()),
+        settings: Some(settings),
+        ..Services::default()
+    };
+    let mut session = jaspe_bureau::session_with(setup, services).unwrap();
+    let mut bench = Bench::dense(Size::new(1360, 768), Scale::new(1));
+    session.run(&mut bench).unwrap();
+    enter(&mut session, &mut bench, PHRASE);
+    assert!(keys.borrow().is_unlocked());
+    assert_eq!(
+        client.borrow_mut().get(THEME).unwrap(),
+        Value::Choice(saved_choice.into()),
+        "le fichier est relu"
+    );
+    assert_eq!(writes.get(), 0, "le fichier n'est pas réécrit");
+}
+
+/// Le dialogue « Sécurité » (changer la phrase) au pixel près : vide, puis
+/// la phrase changée ; il s'ouvre à la hauteur de son contenu.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 et 2560 × 1600 ; sur l'hôte ; sous Miri, unlock::tests::changing_the_phrase_checks_both_phrases_and_leaves_nothing_behind trace les mêmes écrans, sans les comparer à des images"
+)]
+fn the_security_dialog_matches_its_digests_in_both_sizes_and_both_themes() {
+    for (screen, scale, label) in [
+        (Size::new(1360, 768), 1u8, "1360x768"),
+        (Size::new(2560, 1600), 2, "2560x1600"),
+    ] {
+        for (theme, suffix) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
+            let name = |what: &str| format!("securite_{label}_{what}_{suffix}");
+            let (mut session, mut bench, keys) = desk_with(
+                MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY),
+                screen,
+                scale,
+                theme,
+            );
+            session.run(&mut bench).unwrap();
+            session.launch(9).unwrap();
+            session.run(&mut bench).unwrap();
+            check(&name("changer"), &bench);
+            bench.type_text(PHRASE);
+            tab(&mut bench, 2);
+            bench.type_text("une phrase neuve");
+            tab(&mut bench, 1);
+            bench.type_text("une phrase neuve");
+            bench.tap(ENTER);
+            settle(&mut session, &mut bench);
+            assert!(keys.borrow().phrase_is("une phrase neuve"));
+            // La confirmation s'est ouverte ; la fenêtre de saisie se ferme
+            // au tour suivant, et il ne reste qu'une fenêtre « Sécurité ».
+            settle(&mut session, &mut bench);
+            assert_eq!(session.windows(), 1, "la saisie s'est fermée");
+            check(&name("changee"), &bench);
+        }
+    }
+}

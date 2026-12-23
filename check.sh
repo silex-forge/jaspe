@@ -33,7 +33,7 @@ MIRI_TOOLCHAIN="${MIRI_TOOLCHAIN:-nightly-2026-12-06}"
 # Localement, chaque tranche doit finir en MIRI_SLICE_SECONDS (720 s, 60 %
 # du délai de 1 200 s : la CI est plus lente, et irrégulière) ; la CI,
 # elle, échoue à 1 080 s avec un message clair plutôt que par annulation.
-MIRI_SLICES=12
+MIRI_SLICES=20
 # Les essais de la porte (outils/essais-porte.sh) jouent la porte sur un faux
 # cargo et un seul test par cible : un autre nombre de tranches, pour eux seuls.
 MIRI_SLICES="${MIRI_SLICES_ESSAI:-$MIRI_SLICES}"
@@ -63,6 +63,8 @@ esac
 
 # Le découpage de Miri de la porte est celui de la CI, quel que soit le mode.
 outils/tranches-miri.sh accord check.sh .github/workflows/ci.yml
+# Aucun essai ne se réduit sous Miri sans inscription (on le scinde).
+outils/tranches-miri.sh reductions
 
 if [[ "$MODE" != "--miri-only" ]]; then
     # Jetons dérivés de leurs sources (charte 2.3) : divergence ou contraste
@@ -263,7 +265,13 @@ miri() {
         cpu="$(tail -n 1 "$log.cpu")"
         spent="$(awk '{ printf "%d", $1 + $2 + 0.5 }' <<<"$cpu")"
         echo "$spent s  $1 $2 $3" >>"$work/times"
-        if ((spent > max)); then
+        # Plafond propre d'un essai insécable (outils/miri-plafonds.txt,
+        # vérifié par tranches-miri.sh) ; le plafond général reste un
+        # plancher (la CI, plus lente, en a un plus haut).
+        local own cap="$max"
+        own="$(awk -v k="$1 $2 $3" '!/^#/ && NF >= 4 && ($2 " " $3 " " $4) == k { print $1 }' "${MIRI_PLAFONDS:-outils/miri-plafonds.txt}" 2>/dev/null || true)"
+        if [[ "$own" =~ ^[0-9]+$ ]] && ((own > cap)); then cap="$own"; fi
+        if ((spent > cap)); then
             echo "$spent s  $1 $2 $3" >>"$work/slow"
         fi
     }

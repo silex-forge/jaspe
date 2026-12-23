@@ -374,6 +374,12 @@ pub struct MemoryKeys {
     entropy: bool,
     cut: bool,
     activations: u32,
+    /// Tours de `poll` avant la réponse (0 : service synchrone).
+    delay: u32,
+    /// La réponse en route : tours restants, réponse.
+    pending: Option<(u32, Result<crate::keys::KeysReply, crate::keys::KeysError>)>,
+    /// Appels de `start` qui ont attendu (essais).
+    waits: u32,
 }
 
 /// La clé de secours que fabrique [`MemoryKeys::activate`].
@@ -392,6 +398,9 @@ impl MemoryKeys {
             entropy: true,
             cut: false,
             activations: 0,
+            delay: 0,
+            pending: None,
+            waits: 0,
         }
     }
 
@@ -416,6 +425,45 @@ impl MemoryKeys {
     pub const fn cut_activation(mut self) -> Self {
         self.cut = true;
         self
+    }
+
+    /// Un service qui répond **plus tard** : `start` rend `Waiting` et la
+    /// réponse arrive au `n`-ième `poll`.
+    #[must_use]
+    pub const fn slow(mut self, polls: u32) -> Self {
+        self.delay = polls;
+        self
+    }
+
+    /// Change le délai d'un service lent (essais).
+    pub const fn set_delay(&mut self, polls: u32) {
+        self.delay = polls;
+    }
+
+    /// Demandes qui ont dû attendre leur réponse.
+    #[must_use]
+    pub const fn waits(&self) -> u32 {
+        self.waits
+    }
+
+    /// Un volume ouvert, sous `phrase` et `recovery` (pour « Sécurité »).
+    #[must_use]
+    pub fn unlocked(phrase: &str, recovery: &str) -> Self {
+        let mut keys = Self::locked(phrase, recovery);
+        keys.state = crate::keys::KeyState::Unlocked;
+        keys
+    }
+
+    /// La phrase actuelle est-elle `phrase` ? (essais)
+    #[must_use]
+    pub fn phrase_is(&self, phrase: &str) -> bool {
+        self.phrase == phrase.as_bytes()
+    }
+
+    /// La clé de secours actuelle. (essais)
+    #[must_use]
+    pub fn recovery_text(&self) -> &[u8] {
+        &self.recovery
     }
 
     /// Essais ratés depuis le début.
@@ -488,6 +536,89 @@ impl crate::keys::Keys for MemoryKeys {
         self.state = crate::keys::KeyState::Unlocked;
         self.activations = self.activations.saturating_add(1);
         Ok(self.recovery.clone())
+    }
+
+    fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> Result<(), crate::keys::KeysError> {
+        if !self.is_open() {
+            return Err(crate::keys::KeysError::Denied);
+        }
+        if self.phrase.is_empty() || old != self.phrase {
+            self.misses = self.misses.saturating_add(1);
+            return Err(crate::keys::KeysError::WrongSecret);
+        }
+        jaspe_widgets::wipe(&mut self.phrase);
+        self.phrase = new.to_vec();
+        Ok(())
+    }
+
+    fn new_recovery(&mut self, phrase: &[u8]) -> Result<Vec<u8>, crate::keys::KeysError> {
+        if !self.is_open() {
+            return Err(crate::keys::KeysError::Denied);
+        }
+        if !self.entropy {
+            return Err(crate::keys::KeysError::NoEntropy);
+        }
+        if self.phrase.is_empty() || phrase != self.phrase {
+            self.misses = self.misses.saturating_add(1);
+            return Err(crate::keys::KeysError::WrongSecret);
+        }
+        jaspe_widgets::wipe(&mut self.recovery);
+        // Une clé « neuve » : le modèle, à l'envers, pour qu'elle diffère.
+        let mut text = SAMPLE_RECOVERY.as_bytes().to_vec();
+        text.reverse();
+        self.recovery = text.clone();
+        Ok(text)
+    }
+
+    fn lock(&mut self) -> Result<(), crate::keys::KeysError> {
+        if !self.is_open() {
+            return Err(crate::keys::KeysError::Denied);
+        }
+        self.state = crate::keys::KeyState::Locked;
+        Ok(())
+    }
+
+    fn start(&mut self, call: crate::keys::KeysCall<'_>) -> crate::keys::Started {
+        use crate::keys::{KeysCall, KeysReply, Started};
+        // Une réponse en vol n'est pas écrasée : un service fidèle refuse.
+        if self.pending.is_some() {
+            return Started::Done(Err(crate::keys::KeysError::Busy));
+        }
+        // La réponse est calculée tout de suite ; un service lent ne la
+        // rend qu'au n-ième `poll`.
+        let reply: Result<KeysReply, crate::keys::KeysError> = match call {
+            KeysCall::Unlock(p) => self.unlock(p).map(|()| KeysReply::Done),
+            KeysCall::UnlockWithRecovery(k) => {
+                self.unlock_with_recovery(k).map(|()| KeysReply::Done)
+            }
+            KeysCall::Activate(p) => self.activate(p).map(KeysReply::Recovery),
+            KeysCall::ChangePassphrase { old, new } => {
+                self.change_passphrase(old, new).map(|()| KeysReply::Done)
+            }
+            KeysCall::NewRecovery(p) => self.new_recovery(p).map(KeysReply::Recovery),
+            KeysCall::Lock => self.lock().map(|()| KeysReply::Done),
+        };
+        if self.delay == 0 {
+            return Started::Done(reply);
+        }
+        self.waits = self.waits.saturating_add(1);
+        self.pending = Some((self.delay, reply));
+        Started::Waiting
+    }
+
+    fn poll(&mut self) -> Option<Result<crate::keys::KeysReply, crate::keys::KeysError>> {
+        let (left, _) = self.pending.as_mut()?;
+        if *left > 1 {
+            *left = left.saturating_sub(1);
+            return None;
+        }
+        self.pending.take().map(|(_, reply)| reply)
+    }
+}
+
+impl MemoryKeys {
+    fn is_open(&self) -> bool {
+        self.state == crate::keys::KeyState::Unlocked
     }
 }
 

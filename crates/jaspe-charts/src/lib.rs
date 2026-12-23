@@ -39,7 +39,7 @@ mod scale;
 mod series;
 mod text;
 
-pub use axes::{Axes, TICK_PX, frame, x_axis, y_axis};
+pub use axes::{Axes, TICK_PX, frame, x_axis, y_axis, y_gutter};
 pub use colors::{Colors, DATA, hue, mix};
 pub use gauge::{gauge, gauge_segments};
 pub use parts::{Trend, arrow, card, legend, legend_height, meter, meter_segments, pill, trend};

@@ -34,6 +34,8 @@ pub enum Request<'a> {
     Changes(u32),
     /// Où le service garde-t-il les réglages ?
     Status,
+    /// Relire le fichier : le volume qui le porte vient de s'ouvrir.
+    Reload,
 }
 
 const GET: u8 = 1;
@@ -43,6 +45,7 @@ const SUBSCRIBE: u8 = 4;
 const UNSUBSCRIBE: u8 = 5;
 const CHANGES: u8 = 6;
 const STATUS: u8 = 7;
+const RELOAD: u8 = 8;
 
 /// Message trop long pour le fil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +178,10 @@ impl<'a> Request<'a> {
                 out.push(STATUS);
                 Ok(())
             }
+            Self::Reload => {
+                out.push(RELOAD);
+                Ok(())
+            }
         }
     }
 
@@ -194,6 +201,7 @@ impl<'a> Request<'a> {
             UNSUBSCRIBE => Self::Unsubscribe(r.u32()?),
             CHANGES => Self::Changes(r.u32()?),
             STATUS => Self::Status,
+            RELOAD => Self::Reload,
             _ => return None,
         };
         r.is_empty().then_some(request)

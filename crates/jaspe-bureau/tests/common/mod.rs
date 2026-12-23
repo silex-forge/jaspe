@@ -45,6 +45,8 @@ pub struct Bench {
     pub events: VecDeque<DeviceEvent>,
     pub display: Surface,
     pub waits: u32,
+    /// L'échéance de la dernière attente demandée par le bureau.
+    pub deadline: Option<u64>,
     /// L'heure que les pilotes donnent.
     pub time: Time,
     /// Demandes reçues du bureau.
@@ -66,8 +68,9 @@ impl Platform for Bench {
     fn request(&mut self, request: Request) {
         self.requests.push(request);
     }
-    fn wait(&mut self, _deadline: Option<u64>) -> bool {
+    fn wait(&mut self, deadline: Option<u64>) -> bool {
         self.waits += 1;
+        self.deadline = deadline;
         false
     }
 }
@@ -98,6 +101,7 @@ impl Bench {
             display: Surface::new(screen.width, screen.height, Color::from_argb(0xFF00_FF00))
                 .unwrap(),
             waits: 0,
+            deadline: None,
             time: Time::default(),
             requests: Vec::new(),
             pointer: Point::new((desk.width / 2) as i32, (desk.height / 2) as i32),

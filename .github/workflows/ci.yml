@@ -53,9 +53,9 @@ jobs:
         run: ./check.sh --no-miri
 
   miri:
-    name: Miri (tranche ${{ matrix.shard }}/12)
+    name: Miri (tranche ${{ matrix.shard }}/20)
     runs-on: ubuntu-latest
-    # Douze tranches en parallèle, le découpage de check.sh (MIRI_SLICES, les
+    # Vingt tranches en parallèle, le découpage de check.sh (MIRI_SLICES, les
     # tests répartis selon leurs durées mesurées, outils/miri-durees.txt ;
     # outils/tranches-miri.sh vérifie que les deux disent le même nombre) ;
     # dans chacune, un processus Miri par test, MIRI_JOBS à la fois (les
@@ -64,12 +64,13 @@ jobs:
     # MIRI_SLICE_SECONDS (1 080 s, 90 % du délai de 20 minutes) aussi, avec
     # un message clair plutôt que par annulation : la dérive se voit avant
     # d'atteindre le délai. En 0.68.0, six tranches mesuraient de 688 s à
-    # 1 149 s.
+    # 1 149 s ; en 0.72.0, la tranche 1 de douze en mesurait 722 s sous
+    # charge : puis, sous charge, 798 s pour la tranche 3 de quatorze : vingt tranches, pour viser 500 s.
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - uses: actions/checkout@v4
       - name: Chaîne nocturne et Miri
@@ -80,7 +81,7 @@ jobs:
         env:
           REQUIRE_MIRI: "1"
           MIRI_JOBS: "4"
-          MIRI_SHARD: "${{ matrix.shard }}/12"
+          MIRI_SHARD: "${{ matrix.shard }}/20"
           MIRI_SLICE_SECONDS: "1080"
           # Les exécuteurs vont environ deux fois moins vite que la machine
           # de travail (plafond local : 150 s).

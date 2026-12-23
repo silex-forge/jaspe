@@ -13,9 +13,10 @@
 )]
 
 use jaspe_charts::{
-    Align, Axes, Axis, Colors, Face, Fill, Plot, Quantity, Series, TextPainter, Trend, area, arrow,
-    bars, card, curve_hits, frame, gauge, gauge_segments, hue, legend, line, line_area,
-    marker_room, meter, pill, series, sparkline, stacked_area, trend, x_axis, y_axis,
+    Align, Axes, Axis, Colors, Face, Fill, Plot, Quantity, Series, TICK_PX, TextPainter, Trend,
+    area, arrow, bars, card, curve_hits, frame, gauge, gauge_segments, hue, legend, line,
+    line_area, marker_room, meter, pill, series, sparkline, stacked_area, trend, x_axis, y_axis,
+    y_gutter,
 };
 use jaspe_geom::{Point, Rect};
 use jaspe_raster::{Color, Surface};
@@ -366,6 +367,38 @@ fn frame_grades_in_one_unit_and_leaves_a_plot() {
     assert!(frame(&mut s.canvas(), &mut t, &c, 1, tiny, &axes).is_none());
 }
 
+/// La marge gauche suit la **plus large** graduation : « 1,5 Mo/s » est
+/// plus large que « 0 Mo/s » et que « 2 Mo/s », et ne doit jamais sortir de
+/// sa carte (la planche coupait « 1 ko/s » à gauche).
+#[test]
+fn the_left_margin_fits_the_widest_tick_label() {
+    let c = Colors::new(Scheme::DEFAULT, Theme::Dark);
+    let mut t = TextPainter::new(UI, MONO).unwrap();
+    let mut s = Surface::new(300, 160, c.card).unwrap();
+    for k in [1, 2] {
+        let axis = Axis::fixed(2_000_000, 500_000);
+        let axes = Axes {
+            axis,
+            slots: 60,
+            quantity: Quantity::Rate,
+            time: None,
+        };
+        let outer = Rect::from_ltrb(0, 0, 300, 160);
+        let p = frame(&mut s.canvas(), &mut t, &c, k, outer, &axes).unwrap();
+        let widest = axis
+            .ticks()
+            .map(|v| t.width(Face::Mono, TICK_PX * k, &Quantity::Rate.tick(v, axis.max)))
+            .max()
+            .unwrap();
+        assert!(
+            p.rect.x0() - 6 * k >= widest,
+            "k={k} : marge {} pour une graduation de {widest}",
+            p.rect.x0()
+        );
+        assert_eq!(p.rect.x0(), y_gutter(&t, k, axis, Quantity::Rate));
+    }
+}
+
 #[test]
 fn trends_arrows_and_text_line_up() {
     let c = Colors::new(Scheme::DEFAULT, Theme::Dark);
@@ -580,7 +613,12 @@ fn sheet(k: i32, theme: Theme) -> Pnm {
     // rétrécit, la pastille reste dans sa carte.
     let room = marker_room(&t, k, "51\u{A0}%");
     let p = Plot {
-        rect: Rect::from_ltrb(52 * k, 40 * k, 300 * k - room, 140 * k),
+        rect: Rect::from_ltrb(
+            12 * k + y_gutter(&t, k, Axis::fixed(1000, 250), Quantity::Percent),
+            40 * k,
+            300 * k - room,
+            140 * k,
+        ),
         slots: 60,
         axis: Axis::fixed(1000, 250),
         k,
@@ -614,7 +652,12 @@ fn sheet(k: i32, theme: Theme) -> Pnm {
     );
     // Aire empilée et légende.
     let p = Plot {
-        rect: Rect::from_ltrb(368 * k, 40 * k, 616 * k, 130 * k),
+        rect: Rect::from_ltrb(
+            328 * k + y_gutter(&t, k, Axis::fixed(1000, 250), Quantity::Percent),
+            40 * k,
+            616 * k,
+            130 * k,
+        ),
         axis: Axis::fixed(1000, 250),
         ..p
     };
@@ -636,9 +679,12 @@ fn sheet(k: i32, theme: Theme) -> Pnm {
         ],
     );
     // Deux courbes et des barres.
+    // Marge d'après la plus large graduation (« 0,5 ko/s » …), dans la carte.
+    let axis = Axis::fixed(1000, 500);
+    let left = 12 * k + y_gutter(&t, k, axis, Quantity::Rate);
     let p = Plot {
-        rect: Rect::from_ltrb(52 * k, 216 * k, 300 * k, 316 * k),
-        axis: Axis::fixed(1000, 500),
+        rect: Rect::from_ltrb(left, 216 * k, 300 * k, 316 * k),
+        axis,
         ..p
     };
     t.draw(cv, Face::Strong, 13 * k, "Réseau", 24 * k, 208 * k, c.text);

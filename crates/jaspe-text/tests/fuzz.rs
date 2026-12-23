@@ -128,20 +128,19 @@ const MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono[wght].tt
 /// (`Paragraph`, bidi, marques, crochets), curseur, dessin et
 /// rastérisation. Aucune panique ; travail compté et borné par le budget
 /// de l'appel, épuisement rendu en erreur typée.
-#[test]
-fn targeted_shaping_and_variation_fuzz() {
+fn targeted_shaping_and_variation_fuzz_part(seed: u64, parity: usize) {
     use jaspe_geom::{Fixed, Point};
     use jaspe_raster::{Color, Surface};
     use jaspe_text::{GlyphCache, Layout, Paragraph, Style, Work, rasterize};
 
-    let mut rng = Rng::from_env(0x5EED_0001);
+    let mut rng = Rng::from_env(seed);
     let tags: [&[u8; 4]; 9] = [
         b"GSUB", b"GPOS", b"GDEF", b"gvar", b"HVAR", b"avar", b"fvar", b"cmap", b"glyf",
     ];
     let text = "Silex ffi fl Àé ñ̃ x\u{301}\u{302}\u{323} AVTo 0123 «שלום» عربي (a[b]c) \u{202E}abc\u{202C}";
     let mut surface = Surface::new(64, 24, Color::rgb(0, 0, 0)).unwrap();
     let iters = if cfg!(miri) { 2 } else { 400 };
-    for k in 0..iters {
+    for k in (parity..iters).step_by(2) {
         let mut b = if k % 2 == 0 { ATKINSON } else { MONO }.to_vec();
         let tag = tags[rng.below(tags.len() as u64) as usize];
         let r = common::table_range(&b, tag);
@@ -208,4 +207,17 @@ fn targeted_shaping_and_variation_fuzz() {
             }
         }
     }
+}
+
+/// Les polices Atkinson (itérations paires), puis Mono (impaires) : deux
+/// essais, chacun assez court pour tenir sous Miri, qui couvrent ensemble
+/// toutes les itérations d'avant.
+#[test]
+fn targeted_shaping_and_variation_fuzz() {
+    targeted_shaping_and_variation_fuzz_part(0x5EED_0001, 0);
+}
+
+#[test]
+fn targeted_shaping_and_variation_fuzz_on_the_mono_font() {
+    targeted_shaping_and_variation_fuzz_part(0x5EED_0011, 1);
 }

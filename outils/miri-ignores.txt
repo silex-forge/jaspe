@@ -309,8 +309,8 @@ jaspe-bureau --test=reglages wifi_asks_a_passphrase_refuses_a_wrong_one_and_conn
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte
 jaspe-bureau --test=reglages without_a_network_service_the_panel_says_so
 # Ignoré sous Miri seulement — lit l'atlas d'icônes entier ; sur l'hôte ; sous Miri, jaspe-icons parcourt l'atlas
-jaspe-bureau --lib settings::tests::thirteen_categories_in_order_each_with_its_icon
-# Ignoré sous Miri seulement — police entière, treize panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin
+jaspe-bureau --lib settings::tests::fourteen_categories_in_order_each_with_its_icon
+# Ignoré sous Miri seulement — police entière, quatorze panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin
 jaspe-bureau --lib settings::tests::every_panel_says_what_it_has_and_what_is_missing
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la conduite de la carte et tests/curseur.rs Desktop::pointer
 jaspe-desktop --test=session the_desktop_moves_to_the_card_with_a_hardware_cursor
@@ -401,3 +401,71 @@ jaspe-bureau --test=arret the_confirmation_matches_its_digest_in_both_sizes_and_
 jaspe-bureau --test=notes the_clipboard_is_shared_between_windows
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
 jaspe-desktop --test=session the_power_button_asks_first_and_only_the_system_surface_can_confirm
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::a_slow_service_leaves_the_window_alive_and_the_answer_comes_later trace la même attente
+jaspe-bureau --test=deverrouillage a_slow_service_does_not_freeze_the_desktop
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-reglages (test service) parcourt la relecture et unlock::tests le dialogue
+jaspe-bureau --test=deverrouillage the_settings_are_read_again_when_the_volume_opens_without_being_overwritten
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 et 2560 × 1600 ; sur l'hôte ; sous Miri, unlock::tests::changing_the_phrase_checks_both_phrases_and_leaves_nothing_behind trace les mêmes écrans, sans les comparer à des images
+jaspe-bureau --test=deverrouillage the_security_dialog_matches_its_digests_in_both_sizes_and_both_themes
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, unlock::tests::changing_the_phrase_checks_both_phrases_and_leaves_nothing_behind parcourt les mêmes écrans
+jaspe-bureau --lib settings::tests::security_offers_what_the_volume_state_allows
+
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, unlock::tests::the_security_window_closes_when_the_volume_gets_locked parcourt le même suivi
+jaspe-bureau --lib settings::tests::the_security_panel_follows_the_volume_state
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session an_ordinary_application_cannot_launch_a_system_surface
+# Réduit sous Miri — antérieur à la règle du 2026-12-23 (on ne réduit jamais ce qu'un essai couvre pour tenir un plafond : on le scinde) ; les nouveaux ne passent plus
+réduit crates/jaspe-atlas/tests/atlas.rs 4
+réduit crates/jaspe-boot/tests/boot.rs 4
+réduit crates/jaspe-boot/tests/icons.rs 2
+réduit crates/jaspe-bureau/src/monitor/history.rs 2
+réduit crates/jaspe-bureau/src/monitor/source.rs 2
+réduit crates/jaspe-bureau/src/monitor/view/mod.rs 2
+réduit crates/jaspe-charts/tests/bricks.rs 1
+réduit crates/jaspe-desktop/tests/echelle.rs 8
+réduit crates/jaspe-desktop/tests/input.rs 1
+réduit crates/jaspe-desktop/tests/seat.rs 2
+réduit crates/jaspe-desktop/tests/stack.rs 1
+réduit crates/jaspe-geom/tests/geom.rs 1
+réduit crates/jaspe-iconpark/tests/atlas.rs 1
+réduit crates/jaspe-icons/tests/icons.rs 5
+réduit crates/jaspe-icons/tests/logo.rs 3
+réduit crates/jaspe-layout/src/solve.rs 2
+réduit crates/jaspe-layout/tests/layout.rs 10
+réduit crates/jaspe-raster/tests/canvas.rs 2
+réduit crates/jaspe-raster/tests/common/mod.rs 1
+réduit crates/jaspe-raster/tests/premul.rs 1
+réduit crates/jaspe-raster/tests/review_tiles.rs 1
+réduit crates/jaspe-reglages/tests/magasin.rs 1
+réduit crates/jaspe-reglages/tests/service.rs 1
+réduit crates/jaspe-reseau/tests/reseau.rs 1
+réduit crates/jaspe-svg-subset/src/math.rs 1
+réduit crates/jaspe-svg-subset/tests/fuzz.rs 3
+réduit crates/jaspe-text/tests/bidi_conformance.rs 1
+réduit crates/jaspe-text/tests/bidi.rs 1
+réduit crates/jaspe-text/tests/bounds.rs 6
+réduit crates/jaspe-text/tests/font.rs 1
+réduit crates/jaspe-text/tests/fuzz.rs 5
+réduit crates/jaspe-text/tests/gamma.rs 1
+réduit crates/jaspe-text/tests/glyph.rs 7
+réduit crates/jaspe-text/tests/overflow.rs 1
+réduit crates/jaspe-text/tests/paragraph.rs 13
+réduit crates/jaspe-text/tests/shape.rs 4
+réduit crates/jaspe-text/tests/variation.rs 1
+réduit crates/jaspe-ui/tests/focus.rs 1
+réduit crates/jaspe-ui/tests/global.rs 1
+réduit crates/jaspe-ui/tests/ui.rs 6
+réduit crates/jaspe-vt/tests/fuzz.rs 2
+réduit crates/jaspe-widgets/tests/area.rs 4
+réduit crates/jaspe-widgets/tests/bench.rs 1
+réduit crates/jaspe-widgets/tests/field.rs 6
+réduit crates/jaspe-widgets/tests/incremental.rs 2
+réduit crates/jaspe-widgets/tests/launcher.rs 13
+réduit crates/jaspe-widgets/tests/list.rs 7
+réduit crates/jaspe-widgets/tests/menu.rs 7
+réduit crates/jaspe-widgets/tests/review2.rs 5
+réduit crates/jaspe-widgets/tests/review3.rs 2
+réduit crates/jaspe-widgets/tests/switcher.rs 7
+réduit crates/jaspe-widgets/tests/tabs.rs 1
+réduit crates/jaspe-widgets/tests/toolbar.rs 1
+réduit crates/jaspe-widgets/tests/widgets.rs 2

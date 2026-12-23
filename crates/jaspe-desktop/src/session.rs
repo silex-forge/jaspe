@@ -165,6 +165,16 @@ pub trait Shell {
         false
     }
 
+    /// L'application de rang `from` (`None` : inconnue) peut-elle demander
+    /// le lancement de `app` (une [`ClientRequest::Launch`]) ? Par défaut,
+    /// une surface du système ne se lance que depuis une autre surface du
+    /// système : une application ordinaire ne peut pas faire surgir la
+    /// demande de phrase quand elle veut. Un shell qui nomme une exception
+    /// (Réglages ouvre « Sécurité ») la déclare ici.
+    fn may_launch(&self, from: Option<usize>, app: usize) -> bool {
+        !self.system(app) || from.is_some_and(|f| self.system(f))
+    }
+
     /// Rang de l'application qui **confirme l'arrêt** : le bouton
     /// d'alimentation l'ouvre au lieu d'éteindre d'un clic, et elle seule
     /// (une surface du système) peut ensuite demander
@@ -734,7 +744,9 @@ impl<'f, 'a> Session<'f, 'a> {
         }
         for request in asked {
             match request {
-                ClientRequest::Launch(app) if self.asked.len() < MAX_REQUESTS => {
+                ClientRequest::Launch(app)
+                    if self.asked.len() < MAX_REQUESTS && self.shell.may_launch(rank, app) =>
+                {
                     self.asked.push(app);
                 }
                 ClientRequest::Close if self.closing.len() < MAX_REQUESTS => {

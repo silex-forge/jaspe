@@ -619,16 +619,31 @@ fn a_small_desktop_composes_every_layer() {
     assert_eq!(d.lost_events(), 0);
 }
 
-/// Le sélecteur ouvert puis validé, sur le même bureau minuscule : l'écran
-/// suivi reste l'image d'une recomposition entière, ouvert comme refermé.
+/// Le sélecteur ouvert, sur le même bureau minuscule : l'écran suivi reste
+/// l'image d'une recomposition entière. Coupé en deux essais (ouvert, puis
+/// validé), chacun assez court pour tenir sous Miri : ensemble ils
+/// couvrent exactement ce que couvrait un seul.
 #[test]
 fn a_small_desktop_composes_the_switcher() {
+    let env = Env::new();
+    let (mut d, mut followed, _w) = small_desktop(&env);
+    hold_alt_tab(&mut d);
+    assert_eq!(d.seat().mode(), Mode::Switcher);
+    d.render(&mut followed).unwrap();
+    assert!(full(&mut d).data() == followed.data(), "sélecteur ouvert");
+    assert_eq!(d.lost_events(), 0);
+}
+
+/// Le sélecteur validé : ouvert et suivi (sans le comparer, l'essai
+/// précédent le fait), puis refermé ; l'écran suivi est l'image d'une
+/// recomposition entière.
+#[test]
+fn a_small_desktop_composes_the_validated_switcher() {
     let env = Env::new();
     let (mut d, mut followed, w) = small_desktop(&env);
     hold_alt_tab(&mut d);
     assert_eq!(d.seat().mode(), Mode::Switcher);
     d.render(&mut followed).unwrap();
-    assert!(full(&mut d).data() == followed.data(), "sélecteur ouvert");
     release_alt(&mut d);
     assert_eq!(d.seat().stack().focused(), Some(w));
     d.render(&mut followed).unwrap();

@@ -37,7 +37,9 @@ use jaspe_widgets::{
     Button, ButtonKind, CheckBox, Label, List, ScrollArea, SecretField, Switch, TextField,
 };
 
-use crate::apps::{App, FILES, HARDWARE, Rows};
+use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
+use crate::keys::{KeyState, Keys};
+use crate::unlock::Screen;
 
 /// Zone cliente que « Réglages » demande.
 pub(crate) const SIZE: Size = Size::new(820, 540);
@@ -57,6 +59,7 @@ pub(crate) enum Category {
     Applications,
     Privacy,
     Users,
+    Security,
     Language,
     Time,
     Storage,
@@ -66,7 +69,7 @@ pub(crate) enum Category {
 
 impl Category {
     /// Les catégories, dans l'ordre de la barre.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Network,
         Self::Display,
         Self::Appearance,
@@ -75,6 +78,7 @@ impl Category {
         Self::Applications,
         Self::Privacy,
         Self::Users,
+        Self::Security,
         Self::Language,
         Self::Time,
         Self::Storage,
@@ -92,6 +96,7 @@ impl Category {
             Self::Applications => "Applications",
             Self::Privacy => "Confidentialité",
             Self::Users => "Utilisateurs",
+            Self::Security => "Sécurité",
             Self::Language => "Langue et région",
             Self::Time => "Date et heure",
             Self::Storage => "Stockage",
@@ -110,6 +115,7 @@ impl Category {
             Self::Applications => "application-one",
             Self::Privacy => "protect",
             Self::Users => "lock",
+            Self::Security => "file-lock",
             Self::Language => "earth",
             Self::Time => "history",
             Self::Storage => "hard-disk",
@@ -157,6 +163,13 @@ impl Category {
                 "révoquer",
             ],
             Self::Users => &["compte", "mot de passe", "connexion", "session"],
+            Self::Security => &[
+                "phrase secrète",
+                "chiffrement",
+                "clé de secours",
+                "verrouiller",
+                "protéger",
+            ],
             Self::Language => &["français", "langue", "traduction", "format"],
             Self::Time => &["heure", "date", "fuseau", "horloge", "calendrier"],
             Self::Storage => &[
@@ -218,6 +231,11 @@ const ITEMS: &[(Category, &str, &[&str])] = &[
     (Category::Privacy, "Caméra", &["webcam", "vidéo"]),
     (Category::Privacy, "Micro", &["microphone", "son"]),
     (Category::Users, "Mot de passe", &["compte", "connexion"]),
+    (
+        Category::Security,
+        "Phrase secrète",
+        &["chiffrement", "clé de secours", "verrouiller"],
+    ),
     (Category::Time, "Fuseau horaire", &["heure", "région"]),
     (
         Category::About,
@@ -260,6 +278,11 @@ enum Control {
     Choices(&'static KeyDef),
     /// Bouton qui lance une application du lanceur.
     Launch(usize),
+    /// Ouvre le dialogue « Sécurité » sur cet écran (changer la phrase,
+    /// clé de secours neuve).
+    Secure(Screen),
+    /// Verrouille tout de suite.
+    Lock,
     /// Un contrôle du panneau Réseau.
     Net(Net),
 }
@@ -297,6 +320,9 @@ struct NetView {
     chosen: Option<String>,
 }
 
+/// Le service des clés et la case où « Sécurité » dit quel écran ouvrir.
+pub(crate) type Security = (Rc<RefCell<dyn Keys>>, Rc<core::cell::Cell<Screen>>);
+
 /// Ce que le bureau sait et que les panneaux montrent.
 #[derive(Clone, Default)]
 pub(crate) struct Context {
@@ -312,6 +338,9 @@ pub(crate) struct Context {
     pub(crate) hardware: bool,
     /// Le service réseau.
     pub(crate) network: Option<Rc<RefCell<dyn Network>>>,
+    /// Le service des clés et la case où « Sécurité » dit quel écran le
+    /// dialogue doit ouvrir.
+    pub(crate) security: Option<Security>,
 }
 
 /// L'application.
@@ -327,6 +356,9 @@ pub(crate) struct SettingsApp {
     /// Ce que montre chaque rangée de la barre.
     rows: Vec<Target>,
     current: Category,
+    /// L'état du volume tel que « Sécurité » l'a montré : le panneau se
+    /// refait quand il change (déverrouillé ou verrouillé ailleurs).
+    shown_state: Option<Result<KeyState, crate::keys::KeysError>>,
     controls: Vec<(WidgetId, Control)>,
     ask: Option<ClientRequest>,
     net: NetView,
@@ -421,6 +453,7 @@ impl SettingsApp {
             panel,
             rows: Vec::new(),
             current: Category::Appearance,
+            shown_state: None,
             controls: Vec::new(),
             ask: None,
             net: NetView::default(),
@@ -502,6 +535,7 @@ impl SettingsApp {
             Category::Applications => self.applications(ui),
             Category::Privacy => self.privacy(ui),
             Category::Users => self.users(ui),
+            Category::Security => self.security(ui),
             Category::Language => self.language(ui),
             Category::Time => self.time(ui),
             Category::Storage => self.storage(ui),
@@ -814,6 +848,49 @@ impl SettingsApp {
             .or_else(|| self.net.rows.first().map(|v| v.ssid.clone()))
     }
 
+    /// « Verrouiller maintenant » : le volume se ferme, le panneau le dit,
+    /// et la demande de la phrase s'ouvre (rang `UNLOCK`).
+    fn lock_now(&mut self, ui: &mut Ui<'static, 'static>) {
+        let Some((keys, _)) = self.context.security.clone() else {
+            return;
+        };
+        let locked = keys
+            .try_borrow_mut()
+            .map_or(Err(crate::keys::KeysError::Unavailable), |mut k| k.lock());
+        match locked {
+            Ok(()) => {
+                self.show(ui, Category::Security);
+                self.ask = Some(ClientRequest::Launch(UNLOCK));
+            }
+            Err(e) => {
+                set_label(ui, self.note, e.text());
+                let _ = ui.set_hidden(self.note, false);
+            }
+        }
+    }
+
+    /// Le panneau « Sécurité » suit l'état du volume : déverrouillé par la
+    /// fenêtre de phrase, ou verrouillé ailleurs, il se refait. `true` quand
+    /// l'image a changé.
+    fn follow_volume(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        if self.current != Category::Security {
+            return false;
+        }
+        let Some((keys, _)) = self.context.security.clone() else {
+            return false;
+        };
+        let Ok(mut keys) = keys.try_borrow_mut() else {
+            return false;
+        };
+        let now = keys.state();
+        drop(keys);
+        if self.shown_state == Some(now) {
+            return false;
+        }
+        self.show(ui, Category::Security);
+        true
+    }
+
     /// Une demande au service réseau ; un refus est dit.
     fn ask_network(
         &mut self,
@@ -1011,6 +1088,96 @@ impl SettingsApp {
         Ok(())
     }
 
+    /// « Sécurité » : l'état du chiffrement des fichiers, et ce qu'on peut en
+    /// faire. Les phrases ne se tapent jamais ici : ces boutons ouvrent une
+    /// surface du système (rang `SECURITY` ou `UNLOCK`), qui efface ce qu'elle
+    /// a reçu et ne touche pas au presse-papiers.
+    fn security(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        let Some((keys, _)) = self.context.security.clone() else {
+            self.section(
+                ui,
+                "Chiffrement des fichiers",
+                &["Aucun service des clés : rien n'est chiffré ni verrouillé par ce bureau."],
+            )?;
+            return Ok(());
+        };
+        let state = keys.borrow_mut().state();
+        self.shown_state = Some(state);
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(
+            ui,
+            group,
+            "Chiffrement des fichiers",
+            font::CORPS_FORT,
+            Token::Texte,
+        )?;
+        match state {
+            Ok(KeyState::Unlocked) => {
+                Label::add(
+                    ui,
+                    group,
+                    "Vos fichiers sont protégés par une phrase secrète, et ouverts.",
+                    font::CORPS,
+                    Token::Texte,
+                )?;
+                let row = stack(ui, group, Axis::Horizontal, Space::S)?;
+                let change = Button::add(ui, row, "Changer la phrase…", ButtonKind::Normal, false)?;
+                self.controls
+                    .push((change, Control::Secure(Screen::Change)));
+                let renew = Button::add(
+                    ui,
+                    row,
+                    "Nouvelle clé de secours…",
+                    ButtonKind::Normal,
+                    false,
+                )?;
+                self.controls.push((renew, Control::Secure(Screen::Renew)));
+                let lock =
+                    Button::add(ui, row, "Verrouiller maintenant", ButtonKind::Normal, false)?;
+                self.controls.push((lock, Control::Lock));
+                Label::add(
+                    ui,
+                    group,
+                    "Changer la phrase garde la même clé de secours. Une clé neuve rend l'ancienne inutile.",
+                    font::CORPS,
+                    Token::TexteDoux,
+                )?;
+            }
+            Ok(KeyState::Locked) => {
+                Label::add(
+                    ui,
+                    group,
+                    "Vos fichiers sont verrouillés : la phrase secrète les ouvre.",
+                    font::CORPS,
+                    Token::Texte,
+                )?;
+                let open = Button::add(ui, group, "Déverrouiller…", ButtonKind::Primary, false)?;
+                self.controls.push((open, Control::Launch(UNLOCK)));
+            }
+            Ok(KeyState::Clear) => {
+                Label::add(
+                    ui,
+                    group,
+                    "Vos fichiers ne sont pas protégés. Les protéger efface le volume actuel.",
+                    font::CORPS,
+                    Token::Texte,
+                )?;
+                let open = Button::add(
+                    ui,
+                    group,
+                    "Protéger mes fichiers…",
+                    ButtonKind::Normal,
+                    false,
+                )?;
+                self.controls.push((open, Control::Launch(UNLOCK)));
+            }
+            Err(e) => {
+                Label::add(ui, group, e.text(), font::CORPS, Token::TexteDoux)?;
+            }
+        }
+        Ok(())
+    }
+
     fn language(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
         self.section(
             ui,
@@ -1118,7 +1285,7 @@ impl SettingsApp {
     fn focus_key(&self, ui: &mut Ui<'static, 'static>, key: &str) -> bool {
         let found = self.controls.iter().find(|(_, c)| match c {
             Control::Switch(d) | Control::Choices(d) => d.id == key,
-            Control::Launch(_) | Control::Net(_) => false,
+            Control::Launch(_) | Control::Net(_) | Control::Secure(_) | Control::Lock => false,
         });
         if let Some((id, _)) = found {
             focus(ui, *id);
@@ -1262,6 +1429,13 @@ impl App for SettingsApp {
                     (Control::Launch(app), ActionKind::Activated) => {
                         self.ask = Some(ClientRequest::Launch(app));
                     }
+                    (Control::Secure(screen), ActionKind::Activated) => {
+                        if let Some((_, ask)) = &self.context.security {
+                            ask.set(screen);
+                            self.ask = Some(ClientRequest::Launch(SECURITY));
+                        }
+                    }
+                    (Control::Lock, ActionKind::Activated) => self.lock_now(ui),
                     (Control::Net(Net::List), ActionKind::Selected(i)) => {
                         self.net.chosen = self.net.rows.get(i).map(|v| v.ssid.clone());
                     }
@@ -1299,7 +1473,8 @@ impl App for SettingsApp {
     }
 
     fn tick(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
-        self.follow_network(ui, false)
+        let network = self.follow_network(ui, false);
+        network | self.follow_volume(ui)
     }
 }
 
@@ -1411,14 +1586,14 @@ mod tests {
         out
     }
 
-    /// Les treize catégories, dans l'ordre prévu, chacune avec son icône
+    /// Les quatorze catégories, dans l'ordre prévu, chacune avec son icône
     /// dans l'atlas.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "lit l'atlas d'icônes entier ; sur l'hôte ; sous Miri, jaspe-icons parcourt l'atlas"
     )]
-    fn thirteen_categories_in_order_each_with_its_icon() {
+    fn fourteen_categories_in_order_each_with_its_icon() {
         let names: Vec<&str> = Category::ALL.iter().map(|c| c.name()).collect();
         assert_eq!(
             names,
@@ -1431,6 +1606,7 @@ mod tests {
                 "Applications",
                 "Confidentialité",
                 "Utilisateurs",
+                "Sécurité",
                 "Langue et région",
                 "Date et heure",
                 "Stockage",
@@ -1453,7 +1629,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "police entière, treize panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin"
+        ignore = "police entière, quatorze panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin"
     )]
     fn every_panel_says_what_it_has_and_what_is_missing() {
         let context = Context {
@@ -1473,9 +1649,10 @@ mod tests {
             storage: Some(String::from("Volume de la partition d'essai.")),
             hardware: true,
             network: None,
+            security: None,
         };
         let (mut ui, mut app) = open(context);
-        let expected: [(Category, &[&str], usize); 13] = [
+        let expected: [(Category, &[&str], usize); 14] = [
             (Category::Network, &["Tourmaline"], 0),
             (
                 Category::Display,
@@ -1496,6 +1673,7 @@ mod tests {
                 0,
             ),
             (Category::Users, &["mot de passe"], 0),
+            (Category::Security, &["Aucun service des clés"], 0),
             (Category::Language, &["Français"], 0),
             (Category::Time, &["fuseau"], 0),
             (
@@ -1526,6 +1704,127 @@ mod tests {
         assert!(tree(&mut ui).contains("pas d'inventaire"));
     }
 
+    fn secure(
+        keys: crate::fake::MemoryKeys,
+    ) -> (
+        Ui<'static, 'static>,
+        SettingsApp,
+        Rc<core::cell::Cell<Screen>>,
+        Rc<RefCell<crate::fake::MemoryKeys>>,
+    ) {
+        let keys = Rc::new(RefCell::new(keys));
+        let ask = Rc::new(core::cell::Cell::new(Screen::Change));
+        let shared: Rc<RefCell<dyn Keys>> = keys.clone();
+        let context = Context {
+            security: Some((shared, Rc::clone(&ask))),
+            ..Context::default()
+        };
+        let (ui, app) = open(context);
+        (ui, app, ask, keys)
+    }
+
+    /// « Sécurité » dit l'état du volume et n'offre que ce qui se peut :
+    /// changer la phrase et la clé sur un volume ouvert (dans une surface du
+    /// système, jamais dans « Réglages »), verrouiller, déverrouiller ou
+    /// protéger sinon.
+    /// Le panneau suit l'état du volume : verrouillé ailleurs, ou ouvert par
+    /// la fenêtre de phrase, il se refait au tour suivant sans qu'on le
+    /// quitte.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, unlock::tests::the_security_window_closes_when_the_volume_gets_locked parcourt le même suivi"
+    )]
+    fn the_security_panel_follows_the_volume_state() {
+        use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
+        use crate::keys::Keys;
+        let (mut ui, mut app, _ask, keys) =
+            secure(MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY));
+        app.show(&mut ui, Category::Security);
+        assert!(!app.tick(&mut ui), "rien n'a changé : rien à refaire");
+        keys.borrow_mut().lock().unwrap();
+        assert!(app.tick(&mut ui), "verrouillé ailleurs : le panneau change");
+        let text = tree(&mut ui);
+        assert!(text.contains("Vos fichiers sont verrouillés"), "{text}");
+        assert!(!text.contains("Changer la phrase"), "{text}");
+        keys.borrow_mut().unlock("pierre à feu".as_bytes()).unwrap();
+        assert!(
+            app.tick(&mut ui),
+            "ouvert par la phrase : le panneau change"
+        );
+        let text = tree(&mut ui);
+        assert!(text.contains("Changer la phrase…"), "{text}");
+        assert!(!app.tick(&mut ui));
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, unlock::tests::changing_the_phrase_checks_both_phrases_and_leaves_nothing_behind parcourt les mêmes écrans"
+    )]
+    fn security_offers_what_the_volume_state_allows() {
+        use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
+        let (mut ui, mut app, ask, keys) =
+            secure(MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY));
+        app.show(&mut ui, Category::Security);
+        let text = tree(&mut ui);
+        assert!(
+            text.contains("Changer la phrase…") && text.contains("Verrouiller maintenant"),
+            "{text}"
+        );
+        assert_eq!(app.controls.len(), 3);
+        // Aucun champ de saisie dans le panneau : les phrases se tapent dans
+        // la surface du système. Le seul champ de l'arbre est la recherche
+        // de la barre latérale (le rôle s'écrit en minuscules : « textfield »,
+        // y compris pour le champ secret).
+        assert_eq!(
+            text.matches("textfield").count(),
+            1,
+            "la recherche seule : {text}"
+        );
+        // « Nouvelle clé de secours… » : le dialogue le sait, la demande part.
+        let renew = app
+            .controls
+            .iter()
+            .find(|c| c.1 == Control::Secure(Screen::Renew))
+            .unwrap()
+            .0;
+        app.action(
+            &mut ui,
+            Action {
+                id: renew,
+                kind: ActionKind::Activated,
+            },
+        );
+        assert_eq!(ask.get(), Screen::Renew);
+        assert_eq!(app.request(), Some(ClientRequest::Launch(SECURITY)));
+        // « Verrouiller » : le volume se ferme, le panneau le dit, la phrase
+        // est redemandée.
+        let lock = app
+            .controls
+            .iter()
+            .find(|c| c.1 == Control::Lock)
+            .unwrap()
+            .0;
+        app.action(
+            &mut ui,
+            Action {
+                id: lock,
+                kind: ActionKind::Activated,
+            },
+        );
+        assert!(!keys.borrow().is_unlocked());
+        assert_eq!(app.request(), Some(ClientRequest::Launch(UNLOCK)));
+        let text = tree(&mut ui);
+        assert!(text.contains("Vos fichiers sont verrouillés"), "{text}");
+        assert!(app.controls.iter().any(|c| c.1 == Control::Launch(UNLOCK)));
+        // Volume en clair : protéger, avec le dialogue du déverrouillage.
+        let (mut ui, mut app, _, _) = secure(MemoryKeys::clear());
+        app.show(&mut ui, Category::Security);
+        assert!(tree(&mut ui).contains("ne sont pas protégés"));
+        assert!(app.controls.iter().any(|c| c.1 == Control::Launch(UNLOCK)));
+    }
+
     /// La recherche trouve les nouveaux panneaux par leurs mots.
     #[test]
     fn search_reaches_every_new_panel() {
@@ -1535,6 +1834,8 @@ mod tests {
             ("qwerty", Category::Input),
             ("camera", Category::Privacy),
             ("mot de passe", Category::Users),
+            ("clé de secours", Category::Security),
+            ("chiffrement", Category::Security),
             ("fuseau", Category::Time),
             ("disque", Category::Storage),
             ("mise a jour", Category::Updates),

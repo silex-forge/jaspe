@@ -65,6 +65,10 @@ pub(crate) const UNLOCK: usize = 7;
 /// d'alimentation du panneau.
 pub(crate) const POWER: usize = 8;
 
+/// Rang du dialogue « Sécurité » (changer la phrase, clé de secours neuve) :
+/// hors du lanceur, ouvert par « Réglages › Sécurité », surface du système.
+pub(crate) const SECURITY: usize = 9;
+
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
 /// Zone cliente que « Matériel » demande : quinze rangées entières.
@@ -209,14 +213,16 @@ pub(crate) struct BuiltIn {
     /// Fenêtres de « Moniteur » ouvertes : le bureau se réveille chaque
     /// seconde tant qu'il y en a.
     watchers: Rc<Cell<usize>>,
-    /// Une demande du dialogue de déverrouillage attend son tour : le
-    /// bureau se réveille tout de suite.
-    asking: Rc<Cell<bool>>,
+    /// Ce que les dialogues de déverrouillage et de sécurité partagent avec
+    /// le bureau : demandes en attente (réveil tout de suite), réponses
+    /// attendues (relevées toutes les 50 ms) et l'heure.
+    wake: unlock::Wake,
 }
 
 impl BuiltIn {
     pub(crate) fn new(assets: Assets, mut services: Services, setup: &Setup) -> Self {
         let settings = prefs::or_in_memory(services.settings.take(), setup);
+        let clock: monitor::Clock = Rc::default();
         Self {
             assets,
             services,
@@ -225,9 +231,12 @@ impl BuiltIn {
             follower: Follower::new(Rc::clone(&settings)),
             settings,
             clipboard: Rc::new(RefCell::new(MemoryClipboard::default())),
-            clock: Rc::new(Cell::new(None)),
+            clock: Rc::clone(&clock),
+            wake: unlock::Wake {
+                clock,
+                ..unlock::Wake::default()
+            },
             watchers: Rc::new(Cell::new(0)),
-            asking: Rc::new(Cell::new(false)),
         }
     }
 
@@ -345,6 +354,11 @@ impl BuiltIn {
             }),
             hardware: self.services.inventory.is_some(),
             network: self.services.network.clone(),
+            security: self
+                .services
+                .keys
+                .clone()
+                .map(|keys| (keys, Rc::clone(&self.wake.secure))),
         };
         let app = SettingsApp::open(
             &mut ui,
@@ -406,13 +420,52 @@ impl BuiltIn {
         let keys = Rc::clone(self.services.keys.as_ref()?);
         let state = keys.try_borrow_mut().ok()?.state().ok()?;
         let mut ui = self.ui().ok()?;
-        let app = UnlockApp::open(&mut ui, keys, state, Rc::clone(&self.asking)).ok()??;
+        let app = UnlockApp::open(
+            &mut ui,
+            keys,
+            state,
+            self.wake.clone(),
+            Some(Rc::clone(&self.settings)),
+        )
+        .ok()??;
         Some(Launched {
             app: String::from("Déverrouillage"),
             title: String::new(),
             icon: self.assets.atlas.id("lock"),
-            size: unlock::SIZE,
-            min: unlock::MIN,
+            size: app.screen().sizes().0,
+            min: app.screen().sizes().1,
+            client: Box::new(UiClient::new(ui, app)),
+        })
+    }
+
+    /// Le dialogue « Sécurité » (changer la phrase, clé de secours neuve),
+    /// surface du système, sur un volume ouvert.
+    fn security(&self) -> Option<Launched> {
+        let keys = Rc::clone(self.services.keys.as_ref()?);
+        let mut ui = self.ui().ok()?;
+        let app = UnlockApp::open_security(
+            &mut ui,
+            keys,
+            self.wake.secure.get(),
+            self.wake.clone(),
+            Some(Rc::clone(&self.settings)),
+        )
+        .ok()??;
+        let (name, icon) = match self.wake.secure.get() {
+            unlock::Screen::Renew => ("Clé de secours", "key"),
+            _ => ("Sécurité", "file-lock"),
+        };
+        // Demande servie : l'écran redevient celui par défaut. La fenêtre qui
+        // a demandé la confirmation d'un changement de phrase le voit et se
+        // ferme ; si le lancement échoue, la demande reste là et elle
+        // affiche la confirmation elle-même.
+        self.wake.secure.set(unlock::Screen::Change);
+        Some(Launched {
+            app: String::from(name),
+            title: String::new(),
+            icon: self.assets.atlas.id(icon),
+            size: app.screen().sizes().0,
+            min: app.screen().sizes().1,
             client: Box::new(UiClient::new(ui, app)),
         })
     }
@@ -480,6 +533,28 @@ impl BuiltIn {
     }
 }
 
+/// Les applications à instance unique.
+const fn is_single(app: usize) -> bool {
+    app == ABOUT || app == HARDWARE || app == SETTINGS || app == UNLOCK || app == POWER
+}
+
+/// Les rangs des surfaces du système.
+const fn is_system(app: usize) -> bool {
+    app == UNLOCK || app == POWER || app == SECURITY
+}
+
+/// Qui peut en lancer quel autre : une surface du système (phrase, sécurité,
+/// arrêt) ne s'ouvre que depuis une autre surface du système, ou depuis
+/// « Réglages » pour la phrase et la sécurité.
+const fn may_launch(from: Option<usize>, app: usize) -> bool {
+    let from_system = match from {
+        Some(f) => is_system(f),
+        None => false,
+    };
+    let from_settings = matches!(from, Some(SETTINGS));
+    !is_system(app) || from_system || (from_settings && (app == UNLOCK || app == SECURITY))
+}
+
 impl Shell for BuiltIn {
     fn launch(&mut self, app: usize) -> Option<Launched> {
         match app {
@@ -492,6 +567,7 @@ impl Shell for BuiltIn {
             MONITOR => self.monitor(),
             UNLOCK => self.unlock(),
             POWER => self.power(),
+            SECURITY => self.security(),
             _ => None,
         }
     }
@@ -499,7 +575,13 @@ impl Shell for BuiltIn {
     /// Le déverrouillage demande la phrase secrète : c'est le système qui
     /// parle, le compositeur le signe.
     fn system(&self, app: usize) -> bool {
-        app == UNLOCK || app == POWER
+        is_system(app)
+    }
+
+    /// « Réglages » ouvre les surfaces du système qui le concernent (phrase,
+    /// sécurité) ; aucune autre application ordinaire n'ouvre le système.
+    fn may_launch(&self, from: Option<usize>, app: usize) -> bool {
+        may_launch(from, app)
     }
 
     fn power_dialog(&self) -> Option<usize> {
@@ -508,20 +590,36 @@ impl Shell for BuiltIn {
 
     /// « À propos », « Matériel » et « Réglages » n'ont rien à montrer
     /// deux fois ; « Notes » ouvre un document par fenêtre, « Fichiers » un
-    /// dossier.
+    /// dossier. « Sécurité » n'est pas à instance unique : relancée pour un
+    /// autre écran (changer la phrase, puis une clé neuve), la fenêtre
+    /// existante resterait sur le premier, d'une autre hauteur.
     fn single(&self, app: usize) -> bool {
-        app == ABOUT || app == HARDWARE || app == SETTINGS || app == UNLOCK || app == POWER
+        is_single(app)
     }
 
     /// Donne l'heure aux fenêtres de « Moniteur » et demande un réveil à
     /// la seconde suivante tant qu'il y en a une.
     fn tick(&mut self, now: u64) -> Option<u64> {
         self.clock.set(Some(now));
+        // Des réglages pris quand le volume s'est ouvert : relus maintenant.
+        if self.wake.reload.get()
+            && let Ok(mut settings) = self.settings.try_borrow_mut()
+        {
+            self.wake.reload.set(false);
+            let _ = settings.reload();
+        }
         let second = (self.watchers.get() > 0).then(|| {
             now.saturating_add(1000_u64.saturating_sub(now.checked_rem(1000).unwrap_or(0)))
         });
         // Une demande en attente : tout de suite.
-        if self.asking.get() { Some(now) } else { second }
+        if self.wake.asking.get() > 0 {
+            Some(now)
+        } else if self.wake.polling.get() > 0 || self.wake.reload.get() {
+            let soon = now.saturating_add(50);
+            Some(second.map_or(soon, |s| s.min(soon)))
+        } else {
+            second
+        }
     }
 
     /// Ce que le magasin de réglages a changé pour le bureau.
@@ -690,6 +788,26 @@ impl<A: App> Client for UiClient<A> {
 #[cfg(test)]
 mod tests {
     extern crate std;
+
+    /// Une application ordinaire n'ouvre pas le système ; « Réglages » ouvre
+    /// la phrase et la sécurité (pas l'arrêt) ; le système ouvre le système.
+    #[test]
+    fn only_the_system_and_settings_may_launch_system_surfaces() {
+        use super::{FILES, NOTES, POWER, SECURITY, SETTINGS, UNLOCK, may_launch};
+        for app in [UNLOCK, POWER, SECURITY] {
+            assert!(!may_launch(Some(FILES), app), "Fichiers ne le peut pas");
+            assert!(!may_launch(Some(NOTES), app), "Notes ne le peut pas");
+            assert!(!may_launch(None, app), "un inconnu non plus");
+            assert!(may_launch(Some(UNLOCK), app), "le système le peut");
+        }
+        assert!(may_launch(Some(SETTINGS), UNLOCK));
+        assert!(may_launch(Some(SETTINGS), SECURITY));
+        assert!(!may_launch(Some(SETTINGS), POWER), "l'arrêt a son bouton");
+        assert!(
+            may_launch(Some(FILES), NOTES),
+            "les applications entre elles"
+        );
+    }
 
     use super::*;
     use crate::{ABOUT, NOTES};

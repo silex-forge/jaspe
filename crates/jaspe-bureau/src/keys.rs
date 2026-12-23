@@ -35,6 +35,9 @@ pub enum KeysError {
     Denied,
     /// Le service ne répond pas, ou répond n'importe quoi.
     Unavailable,
+    /// Une demande précédente n'est pas encore rendue : le service n'en
+    /// accepte pas de seconde (`start` la refuse).
+    Busy,
 }
 
 impl KeysError {
@@ -46,8 +49,74 @@ impl KeysError {
             Self::NoEntropy => "Cette machine ne peut pas chiffrer pour l'instant.",
             Self::Denied => "Ce bureau n'a pas le droit de gérer les clés.",
             Self::Unavailable => "Le service des clés ne répond pas.",
+            Self::Busy => "Une demande précédente est encore en cours. Patientez un instant.",
         }
     }
+}
+
+/// Une demande au service des clés, pour [`Keys::start`]. Les secrets sont
+/// prêtés en tranches : le service les copie dans son message, l'appelant
+/// les met à zéro dès que `start` a rendu la main.
+#[derive(Clone, Copy)]
+pub enum KeysCall<'a> {
+    /// [`Keys::unlock`].
+    Unlock(&'a [u8]),
+    /// [`Keys::unlock_with_recovery`].
+    UnlockWithRecovery(&'a [u8]),
+    /// [`Keys::activate`].
+    Activate(&'a [u8]),
+    /// [`Keys::change_passphrase`].
+    ChangePassphrase {
+        /// La phrase actuelle.
+        old: &'a [u8],
+        /// La phrase neuve.
+        new: &'a [u8],
+    },
+    /// [`Keys::new_recovery`].
+    NewRecovery(&'a [u8]),
+    /// [`Keys::lock`].
+    Lock,
+}
+
+// Jamais le contenu d'un secret dans un `Debug`.
+impl core::fmt::Debug for KeysCall<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Unlock(_) => "KeysCall::Unlock(..)",
+            Self::UnlockWithRecovery(_) => "KeysCall::UnlockWithRecovery(..)",
+            Self::Activate(_) => "KeysCall::Activate(..)",
+            Self::ChangePassphrase { .. } => "KeysCall::ChangePassphrase(..)",
+            Self::NewRecovery(_) => "KeysCall::NewRecovery(..)",
+            Self::Lock => "KeysCall::Lock",
+        })
+    }
+}
+
+/// La réponse d'une demande qui a réussi.
+#[derive(Clone, PartialEq, Eq)]
+pub enum KeysReply {
+    /// Fait.
+    Done,
+    /// Fait, avec le texte d'une clé de secours à montrer une fois.
+    Recovery(Vec<u8>),
+}
+
+impl core::fmt::Debug for KeysReply {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::Done => "KeysReply::Done",
+            Self::Recovery(_) => "KeysReply::Recovery(..)",
+        })
+    }
+}
+
+/// Ce que rend [`Keys::start`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Started {
+    /// La réponse est déjà là (service synchrone).
+    Done(Result<KeysReply, KeysError>),
+    /// La demande est partie : la réponse viendra par [`Keys::poll`].
+    Waiting,
 }
 
 /// Le service des clés, vu du dialogue. Chaque appel est borné : il rend
@@ -81,4 +150,66 @@ pub trait Keys {
     /// # Errors
     /// [`KeysError::NoEntropy`], ou tout autre refus du service.
     fn activate(&mut self, phrase: &[u8]) -> Result<Vec<u8>, KeysError>;
+
+    /// Change la phrase d'un volume **ouvert** : `old` est vérifiée, la clé
+    /// du volume est ré-enveloppée sous `new`. La clé de secours reste
+    /// valable. Par défaut : le service ne le fait pas.
+    ///
+    /// # Errors
+    /// [`KeysError::WrongSecret`] (`old` fausse), [`KeysError::Denied`] (par
+    /// défaut, ou volume non ouvert), ou tout autre refus du service.
+    fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> Result<(), KeysError> {
+        let _ = (old, new);
+        Err(KeysError::Denied)
+    }
+
+    /// Tire une clé de secours **neuve** (l'ancienne ne vaut plus) après
+    /// avoir vérifié `phrase`, et rend son texte, à montrer une fois ; comme
+    /// [`Keys::activate`], l'appelant le met à zéro dès qu'il l'a montré.
+    /// Par défaut : le service ne le fait pas.
+    ///
+    /// # Errors
+    /// [`KeysError::WrongSecret`], [`KeysError::NoEntropy`],
+    /// [`KeysError::Denied`] (par défaut), ou tout autre refus.
+    fn new_recovery(&mut self, phrase: &[u8]) -> Result<Vec<u8>, KeysError> {
+        let _ = phrase;
+        Err(KeysError::Denied)
+    }
+
+    /// Verrouille tout de suite : la clé du volume est oubliée, `state`
+    /// rend `Locked`, les fichiers répondent « verrouillé ». Par défaut :
+    /// le service ne le fait pas.
+    ///
+    /// # Errors
+    /// [`KeysError::Denied`] (par défaut) ou tout autre refus du service.
+    fn lock(&mut self) -> Result<(), KeysError> {
+        Err(KeysError::Denied)
+    }
+
+    /// Lance une demande **sans figer la fenêtre**. Par défaut, l'appel
+    /// synchrone correspondant est fait ici et la réponse rendue tout de
+    /// suite (`Started::Done`) : un service synchrone n'a rien à changer.
+    /// Un service qui sait envoyer sans attendre rend `Started::Waiting`
+    /// et répond par [`Keys::poll`]. Il copie les secrets prêtés dans son
+    /// message et met sa copie à zéro avant de rendre la main.
+    fn start(&mut self, call: KeysCall<'_>) -> Started {
+        Started::Done(match call {
+            KeysCall::Unlock(p) => self.unlock(p).map(|()| KeysReply::Done),
+            KeysCall::UnlockWithRecovery(k) => {
+                self.unlock_with_recovery(k).map(|()| KeysReply::Done)
+            }
+            KeysCall::Activate(p) => self.activate(p).map(KeysReply::Recovery),
+            KeysCall::ChangePassphrase { old, new } => {
+                self.change_passphrase(old, new).map(|()| KeysReply::Done)
+            }
+            KeysCall::NewRecovery(p) => self.new_recovery(p).map(KeysReply::Recovery),
+            KeysCall::Lock => self.lock().map(|()| KeysReply::Done),
+        })
+    }
+
+    /// La réponse de la demande lancée par [`Keys::start`] (`Waiting`) :
+    /// `None` tant qu'elle n'est pas arrivée, sans jamais attendre.
+    fn poll(&mut self) -> Option<Result<KeysReply, KeysError>> {
+        None
+    }
 }

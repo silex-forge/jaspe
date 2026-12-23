@@ -82,6 +82,35 @@ repartir() {
             }'
 }
 
+# Plafonds propres (MIRI_PLAFONDS, par défaut outils/miri-plafonds.txt) : un
+# essai insécable a son propre plafond de durée, inscrit avec sa raison :
+#   # Plafond propre — <pourquoi il ne se scinde pas>
+#   <secondes> <paquet> <cible> <nom>
+# Refusés : une entrée sans raison, un plafond illisible ou au-dessus de 400 s,
+# un essai qui n'existe plus dans la liste.
+plafonds() {
+    local list="$1" file="${MIRI_PLAFONDS:-outils/miri-plafonds.txt}" bad
+    [[ -f "$file" ]] || return 0
+    bad="$(awk -F'\t' -v listfile="$list" '
+        BEGIN { while ((getline line < listfile) > 0) { split(line, f, "\t"); exists[f[1] " " f[2] " " f[3]] = 1 } }
+        function say(msg) { print msg; n++ }
+        /^# Plafond propre —/ { reason = $0; sub(/^# Plafond propre —[ ]*/, "", reason); next }
+        /^#/ || /^$/ { next }
+        {
+            split($0, f, " "); cap = f[1]; key = f[2] " " f[3] " " f[4]
+            if (reason == "") say("plafond sans raison : " key)
+            else if (cap !~ /^[0-9]+$/) say("plafond illisible : " $0)
+            else if (cap + 0 > 400) say("plafond au-dessus de 400 s : " key " (" cap ")")
+            if (!(key in exists)) say("l\047essai n\047existe plus : " key)
+            reason = ""
+        }' "$file")"
+    if [[ -n "$bad" ]]; then
+        echo "tranches Miri : plafonds propres refusés ($file) :" >&2
+        echo "$bad" | sed -n 1,20p >&2
+        return 1
+    fi
+}
+
 verifier() {
     local n="$1" durations="$2" list="$3" out got want
     out="$(mktemp)"
@@ -112,6 +141,7 @@ verifier() {
         echo "$unknown" >&2
         return 1
     fi
+    plafonds "$list" || return 1
     repartir "$n" "$durations" <"$list" >"$out"
     want="$(wc -l <"$list")"
     got="$(wc -l <"$out")"
@@ -162,9 +192,34 @@ verifier() {
         function min_load(l, k,   s, m) { m = l[1]; for (s = 2; s <= k; s++) if (l[s] < m) m = l[s]; return m }' "$out"
 }
 
+# Réductions sous Miri : tout `cfg!(miri)` ou `cfg(miri)` d'un essai qui en
+# change la taille (hors `cfg_attr(miri, ignore = …)`, qui a son inscription
+# aux ignorés) doit être inscrit dans outils/miri-ignores.txt (MIRI_REDUCTIONS) : « réduit <fichier> <n> »
+# précédé de « # Réduit sous Miri — <raison> ». Règle du 2026-12-23 : on ne
+# réduit jamais ce qu'un essai couvre pour tenir un plafond de durée, on le
+# scinde ; les inscriptions existantes sont celles d'avant la règle, à
+# relire. Un fichier non inscrit, ou dont le nombre a bougé, échoue.
+reductions() {
+    local ignores="${MIRI_REDUCTIONS:-outils/miri-ignores.txt}" found want diff
+    # Une ligne par occurrence ; les `cfg_attr(miri, ignore …)` ne comptent
+    # pas (ils ont leur inscription aux ignorés).
+    found="$(grep -rHE 'cfg!\(miri\)|cfg\((not\()?miri' --include=*.rs crates 2>/dev/null \
+        | grep -vE 'cfg_attr\(\s*miri\s*,' | cut -d: -f1 | sort | uniq -c | awk '{ print $2 " " $1 }' || true)"
+    want="$(awk '$1 == "réduit" { print $2 " " $3 }' "$ignores" | sort)"
+    diff="$(diff <(echo "$want") <(echo "$found") || true)"
+    if [[ -n "$diff" ]]; then
+        echo "réductions sous Miri : écart entre les cfg(miri) du code (>) et les inscriptions de $ignores (<)." >&2
+        echo "Un essai ne se réduit pas sous Miri pour tenir un plafond : on le scinde. Sinon, inscrire « # Réduit sous Miri — raison » puis « réduit <fichier> <n> » :" >&2
+        echo "$diff" | sed -n 1,20p >&2
+        return 1
+    fi
+    echo "réductions sous Miri : $(wc -l <<<"$found") fichiers, tous inscrits"
+}
+
 case "${1:-}" in
+    reductions) reductions ;;
     accord) accord "$2" "$3" ;;
     repartir) repartir "$2" "$3" ;;
     verifier) verifier "$2" "$3" "${4:-/dev/stdin}" ;;
-    *) echo "usage : $0 accord <check.sh> <ci.yml> | repartir <n> <durées> | verifier <n> <durées> <liste>" >&2; exit 2 ;;
+    *) echo "usage : $0 accord <check.sh> <ci.yml> | reductions | repartir <n> <durées> | verifier <n> <durées> <liste>" >&2; exit 2 ;;
 esac

@@ -91,20 +91,44 @@ fn compare(icon: &Icon, size: IconSize, paint: &Paint, colors: &[Color], line: b
     }
 }
 
-#[test]
-fn drawn_planes_equal_the_direct_render() {
+/// Un logo, deux peintures, à une taille. Un essai par taille (et un pour le
+/// gabarit) : le tout est trop long sous Miri pour un seul, et ensemble ils
+/// couvrent exactement les mêmes comparaisons.
+fn compare_both_paints(size: IconSize) {
     let logo = logo();
     let lit: Vec<Color> = logo.colors.iter().map(|&c| opaque(c)).collect();
-    for size in [IconSize::S16, IconSize::S24, IconSize::S32, IconSize::S48] {
-        compare(&logo, size, &PAINT4, &lit, false);
-        compare(
-            &logo,
-            size,
-            &Paint::Line(Color::rgb(90, 0, 0)),
-            &[Color::rgb(90, 0, 0)],
-            true,
-        );
-    }
+    compare(&logo, size, &PAINT4, &lit, false);
+    compare(
+        &logo,
+        size,
+        &Paint::Line(Color::rgb(90, 0, 0)),
+        &[Color::rgb(90, 0, 0)],
+        true,
+    );
+}
+
+#[test]
+fn drawn_planes_equal_the_direct_render_at_16_px() {
+    compare_both_paints(IconSize::S16);
+}
+
+#[test]
+fn drawn_planes_equal_the_direct_render_at_24_px() {
+    compare_both_paints(IconSize::S24);
+}
+
+#[test]
+fn drawn_planes_equal_the_direct_render_at_32_px() {
+    compare_both_paints(IconSize::S32);
+}
+
+#[test]
+fn drawn_planes_equal_the_direct_render_at_48_px() {
+    compare_both_paints(IconSize::S48);
+}
+
+#[test]
+fn drawn_planes_equal_the_direct_render_for_the_template() {
     let Paint::Color(c4) = PAINT4 else {
         unreachable!()
     };

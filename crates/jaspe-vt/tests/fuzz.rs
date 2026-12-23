@@ -148,19 +148,17 @@ fn mutated_real_sequences_never_panic() {
     }
 }
 
-#[test]
-fn hostile_sequences_never_panic() {
-    let mut rng = Rng::from_env(0x5eed_0003);
-    let seed = rng.seed();
-    // Sous Miri, des tailles réduites qui dépassent encore chaque borne
-    // (32 paramètres, 4 096 octets d'OSC, nombres au-delà de u16).
+/// Les séquences hostiles ; sous Miri, des tailles réduites qui dépassent
+/// encore chaque borne (32 paramètres, 4 096 octets d'OSC, nombres
+/// au-delà de u16).
+fn hostile() -> Vec<Vec<u8>> {
     let small = cfg!(miri);
     let huge = "9".repeat(if small { 40 } else { 4000 });
     let many = "1;".repeat(if small { 100 } else { 5000 });
     let subs = "1:".repeat(if small { 100 } else { 5000 });
     let osc = "a".repeat(if small { 4200 } else { 100_000 });
     let repeat = |n: usize| if small { n / 20 } else { n };
-    let hostile: Vec<Vec<u8>> = vec![
+    vec![
         format!("\x1b[{huge};{huge}H\x1b[{huge}@\x1b[{huge}L\x1b[{huge}S\x1b[{huge}T").into_bytes(),
         format!("\x1b[{many}m\x1b[?{many}h\x1b[{subs}m").into_bytes(),
         format!("\x1b]2;{osc}\x07\x1b]8;;{osc}\x1b\\x\x1b]52;c;{osc}\x07").into_bytes(),
@@ -177,12 +175,33 @@ fn hostile_sequences_never_panic() {
         "\x1b[?1049hx\r\n\x1b[?1049l\x1b[?47h\x1b[?1047l"
             .repeat(repeat(1000))
             .into_bytes(),
-    ];
-    for bytes in &hostile {
+    ]
+}
+
+/// Chaque séquence hostile, `iterations(3)` fois, pour celles dont le rang
+/// a le reste `part` modulo deux : les deux essais couvrent ensemble toutes
+/// les séquences, chacune assez courte pour tenir sous Miri.
+fn run_hostile(seed_base: u64, part: usize) {
+    let mut rng = Rng::from_env(seed_base);
+    let seed = rng.seed();
+    for (i, bytes) in hostile().iter().enumerate() {
+        if i % 2 != part {
+            continue;
+        }
         for _ in 0..iterations(3) {
             run(&mut rng, bytes, seed);
         }
     }
+}
+
+#[test]
+fn hostile_sequences_never_panic_even_ranks() {
+    run_hostile(0x5eed_0003, 0);
+}
+
+#[test]
+fn hostile_sequences_never_panic_odd_ranks() {
+    run_hostile(0x5eed_0013, 1);
 }
 
 /// L'analyseur seul, sur des octets au hasard : chaque appel reçoit des

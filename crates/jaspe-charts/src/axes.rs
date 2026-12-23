@@ -2,8 +2,6 @@
 //! qui les règle ensemble — la place des étiquettes, la zone de tracé qui
 //! reste — pour que tous les graphes soient gradués de la même façon.
 
-use alloc::string::String;
-
 use jaspe_geom::Rect;
 use jaspe_raster::{Canvas, Color};
 
@@ -145,8 +143,24 @@ pub struct Axes<'a> {
     pub time: Option<&'a [(usize, &'a str)]>,
 }
 
+/// Largeur de la marge gauche d'un tracé : celle de la **plus large**
+/// graduation (« 1,5 Mo/s » est plus large que « 0 Mo/s » et que le
+/// maximum), plus l'espace avant le tracé. Jamais une graduation coupée.
+#[must_use]
+pub fn y_gutter(text: &TextPainter, k: i32, axis: Axis, q: Quantity) -> i32 {
+    let px = TICK_PX.saturating_mul(k);
+    let mut widest = text
+        .width(Face::Mono, px, &q.tick(axis.max, axis.max))
+        .max(text.width(Face::Mono, px, &q.tick(0, axis.max)));
+    for v in axis.ticks() {
+        widest = widest.max(text.width(Face::Mono, px, &q.tick(v, axis.max)));
+    }
+    widest.saturating_add(k.saturating_mul(10))
+}
+
 /// Place les axes dans `outer` et rend la zone de tracé qui reste, ou
-/// `None` quand `outer` est trop petite pour un graphe lisible.
+/// `None` quand `outer` est trop petite pour un graphe lisible (la marge
+/// gauche vient de [`y_gutter`]).
 pub fn frame(
     canvas: &mut Canvas<'_>,
     text: &mut TextPainter,
@@ -156,14 +170,7 @@ pub fn frame(
     axes: &Axes<'_>,
 ) -> Option<Plot> {
     let px = TICK_PX.saturating_mul(k);
-    let (top, zero): (String, String) = (
-        axes.quantity.tick(axes.axis.max, axes.axis.max),
-        axes.quantity.tick(0, axes.axis.max),
-    );
-    let gutter = text
-        .width(Face::Mono, px, &top)
-        .max(text.width(Face::Mono, px, &zero))
-        .saturating_add(k.saturating_mul(10));
+    let gutter = y_gutter(text, k, axes.axis, axes.quantity);
     let below = if axes.time.is_some() { 24 } else { 6 };
     let rect = Rect::from_ltrb(
         outer.x0().saturating_add(gutter),

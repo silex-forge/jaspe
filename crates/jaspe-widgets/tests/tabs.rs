@@ -329,6 +329,9 @@ fn the_cross_shows_on_the_active_or_hovered_tab_and_asks_to_close() {
     );
 }
 
+/// Chaque mise en page de quatre longs libellés coûte cher sous Miri : le
+/// cas est coupé en trois essais (large et moyen, très étroit, libellé
+/// démesuré), qui couvrent ensemble exactement ce que couvrait un seul.
 #[test]
 fn tabs_shrink_to_the_minimum_and_the_active_one_keeps_its_label() {
     let env = Env::new();
@@ -350,11 +353,21 @@ fn tabs_shrink_to_the_minimum_and_the_active_one_keeps_its_label() {
     assert!(w[1] < natural[1] && w[1] >= 64, "{w:?}");
     assert_eq!((w[1], w[2]), (w[2], w[3]), "les autres partagent le reste");
     assert!(more(&ui, t).is_none(), "tout tient encore");
-    // Très étroite : l'actif est borné à 60 % de la barre.
+}
+
+#[test]
+fn the_active_tab_is_bounded_to_sixty_percent_of_a_very_narrow_bar() {
+    let env = Env::new();
+    let long = "Journal du noyau de Silex";
+    let labels = [long, long, long, long];
     let (ui, t) = setup(&env, &labels, false, 300);
     let w = widths(&ui, t, 4);
     assert_eq!(w[0], 180, "60 % de 300 : {w:?}");
-    // Un libellé plus long que 240 px ne dépasse jamais 240.
+}
+
+#[test]
+fn a_label_longer_than_240_px_never_exceeds_240() {
+    let env = Env::new();
     let huge = "Un libellé d'onglet vraiment beaucoup trop long pour tenir en entier";
     let (ui, t) = setup(&env, &[huge, huge], false, 1200);
     assert_eq!(widths(&ui, t, 2), [240, 240]);

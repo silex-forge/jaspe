@@ -145,7 +145,7 @@ chmod +x "$fake/miri/cargo"
 echo "jaspe-geom --lib deux" >"$work/inscrit.txt"
 miri_gate() {
     local mode="$1" list="$2"
-    ESSAI_MIRI="$mode" MIRI_IGNORES="$list" MIRI_WORK="$work/miri-$mode" MIRI_JOBS=8 MIRI_SHARD=1/1 MIRI_SLICES_ESSAI=1 MIRI_TIMES="$work/miri-times" MIRI_SANS_DUREE=1 \
+    ESSAI_MIRI="$mode" MIRI_IGNORES="$list" MIRI_WORK="$work/miri-$mode" MIRI_JOBS=8 MIRI_SHARD=1/1 MIRI_SLICES_ESSAI=1 MIRI_TIMES="$work/miri-times" MIRI_SANS_DUREE=1 MIRI_PLAFONDS=/dev/null \
         PATH="$fake/miri:$PATH" "$root/check.sh" --miri-only
 }
 expect 0 ' verts, 0 ignorés .*, 0 en échec' "Miri tout vert" -- miri_gate vert "$work/aucun-ignore.txt"
@@ -195,24 +195,54 @@ expect 1 '1 essayées, 0 tuées, .* 1 qui ne compilent pas' "bilan : seul mutant
 
 # ---- 4. Tranches de Miri : la porte découpe comme la CI -------------------
 t="$root/outils/tranches-miri.sh"
-expect 0 'tranches Miri : 12 tranches, d.accord' "tranches : check.sh et ci.yml d'accord" -- \
+expect 0 'tranches Miri : 20 tranches, d.accord' "tranches : check.sh et ci.yml d'accord" -- \
     "$t" accord "$root/check.sh" "$root/.github/workflows/ci.yml"
 mkdir -p "$work/tranches"
-sed 's/shard: \[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12\]/shard: [1, 2, 3, 4, 5, 6]/' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-six.yml"
-expect 1 'check.sh en annonce 12 .*la matrice .* dit « 1, 2, 3, 4, 5, 6 »' "tranches : matrice de la CI à six" -- \
+sed 's/shard: \[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20\]/shard: [1, 2, 3, 4, 5, 6]/' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-six.yml"
+expect 1 'check.sh en annonce 20 .*la matrice .* dit « 1, 2, 3, 4, 5, 6 »' "tranches : matrice de la CI à six" -- \
     "$t" accord "$root/check.sh" "$work/tranches/ci-six.yml"
-sed 's|MIRI_SHARD: "${{ matrix.shard }}/12"|MIRI_SHARD: "${{ matrix.shard }}/6"|' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-shard.yml"
-expect 1 'MIRI_SHARD de .* ne dit pas /12' "tranches : MIRI_SHARD de la CI à six" -- \
+sed 's|MIRI_SHARD: "${{ matrix.shard }}/20"|MIRI_SHARD: "${{ matrix.shard }}/6"|' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-shard.yml"
+expect 1 'MIRI_SHARD de .* ne dit pas /20' "tranches : MIRI_SHARD de la CI à six" -- \
     "$t" accord "$root/check.sh" "$work/tranches/ci-shard.yml"
 grep -v 'MIRI_SLICE_SECONDS' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-libre.yml"
 expect 1 'ne chronomètre pas ses tranches' "tranches : la CI sans chronomètre" -- \
     "$t" accord "$root/check.sh" "$work/tranches/ci-libre.yml"
-sed 's/^MIRI_SLICES=12$/MIRI_SLICES=7/' "$root/check.sh" >"$work/tranches/check-sept.sh"
+sed 's/^MIRI_SLICES=20$/MIRI_SLICES=7/' "$root/check.sh" >"$work/tranches/check-sept.sh"
 expect 1 'check.sh en annonce 7' "tranches : check.sh à sept" -- \
     "$t" accord "$work/tranches/check-sept.sh" "$root/.github/workflows/ci.yml"
 sed 's/timeout-minutes: 20/timeout-minutes: 40/' "$root/.github/workflows/ci.yml" >"$work/tranches/ci-delai.yml"
 expect 1 'délai de 20 minutes .* a bougé' "tranches : délai du travail relevé" -- \
     "$t" accord "$root/check.sh" "$work/tranches/ci-delai.yml"
+# Réductions sous Miri : tous les cfg(miri) sont inscrits ; une inscription
+# absente (ou en trop) fait échouer.
+expect 0 'réductions sous Miri : [0-9]+ fichiers, tous inscrits' "réductions : toutes inscrites" -- \
+    "$t" reductions
+: >"$work/tranches/aucune-inscription"
+expect 1 'réductions sous Miri : écart' "réductions : aucune inscription" -- \
+    env MIRI_REDUCTIONS="$work/tranches/aucune-inscription" "$t" reductions
+grep -v '^réduit crates/jaspe-vt/tests/fuzz.rs ' "$root/outils/miri-ignores.txt" >"$work/tranches/sans-vt"
+expect 1 'jaspe-vt/tests/fuzz.rs' "réductions : un fichier non inscrit" -- \
+    env MIRI_REDUCTIONS="$work/tranches/sans-vt" "$t" reductions
+# Plafonds propres : un essai insécable a son plafond, inscrit avec sa raison
+# (outils/miri-plafonds.txt) ; `verifier` refuse une entrée sans raison, au-delà
+# de 400 s, ou dont l'essai n'existe plus ; check.sh l'applique à cet essai
+# seul.
+mkdir -p "$work/plafonds"
+printf 'p\t--lib\tt01\np\t--lib\tt02\n' >"$work/plafonds/liste"
+printf '5 p --lib t01\n5 p --lib t02\n' >"$work/plafonds/durees"
+verif() { MIRI_IGNORES=/dev/null MIRI_PLAFONDS="$1" "$t" verifier 2 "$work/plafonds/durees" "$work/plafonds/liste"; }
+printf '# Plafond propre — un seul rendu entier, rien à couper\n300 p --lib t01\n' >"$work/plafonds/bon"
+expect 0 'tranches Miri : 2 tests en 2 tranches' "plafonds : une entrée justifiée" -- verif "$work/plafonds/bon"
+printf '300 p --lib t01\n' >"$work/plafonds/sans-raison"
+expect 1 'plafond sans raison' "plafonds : sans raison" -- verif "$work/plafonds/sans-raison"
+printf '# Plafond propre —\n300 p --lib t01\n' >"$work/plafonds/raison-vide"
+expect 1 'plafond sans raison' "plafonds : raison vide" -- verif "$work/plafonds/raison-vide"
+printf '# Plafond propre — trop haut\n401 p --lib t01\n' >"$work/plafonds/haut"
+expect 1 'plafond au-dessus de 400' "plafonds : au-dessus de 400 s" -- verif "$work/plafonds/haut"
+printf '# Plafond propre — disparu\n300 p --lib t99\n' >"$work/plafonds/disparu"
+expect 1 "l'essai n'existe plus" "plafonds : essai disparu" -- verif "$work/plafonds/disparu"
+printf '# Plafond propre — pas un nombre\nabc p --lib t01\n' >"$work/plafonds/nan"
+expect 1 'plafond illisible' "plafonds : valeur illisible" -- verif "$work/plafonds/nan"
 # Répartition : 60 tests, dont quelques longs ; chacun dans une seule tranche.
 : >"$work/tranches/liste"
 : >"$work/tranches/durees"
@@ -221,7 +251,7 @@ for i in $(seq 1 60); do
     printf '%d p --lib t%02d\n' "$(((i * 37) % 53 + 3))" "$i" >>"$work/tranches/durees"
 done
 : >"$work/tranches/aucun-ignore"
-export MIRI_IGNORES="$work/tranches/aucun-ignore"
+export MIRI_IGNORES="$work/tranches/aucun-ignore" MIRI_PLAFONDS=/dev/null
 expect 0 'tranches Miri : 60 tests en 12 tranches' "tranches : partition exacte et équilibrée" -- \
     "$t" verifier 12 "$work/tranches/durees" "$work/tranches/liste"
 # Un test plus lourd que la moyenne de tranche, seul : refusé d'équilibre.

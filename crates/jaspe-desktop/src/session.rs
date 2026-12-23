@@ -96,6 +96,10 @@ pub enum ClientRequest {
     /// Changer le titre de son document dans la barre de titre (vide : le
     /// nom de l'application seul).
     Title(String),
+    /// Éteindre : demandé par la confirmation d'arrêt, que le bureau
+    /// n'honore que d'une **surface du système** ([`Shell::system`]) ; une
+    /// application ordinaire qui le demande n'est pas écoutée.
+    PowerOff,
 }
 
 /// Demandes lues après un événement, au plus.
@@ -159,6 +163,15 @@ pub trait Shell {
     /// application ne peut pas s'en donner l'air. Par défaut : non.
     fn system(&self, _app: usize) -> bool {
         false
+    }
+
+    /// Rang de l'application qui **confirme l'arrêt** : le bouton
+    /// d'alimentation l'ouvre au lieu d'éteindre d'un clic, et elle seule
+    /// (une surface du système) peut ensuite demander
+    /// [`ClientRequest::PowerOff`]. Par défaut : pas de confirmation, le
+    /// bouton éteint (après avoir consulté les fenêtres).
+    fn power_dialog(&self) -> Option<usize> {
+        None
     }
 
     /// Les réglages du bureau changés depuis la dernière lecture, dans
@@ -288,6 +301,8 @@ pub struct Session<'f, 'a> {
     requests: Vec<Request>,
     /// Lancements demandés par les applications, pas encore faits.
     asked: Vec<usize>,
+    /// L'arrêt confirmé par une surface du système, à traiter au prochain tour.
+    powering: bool,
     /// Fenêtres que leur application demande à fermer.
     closing: Vec<WindowId>,
     /// L'heure est-elle montrée dans le panneau ?
@@ -330,6 +345,7 @@ impl<'f, 'a> Session<'f, 'a> {
             clients: Vec::new(),
             requests: Vec::new(),
             asked: Vec::new(),
+            powering: false,
             closing: Vec::new(),
             clock_shown: true,
         };
@@ -693,6 +709,12 @@ impl<'f, 'a> Session<'f, 'a> {
 
     /// Un tour de l'application de `window` : `event`, ou rien de neuf.
     fn turn(&mut self, window: WindowId, event: Option<ClientEvent>) -> Result<(), DesktopError> {
+        let rank = self
+            .clients
+            .iter()
+            .find(|c| c.0 == window)
+            .and_then(|c| c.1);
+        let trusted = rank.is_some_and(|a| self.shell.system(a));
         let Some((_, _, client)) = self.clients.iter_mut().find(|c| c.0 == window) else {
             return Ok(());
         };
@@ -722,7 +744,8 @@ impl<'f, 'a> Session<'f, 'a> {
                     // Titre refusé (budget de texte) : l'ancien reste.
                     Ok(()) | Err(_) => {}
                 },
-                ClientRequest::Launch(_) | ClientRequest::Close => {}
+                ClientRequest::PowerOff if trusted => self.powering = true,
+                ClientRequest::Launch(_) | ClientRequest::Close | ClientRequest::PowerOff => {}
             }
         }
         // Un tampon neuf est à montrer en entier, quoi qu'en dise
@@ -743,8 +766,12 @@ impl<'f, 'a> Session<'f, 'a> {
             let events: Vec<DesktopEvent> = self.desktop.drain().collect();
             let asked = core::mem::take(&mut self.asked);
             let closing = core::mem::take(&mut self.closing);
-            if events.is_empty() && asked.is_empty() && closing.is_empty() {
+            let powering = core::mem::take(&mut self.powering);
+            if events.is_empty() && asked.is_empty() && closing.is_empty() && !powering {
                 break;
+            }
+            if powering {
+                self.power_off()?;
             }
             for e in events {
                 match e {
@@ -759,28 +786,11 @@ impl<'f, 'a> Session<'f, 'a> {
                         }
                     }
                     DesktopEvent::Client { window, event } => self.deliver(window, event)?,
-                    DesktopEvent::PowerOff => {
-                        // Toutes les fenêtres sont consultées, aucune
-                        // n'est fermée ; la première qui refuse revient
-                        // devant et retient l'arrêt.
-                        let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
-                        let mut held = None;
-                        for window in windows {
-                            if !self.consult(window)? && held.is_none() {
-                                held = Some(window);
-                            }
-                        }
-                        match held {
-                            Some(window) => match self.desktop.focus_window(window) {
-                                Ok(()) | Err(DesktopError::UnknownWindow) => {}
-                                Err(e) => return Err(e),
-                            },
-                            None if self.requests.len() < MAX_REQUESTS => {
-                                self.requests.push(Request::PowerOff);
-                            }
-                            None => {}
-                        }
-                    }
+                    DesktopEvent::PowerOff => match self.shell.power_dialog() {
+                        // Le bouton demande d'abord confirmation.
+                        Some(app) => self.start(app)?,
+                        None => self.power_off()?,
+                    },
                     DesktopEvent::Launch(app) => self.start(app)?,
                 }
             }
@@ -819,6 +829,29 @@ impl<'f, 'a> Session<'f, 'a> {
 
     /// Lance `app` au milieu d'un tour : sa fenêtre s'ouvre devant, ou
     /// revient si elle est à instance unique.
+    /// Toutes les fenêtres sont consultées, aucune n'est fermée ; la
+    /// première qui refuse revient devant et retient l'arrêt.
+    fn power_off(&mut self) -> Result<(), DesktopError> {
+        let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
+        let mut held = None;
+        for window in windows {
+            if !self.consult(window)? && held.is_none() {
+                held = Some(window);
+            }
+        }
+        match held {
+            Some(window) => match self.desktop.focus_window(window) {
+                Ok(()) | Err(DesktopError::UnknownWindow) => {}
+                Err(e) => return Err(e),
+            },
+            None if self.requests.len() < MAX_REQUESTS => {
+                self.requests.push(Request::PowerOff);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     fn start(&mut self, app: usize) -> Result<(), DesktopError> {
         if let Some(id) = self.running(app) {
             // Instance unique déjà ouverte : elle revient.

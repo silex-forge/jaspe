@@ -27,6 +27,7 @@ use crate::inventory::{self, Inventory};
 use crate::keys::Keys;
 use crate::monitor::{self, Monitor};
 use crate::notes::{self, Notes};
+use crate::power;
 use crate::prefs::{self, Follower};
 use crate::settings::{self, SettingsApp};
 use crate::terminal::{self, EchoSession, Journal, JournalSession, TermSession, Terminal};
@@ -59,6 +60,10 @@ pub(crate) const MONITOR: usize = 6;
 /// à y lancer sans phrase à demander), le bureau l'ouvre au démarrage et
 /// les applications qui attendent le volume le rappellent.
 pub(crate) const UNLOCK: usize = 7;
+
+/// Rang de la confirmation d'arrêt : hors du lanceur, ouverte par le bouton
+/// d'alimentation du panneau.
+pub(crate) const POWER: usize = 8;
 
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
@@ -311,7 +316,9 @@ impl BuiltIn {
         let slot = Rc::clone(&self.slot);
         let clip = ClipSlot::clone(&self.clip);
         let app = Explorer::open(&mut ui, files, note, (slot, clip), &self.assets.atlas)?;
-        Ok(launched(Box::new(UiClient::new(ui, app))))
+        Ok(launched(Box::new(
+            UiClient::new(ui, app).with_clipboard(Rc::clone(&self.clipboard)),
+        )))
     }
 
     /// « Réglages » : barre latérale, recherche, panneaux.
@@ -351,7 +358,7 @@ impl BuiltIn {
             icon: self.assets.atlas.id("setting-two"),
             size: settings::SIZE,
             min: settings::MIN,
-            client: Box::new(UiClient::new(ui, app)),
+            client: Box::new(UiClient::new(ui, app).with_clipboard(Rc::clone(&self.clipboard))),
         })
     }
 
@@ -369,7 +376,7 @@ impl BuiltIn {
             icon: self.assets.atlas.id("file-text"),
             size: notes::SIZE,
             min: notes::MIN,
-            client: Box::new(UiClient::new(ui, app)),
+            client: Box::new(UiClient::new(ui, app).with_clipboard(Rc::clone(&self.clipboard))),
         })
     }
 
@@ -406,6 +413,20 @@ impl BuiltIn {
             icon: self.assets.atlas.id("lock"),
             size: unlock::SIZE,
             min: unlock::MIN,
+            client: Box::new(UiClient::new(ui, app)),
+        })
+    }
+
+    /// La confirmation d'arrêt, surface du système.
+    fn power(&self) -> Option<Launched> {
+        let mut ui = self.ui().ok()?;
+        let app = power::PowerApp::open(&mut ui).ok()?;
+        Some(Launched {
+            app: String::from("Éteindre"),
+            title: String::new(),
+            icon: self.assets.atlas.id("power"),
+            size: power::SIZE,
+            min: power::MIN,
             client: Box::new(UiClient::new(ui, app)),
         })
     }
@@ -470,6 +491,7 @@ impl Shell for BuiltIn {
             TERMINAL => self.terminal(),
             MONITOR => self.monitor(),
             UNLOCK => self.unlock(),
+            POWER => self.power(),
             _ => None,
         }
     }
@@ -477,14 +499,18 @@ impl Shell for BuiltIn {
     /// Le déverrouillage demande la phrase secrète : c'est le système qui
     /// parle, le compositeur le signe.
     fn system(&self, app: usize) -> bool {
-        app == UNLOCK
+        app == UNLOCK || app == POWER
+    }
+
+    fn power_dialog(&self) -> Option<usize> {
+        Some(POWER)
     }
 
     /// « À propos », « Matériel » et « Réglages » n'ont rien à montrer
     /// deux fois ; « Notes » ouvre un document par fenêtre, « Fichiers » un
     /// dossier.
     fn single(&self, app: usize) -> bool {
-        app == ABOUT || app == HARDWARE || app == SETTINGS || app == UNLOCK
+        app == ABOUT || app == HARDWARE || app == SETTINGS || app == UNLOCK || app == POWER
     }
 
     /// Donne l'heure aux fenêtres de « Moniteur » et demande un réveil à
@@ -547,6 +573,10 @@ struct UiClient<A> {
     icons: IconCache,
     /// Réponse de l'application à la dernière demande de fermeture.
     held: bool,
+    /// Le presse-papiers du bureau, partagé entre les applications de
+    /// texte. `None` : pas de presse-papiers (les surfaces du système et
+    /// tout ce qui porte un secret : jamais de copie).
+    clipboard: Option<Rc<RefCell<dyn Clipboard>>>,
 }
 
 impl<A: App> UiClient<A> {
@@ -557,6 +587,32 @@ impl<A: App> UiClient<A> {
             glyphs: GlyphCache::new(CACHE),
             icons: IconCache::new(CACHE),
             held: false,
+            clipboard: None,
+        }
+    }
+
+    /// Avec le presse-papiers partagé du bureau.
+    fn with_clipboard(mut self, clipboard: Rc<RefCell<dyn Clipboard>>) -> Self {
+        self.clipboard = Some(clipboard);
+        self
+    }
+}
+
+/// Le presse-papiers partagé, vu d'une interface le temps d'un événement.
+struct Shared(Rc<RefCell<dyn Clipboard>>);
+
+impl Clipboard for Shared {
+    fn write(&mut self, text: &[u8]) {
+        if let Ok(mut c) = self.0.try_borrow_mut() {
+            c.write(text);
+        }
+    }
+
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) -> Result<(), jaspe_ui::ClipboardError> {
+        out.clear();
+        match self.0.try_borrow_mut() {
+            Ok(mut c) => c.read(out, max),
+            Err(_) => Err(jaspe_ui::ClipboardError::Refused),
         }
     }
 }
@@ -605,7 +661,10 @@ impl<A: App> Client for UiClient<A> {
             let mut work = self.ui.default_work();
             // Un budget épuisé laisse l'interface cohérente : l'entrée
             // est perdue, pas l'application.
-            let _ = self.ui.dispatch(input, &mut NoClipboard, &mut work);
+            let _ = match self.clipboard.clone() {
+                Some(shared) => self.ui.dispatch(input, &mut Shared(shared), &mut work),
+                None => self.ui.dispatch(input, &mut NoClipboard, &mut work),
+            };
         }
         self.actions();
         self.draw(buffer, look, matches!(event, ClientEvent::Resized(_)))
@@ -637,6 +696,17 @@ mod tests {
     use jaspe_text::Font;
     use jaspe_ui::{Fonts, WidgetId};
     use std::vec;
+
+    #[test]
+    fn the_shared_clipboard_carries_text_between_clients() {
+        let shared: Rc<RefCell<dyn Clipboard>> = Rc::new(RefCell::new(MemoryClipboard::default()));
+        let (mut one, mut two) = (Shared(Rc::clone(&shared)), Shared(shared));
+        let mut out = vec![1u8, 2];
+        assert!(two.read(&mut out, 64).is_err() && out.is_empty());
+        one.write(b"pain");
+        assert!(two.read(&mut out, 64).is_ok());
+        assert_eq!(out, b"pain");
+    }
 
     fn built_in() -> BuiltIn {
         let font = Font::parse(crate::FONT).unwrap();

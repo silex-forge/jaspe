@@ -49,6 +49,7 @@ impl Client for Probe {
                 self.ask = match c {
                     'x' => Some(ClientRequest::Close),
                     't' => Some(ClientRequest::Title(String::from("Un document"))),
+                    'p' => Some(ClientRequest::PowerOff),
                     'h' => {
                         self.hold = !self.hold;
                         None
@@ -79,6 +80,9 @@ struct Probes {
     refuse: Option<usize>,
     /// Application à instance unique.
     single: Option<usize>,
+    /// Confirmation d'arrêt : ce rang est la surface du système que le
+    /// bouton d'alimentation ouvre.
+    power: Option<usize>,
 }
 
 impl Shell for Probes {
@@ -101,6 +105,14 @@ impl Shell for Probes {
 
     fn single(&self, app: usize) -> bool {
         self.single == Some(app)
+    }
+
+    fn system(&self, app: usize) -> bool {
+        self.power == Some(app)
+    }
+
+    fn power_dialog(&self) -> Option<usize> {
+        self.power
     }
 }
 
@@ -133,6 +145,7 @@ fn session_of<'e>(
             log: Rc::clone(log),
             refuse,
             single,
+            power: None,
         }),
         &DesktopTexts::FR,
     )
@@ -721,6 +734,7 @@ fn a_single_instance_application_comes_back_instead_of_opening_twice() {
             log: Rc::clone(&log),
             refuse: None,
             single: None,
+            power: None,
         }
         .launch(0)
         .unwrap(),
@@ -1102,4 +1116,59 @@ fn the_desktop_follows_a_card_that_changes_definition() {
     assert!(card.screen() == whole_at(&mut s, large).data());
     assert_eq!(card.calls().shapes, 2, "curseur redonné à l'échelle 2");
     assert!(card.cursor() == s.desktop().cursor_image().as_slice());
+}
+
+/// Le bouton d'arrêt demande confirmation : il ouvre la surface du système
+/// que le shell désigne, et seule elle peut demander l'arrêt ; une
+/// application ordinaire qui le demande n'est pas écoutée.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_power_button_asks_first_and_only_the_system_surface_can_confirm() {
+    let env = Env::new();
+    let log = Log::default();
+    let make = |power: Option<usize>| {
+        Session::new(
+            env.fonts(),
+            env.atlas.clone(),
+            Setup {
+                screen: SCREEN,
+                look: look(Theme::Light, Dir::Ltr),
+                layout: Layout::Us,
+                autostart: &[],
+            },
+            Box::new(stones()),
+            Box::new(Probes {
+                log: Rc::clone(&log),
+                refuse: None,
+                single: None,
+                power,
+            }),
+            &DesktopTexts::FR,
+        )
+        .unwrap()
+    };
+    let mut s = make(Some(2));
+    // Une application ordinaire demande l'arrêt : sans effet.
+    s.launch(0).unwrap();
+    tap(&mut s, 0x13);
+    assert_eq!(s.take_requests().count(), 0, "une application n'éteint pas");
+    // Le bouton n'éteint pas : il ouvre la confirmation, au centre.
+    click(&mut s, POWER);
+    assert_eq!(s.take_requests().count(), 0, "rien avant la confirmation");
+    assert_eq!(s.windows(), 2);
+    let dialog = s.desktop().seat().stack().focused().unwrap();
+    assert!(
+        s.desktop().seat().stack().is_fixed(dialog),
+        "surface du système"
+    );
+    // La confirmation seule demande l'arrêt.
+    tap(&mut s, 0x13);
+    assert_eq!(s.take_requests().collect::<Vec<_>>(), [Request::PowerOff]);
+    // Sans confirmation prévue par le shell, le bouton éteint d'un clic.
+    let mut s = make(None);
+    click(&mut s, POWER);
+    assert_eq!(s.take_requests().collect::<Vec<_>>(), [Request::PowerOff]);
 }

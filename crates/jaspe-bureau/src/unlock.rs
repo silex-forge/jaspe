@@ -25,7 +25,9 @@ use jaspe_ui::{
     Action, ActionKind, Axis, Dim, Group, Input, Key, Kind as Layout, Space, Style, Ui, UiError,
     WidgetId,
 };
-use jaspe_widgets::{Alphabet, Button, ButtonKind, CheckBox, Label, SecretField, scrub, wipe};
+use jaspe_widgets::{
+    Alphabet, Button, ButtonKind, CheckBox, Label, SecretField, scrub, wipe, zero,
+};
 
 use crate::apps::App;
 use crate::keys::{KeyState, Keys, KeysError};
@@ -98,6 +100,9 @@ pub(crate) struct UnlockApp {
     status: Option<WidgetId>,
     /// La case « Je comprends… » est-elle cochée ?
     understood: bool,
+    /// Ce que les gardes `Wiped` ont vu après la mise à zéro (essais).
+    #[cfg(test)]
+    zeroed: Rc<RefCell<Vec<Vec<u8>>>>,
 }
 
 impl core::fmt::Debug for UnlockApp {
@@ -105,6 +110,45 @@ impl core::fmt::Debug for UnlockApp {
         f.debug_struct("UnlockApp")
             .field("screen", &self.screen)
             .finish_non_exhaustive()
+    }
+}
+
+/// L'activation a été coupée après la validation des phrases : la clé de
+/// secours n'a jamais été montrée, donc rien n'est à retrouver ; la
+/// protection ne se refait pas sur place.
+const CUT_ACTIVATION: &str = "La protection a été interrompue et la clé de secours n'a jamais \
+     été affichée. Choisissez à nouveau une phrase pour en obtenir une neuve.";
+
+/// Octets d'un secret, mis à zéro en entier à la chute : après l'appel du
+/// service, qu'il ait réussi ou refusé, et même si le code quitte la
+/// fonction plus tôt.
+struct Wiped(
+    Vec<u8>,
+    /// Les essais y lisent ce que la garde a vu après la mise à zéro.
+    #[cfg(test)]
+    Rc<RefCell<Vec<Vec<u8>>>>,
+);
+
+impl core::ops::Deref for Wiped {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl core::fmt::Debug for Wiped {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // Jamais le secret, pas même sa longueur.
+        f.debug_struct("Wiped").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        zero(&mut self.0);
+        #[cfg(test)]
+        self.1.borrow_mut().push(self.0.clone());
+        self.0.clear();
     }
 }
 
@@ -178,6 +222,8 @@ impl UnlockApp {
             busy,
             status: None,
             understood: false,
+            #[cfg(test)]
+            zeroed: Rc::default(),
         };
         app.build(ui)?;
         Ok(Some(app))
@@ -234,7 +280,7 @@ impl UnlockApp {
             Screen::Choose => (
                 "Protéger vos fichiers",
                 "Choisissez une phrase secrète. Sans elle ni la clé de secours, \
-                 vos fichiers sont perdus.",
+                 vos fichiers sont perdus. Cette protection ne se refait pas sur place.",
             ),
             Screen::Note => (
                 "Notez votre clé de secours",
@@ -272,7 +318,7 @@ impl UnlockApp {
                     "Phrase secrète",
                     "Phrase secrète",
                     Control::Secret,
-                    false,
+                    true,
                 )?;
                 Label::add(
                     ui,
@@ -288,9 +334,6 @@ impl UnlockApp {
                     Control::Confirm,
                     false,
                 )?;
-                // Le bouton vient après les deux champs : Tab les enchaîne.
-                let show = Button::add(ui, root, "Afficher", ButtonKind::Normal, true)?;
-                self.controls.push((show, Control::Show));
                 let seen = CheckBox::add(
                     ui,
                     root,
@@ -307,9 +350,7 @@ impl UnlockApp {
                 Some(noted)
             }
         };
-        let notes = stack(ui, root, Axis::Vertical, Space::Xs)?;
-        self.status = Some(Label::add(ui, notes, " ", font::CORPS, Token::TexteDoux)?);
-        self.error = Some(Label::add(ui, notes, " ", font::CORPS, Token::Danger)?);
+        self.error = Some(Label::add(ui, root, " ", font::CORPS, Token::Danger)?);
         let row = stack(ui, root, Axis::Horizontal, Space::S)?;
         let (submit, label) = match self.screen {
             Screen::Phrase | Screen::Recovery => (Control::Submit, "Déverrouiller"),
@@ -331,6 +372,9 @@ impl UnlockApp {
             let later = Button::add(ui, row, "Plus tard", ButtonKind::Normal, false)?;
             self.controls.push((later, Control::Later));
         }
+        // « Vérification… » à côté des boutons : la place est réservée,
+        // rien ne bouge quand il paraît.
+        self.status = Some(Label::add(ui, row, " ", font::CORPS, Token::TexteDoux)?);
         let other = match self.screen {
             Screen::Phrase => Some("Utiliser la clé de secours"),
             Screen::Recovery => Some("Utiliser la phrase secrète"),
@@ -363,6 +407,10 @@ impl UnlockApp {
     ) -> Result<WidgetId, UiError> {
         let root = ui.root();
         let row = stack(ui, root, Axis::Horizontal, Space::S)?;
+        // Sur toute la largeur utile ; « Afficher » reste à droite du champ.
+        let mut row_style = ui.style(row)?;
+        row_style.width = Dim::Fill(1);
+        ui.set_style(row, row_style)?;
         let alphabet = if self.screen == Screen::Recovery {
             Alphabet::Recovery
         } else {
@@ -371,7 +419,7 @@ impl UnlockApp {
         let field = SecretField::with(ui, row, name, hint, alphabet)?;
         let mut style = ui.style(field)?;
         style.width = Dim::Fill(1);
-        style.min_width = Fixed::from_int(180);
+        style.min_width = Fixed::from_int(120);
         ui.set_style(field, style)?;
         self.controls.push((field, control));
         if with_show {
@@ -431,6 +479,15 @@ impl UnlockApp {
                 _ => {}
             }
         }
+    }
+
+    /// Les octets d'un champ, dans une garde qui les met à zéro à la chute.
+    fn wiped(&self, ui: &mut Ui<'static, 'static>, which: Control) -> Wiped {
+        let bytes = self.take(ui, which);
+        #[cfg(test)]
+        return Wiped(bytes, self.zeroed.clone());
+        #[cfg(not(test))]
+        Wiped(bytes)
     }
 
     fn take(&self, ui: &mut Ui<'static, 'static>, which: Control) -> Vec<u8> {
@@ -553,25 +610,19 @@ impl UnlockApp {
     fn run(&mut self, ui: &mut Ui<'static, 'static>, job: Job) {
         let result = match job {
             Job::Phrase | Job::Recovery => {
-                let mut secret = self.take(ui, Control::Secret);
-                let result = {
-                    let mut keys = self.keys.borrow_mut();
-                    if job == Job::Phrase {
-                        keys.unlock(&secret)
-                    } else {
-                        keys.unlock_with_recovery(&secret)
-                    }
+                let secret = self.wiped(ui, Control::Secret);
+                let mut keys = self.keys.borrow_mut();
+                let result = if job == Job::Phrase {
+                    keys.unlock(&secret)
+                } else {
+                    keys.unlock_with_recovery(&secret)
                 };
-                wipe(&mut secret);
                 result.map(|()| None)
             }
             Job::Activate => {
-                let mut first = self.take(ui, Control::Secret);
-                let mut second = self.take(ui, Control::Confirm);
-                wipe(&mut second);
-                let result = self.keys.borrow_mut().activate(&first);
-                wipe(&mut first);
-                result.map(Some)
+                let first = self.wiped(ui, Control::Secret);
+                let _second = self.wiped(ui, Control::Confirm);
+                self.keys.borrow_mut().activate(&first).map(Some)
             }
         };
         if let Some(id) = self.status {
@@ -586,7 +637,11 @@ impl UnlockApp {
             }
             Err(e) => {
                 self.enable(ui, true);
-                let text = self.refusal(e);
+                let text = if job == Job::Activate && e == KeysError::Unavailable {
+                    CUT_ACTIVATION
+                } else {
+                    self.refusal(e)
+                };
                 self.say(ui, text);
                 self.focus_first(ui);
             }
@@ -831,6 +886,115 @@ mod tests {
         assert_eq!(key_rows(b"sans tirets"), [[b"sans tirets".to_vec()]]);
     }
 
+    /// Les tampons qui ont porté un secret, remis à zéro à la chute : ce que
+    /// la garde `Wiped` a vu juste avant de rendre la mémoire.
+    fn zeroed(b: &Bench) -> Vec<Vec<u8>> {
+        core::mem::take(&mut *b.app.zeroed.borrow_mut())
+    }
+
+    fn assert_zeroed(seen: &[Vec<u8>], lens: &[usize]) {
+        let got: Vec<usize> = seen.iter().map(Vec::len).collect();
+        assert_eq!(got, lens, "un tampon par secret, à sa taille entière");
+        assert!(seen.iter().all(|v| v.iter().all(|b| *b == 0)));
+    }
+
+    #[test]
+    fn every_buffer_that_carried_a_secret_is_zeroed_after_the_call_even_on_error() {
+        let phrase = "pierre à feu";
+        let n = phrase.len();
+        // Phrase fausse : refusée, le tampon est zéro quand même.
+        let mut b = bench(MemoryKeys::locked(phrase, "0A1B"));
+        b.type_text("mauvaise");
+        b.key(Key::Enter);
+        b.settle();
+        assert_zeroed(&zeroed(&b), &["mauvaise".len()]);
+        // Phrase juste.
+        b.type_text(phrase);
+        b.key(Key::Enter);
+        b.settle();
+        assert_zeroed(&zeroed(&b), &[n]);
+        // Clé de secours.
+        let mut b = bench(MemoryKeys::locked(phrase, "0A1B-2C3D"));
+        let switch = b.app.id_of(Control::Switch).unwrap();
+        b.app.action(
+            &mut b.ui,
+            Action {
+                id: switch,
+                kind: ActionKind::Activated,
+            },
+        );
+        b.type_text("0A1B-2C3D");
+        b.key(Key::Enter);
+        b.settle();
+        assert_zeroed(&zeroed(&b), &["0A1B-2C3D".len()]);
+        // Activation : les deux champs, réussie ou refusée.
+        for keys in [MemoryKeys::clear(), MemoryKeys::clear().without_entropy()] {
+            let mut b = bench(keys);
+            let seen = b.app.id_of(Control::Understood).unwrap();
+            b.app.action(
+                &mut b.ui,
+                Action {
+                    id: seen,
+                    kind: ActionKind::Toggled(true),
+                },
+            );
+            b.type_text(phrase);
+            b.key(Key::Enter);
+            b.type_text(phrase);
+            b.key(Key::Enter);
+            b.settle();
+            assert_zeroed(&zeroed(&b), &[n, n]);
+        }
+    }
+
+    #[test]
+    fn a_cut_activation_says_the_key_was_never_shown_and_offers_a_new_phrase() {
+        let mut b = bench(MemoryKeys::clear().cut_activation());
+        let seen = b.app.id_of(Control::Understood).unwrap();
+        b.app.action(
+            &mut b.ui,
+            Action {
+                id: seen,
+                kind: ActionKind::Toggled(true),
+            },
+        );
+        b.type_text("pierre à feu");
+        b.key(Key::Enter);
+        b.type_text("pierre à feu");
+        b.key(Key::Enter);
+        b.settle();
+        // Toujours à l'écran du choix, rien n'a été montré, rien n'est activé.
+        assert_eq!(b.app.screen(), Screen::Choose);
+        assert!(b.app.key.is_empty());
+        let said = b
+            .app
+            .error
+            .and_then(|id| b.ui.get::<Label>(id).map(Label::text));
+        let said = said.map(|t| {
+            alloc::string::String::from_utf8_lossy(b.ui.texts().get(t).unwrap_or(&[])).into_owned()
+        });
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains("jamais été affichée") && said.contains("une neuve"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn no_debug_output_shows_what_was_typed() {
+        let mut b = bench(MemoryKeys::locked("pierre à feu", "0A1B"));
+        b.type_text("pierre à feu");
+        let shown = alloc::format!(
+            "{:?} {:?}",
+            b.app,
+            b.ui.get::<SecretField>(b.app.id_of(Control::Secret).unwrap())
+        );
+        assert!(
+            !shown.contains("pierre") && !shown.contains("feu"),
+            "{shown}"
+        );
+    }
+
     #[test]
     fn the_texts_say_what_went_wrong_without_naming_a_phrase() {
         for e in [
@@ -958,7 +1122,7 @@ mod tests {
             },
         );
         b.type_text("pierre à feu");
-        b.key(Key::Tab);
+        b.key(Key::Enter);
         b.type_text("pierre à fer");
         b.key(Key::Enter);
         assert_eq!(b.keys.borrow().activations(), 0);

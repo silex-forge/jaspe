@@ -16,6 +16,21 @@ use jaspe_bureau::{
 };
 use jaspe_geom::{Point, Size};
 use jaspe_testkit::assert_digest;
+
+/// Compare l'écran à son empreinte ; sous `JASPE_SHOTS=<dossier>`, le
+/// dépose aussi en PPM (pour les captures).
+fn check(name: &str, bench: &Bench) {
+    assert_digest(name, &pnm(&bench.display));
+    if let Ok(dir) = std::env::var("JASPE_SHOTS") {
+        let (w, h) = (bench.display.width(), bench.display.height());
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for p in bench.display.data() {
+            let [_, r, g, b] = p.to_be_bytes();
+            out.extend_from_slice(&[r, g, b]);
+        }
+        std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+    }
+}
 use jaspe_theme::Theme;
 
 const TAB: u8 = 0x2B;
@@ -391,27 +406,27 @@ fn the_monitor_is_drawn_on_both_screens() {
             ));
             wait(&mut session, &mut bench, 4);
             let name = |what: &str| format!("moniteur_{label}_{what}_{suffix}");
-            assert_digest(&name("ensemble"), &pnm(&bench.display));
+            check(&name("ensemble"), &bench);
             bench.tap(RIGHT);
             session.run(&mut bench).unwrap();
-            assert_digest(&name("cinq-minutes"), &pnm(&bench.display));
+            check(&name("cinq-minutes"), &bench);
             bench.tap(RIGHT);
             session.run(&mut bench).unwrap();
-            assert_digest(&name("une-heure"), &pnm(&bench.display));
+            check(&name("une-heure"), &bench);
             bench.tap(TAB);
             session.run(&mut bench).unwrap();
-            assert_digest(&name("processus"), &pnm(&bench.display));
+            check(&name("processus"), &bench);
             bench.tap(DOWN);
             bench.tap(DOWN);
             bench.tap(RIGHT);
             session.run(&mut bench).unwrap();
-            assert_digest(&name("processus-memoire"), &pnm(&bench.display));
+            check(&name("processus-memoire"), &bench);
             bench.tap(LEFT);
             bench.tap(HOME);
             bench.tap(DOWN);
             bench.tap(ENTER);
             session.run(&mut bench).unwrap();
-            assert_digest(&name("detail"), &pnm(&bench.display));
+            check(&name("detail"), &bench);
         }
     }
 }

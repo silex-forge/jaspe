@@ -27,3 +27,7 @@ Modifications : aucune. Les fichiers de licence ont été renommés (OFL.txt
 inchangé. Si Silex réduit plus tard les polices à un sous-ensemble de
 glyphes, la police dérivée devra changer de nom si elle porte un nom
 réservé (OFL, § 3) et être mentionnée ici.
+
+Révision de google/fonts d'où viennent les deux polices (retrouvée le
+23 décembre 2026, objets git des deux fichiers identiques à ceux d'ici) :
+66eef70728ca29f28c31cdc5e7947f2c2de73e8d. Voir dependances.toml.

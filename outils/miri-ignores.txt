@@ -369,7 +369,7 @@ jaspe-bureau --test=moniteur a_silent_source_leaves_an_empty_but_drawn_window
 jaspe-bureau --test=moniteur the_platform_source_replaces_the_simulation
 # Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
 jaspe-bureau --test=moniteur the_monitor_is_drawn_on_both_screens
-# Ignoré sous Miri seulement — planche entière de toutes les briques, comparée à son empreinte ; sur l'hôte ; sous Miri, les jumeaux a_line_is_antialiased_and_opaque, a_faded_area_gets_paler_downwards_without_transparency, the_end_marker_says_its_value_next_to_the_last_point, a_legend_wraps_and_reports_its_height, frame_grades_in_one_unit_and_leaves_a_plot et hostile_curves_never_panic tracent les mêmes briques sur de petits canevas
+# Ignoré sous Miri seulement — planche entière de toutes les briques, comparée à son empreinte ; sur l'hôte ; sous Miri, les jumeaux a_line_is_antialiased_and_opaque, a_faded_area_gets_paler_downwards_without_transparency, the_end_marker_says_its_value_beside_the_plot_at_the_last_point, a_legend_wraps_and_reports_its_height, frame_grades_in_one_unit_and_leaves_a_plot et hostile_curves_never_panic tracent les mêmes briques sur de petits canevas
 jaspe-charts --test=bricks the_sheet_matches_its_digest
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
 jaspe-bureau --test=deverrouillage the_desktop_opens_it_in_front_when_the_volume_is_locked
@@ -393,3 +393,11 @@ jaspe-bureau --test=deverrouillage the_screens_match_their_digests_in_both_sizes
 jaspe-bureau --test=explorateur a_locked_volume_is_said_and_reading_resumes_when_it_opens
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes écrans et les mêmes champs
 jaspe-bureau --test=deverrouillage the_screen_says_it_is_checking_before_the_service_is_asked
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::the_confirmation_cancels_by_default_and_only_its_button_powers_off et jaspe-desktop (test session) the_power_button_asks_first_and_only_the_system_surface_can_confirm tracent le même chemin
+jaspe-bureau --test=arret the_power_button_asks_and_cancel_keeps_everything
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 et 2560 × 1600 ; sur l'hôte ; sous Miri, power::tests::the_confirmation_cancels_by_default_and_only_its_button_powers_off trace le même écran, sans le comparer à une image
+jaspe-bureau --test=arret the_confirmation_matches_its_digest_in_both_sizes_and_both_themes
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, apps::tests::the_shared_clipboard_carries_text_between_clients trace le même chemin
+jaspe-bureau --test=notes the_clipboard_is_shared_between_windows
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session the_power_button_asks_first_and_only_the_system_surface_can_confirm

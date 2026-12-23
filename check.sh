@@ -70,6 +70,11 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "design/outils/construire.py --verifier"
     python3 -I design/outils/construire.py --verifier
 
+    # Les dépendances git (copies, frères, outils) : dependances.toml et le
+    # dépôt disent la même chose (outil de Grès, révision épinglée).
+    step "gres-dependances verifier"
+    outils/dependances.sh
+
     # La porte se contrôle elle-même : chaque garde échoue sur un essai fait
     # pour elle (dépendance au C, test Miri ignoré, mutant qui ne compile pas).
     step "outils/essais-porte.sh"
@@ -215,8 +220,10 @@ miri() {
     # tranche, aucune vide, charges équilibrées) avant d'en prendre une.
     local durations="${MIRI_DURATIONS:-outils/miri-durees.txt}"
     bounded "$durations"
-    outils/tranches-miri.sh verifier "$n" "$durations" "$work/all"
-    outils/tranches-miri.sh repartir "$n" "$durations" <"$work/all" >"$work/assigned"
+    # `|| return 1` : dans une fonction appelée sous `if` ou `||`, `set -e`
+    # est suspendu, et un découpage refusé ne doit jamais n'être que dit.
+    outils/tranches-miri.sh verifier "$n" "$durations" "$work/all" || return 1
+    outils/tranches-miri.sh repartir "$n" "$durations" <"$work/all" >"$work/assigned" || return 1
     awk -F'\t' -v k="$k" '$1 == k { print $2 "\t" $3 "\t" $4 }' "$work/assigned" >"$work/list"
     bounded "$work/list"
     # Durée comptée en temps de processeur (utilisateur + système, enfants

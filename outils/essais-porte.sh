@@ -145,7 +145,7 @@ chmod +x "$fake/miri/cargo"
 echo "jaspe-geom --lib deux" >"$work/inscrit.txt"
 miri_gate() {
     local mode="$1" list="$2"
-    ESSAI_MIRI="$mode" MIRI_IGNORES="$list" MIRI_WORK="$work/miri-$mode" MIRI_JOBS=8 MIRI_SHARD=1/1 MIRI_SLICES_ESSAI=1 MIRI_TIMES="$work/miri-times" \
+    ESSAI_MIRI="$mode" MIRI_IGNORES="$list" MIRI_WORK="$work/miri-$mode" MIRI_JOBS=8 MIRI_SHARD=1/1 MIRI_SLICES_ESSAI=1 MIRI_TIMES="$work/miri-times" MIRI_SANS_DUREE=1 \
         PATH="$fake/miri:$PATH" "$root/check.sh" --miri-only
 }
 expect 0 ' verts, 0 ignorés .*, 0 en échec' "Miri tout vert" -- miri_gate vert "$work/aucun-ignore.txt"
@@ -220,15 +220,31 @@ for i in $(seq 1 60); do
     printf 'p\t--lib\tt%02d\n' "$i" >>"$work/tranches/liste"
     printf '%d p --lib t%02d\n' "$(((i * 37) % 53 + 3))" "$i" >>"$work/tranches/durees"
 done
+: >"$work/tranches/aucun-ignore"
+export MIRI_IGNORES="$work/tranches/aucun-ignore"
 expect 0 'tranches Miri : 60 tests en 12 tranches' "tranches : partition exacte et équilibrée" -- \
     "$t" verifier 12 "$work/tranches/durees" "$work/tranches/liste"
 # Un test plus lourd que la moyenne de tranche, seul : refusé d'équilibre.
-printf '999 p --lib t01\n' >"$work/tranches/lourd"
+sed 's/^[0-9]* p --lib t01$/999 p --lib t01/' "$work/tranches/durees" >"$work/tranches/lourd"
 expect 0 'tranches Miri : 60 tests' "tranches : un test long reste seul" -- \
     "$t" verifier 12 "$work/tranches/lourd" "$work/tranches/liste"
 # Moins de tests que de tranches : une tranche vide est refusée.
 head -n 5 "$work/tranches/liste" >"$work/tranches/court"
 expect 1 'la tranche .* est vide' "tranches : tranche vide" -- \
     "$t" verifier 12 "$work/tranches/durees" "$work/tranches/court"
+
+# Un test listé deux fois : refusé, nommé.
+{ cat "$work/tranches/liste"; sed -n 3p "$work/tranches/liste"; } >"$work/tranches/double"
+expect 1 'essai listé deux fois' "tranches : un essai en double" -- \
+    "$t" verifier 12 "$work/tranches/durees" "$work/tranches/double"
+# Un test sans durée mesurée ni inscription aux ignorés : refusé, nommé ;
+# inscrit aux ignorés, il passe.
+{ cat "$work/tranches/liste"; printf 'p\t--lib\tneuf\n'; } >"$work/tranches/nouveau"
+expect 1 '^p --lib neuf$' "tranches : un essai sans durée" -- \
+    "$t" verifier 12 "$work/tranches/durees" "$work/tranches/nouveau"
+printf 'p --lib neuf\n' >"$work/tranches/ignore-neuf"
+MIRI_IGNORES="$work/tranches/ignore-neuf" expect 0 'tranches Miri : 61 tests' "tranches : un essai ignoré n'a pas besoin de durée" -- \
+    "$t" verifier 12 "$work/tranches/durees" "$work/tranches/nouveau"
+unset MIRI_IGNORES
 
 echo "essais-porte : $tests essais verts"

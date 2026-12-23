@@ -15,7 +15,12 @@
 #   verifier <n> <durées>        comme repartir, et refuse si un test n'est
 #                                dans aucune tranche ou dans plusieurs, ou si
 #                                la plus chargée dépasse de plus d'un quart la
-#                                moyenne (à une durée de test près).
+#                                moyenne (à une durée de test près), si un test
+#                                est listé deux fois, ou si un test n'a ni
+#                                durée mesurée (outils/miri-durees.txt) ni
+#                                inscription dans MIRI_IGNORES (par défaut
+#                                outils/miri-ignores.txt) : il serait compté
+#                                MIRI_DEFAUT secondes sans que personne le sache.
 set -Eeuo pipefail
 export LC_ALL=C
 
@@ -81,6 +86,32 @@ verifier() {
     local n="$1" durations="$2" list="$3" out got want
     out="$(mktemp)"
     trap 'rm -f "$out"' RETURN
+    # Un test listé deux fois, ou sans durée ni inscription : la porte
+    # s'arrête (elle ne se contente pas de le dire).
+    local twice
+    twice="$(sort "$list" | uniq -d | sed -n 1,5p | tr '\t' ' ')"
+    if [[ -n "$twice" ]]; then
+        echo "tranches Miri : essai listé deux fois :" >&2
+        echo "$twice" >&2
+        return 1
+    fi
+    local ignores="${MIRI_IGNORES:-outils/miri-ignores.txt}" unknown
+    unknown="$(awk -F'\t' -v durations="$durations" -v ignores="$ignores" '
+        BEGIN {
+            while ((getline line < durations) > 0) { split(line, f, " "); known[f[2] "\t" f[3] "\t" f[4]] = 1 }
+            while ((getline line < ignores) > 0) {
+                if (line ~ /^#/ || line == "") continue
+                split(line, f, " "); known[f[1] "\t" f[2] "\t" f[3]] = 1
+            }
+        }
+        !(($1 "\t" $2 "\t" $3) in known) { print $1, $2, $3 }' "$list" | sed -n 1,20p)"
+    # MIRI_SANS_DUREE=1 : réservé à outils/essais-porte.sh, dont le faux cargo
+    # liste des essais qui n'ont, par construction, aucune durée mesurée.
+    if [[ -n "$unknown" && -z "${MIRI_SANS_DUREE:-}" ]]; then
+        echo "tranches Miri : essais sans durée mesurée ni inscription aux ignorés (outils/miri-durees.sh, après une porte) :" >&2
+        echo "$unknown" >&2
+        return 1
+    fi
     repartir "$n" "$durations" <"$list" >"$out"
     want="$(wc -l <"$list")"
     got="$(wc -l <"$out")"

@@ -86,8 +86,8 @@ fn choose(
     bench.tap(ENTER);
     bench.type_text(second);
     if agree {
-        // « Afficher », la case, puis le bouton.
-        tab(bench, 2);
+        // La case (« Afficher » est à droite du premier champ), puis le bouton.
+        tab(bench, 1);
         bench.tap(SPACE);
         tab(bench, 1);
     }

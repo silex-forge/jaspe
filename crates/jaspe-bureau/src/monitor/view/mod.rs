@@ -24,7 +24,7 @@ use alloc::vec::Vec;
 
 use jaspe_charts::{
     Align, Axes, Axis, Colors, Face, Fill, Plot, Quantity, Series, TextPainter, Trend, arrow, card,
-    frame, legend, legend_height, mix, series, trend,
+    frame, legend, legend_height, marker_room, mix, series, trend,
 };
 use jaspe_desktop::Look;
 use jaspe_geom::{PanRect, Point, Rect};
@@ -408,6 +408,21 @@ impl Ctx<'_, '_> {
             quantity,
             time: Some(range.labels()),
         };
+        // La pastille de fin de courbe a sa marge, à droite de la zone de
+        // tracé : le tracé rétrécit d'autant, la pastille ne couvre jamais
+        // le trait.
+        let room = lines
+            .iter()
+            .filter_map(|l| l.marker.as_deref())
+            .map(|m| marker_room(self.t, self.k, m))
+            .max()
+            .unwrap_or(0);
+        let outer = Rect::from_ltrb(
+            outer.x0(),
+            outer.y0(),
+            outer.x1().saturating_sub(room).max(outer.x0()),
+            outer.y1(),
+        );
         let plot = frame(self.cv, self.t, &self.c, self.k, outer, &axes)?;
         for line in lines {
             let mut s = Series::new(line.values, line.color)

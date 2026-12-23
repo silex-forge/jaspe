@@ -1,0 +1,61 @@
+# Dépendances git de Jaspe : voir le README de Grès (section « Dépendances »).
+format = 1
+licence_depot = "MIT OR Apache-2.0"
+
+# Émulateur de terminal copié de rustty puis adapté (no_std + alloc,
+# analyseur et tables de largeur réécrits, images retirées) ; rustty
+# lui-même n'est jamais modifié. Voir crates/jaspe-vt/NOTICE.
+[[dependance]]
+nom = "rustty"
+url = "https://github.com/yrbane/rustty"
+sha = "fe3fe12750159b33dbc098e8ad13940f06a5123c"
+version = "fe3fe12"
+licence = "MIT OR Apache-2.0"
+nature = "copie"
+chemins = ["crates/jaspe-vt"]
+
+# 73 icônes SVG intactes (assets/icons/iconpark/NOTICE).
+[[dependance]]
+nom = "iconpark"
+url = "https://github.com/bytedance/IconPark"
+sha = "8dc132da4c85671ba6a5962c87aa2bdafbf158e9"
+version = "8dc132d"
+licence = "Apache-2.0"
+nature = "copie"
+chemins = ["assets/icons/iconpark"]
+
+# Les deux polices, copiées de google/fonts le 7 décembre 2026. Révision
+# retrouvée le 2026-12-23 : le dernier commit de google/fonts qui touche
+# Atkinson Hyperlegible Next (2.001, 2025-01-07) ; JetBrains Mono (2.211,
+# dernier changement en 2020) y est inchangé. Les objets git des deux
+# fichiers de cette révision (92a35755… et aa310be8…) sont ceux des copies,
+# octet pour octet (API de GitHub).
+[[dependance]]
+nom = "google-fonts"
+url = "https://github.com/google/fonts"
+sha = "66eef70728ca29f28c31cdc5e7947f2c2de73e8d"
+version = "2025-01-07"
+licence = "OFL-1.1"
+nature = "copie"
+chemins = ["assets/fonts"]
+
+# Jaspe ne lie pas Ardoise : ses traits `Files` et `Keys` en reprennent le
+# protocole. Cette révision dit contre laquelle ils ont été relus.
+[[dependance]]
+nom = "ardoise"
+url = "https://github.com/silex-forge/ardoise"
+sha = "117b936abac66a8b495dce0f7f0048ac1305f116"
+version = "0.21.1"
+licence = "MIT OR Apache-2.0"
+nature = "frere"
+chemins = ["ardoise.rev"]
+
+# L'outil qui vérifie ce manifeste, construit depuis cette révision.
+[[dependance]]
+nom = "gres"
+url = "https://github.com/silex-forge/gres"
+sha = "928c27099216a9bde457e8acbda4f01693532223"
+version = "0.5.1"
+licence = "MIT OR Apache-2.0"
+nature = "outil"
+chemins = ["outils/gres.rev"]

@@ -125,3 +125,39 @@ fn the_text_store_holds_the_phrase_only_while_it_is_shown() {
     assert_eq!(SecretField::displayed(&ui, id).unwrap(), b"");
     assert!(ui.get::<SecretField>(id).unwrap().is_empty());
 }
+
+/// Jamais de copie depuis un champ masqué : ni Ctrl+C, ni Ctrl+X, ni
+/// Ctrl+A puis copier ne déposent quoi que ce soit au presse-papiers
+/// partagé du bureau, et le champ garde ce qu'il a.
+#[test]
+fn copy_and_cut_never_leave_a_masked_field() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let id = SecretField::add(&mut ui, root, "Phrase secrète", "").unwrap();
+    let mut work = ui.default_work();
+    ui.set_focus(Some(id), true, &mut work).unwrap();
+    for c in "pierre-de-silex".chars() {
+        send(&mut ui, Input::Text(c));
+    }
+    let mut clipboard = jaspe_ui::MemoryClipboard::default();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    for key in ['a', 'c', 'x'] {
+        let mut work = ui.default_work();
+        ui.dispatch(
+            Input::KeyDown(Key::Char(key), ctrl),
+            &mut clipboard,
+            &mut work,
+        )
+        .unwrap();
+    }
+    assert!(clipboard.text.is_empty(), "rien ne sort d'un champ masqué");
+    assert_eq!(
+        ui.get::<SecretField>(id).unwrap().len(),
+        15,
+        "rien n'est coupé"
+    );
+}

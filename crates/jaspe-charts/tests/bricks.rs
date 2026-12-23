@@ -14,8 +14,8 @@
 
 use jaspe_charts::{
     Align, Axes, Axis, Colors, Face, Fill, Plot, Quantity, Series, TextPainter, Trend, area, arrow,
-    bars, card, curve_hits, frame, gauge, gauge_segments, hue, legend, line, line_area, meter,
-    pill, series, sparkline, stacked_area, trend, x_axis, y_axis,
+    bars, card, curve_hits, frame, gauge, gauge_segments, hue, legend, line, line_area,
+    marker_room, meter, pill, series, sparkline, stacked_area, trend, x_axis, y_axis,
 };
 use jaspe_geom::{Point, Rect};
 use jaspe_raster::{Color, Surface};
@@ -275,11 +275,17 @@ fn px_mix_floor(c: &Colors) -> Color {
 }
 
 #[test]
-fn the_end_marker_says_its_value_next_to_the_last_point() {
+fn the_end_marker_says_its_value_beside_the_plot_at_the_last_point() {
     let c = Colors::new(Scheme::DEFAULT, Theme::Dark);
     let mut t = TextPainter::new(UI, MONO).unwrap();
     let mut s = Surface::new(200, 120, c.card).unwrap();
-    let p = plot(1);
+    // La zone de tracé s'arrête à 140 : la marge à droite est celle de la
+    // pastille (`marker_room`).
+    let p = Plot {
+        rect: Rect::from_ltrb(20, 10, 140, 90),
+        ..plot(1)
+    };
+    assert!(marker_room(&t, 1, "50 %") <= 200 - 140);
     series(
         &mut s.canvas(),
         &mut t,
@@ -287,12 +293,14 @@ fn the_end_marker_says_its_value_next_to_the_last_point() {
         &c,
         &Series::new(&[10, 10, 10, 10, 50], FG).ending("50 %"),
     );
-    // Le point final, au bord droit, à la hauteur de 50.
-    assert!(same(px(&s, 180, 50), FG));
-    // L'étiquette, au-dessus et à gauche du point : du texte sur la carte.
-    let label = (20..48).any(|y| (130..176).any(|x| px(&s, x, y) != c.card.argb()));
-    assert!(label, "l'étiquette est dessinée");
-    // Sans marqueur, rien au-dessus.
+    // Le point final, au bord droit du tracé, à la hauteur de 50.
+    assert!(same(px(&s, 140, 50), FG));
+    // La pastille, à droite du tracé, centrée sur le point.
+    let tag = |s: &Surface| (146..196).any(|x| (40..60).any(|y| px(s, x, y) != c.card.argb()));
+    assert!(tag(&s), "la pastille est dessinée dans la marge");
+    // Rien de la pastille au-dessus ni au-dessous du point dans le tracé.
+    assert!((20..36).all(|y| (100..139).all(|x| px(&s, x, y) == c.card.argb())));
+    // Sans marqueur, la marge reste vide.
     let mut s = Surface::new(200, 120, c.card).unwrap();
     series(
         &mut s.canvas(),
@@ -301,7 +309,7 @@ fn the_end_marker_says_its_value_next_to_the_last_point() {
         &c,
         &Series::new(&[10, 10, 10, 10, 50], FG),
     );
-    assert!((20..40).all(|y| (130..176).all(|x| px(&s, x, y) == c.card.argb())));
+    assert!(!tag(&s));
 }
 
 #[test]
@@ -568,8 +576,11 @@ fn sheet(k: i32, theme: Theme) -> Pnm {
         card(cv, r, k, &c);
     }
     // Courbe sur aire, avec graduations.
+    // La pastille de fin vit dans une marge à droite du tracé : le tracé s'en
+    // rétrécit, la pastille reste dans sa carte.
+    let room = marker_room(&t, k, "51\u{A0}%");
     let p = Plot {
-        rect: Rect::from_ltrb(52 * k, 40 * k, 300 * k, 140 * k),
+        rect: Rect::from_ltrb(52 * k, 40 * k, 300 * k - room, 140 * k),
         slots: 60,
         axis: Axis::fixed(1000, 250),
         k,
@@ -731,7 +742,7 @@ fn sheet(k: i32, theme: Theme) -> Pnm {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "planche entière de toutes les briques, comparée à son empreinte ; sur l'hôte ; sous Miri, les jumeaux a_line_is_antialiased_and_opaque, a_faded_area_gets_paler_downwards_without_transparency, the_end_marker_says_its_value_next_to_the_last_point, a_legend_wraps_and_reports_its_height, frame_grades_in_one_unit_and_leaves_a_plot et hostile_curves_never_panic tracent les mêmes briques sur de petits canevas"
+    ignore = "planche entière de toutes les briques, comparée à son empreinte ; sur l'hôte ; sous Miri, les jumeaux a_line_is_antialiased_and_opaque, a_faded_area_gets_paler_downwards_without_transparency, the_end_marker_says_its_value_beside_the_plot_at_the_last_point, a_legend_wraps_and_reports_its_height, frame_grades_in_one_unit_and_leaves_a_plot et hostile_curves_never_panic tracent les mêmes briques sur de petits canevas"
 )]
 fn the_sheet_matches_its_digest() {
     for (k, label) in [(1, "x1"), (2, "x2")] {
@@ -765,10 +776,20 @@ fn the_end_marker_never_sits_on_the_curve() {
     let c = Colors::new(Scheme::DEFAULT, Theme::Dark);
     let mut t = TextPainter::new(UI, MONO).unwrap();
     t.trace();
-    let p = plot(1);
-    // La courbe arrive du haut : l'étiquette passe sous le point.
-    // Elle arrive du bas : elle passe au-dessus.
-    for values in [[100, 100, 100, 80, 60], [10, 10, 10, 30, 50]] {
+    let p = Plot {
+        rect: Rect::from_ltrb(20, 10, 140, 90),
+        slots: 12,
+        ..plot(1)
+    };
+    // Des courbes accidentées, qui finissent haut, bas ou au milieu : la
+    // pastille est toujours hors du tracé, et ne recouvre aucun pixel du trait.
+    for values in [
+        [0, 100, 0, 100, 0, 100, 0, 100, 0, 100, 0, 100],
+        [100, 0, 100, 0, 100, 0, 100, 0, 100, 0, 100, 0],
+        [60, 10, 90, 20, 80, 30, 70, 40, 100, 5, 95, 50],
+        [100; 12],
+        [0; 12],
+    ] {
         let mut s = Surface::new(200, 120, c.card).unwrap();
         series(
             &mut s.canvas(),
@@ -780,11 +801,20 @@ fn the_end_marker_never_sits_on_the_curve() {
         let boxes = t.take_trace();
         let (label, _) = boxes.last().expect("l'étiquette est notée");
         let tag = label.inset(-5);
+        assert!(
+            tag.x0() >= p.rect.x1(),
+            "{values:?} : {tag:?} dans le tracé"
+        );
         assert_eq!(
             curve_hits(&p.points(&values), &tag, 1),
             0,
             "{values:?} : l'étiquette {tag:?} recouvre la courbe"
         );
+        // Et le tracé lui-même, pixel par pixel : rien de la couleur de la
+        // courbe sous la pastille.
+        let on_tag = (tag.x0()..tag.x1().min(200))
+            .any(|x| (tag.y0()..tag.y1()).any(|y| same(px(&s, x, y), FG)));
+        assert!(!on_tag || tag.x0() > p.rect.x1(), "{values:?}");
     }
 }
 

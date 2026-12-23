@@ -2,6 +2,19 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.71.0 — 2026-12-23 · « Éteindre avec égards »
+
+Retouches de la 0.70.0, relecture de sécurité d'Ardoise 0.21.1 et premier lot de l'audit de l'interface.
+
+- **Pastille hors de la courbe** : la pastille de valeur d'une courbe sort de la zone de tracé ; une marge à droite lui est réservée (`marker_room`) et le tracé se rétrécit d'autant. `curve_hits` ne coûte plus que la taille de l'étiquette (une version par pixel et segment bloquait sur des courbes hostiles). Essais : pastille et trait sur des courbes accidentées, aucune encre de la courbe sous l'étiquette, aucun recouvrement de textes dans une tuile à toutes les tailles.
+- **Déverrouillage** : champs sur toute la largeur, « Afficher » à droite de chaque champ de phrase, espace vertical rééquilibré (une seule ligne d'erreur, état dans la rangée de boutons), fenêtre de 460 × 400.
+- **Tampons effacés** : une garde met à zéro la phrase, la confirmation et la clé de secours après l'appel du service, refus et sorties anticipées compris ; essais qui lisent ce que la garde a vu, et qu'aucun `Debug` ne montre la saisie. Non prouvé : copies du compilateur, glyphes rastérisés, tampon d'écran.
+- **Deux textes** : la protection ne se refait pas sur place ; si l'activation est coupée après la validation, la clé de secours n'a jamais été affichée et le dialogue propose une phrase neuve.
+- **Arrêt avec confirmation** : `Shell::power_dialog`, application « Éteindre » (rang `POWER`, surface du système, « Annuler » par défaut, Échap annule), `ClientRequest::PowerOff` réservé aux surfaces du système.
+- **Presse-papiers partagé** entre « Fichiers », « Notes », « Réglages » et « Terminal » ; jamais copié depuis un champ masqué (essai).
+- **Porte** : `outils/tranches-miri.sh verifier` échoue (et `check.sh` s'arrête) quand un essai figure dans deux tranches ou n'a ni durée mesurée ni entrée dans `miri-ignores.txt` ; durées de 18 essais de la 0.70.0 ajoutées. `dependances.toml` (rustty, iconpark, google/fonts 66eef70, Ardoise 0.21.1, Grès 0.5.1) et `outils/dependances.sh` (`gres-dependances verifier`) dans `check.sh`.
+- Empreintes régénérées et relues : déverrouillage, Moniteur, planche des courbes ; nouvelles : confirmation d'arrêt.
+
 ## 0.70.0 — 2026-12-23 · « Déverrouiller »
 
 La fenêtre qui demande la phrase secrète une fois le bureau affiché (ce qui bloque Silex 0.43.0), et le refus « verrouillé » que les applications de fichiers savent dire. Le reste de la demande (trait `Files` aligné sur Ardoise 0.20 et 0.21, copie par blocs avec progression, colonnes de dates) vient en 0.71.0.

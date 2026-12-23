@@ -95,7 +95,7 @@ pub fn series(
     stroke(canvas, &points, false, width_of(plot, s.width), s.color);
     canvas.reset_clip();
     if let (Some(last), Some(label)) = (points.last().copied(), s.marker) {
-        end_marker(canvas, text, plot, colors, (&points, last), label, s.color);
+        end_marker(canvas, text, plot, colors, last, label, s.color);
     }
 }
 
@@ -158,14 +158,26 @@ fn fade(canvas: &mut Canvas<'_>, plot: &Plot, points: &[PointF], colors: &Colors
     canvas.reset_clip();
 }
 
-/// Le point final : un disque, et sa valeur dans une étiquette au bord
-/// droit, au-dessus du point quand la place le permet.
+/// Place que la pastille de fin de courbe prend à droite de la zone de
+/// tracé : l'écart au dernier point, la valeur `label` et son cadre. Les
+/// cartes la réservent (la zone de tracé rétrécit d'autant) : la pastille
+/// ne se pose jamais sur le trait.
+#[must_use]
+pub fn marker_room(text: &TextPainter, k: i32, label: &str) -> i32 {
+    let w = text.width(Face::Mono, k.saturating_mul(11), label);
+    w.saturating_add(k.saturating_mul(10))
+        .saturating_add(k.saturating_mul(8))
+}
+
+/// Le point final : un disque, et sa valeur dans une étiquette posée à
+/// droite de la zone de tracé, à la hauteur du dernier point (dans la marge
+/// que [`marker_room`] réserve : jamais sur la courbe).
 fn end_marker(
     canvas: &mut Canvas<'_>,
     text: &mut TextPainter,
     plot: &Plot,
     colors: &Colors,
-    (points, at): (&[PointF], PointF),
+    at: PointF,
     label: &str,
     color: Color,
 ) {
@@ -191,44 +203,22 @@ fn end_marker(
         text.width(Face::Mono, px, label),
         px.saturating_add(k.saturating_mul(6)),
     );
-    let right = plot.rect.x1().saturating_sub(k.saturating_mul(9));
-    let dot_y = at.y.round();
-    let tag_at = |top: i32| {
-        Rect::from_ltrb(
-            right.saturating_sub(w).saturating_sub(k.saturating_mul(5)),
-            top,
-            right.saturating_add(k.saturating_mul(5)),
-            top.saturating_add(h),
-        )
-    };
-    // Au-dessus du point, ou dessous : du côté où la courbe ne passe pas
-    // sous l'étiquette ; le haut du tracé est préféré, puis le bas.
-    let above = dot_y.saturating_sub(h).saturating_sub(k.saturating_mul(5));
-    let below = dot_y.saturating_add(k.saturating_mul(7));
-    let fits = |top: i32| top >= plot.rect.y0() && top.saturating_add(h) <= plot.rect.y1();
-    let (up, down) = (tag_at(above), tag_at(below));
-    let (hit_up, hit_down) = (
-        if fits(above) {
-            curve_hits(points, &up, k)
-        } else {
-            usize::MAX
-        },
-        if fits(below) {
-            curve_hits(points, &down, k)
-        } else {
-            usize::MAX
-        },
-    );
-    let tag = if hit_up == usize::MAX && hit_down == usize::MAX {
-        // Ni l'un ni l'autre ne tient : au plus près du point, dans le tracé.
-        let top = above.max(plot.rect.y0());
-        tag_at(top)
-    } else if hit_up <= hit_down {
-        up
+    let left = plot.rect.x1().saturating_add(k.saturating_mul(8));
+    // Centrée sur le point, sans sortir de la hauteur du tracé.
+    let lo = plot.rect.y0().saturating_add(h / 2);
+    let hi = plot.rect.y1().saturating_sub(h / 2);
+    let cy = if lo <= hi {
+        at.y.round().clamp(lo, hi)
     } else {
-        down
+        at.y.round()
     };
-    let top = tag.y0();
+    let top = cy.saturating_sub(h / 2);
+    let tag = Rect::from_ltrb(
+        left,
+        top,
+        left.saturating_add(w).saturating_add(k.saturating_mul(10)),
+        top.saturating_add(h),
+    );
     let pan = u32::try_from(k.saturating_mul(2)).unwrap_or(2);
     canvas.fill_pan(&PanRect::new(tag, pan), color);
     canvas.fill_pan(
@@ -240,8 +230,8 @@ fn end_marker(
         Face::Mono,
         px,
         label,
-        (right, top.saturating_add(h / 2)),
-        Align::End,
+        (left.saturating_add(k.saturating_mul(5)), cy),
+        Align::Start,
         colors.text,
     );
 }

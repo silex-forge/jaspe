@@ -372,6 +372,7 @@ pub struct MemoryKeys {
     recovery: Vec<u8>,
     misses: u32,
     entropy: bool,
+    cut: bool,
     activations: u32,
 }
 
@@ -389,6 +390,7 @@ impl MemoryKeys {
             recovery: recovery.as_bytes().to_vec(),
             misses: 0,
             entropy: true,
+            cut: false,
             activations: 0,
         }
     }
@@ -405,6 +407,14 @@ impl MemoryKeys {
     #[must_use]
     pub const fn without_entropy(mut self) -> Self {
         self.entropy = false;
+        self
+    }
+
+    /// L'activation est coupée après la validation : le service ne répond
+    /// plus ([`crate::KeysError::Unavailable`]), le volume reste en clair.
+    #[must_use]
+    pub const fn cut_activation(mut self) -> Self {
+        self.cut = true;
         self
     }
 
@@ -469,6 +479,9 @@ impl crate::keys::Keys for MemoryKeys {
         }
         if !self.entropy {
             return Err(crate::keys::KeysError::NoEntropy);
+        }
+        if self.cut {
+            return Err(crate::keys::KeysError::Unavailable);
         }
         self.phrase = phrase.to_vec();
         self.recovery = SAMPLE_RECOVERY.as_bytes().to_vec();

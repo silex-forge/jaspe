@@ -424,16 +424,27 @@ fn notes_hold_the_shutdown_and_the_opening_of_another_file() {
     let mut bench = Bench::sized(SMALL);
     bench.type_text("à garder");
     bench.tap(ENTER);
+    // Le bouton demande d'abord confirmation ; « Éteindre » (Tab, Entrée)
+    // consulte les fenêtres, et « Notes » retient l'arrêt.
     click(&mut bench, POWER);
     s.run(&mut bench).unwrap();
+    assert_eq!(s.windows(), 2, "la confirmation s'ouvre");
+    bench.tap(0x2B);
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
+    s.run(&mut bench).unwrap();
     assert!(bench.requests.is_empty(), "arrêt retenu");
-    assert_eq!(s.windows(), 1);
+    assert_eq!(s.windows(), 1, "la confirmation est partie, Notes reste");
     assert_digest("notes_800x600_arret_sombre", &pnm(&bench.display));
     // « Ne pas enregistrer », à la souris : le deuxième bouton.
     click(&mut bench, Point::new(264, 376));
     s.run(&mut bench).unwrap();
     assert_eq!(s.windows(), 0, "abandonné : la fenêtre part");
     click(&mut bench, POWER);
+    s.run(&mut bench).unwrap();
+    bench.tap(0x2B);
+    bench.tap(ENTER);
+    s.run(&mut bench).unwrap();
     s.run(&mut bench).unwrap();
     assert_eq!(bench.requests, [jaspe_bureau::Request::PowerOff]);
 
@@ -610,4 +621,44 @@ fn notes_refuse_what_they_cannot_hold() {
         content(&fs, "long.txt").unwrap(),
         format!("{long}\nx\nab\nfin\n")
     );
+}
+
+/// Le presse-papiers est celui du bureau : ce qu'on copie dans une
+/// fenêtre de « Notes » se colle dans une autre.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, apps::tests::the_shared_clipboard_carries_text_between_clients trace le même chemin"
+)]
+fn the_clipboard_is_shared_between_windows() {
+    // Clavier français : « a » est sur la touche de « q » du clavier américain.
+    const A: u8 = 0x14;
+    const C: u8 = 0x06;
+    const V: u8 = 0x19;
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut session = session(Some(&fs), &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    session.run(&mut bench).unwrap();
+    // Première fenêtre : un nom tapé dans la question de « Enregistrer »,
+    // copié, puis la question abandonnée.
+    bench.type_text("lait");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    session.run(&mut bench).unwrap();
+    bench.type_text("copie.txt");
+    bench.chord(&[CTRL], A);
+    bench.chord(&[CTRL], C);
+    bench.tap(ESCAPE);
+    session.run(&mut bench).unwrap();
+    // Seconde fenêtre : le nom se colle.
+    session.launch(NOTES).unwrap();
+    session.run(&mut bench).unwrap();
+    bench.type_text("pain");
+    bench.tap(ENTER);
+    bench.chord(&[CTRL], S);
+    session.run(&mut bench).unwrap();
+    bench.chord(&[CTRL], V);
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(content(&fs, "copie.txt").unwrap(), "pain\n");
 }

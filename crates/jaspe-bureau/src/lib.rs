@@ -40,6 +40,7 @@ mod keys;
 mod monitor;
 mod notes;
 mod ops;
+mod power;
 mod prefs;
 mod settings;
 pub mod terminal;

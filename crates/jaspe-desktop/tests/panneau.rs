@@ -8,13 +8,13 @@
 mod common;
 
 use common::{Env, STONES, click, look, pnm, screen};
-use jaspe_desktop::{Desktop, DesktopEvent, Device, Look, RawInput, WindowSpec};
+use jaspe_desktop::{Desktop, DesktopEvent, Device, FrameButton, Look, RawInput, WindowSpec};
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_icons::IconId;
 use jaspe_raster::{Color, Surface};
 use jaspe_testkit::assert_digest;
 use jaspe_theme::{Theme, Token, app_palette};
-use jaspe_ui::Dir;
+use jaspe_ui::{Button, Dir};
 
 const SMALL: Size = Size::new(800, 600);
 /// Le rail du panneau, filet compris.
@@ -223,4 +223,89 @@ fn the_footer_takes_its_room_from_the_window_buttons() {
     d.set_present(Device::Pointer, true).unwrap();
     d.set_present(Device::Keyboard, true).unwrap();
     assert_eq!(d.panel_hidden(), bare);
+}
+
+/// Rangées de l'indicateur de confiance, sous le bouton-logo.
+const TRUST: std::ops::Range<i32> = 52..84;
+
+/// L'indicateur de confiance dit qui reçoit le clavier, en négatif pour le
+/// système seulement. Une application agrandie, poussée contre le panneau ou
+/// qui se nomme comme lui n'en change pas un pixel.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_trust_indicator_says_who_has_the_keyboard_and_no_application_reaches_it() {
+    let env = Env::new();
+    let l = light();
+    let strip = |image: &Surface| -> Vec<u32> {
+        TRUST
+            .flat_map(|y| (0..56).map(move |x| (x, y)))
+            .map(|(x, y)| image.pixel(x, y).unwrap())
+            .collect()
+    };
+    let filled =
+        |p: &[u32]| p.iter().filter(|c| **c == token(l, Token::Texte)).count() * 2 > p.len();
+    let spec = |app| WindowSpec {
+        app,
+        title: "",
+        icon: None,
+        size: Size::new(300, 200),
+        min: Size::new(240, 120),
+    };
+    let mut d = env.desktop(SMALL, l);
+    let nobody = strip(&full(&mut d));
+    let a = d.open_window(&spec("Notes")).unwrap();
+    let notes = strip(&full(&mut d));
+    assert!(notes != nobody && !filled(&notes));
+    // Tout son tampon d'une couleur, agrandie puis poussée sur le panneau.
+    let paint = |d: &mut Desktop<'_, '_>| {
+        let buffer = d.buffer(a).unwrap();
+        let all = buffer.bounds();
+        buffer
+            .canvas()
+            .fill_rect(all, Color::from_argb(token(l, Token::Texte)));
+        d.damage_client(a, all);
+    };
+    let bar = d.seat().stack().rect(a).unwrap().origin();
+    let bar = Point::new(bar.x + 100, bar.y + 18);
+    d.handle(RawInput::PointerDown(bar, Button::Primary))
+        .unwrap();
+    d.handle(RawInput::PointerMove(Point::new(60, 20))).unwrap();
+    d.handle(RawInput::PointerUp(Point::new(60, 20), Button::Primary))
+        .unwrap();
+    assert!(d.seat().stack().rect(a).unwrap().x0() < 0, "sur le panneau");
+    paint(&mut d);
+    assert!(strip(&full(&mut d)) == notes, "poussée");
+    let maximize = d
+        .seat()
+        .stack()
+        .button_rect(a, FrameButton::Maximize)
+        .unwrap();
+    click(&mut d, Point::new(maximize.x0() + 5, maximize.y0() + 5));
+    assert!(d.seat().stack().is_maximized(a));
+    paint(&mut d);
+    assert!(strip(&full(&mut d)) == notes, "agrandie");
+    // Le système : en négatif, et une application du même nom ne l'est pas.
+    let s = d.open_system_window(&spec("Silex")).unwrap();
+    let mut display = full(&mut d);
+    let system = strip(&display);
+    assert!(filled(&system));
+    d.close_window(s).unwrap();
+    d.render(&mut display).unwrap();
+    assert!(strip(&display) == notes, "rendu suivi");
+    d.open_window(&spec("Système")).unwrap();
+    assert!(!filled(&strip(&full(&mut d))));
+    // Un nom trop long s'abrège par la fin : son début se lit.
+    let long = [
+        "Une application interminable",
+        "Une application au nom long",
+    ]
+    .map(|app| {
+        d.open_window(&spec(app)).unwrap();
+        strip(&full(&mut d))
+    });
+    assert!(!filled(&long[0]) && long[0] != notes);
+    assert!(long[0] == long[1], "le même début, le même abrégé");
 }

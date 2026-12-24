@@ -511,9 +511,25 @@ pub struct PanelText {
     lines: Vec<TextId>,
     line_height: i32,
     color: Token,
+    /// En négatif : le texte dans la couleur du fond, sur un aplat plein.
+    inverted: bool,
 }
 
 impl PanelText {
+    /// Met le bloc en négatif, ou le remet à l'endroit.
+    ///
+    /// # Errors
+    /// [`UiError::UnknownWidget`].
+    pub fn set_inverted(ui: &mut Ui<'_, '_>, id: WidgetId, on: bool) -> Result<(), UiError> {
+        if ui.get::<Self>(id).map(|t| t.inverted) == Some(on) {
+            return Ok(());
+        }
+        ui.update::<Self, _>(id, |t, _| {
+            t.inverted = on;
+            (Reply::REPAINT, ())
+        })
+    }
+
     /// Ajoute les lignes `lines`, de marche `ty` et de couleur `color`, à
     /// la fin de `parent` : toute la largeur du panneau, une hauteur de
     /// ligne par ligne.
@@ -563,6 +579,7 @@ impl PanelText {
                 lines: ids,
                 line_height,
                 color,
+                inverted: false,
             },
         )
         .inspect_err(|_| forget(ui, &kept))
@@ -608,9 +625,20 @@ impl Widget for PanelText {
 
     fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
         let r = cx.rect();
+        let color = if self.inverted {
+            out.push(Item::Rect {
+                rect: r,
+                color: self.color,
+            });
+            Token::Systeme
+        } else {
+            self.color
+        };
         let mut y = r.y0();
         for t in &self.lines {
+            // Une ligne plus large que le panneau s'abrège.
             let tw = cx.texts().natural(*t).map_or(0, |(w, _)| w.ceil());
+            let tw = tw.min(px(r.width()));
             let x = r.x0().saturating_add(px(r.width()).saturating_sub(tw) / 2);
             cx.text(
                 out,
@@ -618,7 +646,7 @@ impl Widget for PanelText {
                 Point::new(x, y),
                 Some(Fixed::from_int(tw.max(0))),
                 1,
-                self.color,
+                color,
             );
             y = y.saturating_add(self.line_height);
         }

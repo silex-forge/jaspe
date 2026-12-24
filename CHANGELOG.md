@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.76.0 — 2026-12-25 · « Couche par couche »
+
+Sujet sensible (chemin de confiance, saisie des secrets). **Rupture d'API** pour l'assemblage : `Keys::change_passphrase` et `Keys::new_recovery` rendent une issue ; `DesktopTexts` gagne `keyboard`.
+
+- **L'écran décrit en couches** (`Desktop::layers`, `Layer`, `LayerId`) pour un futur rendu accéléré (Opale) : fond, fenêtres, panneau, lanceur ou sélecteur, curseur, de l'arrière vers l'avant ; rectangle entier en pixels (une couche peut déborder de l'écran), opacité, marque « système », zones changées dans le repère de chaque couche. Après une description, le rendu processeur repeint tout l'écran. Les surfaces par couche viendront ensuite.
+- **Une surface du système reste devant** (déverrouillage, confirmation) et garde le clavier : une application ne la recouvre plus, qu'on clique sur elle ou qu'elle ouvre une fenêtre.
+- **Rien ne s'ouvre par-dessus elle** : ni le lanceur, ni Alt-Tab, ni un agrandissement (un seul refus, `Seat::set_mode`) ; ce qui était ouvert se ferme quand elle paraît.
+- **Indicateur de confiance** dans le panneau, sous le bouton-logo : qui reçoit le clavier, en négatif pour le système. Aucune application ne peut le couvrir ni y dessiner. Le panneau y perd 36 unités de haut, soit un bouton de fenêtre au plus.
+- **Une touche tenue ne change plus de destinataire** (`Devices::hand_over`) : une lettre tenue pendant la saisie d'une phrase n'arrive plus à l'application suivante, ni par la répétition du bureau, ni par celle du clavier, ni par une touche morte ; elle compte à nouveau une fois relâchée.
+- **Changer de phrase ou de clé de secours dit ce que le disque en a fait** (`Outcome`, `KeysError::Lost`) : acquis, ancien secret resté sur le disque, non confirmé, réponse perdue ; aucun mot de réussite pour les deux dernières.
+- Corrigé : panique quand une fenêtre demandait une taille minimale au-dessus de 16 384 sur une zone plus grande encore.
+- Images de référence du bureau régénérées : comparées à celles d'avant, elles ne diffèrent que dans les 56 unités du panneau.
+- Profil de démarrage inchangé.
+
 ## 0.75.0 — 2026-12-24 · « Qui es-tu, bouton ? »
 
 - **Infobulles** (`jaspe_ui::Ui::open_tip`, `jaspe_widgets::Tips`) : un bouton à icône seule dit son nom, tout de suite au focus clavier, après 500 ms de survol immobile au pointeur ; Échap, un clic ou une touche la ferment. Présentation de la charte 6.9 (`bordure_forte`, `legende`, 320 px au plus). Couche passive : ni pointeur, ni focus, ni tabulation. Le panneau du bureau et les onglets élidés n'en ont pas encore.

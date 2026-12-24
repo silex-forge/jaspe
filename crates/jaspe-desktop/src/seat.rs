@@ -275,9 +275,16 @@ impl Seat {
     /// Ouvre ou ferme une surface par-dessus le bureau (le lanceur congédié
     /// par Échap, par exemple). Une saisie en cours est abandonnée ; les
     /// applications perdent le clavier tant que la surface est ouverte.
-    pub fn set_mode(&mut self, mode: Mode) {
+    ///
+    /// Rend `false`, sans rien changer, si une surface du système est là
+    /// ([`Seat::guarded`]) : rien ne s'ouvre par-dessus elle, d'où que
+    /// vienne la demande (raccourci, panneau, session).
+    pub fn set_mode(&mut self, mode: Mode) -> bool {
         if self.mode == mode {
-            return;
+            return true;
+        }
+        if mode != Mode::Normal && self.guarded() {
+            return false;
         }
         self.grab = None;
         self.leave();
@@ -288,6 +295,15 @@ impl Seat {
         }
         self.mode = mode;
         self.settle();
+        true
+    }
+
+    /// Une surface du système (déverrouillage, confirmation) est ouverte :
+    /// le lanceur et le sélecteur ne s'ouvrent pas, aucune fenêtre ne
+    /// s'agrandit, et le clavier est à elle.
+    #[must_use]
+    pub fn guarded(&self) -> bool {
+        self.stack.has_system()
     }
 
     /// Ouvre une fenêtre ([`Stack::open`]) : elle passe devant et reçoit
@@ -298,9 +314,11 @@ impl Seat {
         Some(id)
     }
 
-    /// Ouvre une surface du système ([`Stack::open_fixed`]).
+    /// Ouvre une surface du système ([`Stack::open_fixed`]) ; le lanceur ou
+    /// le sélecteur ouvert se ferme, sans rien choisir.
     pub fn open_fixed(&mut self, size: Size, min: Size) -> Option<WindowId> {
         let id = self.stack.open_fixed(size, min)?;
+        self.set_mode(Mode::Normal);
         self.settle();
         Some(id)
     }
@@ -336,12 +354,21 @@ impl Seat {
     }
 
     /// Agrandit une fenêtre ou lui rend sa taille
-    /// ([`Stack::toggle_maximize`]) ; elle en est prévenue.
+    /// ([`Stack::toggle_maximize`]) ; elle en est prévenue. Rend `false`
+    /// tant qu'une surface du système est là ([`Seat::guarded`]).
     pub fn toggle_maximize(&mut self, id: WindowId) -> bool {
+        let done = self.maximize(id);
+        self.settle();
+        done
+    }
+
+    fn maximize(&mut self, id: WindowId) -> bool {
+        if self.guarded() {
+            return false;
+        }
         let sizes = self.client_sizes();
         let done = self.stack.toggle_maximize(id);
         self.tell_resized(&sizes);
-        self.settle();
         done
     }
 
@@ -556,8 +583,13 @@ impl Seat {
                 }
             }
         };
-        self.set_mode(mode);
-        self.push(Event::Global(action));
+        if self.set_mode(mode) {
+            self.push(Event::Global(action));
+        } else {
+            // Refusé : Alt encore tenu ne retient pas les touches de la
+            // surface du système, et son relâchement ne valide rien.
+            self.keys.end_switching();
+        }
     }
 
     fn pointer_down(&mut self, p: Point, button: Button) {
@@ -705,9 +737,7 @@ impl Seat {
                 self.stack.minimize(id);
             }
             FrameButton::Maximize => {
-                let sizes = self.client_sizes();
-                self.stack.toggle_maximize(id);
-                self.tell_resized(&sizes);
+                self.maximize(id);
             }
             FrameButton::Close => self.client(id, ClientEvent::CloseRequested),
         }

@@ -947,3 +947,110 @@ fn a_system_surface_is_centered_and_only_closes() {
     assert!(!s.chrome(w).unwrap().fixed);
     assert!(s.stack().button_rect(w, FrameButton::Minimize).is_some());
 }
+
+/// Une surface du système reste devant et garde le clavier, quoi que
+/// fassent les applications.
+#[test]
+fn a_system_window_is_never_covered_and_keeps_the_keyboard() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    let first = s
+        .open_fixed(Size::new(400, 300), Size::new(300, 200))
+        .unwrap();
+    let second = s
+        .open_fixed(Size::new(400, 300), Size::new(300, 200))
+        .unwrap();
+    assert_eq!(s.stack().order(), [a, first, second]);
+    assert_eq!(s.stack().focused(), Some(second));
+    let b = open(&mut s, 600, 100, 400, 300);
+    assert!(s.focus(a));
+    assert_eq!(s.stack().order(), [b, a, first, second]);
+    assert_eq!(s.stack().focused(), Some(second));
+    assert_eq!(s.stack().recent()[0], a, "l'usage récent suit la demande");
+    assert!(s.close(second));
+    assert_eq!(s.stack().focused(), Some(first));
+    assert!(s.close(first));
+    assert!(s.focus(b));
+    assert_eq!(s.stack().focused(), Some(b));
+}
+
+fn alt_tab(s: &mut Seat) {
+    s.handle(key(RawKey::Alt, None, true));
+    tap(s, RawKey::Tab, Some(Key::Tab));
+}
+
+/// Tant qu'une surface du système est là, rien ne s'ouvre par-dessus elle et
+/// tout ce qui se tape lui revient : ni la touche Silex, ni Alt-Tab, ni une
+/// demande du panneau ([`Seat::set_mode`]), ni un agrandissement.
+#[test]
+fn nothing_opens_over_a_system_surface_and_it_gets_every_key() {
+    let mut s = seat();
+    let a = open(&mut s, 100, 100, 400, 300);
+    let prompt = s
+        .open_fixed(Size::new(400, 300), Size::new(300, 200))
+        .unwrap();
+    let _ = events(&mut s);
+    let typed = |s: &mut Seat, why: &str| {
+        let _ = events(s);
+        s.handle(key(RawKey::Other, Some(Key::Enter), true));
+        s.handle(RawInput::Text('x'));
+        assert_eq!(
+            events(s),
+            [
+                to(prompt, Input::KeyDown(Key::Enter, Mods::NONE)),
+                to(prompt, Input::Text('x')),
+            ],
+            "{why}"
+        );
+    };
+    tap(&mut s, RawKey::Silex, None);
+    assert_eq!(s.mode(), Mode::Normal, "touche Silex");
+    typed(&mut s, "touche Silex");
+    for mode in [Mode::Launcher, Mode::Switcher] {
+        s.set_mode(mode);
+        assert_eq!(s.mode(), Mode::Normal, "{mode:?}");
+        typed(&mut s, "set_mode");
+    }
+    alt_tab(&mut s);
+    assert_eq!(s.mode(), Mode::Normal, "Alt-Tab");
+    assert!(
+        !events(&mut s).iter().any(|e| matches!(e, Event::Global(_))),
+        "un raccourci refusé n'est pas annoncé"
+    );
+    // Alt encore tenu, puis relâché : aucun choix périmé n'est validé.
+    typed(&mut s, "Alt tenu");
+    s.handle(key(RawKey::Alt, None, false));
+    assert!(!events(&mut s).iter().any(|e| matches!(e, Event::Global(_))));
+    let before = s.stack().rect(a);
+    s.toggle_maximize(a);
+    assert_eq!(s.stack().rect(a), before, "agrandie sous l'invite");
+    // L'invite partie, tout revient.
+    s.close(prompt);
+    tap(&mut s, RawKey::Silex, None);
+    assert_eq!(s.mode(), Mode::Launcher);
+}
+
+/// Le lanceur ou le sélecteur ouvert se ferme dès qu'une surface du système
+/// s'ouvre ; Alt encore tenu ne valide rien.
+#[test]
+fn a_system_surface_closes_what_was_open_over_the_desktop() {
+    for switcher in [false, true] {
+        let mut s = seat();
+        open(&mut s, 100, 100, 400, 300);
+        if switcher {
+            alt_tab(&mut s);
+        } else {
+            tap(&mut s, RawKey::Silex, None);
+        }
+        assert_ne!(s.mode(), Mode::Normal);
+        let prompt = s
+            .open_fixed(Size::new(400, 300), Size::new(300, 200))
+            .unwrap();
+        assert_eq!(s.mode(), Mode::Normal);
+        let _ = events(&mut s);
+        s.handle(RawInput::Text('x'));
+        assert_eq!(events(&mut s), [to(prompt, Input::Text('x'))]);
+        s.handle(key(RawKey::Alt, None, false));
+        assert!(!events(&mut s).iter().any(|e| matches!(e, Event::Global(_))));
+    }
+}

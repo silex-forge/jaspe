@@ -35,6 +35,10 @@ pub enum KeysError {
     Denied,
     /// Le service ne répond pas, ou répond n'importe quoi.
     Unavailable,
+    /// La demande est partie, sa réponse s'est perdue : on ne sait pas si
+    /// elle a été suivie d'effet. Ni une réussite, ni un refus : le dialogue
+    /// dit quoi garder et quoi essayer.
+    Lost,
     /// Une demande précédente n'est pas encore rendue : le service n'en
     /// accepte pas de seconde (`start` la refuse).
     Busy,
@@ -51,9 +55,24 @@ impl KeysError {
             }
             Self::Denied => "Ce bureau n'a pas le droit de gérer les clés.",
             Self::Unavailable => "Le service des clés ne répond pas.",
+            Self::Lost => "Réponse perdue : on ne sait pas si la demande a été suivie d'effet.",
             Self::Busy => "Une demande précédente est encore en cours. Patientez un instant.",
         }
     }
+}
+
+/// Ce que le disque a fait d'un secret changé (phrase ou clé de secours).
+/// Une réponse perdue n'en est pas une : [`KeysError::Lost`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    /// Acquis : le neuf vaut, l'ancien ne vaut plus.
+    #[default]
+    Settled,
+    /// Acquis, mais l'ancien secret est resté sur le disque.
+    OldLeft,
+    /// Le disque n'a pas confirmé : un seul des deux ouvrira, on ne sait pas
+    /// lequel. **Pas une réussite.**
+    Unconfirmed,
 }
 
 /// Une demande au service des clés, pour [`Keys::start`]. Les secrets sont
@@ -101,6 +120,11 @@ pub enum KeysReply {
     Done,
     /// Fait, avec le texte d'une clé de secours à montrer une fois.
     Recovery(Vec<u8>),
+    /// La réponse à [`KeysCall::ChangePassphrase`].
+    Changed(Outcome),
+    /// La réponse à [`KeysCall::NewRecovery`] : la clé neuve, à montrer une
+    /// fois **quelle que soit l'issue** (rien ne la rendra plus).
+    Renewed(Vec<u8>, Outcome),
 }
 
 impl core::fmt::Debug for KeysReply {
@@ -108,6 +132,10 @@ impl core::fmt::Debug for KeysReply {
         f.write_str(match self {
             Self::Done => "KeysReply::Done",
             Self::Recovery(_) => "KeysReply::Recovery(..)",
+            Self::Changed(outcome) => return write!(f, "KeysReply::Changed({outcome:?})"),
+            Self::Renewed(_, outcome) => {
+                return write!(f, "KeysReply::Renewed(.., {outcome:?})");
+            }
         })
     }
 }
@@ -155,25 +183,29 @@ pub trait Keys {
 
     /// Change la phrase d'un volume **ouvert** : `old` est vérifiée, la clé
     /// du volume est ré-enveloppée sous `new`. La clé de secours reste
-    /// valable. Par défaut : le service ne le fait pas.
+    /// valable. Rend ce que le disque en a fait. Par défaut : le service ne
+    /// le fait pas.
     ///
     /// # Errors
+    /// [`KeysError::Lost`] (demande partie, réponse perdue),
     /// [`KeysError::WrongSecret`] (`old` fausse), [`KeysError::Denied`] (par
     /// défaut, ou volume non ouvert), ou tout autre refus du service.
-    fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> Result<(), KeysError> {
+    fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> Result<Outcome, KeysError> {
         let _ = (old, new);
         Err(KeysError::Denied)
     }
 
-    /// Tire une clé de secours **neuve** (l'ancienne ne vaut plus) après
-    /// avoir vérifié `phrase`, et rend son texte, à montrer une fois ; comme
+    /// Tire une clé de secours **neuve** après avoir vérifié `phrase`, et
+    /// rend son texte, à montrer une fois, avec ce que le disque en a fait
+    /// (l'ancienne ne vaut plus une fois l'issue acquise) ; comme
     /// [`Keys::activate`], l'appelant le met à zéro dès qu'il l'a montré.
     /// Par défaut : le service ne le fait pas.
     ///
     /// # Errors
+    /// [`KeysError::Lost`] (demande partie, réponse perdue, aucune clé),
     /// [`KeysError::WrongSecret`], [`KeysError::NoEntropy`],
     /// [`KeysError::Denied`] (par défaut), ou tout autre refus.
-    fn new_recovery(&mut self, phrase: &[u8]) -> Result<Vec<u8>, KeysError> {
+    fn new_recovery(&mut self, phrase: &[u8]) -> Result<(Vec<u8>, Outcome), KeysError> {
         let _ = phrase;
         Err(KeysError::Denied)
     }
@@ -202,9 +234,11 @@ pub trait Keys {
             }
             KeysCall::Activate(p) => self.activate(p).map(KeysReply::Recovery),
             KeysCall::ChangePassphrase { old, new } => {
-                self.change_passphrase(old, new).map(|()| KeysReply::Done)
+                self.change_passphrase(old, new).map(KeysReply::Changed)
             }
-            KeysCall::NewRecovery(p) => self.new_recovery(p).map(KeysReply::Recovery),
+            KeysCall::NewRecovery(p) => self
+                .new_recovery(p)
+                .map(|(key, outcome)| KeysReply::Renewed(key, outcome)),
             KeysCall::Lock => self.lock().map(|()| KeysReply::Done),
         })
     }

@@ -1510,3 +1510,102 @@ fn a_closed_switcher_keeps_no_title_of_its_last_opening() {
         "les textes du sélecteur sont mis à zéro à la fermeture"
     );
 }
+
+/// Session où l'application 2 est une surface du système.
+fn session_with_prompt<'e>(env: &'e Env, log: &Log) -> Session<'e, 'static> {
+    Session::new(
+        env.fonts(),
+        env.atlas.clone(),
+        Setup {
+            screen: SCREEN,
+            look: look(Theme::Light, Dir::Ltr),
+            layout: Layout::Fr,
+            autostart: &[],
+        },
+        Box::new(stones()),
+        Box::new(Probes {
+            log: Rc::clone(log),
+            refuse: None,
+            single: None,
+            power: Some(2),
+        }),
+        &DesktopTexts::FR,
+    )
+    .unwrap()
+}
+
+/// Ce que l'application `app` a reçu du clavier, le journal vidé.
+fn keys_of(log: &Log, app: usize) -> Vec<Input> {
+    log.borrow_mut()
+        .drain(..)
+        .filter_map(|(a, e)| match e {
+            ClientEvent::Input(i @ (Input::Text(_) | Input::KeyDown(..))) if a == app => Some(i),
+            _ => None,
+        })
+        .collect()
+}
+
+fn press(s: &mut Session<'_, '_>, usage: u8, pressed: bool) {
+    s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
+}
+
+/// Une touche tenue pendant la saisie d'un secret n'arrive jamais à
+/// l'application qui reprend le clavier : ni par la répétition du bureau, ni
+/// par celle du clavier, ni par une touche morte ; relâchée puis reprise,
+/// elle compte à nouveau. De même dans l'autre sens.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier ; sur l'hôte ; sous Miri, a_held_key_says_nothing_to_the_next_receiver (tests/input.rs)"
+)]
+fn a_key_held_in_a_prompt_never_reaches_the_next_application() {
+    let env = Env::new();
+    for self_repeating in [false, true] {
+        let log = Log::default();
+        let mut s = session_with_prompt(&env, &log);
+        let at = |now| Time { now, day: None };
+        s.launch(0).unwrap();
+        press(&mut s, 0x05, true);
+        let prompt = s.launch(2).unwrap().unwrap();
+        // Tenue dans l'application : rien pour l'invite.
+        let _ = keys_of(&log, 2);
+        s.tick(at(0)).unwrap();
+        s.tick(at(10_000)).unwrap();
+        press(&mut s, 0x05, true);
+        assert_eq!(keys_of(&log, 2), [], "vers l'invite");
+        press(&mut s, 0x05, false);
+        // Une touche morte, puis une lettre tenue ; fermée à la souris.
+        press(&mut s, 0x07, true);
+        if self_repeating {
+            press(&mut s, 0x07, true);
+        }
+        s.tick(at(20_000)).unwrap();
+        press(&mut s, 0x2F, true);
+        assert!(!keys_of(&log, 2).is_empty());
+        let close = s
+            .desktop()
+            .seat()
+            .stack()
+            .button_rect(prompt, jaspe_desktop::FrameButton::Close)
+            .unwrap();
+        click(&mut s, Point::new(close.x0() + 5, close.y0() + 5));
+        assert_eq!(s.windows(), 1, "l'invite est fermée");
+        let _ = keys_of(&log, 0);
+        for now in [30_000, 40_000, 50_000] {
+            assert_eq!(s.tick(at(now)).unwrap(), None, "rien ne répète");
+            press(&mut s, 0x07, true);
+            press(&mut s, 0x2F, true);
+        }
+        assert_eq!(keys_of(&log, 0), [], "vers l'application");
+        press(&mut s, 0x07, false);
+        press(&mut s, 0x2F, false);
+        // Un « e » (0x08) : ni « ê », ni rien d'autre.
+        tap(&mut s, 0x08);
+        tap(&mut s, 0x07);
+        let texts: Vec<Input> = keys_of(&log, 0)
+            .into_iter()
+            .filter(|i| matches!(i, Input::Text(_)))
+            .collect();
+        assert_eq!(texts, [Input::Text('e'), Input::Text('d')]);
+    }
+}

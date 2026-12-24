@@ -26,14 +26,15 @@ mod chrome;
 mod desktop;
 mod input;
 mod remote;
+mod scene;
 mod seat;
 mod session;
 mod stack;
 
 pub use chrome::{MAX_TITLE_BYTES, PANEL_BUTTON, PanelApp, PanelPower, PanelText, TitleBar};
 pub use desktop::{
-    Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, MAX_SCALE, MIN_SCREEN, RenderStats,
-    SCALE_STEP, Screen, WindowSpec, fit_scale, scale_for,
+    Desktop, DesktopError, DesktopEvent, DesktopTexts, KeyboardTexts, Look, MAX_SCALE, MIN_SCREEN,
+    RenderStats, SCALE_STEP, Screen, WindowSpec, fit_scale, scale_for,
 };
 pub use input::{
     Device, DeviceEvent, Devices, Inputs, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS,
@@ -41,6 +42,7 @@ pub use input::{
 pub use jaspe_geom::Scale;
 pub use jaspe_gpu::CURSOR_SIDE;
 pub use remote::RemoteClient;
+pub use scene::{Layer, LayerId};
 pub use seat::{
     Chrome, ClientEvent, Event, KEY_STEP, KeyEvent, MAX_EVENTS, Mode, PANEL, RawInput, Seat,
 };

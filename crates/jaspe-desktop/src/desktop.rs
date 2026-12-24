@@ -14,6 +14,7 @@ use alloc::vec::Vec;
 
 use jaspe_geom::{PanRect, Point, Rect, Region, Scale, Size};
 use jaspe_gpu::CURSOR_SIDE;
+
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::{Canvas, CanvasError, Color, Pixels, Surface};
 use jaspe_theme::{AppPalette, Scheme, Theme, Token, app_palette, font, system_palette};
@@ -29,6 +30,7 @@ use jaspe_widgets::{
 
 use crate::chrome::{PANEL_BUTTON, PanelApp, PanelPower, PanelText, TitleBar, clip};
 use crate::input::Device;
+use crate::scene::{LayerId, Tracker};
 use crate::seat::{ClientEvent, Event, MAX_EVENTS, Mode, RawInput, Seat};
 use crate::stack::{MAX_WINDOWS, STRATE, TITLE_BAR, WINDOW_PAN, WindowId};
 
@@ -213,6 +215,22 @@ pub struct DesktopTexts<'s> {
     pub no_pointer: [&'s str; 2],
     /// Nom accessible du bouton d'arrêt.
     pub power: &'s str,
+    /// L'indicateur de confiance, sous le bouton-logo : qui reçoit le
+    /// clavier.
+    pub keyboard: KeyboardTexts<'s>,
+}
+
+/// Textes de l'indicateur de confiance (le rail fait 56 px).
+#[derive(Clone, Copy, Debug)]
+pub struct KeyboardTexts<'s> {
+    /// Ce que dit l'indicateur, sur sa première ligne.
+    pub label: &'s str,
+    /// Le clavier est à une surface du système.
+    pub system: &'s str,
+    /// Le clavier est au lanceur ou au sélecteur.
+    pub desktop: &'s str,
+    /// Le clavier n'est à personne.
+    pub nobody: &'s str,
 }
 
 impl DesktopTexts<'static> {
@@ -224,6 +242,12 @@ impl DesktopTexts<'static> {
         no_keyboard: ["Sans", "clavier"],
         no_pointer: ["Sans", "souris"],
         power: "Arrêter",
+        keyboard: KeyboardTexts {
+            label: "Clavier",
+            system: "Système",
+            desktop: "Bureau",
+            nobody: "—",
+        },
     };
 }
 
@@ -395,7 +419,13 @@ pub struct Desktop<'f, 'a> {
     frames: Vec<Option<Frame<'f, 'a>>>,
     panel: Ui<'f, 'a>,
     logo: WidgetId,
-    /// Boîte des boutons des fenêtres, sous le bouton-logo.
+    /// L'indicateur de confiance : qui reçoit le clavier. Aucune
+    /// application n'atteint le panneau : elle ne peut ni le couvrir, ni y
+    /// dessiner.
+    panel_trust: WidgetId,
+    /// Ses textes : l'intitulé, le système, le bureau, personne.
+    trust_texts: [String; 4],
+    /// Boîte des boutons des fenêtres, sous l'indicateur.
     panel_apps: WidgetId,
     /// Compteur « +N » des boutons qui ne tiennent pas dans le panneau.
     panel_more: WidgetId,
@@ -438,6 +468,8 @@ pub struct Desktop<'f, 'a> {
     icons: IconCache,
     events: Vec<DesktopEvent>,
     lost: u32,
+    /// Ce que la description en couches a déjà dit (rendu accéléré).
+    pub(crate) scene: Tracker,
 }
 
 impl core::fmt::Debug for Desktop<'_, '_> {
@@ -527,6 +559,16 @@ impl<'f, 'a> Desktop<'f, 'a> {
         panel.set_background(Token::Systeme);
         let root = panel.root();
         let logo = LogoButton::add(&mut panel, root, IconId::of("jaspe"), texts.applications)?;
+        let k = texts.keyboard;
+        let mut work = panel.default_work();
+        let panel_trust = PanelText::add(
+            &mut panel,
+            root,
+            &[k.label, k.nobody],
+            font::LEGENDE,
+            Token::Texte,
+            &mut work,
+        )?;
         let panel_apps = panel.add(
             root,
             Style {
@@ -608,6 +650,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
             frames: Vec::new(),
             panel,
             logo,
+            panel_trust,
+            trust_texts: [k.label, k.system, k.desktop, k.nobody].map(String::from),
             panel_apps,
             panel_more,
             panel_hidden: 0,
@@ -632,6 +676,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             damage: Region::new(),
             cursor_shown: false,
             cursor_at: None,
+            scene: Tracker::default(),
             glyphs: GlyphCache::new(cache),
             icons: IconCache::new(cache),
             events: Vec::new(),
@@ -870,7 +915,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
 
     /// `d`, zone du bureau, en pixels de l'écran ; la zone qui touche le
     /// bord droit ou le bas du bureau emporte la bande qui reste.
-    fn device_rect(&self, d: Rect) -> Rect {
+    pub(crate) fn device_rect(&self, d: Rect) -> Rect {
         let screen = self.seat.screen();
         let r = self.scale.rect(&d);
         let x1 = if d.x1() >= px(screen.width) {
@@ -1112,6 +1157,12 @@ impl<'f, 'a> Desktop<'f, 'a> {
         {
             let on_screen = rect.translate(client.x0(), client.y0()).intersect(&client);
             self.damage.add(on_screen);
+            if let Some(window) = self.seat.stack().rect(id) {
+                self.scene.changed(
+                    LayerId::Window(id),
+                    on_screen.translate(window.x0().saturating_neg(), window.y0().saturating_neg()),
+                );
+            }
         }
     }
 
@@ -1151,7 +1202,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
 
     /// Applique ce que le poste a décidé, puis ce que les surfaces du
     /// bureau en ont fait, jusqu'à ce que plus rien ne bouge.
-    fn pump(&mut self) -> Result<(), DesktopError> {
+    pub(crate) fn pump(&mut self) -> Result<(), DesktopError> {
         for _ in 0..MAX_ROUNDS {
             self.sync_mode()?;
             let events: Vec<Event> = self.seat.drain().collect();
@@ -1181,7 +1232,37 @@ impl<'f, 'a> Desktop<'f, 'a> {
             self.forget_switcher_texts()?;
         }
         self.sync_frames()?;
+        self.sync_trust()?;
         self.layout()
+    }
+
+    /// L'indicateur de confiance dit qui reçoit le clavier : le nom vérifié
+    /// de l'application ou, en négatif, le système.
+    fn sync_trust(&mut self) -> Result<(), DesktopError> {
+        let [label, system, desktop, nobody] = &self.trust_texts;
+        let guarded = self.seat.guarded();
+        let who = if guarded {
+            system
+        } else if self.seat.mode() != Mode::Normal {
+            desktop
+        } else {
+            self.seat
+                .stack()
+                .focused()
+                .and_then(|w| self.frame(w))
+                .map_or(nobody, |f| &f.app)
+        };
+        let who = who.clone();
+        let label = label.clone();
+        let mut work = self.panel.default_work();
+        PanelText::set(
+            &mut self.panel,
+            self.panel_trust,
+            &[&label, &who],
+            &mut work,
+        )?;
+        PanelText::set_inverted(&mut self.panel, self.panel_trust, guarded)?;
+        Ok(())
     }
 
     /// Un raccourci global a été reconnu (le mode du poste a déjà changé).
@@ -1265,7 +1346,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
                     self.push(DesktopEvent::Launch(index));
                     self.seat.set_mode(Mode::Normal);
                 }
-                ActionKind::Dismissed => self.seat.set_mode(Mode::Normal),
+                ActionKind::Dismissed => {
+                    self.seat.set_mode(Mode::Normal);
+                }
                 _ => continue,
             }
             acted = true;
@@ -1279,7 +1362,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
                         self.seat.focus(w);
                     }
                 }
-                ActionKind::Dismissed => self.seat.set_mode(Mode::Normal),
+                ActionKind::Dismissed => {
+                    self.seat.set_mode(Mode::Normal);
+                }
                 _ => continue,
             }
             acted = true;
@@ -1472,10 +1557,17 @@ impl<'f, 'a> Desktop<'f, 'a> {
             .rect(self.panel_foot)
             .map_or(0, |r| px(r.height()))
             .saturating_add(PANEL_GAP);
-        // Sous le bouton-logo, entre les marges, au-dessus du bas.
+        let trust = self
+            .panel
+            .rect(self.panel_trust)
+            .map_or(0, |r| px(r.height()))
+            .saturating_add(PANEL_GAP);
+        // Sous le bouton-logo et l'indicateur, entre les marges, au-dessus
+        // du bas.
         let room = px(self.seat.panel_rect().height())
             .saturating_sub(PANEL_PAD.saturating_mul(2))
             .saturating_sub(step)
+            .saturating_sub(trust)
             .saturating_sub(foot);
         let count = i32::try_from(buttons.len()).unwrap_or(i32::MAX);
         let all = count.saturating_mul(step).saturating_sub(PANEL_GAP);
@@ -1538,24 +1630,62 @@ impl<'f, 'a> Desktop<'f, 'a> {
     pub fn render(&mut self, screen: &mut dyn Screen) -> Result<RenderStats, DesktopError> {
         self.pump()?;
         let whole = Rect::from_origin_size(Point::ORIGIN, self.seat.screen());
+        let mut damage = self.gather_damage();
+        // L'écran est peint ici : la prochaine description repart de tout.
+        self.scene.forget();
+        damage.clip(&whole);
+        let mut stats = RenderStats::default();
+        for d in damage.rects() {
+            self.compose(*d);
+            let shown = self.device_rect(*d);
+            screen.present(&self.back.pixels(), shown);
+            stats.rects = stats.rects.saturating_add(1);
+            stats.pixels = stats.pixels.saturating_add(shown.area());
+        }
+        Ok(stats)
+    }
+
+    /// La surface ouverte par-dessus le bureau, telle que composée.
+    pub(crate) const fn shown_mode(&self) -> Mode {
+        self.shown
+    }
+
+    /// La place du curseur dessiné, s'il l'est.
+    pub(crate) fn cursor_footprint(&self) -> Option<Rect> {
+        self.cursor_at.map(cursor_rect)
+    }
+
+    /// Ce qui a changé à l'écran depuis le dernier appel, et dans chaque
+    /// couche ; le curseur y est suivi.
+    pub(crate) fn gather_damage(&mut self) -> Region {
         // Ce que chaque interface a redessiné, à sa place sur l'écran.
         let mut damage = core::mem::take(&mut self.damage);
-        let mut gather = |ui: &mut Ui<'_, '_>, at: Point| {
+        let tracker = &mut self.scene;
+        let mut gather = |ui: &mut Ui<'_, '_>, at: Point, layer: LayerId| {
             for r in ui.take_damage().rects() {
+                tracker.changed(layer, *r);
                 damage.add(r.translate(at.x, at.y));
             }
         };
-        gather(&mut self.panel, self.seat.panel_rect().origin());
+        gather(
+            &mut self.panel,
+            self.seat.panel_rect().origin(),
+            LayerId::Panel,
+        );
         match self.shown {
             Mode::Normal => {}
-            Mode::Launcher => gather(&mut self.launcher, self.seat.stack().area().origin()),
-            Mode::Switcher => gather(&mut self.switcher, Point::ORIGIN),
+            Mode::Launcher => gather(
+                &mut self.launcher,
+                self.seat.stack().area().origin(),
+                LayerId::Launcher,
+            ),
+            Mode::Switcher => gather(&mut self.switcher, Point::ORIGIN, LayerId::Switcher),
         }
         for f in self.frames.iter_mut().flatten() {
             if let Some(r) = self.seat.stack().rect(f.id)
                 && !self.seat.stack().is_minimized(f.id)
             {
-                gather(&mut f.ui, r.origin());
+                gather(&mut f.ui, r.origin(), LayerId::Window(f.id));
             } else {
                 // Réduite : ce qu'elle redessine attendra son retour.
                 let _ = f.ui.take_damage();
@@ -1576,16 +1706,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             }
             self.cursor_at = cursor;
         }
-        damage.clip(&whole);
-        let mut stats = RenderStats::default();
-        for d in damage.rects() {
-            self.compose(*d);
-            let shown = self.device_rect(*d);
-            screen.present(&self.back.pixels(), shown);
-            stats.rects = stats.rects.saturating_add(1);
-            stats.pixels = stats.pixels.saturating_add(shown.area());
-        }
-        Ok(stats)
+        damage
     }
 
     /// Recompose la zone `d` du tampon arrière, du fond vers le dessus.

@@ -12,8 +12,8 @@ use common::{
     Env, SCREEN, click, drag_window, hold_alt_tab, key, look, pnm, release_alt, screen, tap_silex,
 };
 use jaspe_desktop::{
-    ClientEvent, Desktop, DesktopError, DesktopEvent, FrameButton, Look, MAX_WINDOWS, Mode,
-    RawInput, Screen, WindowId, WindowSpec,
+    ClientEvent, Desktop, DesktopError, DesktopEvent, FrameButton, LayerId, Look, MAX_WINDOWS,
+    Mode, RawInput, Screen, WindowId, WindowSpec,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_raster::{Color, Pixels, Surface};
@@ -310,11 +310,11 @@ fn a_panel_button_brings_its_window_to_the_front() {
     let b = d.open_window(&spec("Terminal", 400, 300)).unwrap();
     assert_eq!(d.seat().stack().focused(), Some(b));
     let s = full(&mut d);
-    // Panneau : logo (8..48), puis un bouton de 40 px par fenêtre, écart
-    // de 4 px. La marque : 3 × 8 px `texte_doux`, 3 × 24 px `encre` pour
+    // Panneau : logo (8..48), indicateur de confiance (52..84), puis un
+    // bouton de 40 px par fenêtre, écart de 4 px. La marque : 3 × 8 px `texte_doux`, 3 × 24 px `encre` pour
     // l'application au premier plan.
-    let first = Rect::from_ltrb(0, 52, 56, 92);
-    let second = Rect::from_ltrb(0, 96, 56, 136);
+    let first = Rect::from_ltrb(0, 88, 56, 128);
+    let second = Rect::from_ltrb(0, 132, 56, 172);
     let mark = |s: &Surface, r: Rect, t: Token| {
         (r.y0()..r.y1())
             .filter(|y| s.pixel(1, *y) == Some(token(l, t)))
@@ -322,7 +322,7 @@ fn a_panel_button_brings_its_window_to_the_front() {
     };
     assert_eq!(mark(&s, first, Token::TexteDoux), 8);
     assert_eq!(mark(&s, second, Token::Encre), 24);
-    click(&mut d, Point::new(28, 72));
+    click(&mut d, Point::new(28, 108));
     assert_eq!(d.seat().stack().focused(), Some(a));
     let s = full(&mut d);
     assert_eq!(mark(&s, first, Token::Encre), 24);
@@ -626,11 +626,22 @@ fn a_small_desktop_composes_every_layer() {
 #[test]
 fn a_small_desktop_composes_the_switcher() {
     let env = Env::new();
-    let (mut d, mut followed, _w) = small_desktop(&env);
+    let (mut d, mut followed, w) = small_desktop(&env);
     hold_alt_tab(&mut d);
     assert_eq!(d.seat().mode(), Mode::Switcher);
     d.render(&mut followed).unwrap();
     assert!(full(&mut d).data() == followed.data(), "sélecteur ouvert");
+    // Le même bureau, décrit en couches (tests/scene.rs, trop long sous Miri).
+    let ids: Vec<LayerId> = d.layers().unwrap().iter().map(|l| l.id).collect();
+    assert_eq!(
+        ids,
+        [
+            LayerId::Wallpaper,
+            LayerId::Window(w),
+            LayerId::Panel,
+            LayerId::Switcher
+        ]
+    );
     assert_eq!(d.lost_events(), 0);
 }
 

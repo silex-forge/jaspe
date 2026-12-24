@@ -170,7 +170,35 @@ pub struct Devices {
     /// Le clavier répète lui-même (il a renvoyé l'appui d'une touche
     /// tenue) : le bureau s'abstient, jusqu'à la perte du clavier.
     self_repeating: bool,
+    /// Touches enfoncées, un bit par usage (modificateurs à part : `held`).
+    down: Keys,
+    /// Parmi elles, celles qui l'étaient quand le clavier a changé de
+    /// destinataire : muettes jusqu'à leur relâchement.
+    muted: Keys,
     pointer: Point,
+}
+
+/// Ensemble de touches, un bit par usage HID.
+#[derive(Clone, Copy, Debug, Default)]
+struct Keys([u128; 2]);
+
+impl Keys {
+    fn bit(usage: u8) -> (usize, u128) {
+        let mask = 1u128.checked_shl(u32::from(usage & 0x7F)).unwrap_or(0);
+        (usize::from(usage >> 7), mask)
+    }
+
+    fn has(&self, usage: u8) -> bool {
+        let (i, mask) = Self::bit(usage);
+        self.0.get(i).is_some_and(|w| w & mask != 0)
+    }
+
+    fn set(&mut self, usage: u8, on: bool) {
+        let (i, mask) = Self::bit(usage);
+        if let Some(w) = self.0.get_mut(i) {
+            *w = if on { *w | mask } else { *w & !mask };
+        }
+    }
 }
 
 impl Devices {
@@ -185,6 +213,8 @@ impl Devices {
             dead: None,
             repeat: None,
             self_repeating: false,
+            down: Keys::default(),
+            muted: Keys::default(),
             pointer: Point::ORIGIN,
         };
         d.pointer = d.clamp(i64::from(screen.width / 2), i64::from(screen.height / 2));
@@ -294,10 +324,23 @@ impl Devices {
                 self.dead = None;
                 self.repeat = None;
                 self.self_repeating = false;
+                self.down = Keys::default();
+                self.muted = Keys::default();
                 one(RawInput::KeyboardLost)
             }
             DeviceEvent::Presence { .. } => Inputs::default(),
         }
+    }
+
+    /// Le clavier change de destinataire : la répétition et la touche morte
+    /// en attente sont oubliées, et une touche encore enfoncée ne dit plus
+    /// rien avant d'avoir été relâchée — ce qui se tapait pour l'un (une
+    /// phrase secrète) ne va jamais à l'autre. Les modificateurs tenus
+    /// restent tenus.
+    pub fn hand_over(&mut self) {
+        self.repeat = None;
+        self.dead = None;
+        self.muted = self.down;
     }
 
     /// Instant de la prochaine répétition de la touche tenue, à donner à
@@ -332,6 +375,14 @@ impl Devices {
     }
 
     fn key(&mut self, usage: u8, pressed: bool) -> Inputs {
+        if usage < 0xE0 {
+            // Le clavier qui répète renvoie l'appui d'une touche muette.
+            if pressed && self.muted.has(usage) {
+                return Inputs::default();
+            }
+            self.down.set(usage, pressed);
+            self.muted.set(usage, false);
+        }
         let inputs = self.translate(usage, pressed);
         // Seule une touche qui dit quelque chose répète : ni modificateur,
         // ni verrouillage, ni touche morte, ni touche inconnue.

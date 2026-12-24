@@ -234,7 +234,8 @@ Navigation complète au clavier (Tab/Maj+Tab, flèches dans les listes, Espace, 
 | Espionner le presse-papiers | `clipboard_set` copie dans le compositeur ; `clipboard_get(série)` exige la série d'un événement livré à ce client focalisé il y a < 2 s ; sinon ressource `clipboard-read` |
 | Voler le focus, injecter des entrées | aucune méthode d'injection ; `activate(série)` exige une série récente ; sans elle, l'entrée du panneau clignote |
 | Se placer au-dessus d'une demande | couches `system` > `overlay` > `panel` > `normal` ; une application ne crée que dans `normal` (+ ses menus) |
-| Imiter une demande ou une barre de titre | barre de titre, puces, cadre `cadre_systeme`, bande « Silex » et repère dessinés par le compositeur hors de la surface du client ; une imitation n'accorde rien |
+| Imiter une demande ou une barre de titre | barre de titre, puces, cadre `cadre_systeme`, bande « Silex » et repère dessinés par le compositeur hors de la surface du client ; une imitation n'accorde rien. **Fait en 0.76.0** : l'indicateur de confiance du panneau (qui reçoit le clavier, en négatif pour le système), hors d'atteinte des applications. Limite : ce qu'une application dessine dans sa fenêtre peut ressembler à une demande ; seul l'indicateur les distingue, jusqu'à la bande de confiance réservée visée en 0.77.0 (écrit le 2026-12-25 ; `docs/interface-bureau.md`, « Reconnaître le système ») |
+| Recevoir une touche tapée pour une demande | (0.76.0) la touche tenue, sa répétition et la touche morte ne passent pas au destinataire suivant ; aucun lanceur ni sélecteur par-dessus une demande |
 | Valider une demande par une frappe préparée | focus initial sur « Refuser », Entrée sans effet, boutons armés après 500 ms **et** un geste postérieur à l'apparition |
 
 ### 7.4 Séquences

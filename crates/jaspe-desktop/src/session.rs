@@ -30,7 +30,7 @@ use crate::desktop::{
     Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, RenderStats, Screen, WindowSpec,
 };
 use crate::input::{DeviceEvent, Devices, Layout};
-use crate::seat::{ClientEvent, RawInput};
+use crate::seat::{ClientEvent, Mode, RawInput};
 use crate::stack::WindowId;
 
 /// Tours au plus pour vider les conséquences d'un événement.
@@ -345,6 +345,9 @@ pub struct Setup {
 pub struct Session<'f, 'a> {
     desktop: Desktop<'f, 'a>,
     devices: Devices,
+    /// Fenêtre à qui allaient les touches au dernier relevé
+    /// ([`Session::hand_over`]).
+    typing: Option<WindowId>,
     shell: Box<dyn Shell>,
     /// Fenêtres des applications, avec le rang de celles que le bureau a
     /// lancées lui-même (lanceur, démarrage, [`Session::launch`]).
@@ -398,6 +401,7 @@ impl<'f, 'a> Session<'f, 'a> {
         let mut session = Self {
             desktop,
             devices,
+            typing: None,
             shell,
             clients: Vec::new(),
             requests: Vec::new(),
@@ -486,6 +490,7 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Celles de [`Desktop::set_clock`].
     pub fn tick(&mut self, time: Time) -> Result<Option<u64>, DesktopError> {
+        self.hand_over();
         // Une touche tenue répète (si le clavier ne le fait pas lui-même).
         for input in self.devices.tick(time.now) {
             self.desktop.handle(input)?;
@@ -493,6 +498,9 @@ impl<'f, 'a> Session<'f, 'a> {
         self.dispatch()?;
         let wake = self.shell.tick(time.now);
         self.observe_volume(false)?;
+        // Ce tour a pu ouvrir ou fermer une fenêtre : pas de réveil pour une
+        // touche qui ne répète plus.
+        self.hand_over();
         let repeat = self.devices.deadline();
         let repeat = match (repeat, wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -520,6 +528,20 @@ impl<'f, 'a> Session<'f, 'a> {
     /// Le bureau, pour le régler (apparence, icônes, applications).
     pub const fn desktop_mut(&mut self) -> &mut Desktop<'f, 'a> {
         &mut self.desktop
+    }
+
+    /// Les touches vont à une autre fenêtre qu'au dernier relevé (ou à
+    /// aucune) : celles qui sont encore enfoncées ne comptent pas pour elle
+    /// ([`Devices::hand_over`]). Relevé avant chaque lecture des
+    /// périphériques, d'où que vienne le changement. Le lanceur et le
+    /// sélecteur n'en sont pas un : Tab tenu y fait défiler les fenêtres.
+    fn hand_over(&mut self) {
+        let seat = self.desktop.seat();
+        let typing = seat.stack().focused();
+        if seat.mode() == Mode::Normal && typing != self.typing {
+            self.typing = typing;
+            self.devices.hand_over();
+        }
     }
 
     /// Position du pointeur.
@@ -659,6 +681,7 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// [`DesktopError::Ui`] si une interface du bureau épuise son budget.
     pub fn feed(&mut self, event: DeviceEvent) -> Result<(), DesktopError> {
+        self.hand_over();
         if let DeviceEvent::Presence { device, present } = event {
             self.desktop.set_present(device, present)?;
         }

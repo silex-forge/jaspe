@@ -380,6 +380,9 @@ pub struct MemoryKeys {
     pending: Option<(u32, Result<crate::keys::KeysReply, crate::keys::KeysError>)>,
     /// Appels de `start` qui ont attendu (essais).
     waits: u32,
+    /// L'issue des prochains changements ; `None` : ils sont faits, mais
+    /// leur réponse se perd.
+    outcome: Option<crate::keys::Outcome>,
     /// Le service est mort : `state` échoue ([`crate::KeysError::Unavailable`]).
     dead: bool,
 }
@@ -403,6 +406,7 @@ impl MemoryKeys {
             delay: 0,
             pending: None,
             waits: 0,
+            outcome: Some(crate::keys::Outcome::Settled),
             dead: false,
         }
     }
@@ -427,6 +431,15 @@ impl MemoryKeys {
     #[must_use]
     pub const fn cut_activation(mut self) -> Self {
         self.cut = true;
+        self
+    }
+
+    /// Les changements de phrase et de clé de secours auront cette issue ;
+    /// `None` : ils sont faits, mais leur réponse se perd
+    /// ([`crate::KeysError::Lost`]).
+    #[must_use]
+    pub const fn ending(mut self, outcome: Option<crate::keys::Outcome>) -> Self {
+        self.outcome = outcome;
         self
     }
 
@@ -550,7 +563,11 @@ impl crate::keys::Keys for MemoryKeys {
         Ok(self.recovery.clone())
     }
 
-    fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> Result<(), crate::keys::KeysError> {
+    fn change_passphrase(
+        &mut self,
+        old: &[u8],
+        new: &[u8],
+    ) -> Result<crate::keys::Outcome, crate::keys::KeysError> {
         if !self.is_open() {
             return Err(crate::keys::KeysError::Denied);
         }
@@ -560,10 +577,13 @@ impl crate::keys::Keys for MemoryKeys {
         }
         jaspe_widgets::wipe(&mut self.phrase);
         self.phrase = new.to_vec();
-        Ok(())
+        self.outcome.ok_or(crate::keys::KeysError::Lost)
     }
 
-    fn new_recovery(&mut self, phrase: &[u8]) -> Result<Vec<u8>, crate::keys::KeysError> {
+    fn new_recovery(
+        &mut self,
+        phrase: &[u8],
+    ) -> Result<(Vec<u8>, crate::keys::Outcome), crate::keys::KeysError> {
         if !self.is_open() {
             return Err(crate::keys::KeysError::Denied);
         }
@@ -579,7 +599,8 @@ impl crate::keys::Keys for MemoryKeys {
         let mut text = SAMPLE_RECOVERY.as_bytes().to_vec();
         text.reverse();
         self.recovery = text.clone();
-        Ok(text)
+        let outcome = self.outcome.ok_or(crate::keys::KeysError::Lost)?;
+        Ok((text, outcome))
     }
 
     fn lock(&mut self) -> Result<(), crate::keys::KeysError> {
@@ -605,9 +626,11 @@ impl crate::keys::Keys for MemoryKeys {
             }
             KeysCall::Activate(p) => self.activate(p).map(KeysReply::Recovery),
             KeysCall::ChangePassphrase { old, new } => {
-                self.change_passphrase(old, new).map(|()| KeysReply::Done)
+                self.change_passphrase(old, new).map(KeysReply::Changed)
             }
-            KeysCall::NewRecovery(p) => self.new_recovery(p).map(KeysReply::Recovery),
+            KeysCall::NewRecovery(p) => self
+                .new_recovery(p)
+                .map(|(key, outcome)| KeysReply::Renewed(key, outcome)),
             KeysCall::Lock => self.lock().map(|()| KeysReply::Done),
         };
         if self.delay == 0 {

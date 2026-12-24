@@ -31,7 +31,7 @@ use jaspe_widgets::{
 };
 
 use crate::apps::{App, SECURITY};
-use crate::keys::{KeyState, Keys, KeysCall, KeysError, KeysReply, Started};
+use crate::keys::{KeyState, Keys, KeysCall, KeysError, KeysReply, Outcome, Started};
 use crate::monitor::Clock;
 
 /// Largeur de la zone cliente que la fenêtre demande.
@@ -49,15 +49,15 @@ pub(crate) enum Screen {
     Recovery,
     /// Volume en clair : choisir une phrase.
     Choose,
-    /// Volume protégé : la clé de secours à noter.
-    Note,
+    /// La clé de secours à noter, et ce que le disque en a fait.
+    Note(Outcome),
     /// Volume ouvert : changer la phrase (actuelle, nouvelle, confirmation).
     #[default]
     Change,
     /// Volume ouvert : la phrase, pour obtenir une clé de secours neuve.
     Renew,
-    /// La phrase est changée.
-    Changed,
+    /// La phrase a été changée, ou le disque ne l'a pas confirmé.
+    Changed(Outcome),
 }
 
 impl Screen {
@@ -69,9 +69,10 @@ impl Screen {
         let height = match self {
             Self::Phrase | Self::Recovery => 248_u32,
             Self::Change => 352,
-            Self::Renew | Self::Note => 336,
+            Self::Renew | Self::Note(_) => 336,
             Self::Choose => 384,
-            Self::Changed => 168,
+            Self::Changed(Outcome::Settled) => 168,
+            Self::Changed(_) => 188,
         };
         (
             Size::new(WIDTH, height),
@@ -419,7 +420,7 @@ impl UnlockApp {
         wake: Wake,
         settings: Option<Rc<RefCell<dyn Settings>>>,
     ) -> Result<Option<Self>, UiError> {
-        if !matches!(ask, Screen::Change | Screen::Renew | Screen::Changed)
+        if !matches!(ask, Screen::Change | Screen::Renew | Screen::Changed(_))
             || keys.borrow_mut().state() != Ok(KeyState::Unlocked)
         {
             return Ok(None);
@@ -486,10 +487,20 @@ impl UnlockApp {
                 "Choisissez une phrase secrète. Sans elle ni la clé de secours, \
                  vos fichiers sont perdus. Cette protection ne se refait pas sur place.",
             ),
-            Screen::Note => (
+            Screen::Note(Outcome::Settled) => (
                 "Notez votre clé de secours",
                 "Elle ouvre vos fichiers si vous oubliez votre phrase. \
                  Elle ne sera plus affichée.",
+            ),
+            Screen::Note(Outcome::OldLeft) => (
+                "Notez votre clé de secours",
+                "Elle remplace l'ancienne, qui n'a pas pu être effacée du disque : \
+                 gardez-la secrète elle aussi. La neuve ne sera plus affichée.",
+            ),
+            Screen::Note(Outcome::Unconfirmed) => (
+                "Clé neuve non confirmée",
+                "Le disque n'a rien confirmé. Notez cette clé, gardez aussi \
+                 l'ancienne, redémarrez, puis recommencez.",
             ),
             Screen::Change => (
                 "Changer la phrase",
@@ -498,12 +509,22 @@ impl UnlockApp {
             ),
             Screen::Renew => (
                 "Nouvelle clé de secours",
-                "L'ancienne clé ne vaudra plus rien. Saisissez votre phrase \
-                 pour en obtenir une neuve.",
+                "Une fois la nouvelle confirmée, l'ancienne ne vaudra plus rien. \
+                 Saisissez votre phrase pour en obtenir une neuve.",
             ),
-            Screen::Changed => (
+            Screen::Changed(Outcome::Settled) => (
                 "Phrase changée",
                 "Votre phrase est changée. La clé de secours reste la même.",
+            ),
+            Screen::Changed(Outcome::OldLeft) => (
+                "Phrase changée",
+                "L'ancienne n'a pas pu être effacée du disque : gardez-la secrète \
+                 elle aussi. La clé de secours reste la même.",
+            ),
+            Screen::Changed(Outcome::Unconfirmed) => (
+                "Changement non confirmé",
+                "Le disque n'a rien confirmé. Gardez les deux phrases, \
+                 redémarrez, puis essayez la nouvelle d'abord.",
             ),
         };
         Label::add(ui, root, title, font::ENTETE, Token::Texte)?;
@@ -599,8 +620,8 @@ impl UnlockApp {
                 Control::Secret,
                 true,
             )?),
-            Screen::Changed => None,
-            Screen::Note => {
+            Screen::Changed(_) => None,
+            Screen::Note(_) => {
                 self.show_key(ui)?;
                 let noted = CheckBox::add(ui, root, "J'ai noté la clé de secours", false)?;
                 self.controls.push((noted, Control::Noted));
@@ -612,7 +633,7 @@ impl UnlockApp {
         let (submit, label) = match self.screen {
             Screen::Phrase | Screen::Recovery => (Control::Submit, "Déverrouiller"),
             Screen::Choose => (Control::Submit, "Effacer et protéger"),
-            Screen::Note | Screen::Changed => (Control::Finish, "Terminer"),
+            Screen::Note(_) | Screen::Changed(_) => (Control::Finish, "Terminer"),
             Screen::Change => (Control::Submit, "Changer la phrase"),
             Screen::Renew => (Control::Submit, "Obtenir une nouvelle clé"),
         };
@@ -624,10 +645,12 @@ impl UnlockApp {
         };
         let main = Button::add(ui, row, label, kind, false)?;
         self.controls.push((main, submit));
-        if self.screen == Screen::Note || (self.screen == Screen::Choose && !self.understood) {
+        if matches!(self.screen, Screen::Note(_))
+            || (self.screen == Screen::Choose && !self.understood)
+        {
             ui.set_disabled(main, true)?;
         }
-        if !matches!(self.screen, Screen::Note | Screen::Changed) {
+        if !matches!(self.screen, Screen::Note(_) | Screen::Changed(_)) {
             let name = if matches!(self.screen, Screen::Change | Screen::Renew) {
                 "Annuler"
             } else {
@@ -642,15 +665,17 @@ impl UnlockApp {
         let other = match self.screen {
             Screen::Phrase => Some("Utiliser la clé de secours"),
             Screen::Recovery => Some("Utiliser la phrase secrète"),
-            Screen::Choose | Screen::Note | Screen::Change | Screen::Renew | Screen::Changed => {
-                None
-            }
+            Screen::Choose
+            | Screen::Note(_)
+            | Screen::Change
+            | Screen::Renew
+            | Screen::Changed(_) => None,
         };
         if let Some(other) = other {
             let switch = Button::add(ui, root, other, ButtonKind::Normal, true)?;
             self.controls.push((switch, Control::Switch));
         }
-        let focus = focus.or_else(|| (self.screen == Screen::Changed).then_some(main));
+        let focus = focus.or_else(|| matches!(self.screen, Screen::Changed(_)).then_some(main));
         if let Some(first) = focus {
             let mut work = ui.default_work();
             ui.set_focus(Some(first), true, &mut work)?;
@@ -799,7 +824,7 @@ impl UnlockApp {
                     self.queue(ui, Job::Renew, "Vérification…");
                 }
             }
-            Screen::Note | Screen::Changed => {}
+            Screen::Note(_) | Screen::Changed(_) => {}
         }
     }
 
@@ -1082,7 +1107,7 @@ impl UnlockApp {
     fn volume_closed_under_us(&self) -> bool {
         matches!(
             self.screen,
-            Screen::Change | Screen::Renew | Screen::Changed
+            Screen::Change | Screen::Renew | Screen::Changed(_)
         ) && self.waiting.is_none()
             && self.job.is_none()
             && self.abandoned.is_none()
@@ -1098,8 +1123,9 @@ impl UnlockApp {
     const fn silence(job: Job) -> &'static str {
         match job {
             Job::Renew => {
-                "Le service n'a pas répondu. La clé de secours a peut-être changé : \
-                 demandez-en une neuve avant de vous fier à l'ancienne."
+                "Le service n'a pas répondu. La clé de secours a peut-être changé, \
+                 l'ancienne ne vaut peut-être plus : ouvrez par la phrase et \
+                 demandez-en une neuve."
             }
             Job::Change => {
                 "Le service n'a pas répondu. La phrase a peut-être changé : essayez \
@@ -1128,31 +1154,39 @@ impl UnlockApp {
         if let Some(id) = self.status {
             set_label(ui, id, " ");
         }
+        // Un service qui ne dit rien de l'issue dit « fait ».
+        let result = result.map(|reply| match reply {
+            KeysReply::Done if job == Job::Change => KeysReply::Changed(Outcome::Settled),
+            KeysReply::Recovery(key) => KeysReply::Renewed(key, Outcome::Settled),
+            other => other,
+        });
         match result {
-            Ok(KeysReply::Done) if job == Job::Change => {
+            Ok(KeysReply::Changed(outcome)) => {
                 // La confirmation est une fenêtre à sa propre hauteur : la
                 // taille d'une fenêtre ne se donne qu'à son ouverture.
-                self.secure.set(Screen::Changed);
+                self.secure.set(Screen::Changed(outcome));
                 self.asks.push(ClientRequest::Launch(SECURITY));
                 // Fermée seulement une fois la confirmation ouverte (le
                 // lancement remet l'écran demandé) ; sinon, affichée ici.
                 self.confirming = true;
                 self.busy.set(true);
             }
-            Ok(KeysReply::Done) => {
+            Ok(KeysReply::Done | KeysReply::Recovery(_)) => {
                 // Le volume vient de s'ouvrir : les réglages se relisent.
                 self.volume_opened();
                 self.asks.push(ClientRequest::Close);
             }
-            Ok(KeysReply::Recovery(key)) => {
+            Ok(KeysReply::Renewed(key, outcome)) => {
                 self.key = key;
-                self.screen = Screen::Note;
+                self.screen = Screen::Note(outcome);
                 self.rebuild(ui);
             }
             Err(e) => {
                 self.enable(ui, true);
                 let text = if job == Job::Activate && e == KeysError::Unavailable {
                     CUT_ACTIVATION
+                } else if e == KeysError::Lost {
+                    Self::silence(job)
                 } else {
                     self.refusal(e)
                 };
@@ -1209,7 +1243,7 @@ impl App for UnlockApp {
         // Échap : « Plus tard », sauf devant la clé, qui ne reviendra pas.
         if let Input::KeyDown(Key::Escape, mods) = input
             && !(mods.ctrl || mods.alt || mods.logo)
-            && self.screen != Screen::Note
+            && !matches!(self.screen, Screen::Note(_))
         {
             self.hush(ui);
             self.asks.push(ClientRequest::Close);
@@ -1308,9 +1342,9 @@ impl App for UnlockApp {
         if self.confirming {
             self.confirming = false;
             self.busy.set(false);
-            if self.secure.get() == Screen::Changed {
+            if let asked @ Screen::Changed(_) = self.secure.get() {
                 // Le lancement a échoué : la confirmation s'affiche ici.
-                self.screen = Screen::Changed;
+                self.screen = asked;
                 self.rebuild(ui);
             } else {
                 self.asks.push(ClientRequest::Close);
@@ -1372,7 +1406,7 @@ impl App for UnlockApp {
         if self.waiting.is_some() {
             return false;
         }
-        if self.screen == Screen::Note {
+        if matches!(self.screen, Screen::Note(_)) {
             self.say(
                 ui,
                 "Cochez la case, puis terminez : la clé ne sera plus affichée.",
@@ -2022,7 +2056,7 @@ mod tests {
         for _ in 0..25 {
             b.app.tick(&mut b.ui);
         }
-        assert_eq!(b.app.screen(), Screen::Note);
+        assert_eq!(b.app.screen(), Screen::Note(Outcome::Settled));
         let fresh: Vec<u8> = b.keys.borrow().recovery_text().to_vec();
         assert_eq!(b.app.key, fresh);
         assert_eq!(b.wake.polling.get(), 0);
@@ -2101,7 +2135,7 @@ mod tests {
         change(&mut b);
         assert_eq!(b.asked(), [ClientRequest::Launch(SECURITY)]);
         assert!(b.app.tick(&mut b.ui), "l'écran change");
-        assert_eq!(b.app.screen(), Screen::Changed);
+        assert_eq!(b.app.screen(), Screen::Changed(Outcome::Settled));
         assert!(b.asked().is_empty(), "rien ne se ferme sans confirmation");
     }
 
@@ -2308,7 +2342,7 @@ mod tests {
         // La confirmation est une fenêtre neuve à sa hauteur, la fenêtre de
         // saisie se ferme (sa taille ne se donne qu'à l'ouverture).
         assert_eq!(b.asked(), [ClientRequest::Launch(SECURITY)]);
-        assert_eq!(b.wake.secure.get(), Screen::Changed);
+        assert_eq!(b.wake.secure.get(), Screen::Changed(Outcome::Settled));
         // Rien de ce qui a été tapé ne reste : chaque tampon est à zéro.
         let seen = b.app.zeroed.borrow().clone();
         assert!(!seen.is_empty());
@@ -2316,9 +2350,9 @@ mod tests {
         // La fenêtre suivante dit que c'est fait, et se ferme sur « Terminer ».
         let mut next = security(
             MemoryKeys::unlocked("une phrase neuve", SAMPLE_RECOVERY),
-            Screen::Changed,
+            Screen::Changed(Outcome::Settled),
         );
-        assert_eq!(next.app.screen(), Screen::Changed);
+        assert_eq!(next.app.screen(), Screen::Changed(Outcome::Settled));
         next.app.finish(&mut next.ui);
         assert_eq!(
             next.asked(),
@@ -2348,7 +2382,7 @@ mod tests {
         b.type_text("pierre à feu");
         b.key(Key::Enter);
         b.settle();
-        assert_eq!(b.app.screen(), Screen::Note);
+        assert_eq!(b.app.screen(), Screen::Note(Outcome::Settled));
         let fresh: Vec<u8> = b.keys.borrow().recovery_text().to_vec();
         assert_ne!(fresh, SAMPLE_RECOVERY.as_bytes(), "l'ancienne ne vaut plus");
         assert_eq!(b.app.key, fresh);
@@ -2427,7 +2461,7 @@ mod tests {
 
     #[test]
     fn the_note_screen_opens_at_the_height_of_its_content() {
-        fits(Screen::Note);
+        fits(Screen::Note(Outcome::Settled));
     }
 
     #[test]
@@ -2442,7 +2476,100 @@ mod tests {
 
     #[test]
     fn the_changed_screen_opens_at_the_height_of_its_content() {
-        fits(Screen::Changed);
+        fits(Screen::Changed(Outcome::Settled));
+    }
+
+    #[test]
+    fn the_doubtful_note_screens_open_at_the_height_of_their_content() {
+        fits(Screen::Note(Outcome::OldLeft));
+        fits(Screen::Note(Outcome::Unconfirmed));
+    }
+
+    #[test]
+    fn the_doubtful_changed_screens_open_at_the_height_of_their_content() {
+        fits(Screen::Changed(Outcome::OldLeft));
+        fits(Screen::Changed(Outcome::Unconfirmed));
+    }
+
+    /// Tous les textes de l'écran.
+    fn words(b: &Bench) -> alloc::string::String {
+        b.ui.children(b.ui.root())
+            .filter_map(|id| {
+                let text = b.ui.get::<Label>(id)?.text();
+                Some(alloc::string::String::from_utf8_lossy(b.ui.texts().get(text)?).into_owned())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Une clé neuve dont le disque n'a pas confirmé l'inscription est
+    /// montrée, sans un mot de réussite ; acquise, elle remplace l'ancienne ;
+    /// la réponse perdue ne montre rien et dit quoi faire.
+    #[test]
+    fn a_new_recovery_key_says_what_the_disk_made_of_it() {
+        let renew = |outcome| {
+            let mut b = security(
+                MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY).ending(outcome),
+                Screen::Renew,
+            );
+            assert!(words(&b).contains("Une fois la nouvelle confirmée"));
+            b.type_text("pierre à feu");
+            b.key(Key::Enter);
+            b.settle();
+            b
+        };
+        for (outcome, has, never) in [
+            (Outcome::Settled, "Elle ouvre vos fichiers", "disque"),
+            (Outcome::OldLeft, "pas pu être effacée", "non confirmée"),
+            (
+                Outcome::Unconfirmed,
+                "gardez aussi l'ancienne",
+                "ouvre vos fichiers",
+            ),
+        ] {
+            let b = renew(Some(outcome));
+            assert_eq!(b.app.screen(), Screen::Note(outcome));
+            assert!(!b.app.key.is_empty(), "montrée quoi qu'il arrive");
+            let text = words(&b);
+            assert!(text.contains(has) && !text.contains(never), "{text}");
+        }
+        let b = renew(None);
+        assert_eq!(b.app.screen(), Screen::Renew);
+        assert!(b.app.key.is_empty());
+        assert!(said(&b).contains("ouvrez par la phrase"), "{}", said(&b));
+    }
+
+    /// De même pour la phrase : « changée » seulement quand c'est acquis.
+    #[test]
+    fn a_changed_phrase_says_what_the_disk_made_of_it() {
+        let change = |outcome| {
+            let mut b = security(
+                MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY).ending(outcome),
+                Screen::Change,
+            );
+            for text in ["pierre à feu", "une phrase neuve", "une phrase neuve"] {
+                b.type_text(text);
+                b.key(Key::Enter);
+            }
+            b.app.tick(&mut b.ui);
+            b.app.tick(&mut b.ui);
+            b
+        };
+        for (outcome, has, never) in [
+            (Outcome::Settled, "Votre phrase est changée", "disque"),
+            (Outcome::OldLeft, "pas pu être effacée", "non confirmé"),
+            (Outcome::Unconfirmed, "Gardez les deux phrases", "changée"),
+        ] {
+            let mut b = change(Some(outcome));
+            assert_eq!(b.wake.secure.get(), Screen::Changed(outcome), "à ouvrir");
+            assert!(b.app.tick(&mut b.ui), "affichée ici, faute de fenêtre");
+            assert_eq!(b.app.screen(), Screen::Changed(outcome));
+            let text = words(&b);
+            assert!(text.contains(has) && !text.contains(never), "{text}");
+        }
+        let b = change(None);
+        assert_eq!(b.app.screen(), Screen::Change);
+        assert!(said(&b).contains("peut-être changé"), "{}", said(&b));
     }
 
     #[test]
@@ -2610,7 +2737,7 @@ mod tests {
         assert_eq!(b.keys.borrow().activations(), 0, "pas avant l'image");
         b.settle();
         assert_eq!(b.keys.borrow().activations(), 1);
-        assert_eq!(b.app.screen(), Screen::Note);
+        assert_eq!(b.app.screen(), Screen::Note(Outcome::Settled));
         assert_eq!(b.app.key, SAMPLE_RECOVERY.as_bytes());
         assert_eq!(b.app.key_lines.len(), 16, "seize groupes de quatre signes");
         // La clé ne repart pas avant d'être notée : la fermeture est

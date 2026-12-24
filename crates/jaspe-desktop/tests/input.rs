@@ -496,3 +496,40 @@ fn a_keyboard_that_repeats_by_itself_is_not_repeated_twice() {
     fr.tick(0).for_each(drop);
     assert_eq!(fr.deadline(), None);
 }
+
+/// Le clavier change de destinataire : la touche tenue ne répète plus, ne
+/// dit rien si le clavier la renvoie, et compte à nouveau une fois
+/// relâchée ; la touche morte est oubliée, les modificateurs restent tenus.
+#[test]
+fn a_held_key_says_nothing_to_the_next_receiver() {
+    let mut d = Devices::new(SCREEN, Layout::Fr);
+    let key = |usage, pressed| DeviceEvent::Key { usage, pressed };
+    let texts = |i: jaspe_desktop::Inputs| -> Vec<char> {
+        i.filter_map(|r| match r {
+            RawInput::Text(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+    };
+    d.feed(key(0x2F, true));
+    d.feed(key(0x2F, false));
+    d.feed(key(0xE1, true));
+    d.hand_over();
+    assert!(d.mods().shift, "Maj reste tenue");
+    // Sans accent en attente : « E », pas « Ê ».
+    assert_eq!(texts(d.feed(key(0x08, true))), ['E']);
+    d.tick(0);
+    assert!(d.deadline().is_some());
+    d.hand_over();
+    assert_eq!(d.deadline(), None);
+    assert_eq!(d.tick(10_000).count(), 0);
+    assert_eq!(d.feed(key(0x08, true)).count(), 0, "renvoyée");
+    // Une autre touche compte tout de suite.
+    assert_eq!(texts(d.feed(key(0x64, true))), ['>']);
+    d.feed(key(0x08, false));
+    assert_eq!(texts(d.feed(key(0x08, true))), ['E']);
+    // Clavier perdu : plus rien n'est tenu.
+    d.hand_over();
+    d.feed(DeviceEvent::KeyboardLost);
+    assert_eq!(texts(d.feed(key(0x08, true))), ['e']);
+}

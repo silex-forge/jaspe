@@ -3,8 +3,8 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 use jaspe_desktop::{
-    CASCADE, FrameButton, Grip, KEEP, MAX_WINDOWS, MIN_SIZE, STRATE, Stack, TITLE_BAR, WindowId,
-    Zone,
+    CASCADE, FrameButton, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE, STRATE, Stack, TITLE_BAR,
+    WindowId, Zone,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_testkit::Rng;
@@ -437,5 +437,23 @@ fn random_operations_keep_the_stack_sound() {
             }
         }
         check(&s);
+    }
+}
+
+/// Une taille minimale plus grande qu'une fenêtre ne peut l'être est bornée,
+/// jamais une panique.
+#[test]
+fn an_excessive_minimum_is_bounded() {
+    let mut s = Stack::new(Rect::from_ltrb(0, 0, 20_000, 20_000), Dir::Ltr);
+    for min in [MAX_SIDE, 18_000, u32::MAX] {
+        let id = s
+            .open(Size::new(400, 300), Size::new(min, min))
+            .expect("fenêtre");
+        assert_eq!(
+            s.rect(id).unwrap().size(),
+            Size::new(MAX_SIDE, MAX_SIDE),
+            "{min}"
+        );
+        assert!(s.open_fixed(Size::new(1, 1), Size::new(min, min)).is_some());
     }
 }

@@ -92,7 +92,7 @@ fn the_panel_never_overflows() {
     // Le dernier bouton montré est entier et répond.
     let shown = 14 - hidden;
     let order: Vec<_> = d.seat().stack().order().to_vec();
-    let last = Point::new(28, 8 + 44 * shown as i32 + 20);
+    let last = Point::new(28, 8 + 44 * shown as i32 + 36 + 20);
     click(&mut d, last);
     assert_eq!(d.seat().stack().focused(), Some(order[shown - 1]));
     // Dès que tout tient, plus rien n'est caché.

@@ -274,6 +274,13 @@ impl Stack {
         self.get(id).is_some_and(|s| s.fixed)
     }
 
+    /// Une surface du système est-elle ouverte ? (Elle est alors devant :
+    /// `keep_system_above`.)
+    #[must_use]
+    pub fn has_system(&self) -> bool {
+        self.order.last().is_some_and(|w| self.is_fixed(*w))
+    }
+
     /// Ouvre une surface du système : [`Stack::open`], puis au centre de
     /// la zone des fenêtres ; elle ne se réduit pas, ne s'agrandit pas et
     /// ne se redimensionne pas (son bouton de fermeture reste).
@@ -294,6 +301,7 @@ impl Stack {
             slot.rect.size(),
         );
         self.set_rect(id, rect);
+        self.focus(id);
         Some(id)
     }
 
@@ -316,13 +324,12 @@ impl Stack {
         if self.order.len() >= MAX_WINDOWS {
             return None;
         }
+        // Le minimum ne dépasse ni la zone, ni ce qu'une fenêtre peut être.
+        let least =
+            |min: u32, floor: u32, area: u32| min.max(floor).min(area.max(floor)).min(MAX_SIDE);
         let min = Size::new(
-            min.width
-                .max(MIN_SIZE.0)
-                .min(self.area.width().max(MIN_SIZE.0)),
-            min.height
-                .max(MIN_SIZE.1)
-                .min(self.area.height().max(MIN_SIZE.1)),
+            least(min.width, MIN_SIZE.0, self.area.width()),
+            least(min.height, MIN_SIZE.1, self.area.height()),
         );
         let most = |area: u32, min: u32| area.clamp(min, MAX_SIDE);
         let w = px(size
@@ -378,6 +385,7 @@ impl Stack {
         self.order.push(id);
         self.recent.insert(0, id);
         self.set_focus(Some(id));
+        self.keep_system_above();
         self.damage.add(footprint(rect));
         Some(id)
     }
@@ -424,6 +432,7 @@ impl Stack {
         self.recent.retain(|w| *w != id);
         self.recent.insert(0, id);
         self.set_focus(Some(id));
+        self.keep_system_above();
         true
     }
 
@@ -639,6 +648,19 @@ impl Stack {
     }
 
     /// Le clavier change de fenêtre : les deux barres de titre changent.
+    /// Une surface du système reste devant toutes les fenêtres des
+    /// applications, et garde le clavier tant qu'elle est là : une
+    /// application ne recouvre pas une invite et ne reçoit pas ce qu'on
+    /// croit lui taper.
+    fn keep_system_above(&mut self) {
+        let mut order = core::mem::take(&mut self.order);
+        order.sort_by_key(|w| self.is_fixed(*w));
+        self.order = order;
+        if self.has_system() {
+            self.set_focus(self.order.last().copied());
+        }
+    }
+
     fn set_focus(&mut self, id: Option<WindowId>) {
         if self.focus == id {
             return;

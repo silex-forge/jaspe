@@ -525,3 +525,15 @@ jaspe-bureau --lib apps::tests::without_a_program_the_terminal_window_is_named_a
 jaspe-bureau --lib settings::tests::no_text_of_any_panel_overlaps_or_is_cut_at_any_screen_size
 # Ignoré sous Miri seulement — police entière ; sur l'hôte
 jaspe-bureau --lib settings::tests::about_names_jaspe_once_and_keeps_the_given_order
+# Ignoré sous Miri seulement — bureau entier, de 90 s à plus de 10 min ; sur l'hôte ; sous Miri, a_small_desktop_composes_the_switcher (tests/desktop.rs) décrit les mêmes couches et tests/seat.rs l'ordre et le refus
+jaspe-desktop --test=scene a_layer_keeps_its_whole_rectangle_off_the_screen
+jaspe-desktop --test=scene a_system_surface_is_marked_and_stays_above_the_applications
+jaspe-desktop --test=scene each_layer_says_what_changed_inside_it
+jaspe-desktop --test=scene no_overlay_is_ever_composed_over_a_system_surface
+jaspe-desktop --test=scene overlays_replace_or_cover_the_windows
+jaspe-desktop --test=scene the_drawn_cursor_is_the_topmost_layer
+jaspe-desktop --test=scene the_screen_is_described_back_to_front
+# Ignoré sous Miri seulement — bureau entier ; sur l'hôte ; sous Miri, a_held_key_says_nothing_to_the_next_receiver (tests/input.rs)
+jaspe-desktop --test=session a_key_held_in_a_prompt_never_reaches_the_next_application
+# Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=panneau the_trust_indicator_says_who_has_the_keyboard_and_no_application_reaches_it

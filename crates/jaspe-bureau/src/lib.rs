@@ -88,7 +88,7 @@ pub use files::{
     valid_path,
 };
 pub use inventory::{Inventory, MAX_LINES, MAX_TEXT, Section};
-pub use keys::{KeyState, Keys, KeysCall, KeysError, KeysReply, Started};
+pub use keys::{KeyState, Keys, KeysCall, KeysError, KeysReply, Outcome, Started};
 pub use monitor::{
     MAX_CORES, MAX_PROCESSES, MetricsSource, ProcessSample, Sample, SimulatedMetrics,
 };

@@ -37,8 +37,8 @@ pub struct ProcessSample {
     pub quota: u64,
     /// Capacités détenues.
     pub caps: u32,
-    /// Appels IPC faits, cumulés.
-    pub ipc: u64,
+    /// Appels IPC faits, cumulés (`None` : non mesuré).
+    pub ipc: Option<u64>,
 }
 
 /// Une mesure de la machine entière.
@@ -50,22 +50,25 @@ pub struct Sample {
     pub cpu: Vec<u16>,
     /// Mémoire physique totale (octets).
     pub mem_total: u64,
-    /// Mémoire du noyau.
-    pub mem_kernel: u64,
+    /// Mémoire du noyau (`None` : non mesurée).
+    pub mem_kernel: Option<u64>,
     /// Mémoire des services.
     pub mem_services: u64,
-    /// Mémoire des tampons de fichiers.
-    pub mem_buffers: u64,
+    /// Mémoire des tampons de fichiers (`None` : non mesurée).
+    pub mem_buffers: Option<u64>,
     /// Mémoire des pilotes et des tampons DMA.
     pub mem_drivers: u64,
-    /// Octets reçus par le réseau, cumulés.
-    pub net_rx: u64,
-    /// Octets émis par le réseau, cumulés.
-    pub net_tx: u64,
-    /// Octets lus sur le disque, cumulés.
-    pub disk_read: u64,
-    /// Octets écrits sur le disque, cumulés.
-    pub disk_write: u64,
+    /// Mémoire libre telle que le noyau la compte (`None` : non mesurée).
+    /// Ce n'est pas le total moins les usages ci-dessus.
+    pub mem_free: Option<u64>,
+    /// Octets reçus par le réseau, cumulés (`None` : non mesuré).
+    pub net_rx: Option<u64>,
+    /// Octets émis par le réseau, cumulés (`None` : non mesuré).
+    pub net_tx: Option<u64>,
+    /// Octets lus sur le disque, cumulés (`None` : non mesuré).
+    pub disk_read: Option<u64>,
+    /// Octets écrits sur le disque, cumulés (`None` : non mesuré).
+    pub disk_write: Option<u64>,
     /// Interruptions traitées, cumulées.
     pub irq: u64,
     /// Appels IPC, cumulés.
@@ -85,17 +88,25 @@ impl Sample {
         let cap = |v: &mut u64| *v = (*v).min(LIMIT);
         for v in [
             &mut self.mem_total,
-            &mut self.mem_kernel,
             &mut self.mem_services,
-            &mut self.mem_buffers,
             &mut self.mem_drivers,
+            &mut self.irq,
+            &mut self.ipc,
+        ] {
+            cap(v);
+        }
+        for v in [
+            &mut self.mem_kernel,
+            &mut self.mem_buffers,
+            &mut self.mem_free,
             &mut self.net_rx,
             &mut self.net_tx,
             &mut self.disk_read,
             &mut self.disk_write,
-            &mut self.irq,
-            &mut self.ipc,
-        ] {
+        ]
+        .into_iter()
+        .flatten()
+        {
             cap(v);
         }
         for p in &mut self.processes {
@@ -104,8 +115,10 @@ impl Sample {
                 &mut p.resident,
                 &mut p.quota_used,
                 &mut p.quota,
-                &mut p.ipc,
             ] {
+                cap(v);
+            }
+            if let Some(v) = &mut p.ipc {
                 cap(v);
             }
         }
@@ -416,7 +429,7 @@ impl SimulatedMetrics {
                     quota_used: used.min(p.quota_mib * MIB),
                     quota: p.quota_mib * MIB,
                     caps: p.caps + u32::try_from(v(700 + i as u64, 61) / 400).unwrap_or(0),
-                    ipc: self.cum.ipc_p.get(i).copied().unwrap_or(0),
+                    ipc: Some(self.cum.ipc_p.get(i).copied().unwrap_or(0)),
                 }
             })
             .collect();
@@ -425,14 +438,15 @@ impl SimulatedMetrics {
             at_ms: t.saturating_mul(1000),
             cpu,
             mem_total,
-            mem_kernel: kernel,
+            mem_kernel: Some(kernel),
             mem_services: services,
-            mem_buffers: buffers,
+            mem_buffers: Some(buffers),
             mem_drivers: drivers,
-            net_rx: self.cum.net_rx,
-            net_tx: self.cum.net_tx,
-            disk_read: self.cum.disk_read,
-            disk_write: self.cum.disk_write,
+            mem_free: Some(mem_total.saturating_sub(kernel + services + buffers + drivers)),
+            net_rx: Some(self.cum.net_rx),
+            net_tx: Some(self.cum.net_tx),
+            disk_read: Some(self.cum.disk_read),
+            disk_write: Some(self.cum.disk_write),
             irq: self.cum.irq,
             ipc: self.cum.ipc,
             processes,
@@ -489,7 +503,8 @@ mod tests {
             }
             assert_eq!(x.cpu.len(), SIM_CORES);
             assert!(x.cpu.iter().all(|c| *c <= 1000));
-            let used = x.mem_kernel + x.mem_services + x.mem_buffers + x.mem_drivers;
+            let used =
+                x.mem_kernel.unwrap() + x.mem_services + x.mem_buffers.unwrap() + x.mem_drivers;
             assert!(used < x.mem_total);
             assert!(x.processes.iter().all(|p| p.quota_used <= p.quota));
             prev = Some(x);
@@ -529,7 +544,7 @@ mod tests {
                     quota_used: 0,
                     quota: 0,
                     caps: 0,
-                    ipc: 0,
+                    ipc: Some(0),
                 })
                 .collect(),
             ..Sample::default()

@@ -678,8 +678,12 @@ impl SettingsApp {
             font::CORPS_FORT,
             Token::Texte,
         )?;
-        let jaspe = format!("Jaspe {} — l'interface", env!("CARGO_PKG_VERSION"));
-        Label::add(ui, group, &jaspe, font::CORPS, Token::Texte)?;
+        // La plateforme qui nomme Jaspe donne l'ordre des briques ; sinon
+        // Jaspe se présente elle-même, en tête.
+        if !self.context.about.iter().any(|(name, _)| name == "Jaspe") {
+            let jaspe = format!("Jaspe {} — l'interface", env!("CARGO_PKG_VERSION"));
+            Label::add(ui, group, &jaspe, font::CORPS, Token::Texte)?;
+        }
         if self.context.about.is_empty() {
             Label::add(
                 ui,
@@ -1601,6 +1605,109 @@ mod tests {
         let mut out = String::new();
         ui.write_tree(&mut out).unwrap();
         out
+    }
+
+    /// Chacun des quatorze panneaux, pleinement fourni, à toute taille
+    /// d'écran (échelles 1 et 2) : aucun texte n'en recouvre un autre ni
+    /// n'est coupé sur les côtés.
+    #[test]
+    #[cfg_attr(miri, ignore = "des centaines de panneaux entiers ; sur l'hôte")]
+    #[allow(clippy::arithmetic_side_effects)]
+    fn no_text_of_any_panel_overlaps_or_is_cut_at_any_screen_size() {
+        use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
+        use crate::keys::Keys;
+        let keys: Rc<RefCell<dyn Keys>> = Rc::new(RefCell::new(MemoryKeys::unlocked(
+            "pierre à feu",
+            SAMPLE_RECOVERY,
+        )));
+        let context = Context {
+            about: vec![
+                (String::from("Silex"), String::from("0.48.1")),
+                (String::from("Basalte"), String::from("0.37.0 (0123abc)")),
+                (String::from("Jaspe"), String::from("0.74.0 (0123abc)")),
+            ],
+            apps: vec![(
+                String::from("Notes"),
+                String::from("Bloc-notes"),
+                REACHES[0],
+            )],
+            storage: Some(String::from(
+                "Volume en mémoire : rien ne survit à l'arrêt.",
+            )),
+            hardware: true,
+            network: Some({
+                let mut net = jaspe_reseau::fake::SimNetwork::new();
+                net.add(
+                    "Réseau au nom assez long 1234",
+                    -55,
+                    jaspe_reseau::Security::Wpa2Personal,
+                );
+                Rc::new(RefCell::new(net))
+            }),
+            security: Some((keys, Rc::new(core::cell::Cell::new(Screen::Change)))),
+        };
+        let (mut ui, mut app) = open(context);
+        let mut failures = std::collections::BTreeSet::new();
+        let screens = [
+            (640, 480),
+            (800, 600),
+            (1024, 768),
+            (1280, 720),
+            (1360, 768),
+            (1920, 1080),
+            (2560, 1600),
+            (3840, 2400),
+        ];
+        let mut shown = 0;
+        for category in Category::ALL {
+            app.show(&mut ui, category);
+            for (sw, sh) in screens {
+                for wanted in [1u8, 2] {
+                    let k = jaspe_desktop::fit_scale(wanted, Size::new(sw, sh)).factor();
+                    let max = Size::new(sw / u32::from(k) - 56, sh / u32::from(k) - 32);
+                    let def = Size::new(SIZE.width.min(max.width), SIZE.height.min(max.height));
+                    for size in [def, max] {
+                        let mut work = ui.default_work();
+                        ui.frame(size, &mut work).unwrap();
+                        let boxes = ui.text_boxes();
+                        shown += boxes.len();
+                        let at =
+                            std::format!("{} {}x{}x{k}", category.name(), size.width, size.height);
+                        crate::apps::tests::defects(&at, &boxes, &mut failures);
+                    }
+                }
+            }
+        }
+        assert!(shown > 5000, "les textes sont bien relevés : {shown}");
+        assert!(
+            failures.is_empty(),
+            "{} défauts, dont : {:#?}",
+            failures.len(),
+            failures.iter().take(40).collect::<Vec<_>>()
+        );
+    }
+
+    /// « À propos » montre les briques dans l'ordre de la plateforme, et
+    /// Jaspe une seule fois : sa propre ligne ne s'ajoute que si la
+    /// plateforme ne la donne pas.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn about_names_jaspe_once_and_keeps_the_given_order() {
+        let line = |name: &str| (String::from(name), String::from("1.0.0"));
+        let shown = |about| {
+            let (mut ui, mut app) = open(Context {
+                about,
+                ..Context::default()
+            });
+            app.show(&mut ui, Category::About);
+            tree(&mut ui)
+        };
+        let given = shown(vec![line("Silex"), line("Jaspe")]);
+        assert_eq!(given.matches("Jaspe 1.0.0").count(), 1, "{given}");
+        assert!(!given.contains("— l'interface"), "{given}");
+        assert!(given.find("Silex 1.0.0").unwrap() < given.find("Jaspe 1.0.0").unwrap());
+        let alone = shown(vec![line("Silex")]);
+        assert_eq!(alone.matches("— l'interface").count(), 1, "{alone}");
     }
 
     /// Les quatorze catégories, dans l'ordre prévu, chacune avec son icône

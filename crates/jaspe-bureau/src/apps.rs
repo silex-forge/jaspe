@@ -430,6 +430,12 @@ impl BuiltIn {
     /// ou une session d'écho.
     fn terminal(&mut self) -> Option<Launched> {
         let program = self.services.terminal.as_mut().and_then(|spawn| spawn());
+        // Sans programme, la fenêtre dit ce qu'elle montre.
+        let name = if program.is_none() && self.services.journal.is_some() {
+            "Journal du système"
+        } else {
+            "Terminal"
+        };
         let session: Box<dyn TermSession> = match (program, self.services.journal.as_mut()) {
             (Some(program), _) => program,
             (None, Some(journal)) => Box::new(JournalSession::new(journal())),
@@ -437,7 +443,7 @@ impl BuiltIn {
         };
         let client = Terminal::new(session, Rc::clone(&self.clipboard))?;
         Some(Launched {
-            app: String::from("Terminal"),
+            app: String::from(name),
             title: String::new(),
             icon: self.assets.atlas.id("terminal"),
             size: terminal::SIZE,
@@ -845,6 +851,8 @@ impl<A: App> UiClient<A> {
         let _ = self
             .ui
             .render(&mut buffer.canvas(), Point::ORIGIN, &region, &mut res);
+        #[cfg(test)]
+        tests::SEEN.set(self.ui.text_boxes());
         region.bounds()
     }
 
@@ -914,7 +922,7 @@ impl<A: App> Client for UiClient<A> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     /// Une application ordinaire n'ouvre pas le système ; « Réglages » ouvre
@@ -939,6 +947,12 @@ mod tests {
 
     use super::*;
     use crate::{ABOUT, NOTES};
+
+    std::thread_local! {
+        /// Les textes du dernier dessin d'une cliente `jaspe-ui`.
+        pub(super) static SEEN: std::cell::Cell<Vec<(Rect, Rect)>> =
+            const { std::cell::Cell::new(Vec::new()) };
+    }
     use jaspe_text::Font;
     use jaspe_ui::{Fonts, WidgetId};
     use std::vec;
@@ -980,6 +994,122 @@ mod tests {
         one.write(b"pain");
         assert!(two.read(&mut out, 64).is_ok());
         assert_eq!(out, b"pain");
+    }
+
+    /// Ce qui ne va pas dans les textes `boxes` d'une fenêtre : deux qui se
+    /// recouvrent, ou un coupé sur le côté. Un pixel de tolérance : le
+    /// débordement qu'un widget rogne et l'arrondi des hauteurs.
+    #[allow(clippy::arithmetic_side_effects)]
+    pub(crate) fn defects(
+        at: &str,
+        boxes: &[(Rect, Rect)],
+        failures: &mut std::collections::BTreeSet<String>,
+    ) {
+        for (i, (all, seen)) in boxes.iter().enumerate() {
+            if !seen.is_empty() && (seen.x0() > all.x0() + 1 || seen.x1() < all.x1() - 1) {
+                failures.insert(std::format!("{at} coupé {all:?} {seen:?}"));
+            }
+            for (_, other) in &boxes[i + 1..] {
+                if seen.inset(1).intersects(&other.inset(1)) {
+                    failures.insert(std::format!("{at} {seen:?} / {other:?}"));
+                }
+            }
+        }
+    }
+
+    /// Dans toute application `jaspe-ui`, à toute taille d'écran (de
+    /// 640 × 480 à 3840 × 2400, échelles 1 et 2), aucun texte n'en recouvre
+    /// un autre ni n'est coupé sur les côtés. Le Moniteur, qui dessine
+    /// lui-même, a son essai ; le Terminal est une grille.
+    #[test]
+    #[cfg_attr(miri, ignore = "des centaines de fenêtres entières ; sur l'hôte")]
+    #[allow(clippy::arithmetic_side_effects)]
+    fn no_text_of_any_application_overlaps_or_is_cut_at_any_screen_size() {
+        use crate::fake::{MemoryFiles, SampleInventory};
+        use jaspe_geom::Scale;
+        use jaspe_raster::Color;
+        let mut built_in = built_in();
+        built_in.services.files = Some(Rc::new(RefCell::new(MemoryFiles::sample())));
+        built_in.services.inventory = Some(Box::new(SampleInventory));
+        built_in.services.files_note = Some(String::from(
+            "Volume en mémoire : rien ne survit à l'arrêt.",
+        ));
+        let screens = [
+            (640, 480),
+            (800, 600),
+            (1024, 768),
+            (1280, 720),
+            (1360, 768),
+            (1920, 1080),
+            (2560, 1600),
+            (3840, 2400),
+        ];
+        let mut failures = std::collections::BTreeSet::new();
+        let mut shown = 0usize;
+        for app in 0..=SECURITY {
+            if app == TERMINAL || app == MONITOR {
+                continue;
+            }
+            for (sw, sh) in screens {
+                for wanted in [1u8, 2] {
+                    // L'échelle que le bureau prendrait : jamais moins de
+                    // 640 × 400 unités.
+                    let k = jaspe_desktop::fit_scale(wanted, Size::new(sw, sh)).factor();
+                    let Some(mut launched) = built_in.launch(app) else {
+                        continue;
+                    };
+                    let max = Size::new(sw / u32::from(k) - 56, sh / u32::from(k) - 32);
+                    let def = Size::new(
+                        launched.size.width.min(max.width),
+                        launched.size.height.min(max.height),
+                    );
+                    for size in [def, max] {
+                        let mut buffer =
+                            Surface::scaled(size, Scale::new(k).unwrap(), Color::rgb(0, 0, 0))
+                                .unwrap();
+                        // La fenêtre telle qu'elle s'ouvre, puis, au clavier,
+                        // chaque rangée de sa barre latérale ou de sa liste.
+                        let down = Input::KeyDown(jaspe_ui::Key::Down, jaspe_ui::Mods::NONE);
+                        let tab = Input::KeyDown(jaspe_ui::Key::Tab, jaspe_ui::Mods::NONE);
+                        let steps = [ClientEvent::Resized(size), ClientEvent::Input(tab)]
+                            .into_iter()
+                            .chain([ClientEvent::Input(down); 14]);
+                        for (step, event) in steps.enumerate() {
+                            launched.client.event(event, &mut buffer, Look::default());
+                            let boxes = SEEN.take();
+                            shown = shown.saturating_add(boxes.len());
+                            let name = &launched.app;
+                            let at = std::format!(
+                                "{name} {}x{}x{k} pas {step}",
+                                size.width,
+                                size.height
+                            );
+                            defects(&at, &boxes, &mut failures);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shown > 1000, "les textes sont bien relevés : {shown}");
+        assert!(
+            failures.is_empty(),
+            "{} défauts, dont : {:#?}",
+            failures.len(),
+            failures.iter().take(40).collect::<Vec<_>>()
+        );
+    }
+
+    /// Sans programme à faire tourner, la fenêtre dit ce qu'elle est : le
+    /// journal du système, et pas un terminal muet.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn without_a_program_the_terminal_window_is_named_after_the_journal() {
+        let mut built_in = built_in();
+        built_in.services.journal =
+            Some(Box::new(|| Box::new(crate::terminal::MemoryJournal::new())));
+        assert_eq!(built_in.launch(TERMINAL).unwrap().app, "Journal du système");
+        built_in.services.journal = None;
+        assert_eq!(built_in.launch(TERMINAL).unwrap().app, "Terminal");
     }
 
     fn built_in() -> BuiltIn {

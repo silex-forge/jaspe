@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.74.0 — 2026-12-24 · « Sur la vraie machine »
+
+Défauts vus au premier essai sur un portable. **Rupture d'API** pour l'assemblage : `monitor::Sample` et `ProcessSample`.
+
+- **Moniteur : plus de textes qui se chevauchent.** Titre et valeur d'une carte se partagent la ligne par mesure du texte (ellipse ; dans une carte ou une tuile étroite, la pastille cède sa place) ; une carte trop basse reste vide ; les graduations qui s'empileraient sont omises ; la grille des cœurs prend les colonnes qui tiennent, avec un fond qui marque l'échelle 0 à 100 % ; la liste des processus retire des colonnes (capacités, quota, mémoire) plutôt que de les serrer, et laisse de l'air avant la barre de défilement ; les durées de l'en-tête se réduisent à la durée montrée.
+- **« non mesuré » au lieu de 0.** Les mesures qu'une plateforme n'a pas sont `None` (`mem_kernel`, `mem_buffers`, `net_rx`, `net_tx`, `disk_read`, `disk_write`, `ProcessSample::ipc`) et s'écrivent « non mesuré ». La mémoire libre est un champ à part (`Sample::mem_free`), plus le total moins les usages.
+- **Matériel** : une ligne longue continue à la rangée suivante au lieu d'être rognée ; tailles en Mo et Go comme au Moniteur ; « Utilisable », « clavier », « souris », « classe », « pilote » en français ; « Aucun » (service présent, rien trouvé) distinct de « Non disponible ».
+- **Terminal** sans programme : la fenêtre s'appelle « Journal du système » et dit en une ligne que le shell n'est pas encore là.
+- **À propos** : Jaspe une seule fois ; quand la plateforme la nomme, son ordre est gardé.
+- **Essais de non-chevauchement** de 640 × 480 à 3840 × 2400, à l'échelle que le bureau prend (×1 ou ×2, jamais moins de 640 × 400 unités) : Moniteur (trois vues, aux deux échelles, même les plus serrées), les quatorze panneaux de « Réglages », les autres applications `jaspe-ui` (`Ui::text_boxes`, témoin d'essai) ; le Terminal, une grille, n'y est pas. Ils ne voient pas un texte coupé par le bas d'un panneau, ni un texte abrégé par « … ».
+
 ## 0.73.1 — 2026-12-24 · « Les nouvelles pierres »
 
 - **Icônes de la charte** (`design/logo/`, à l'octet près des dessins retenus) : `basalte.svg`, `quartz.svg`, `jaspe.svg` et `obsidienne.svg` remplacées, `tourmaline.svg`, `gres.svg` et `opale.svg` ajoutées (quatorze pierres ; rôles Réseau, Briques, Rendu) ; `silex.svg` inchangé. **Obsidienne retouchée** : le dessin choisi est gardé tel quel (contour noir, facettes, reflets) et reçoit un liseré extérieur fin (1 unité, `#6B7480`), seul moyen de passer le contrôle de contraste sans l'affaiblir (1,72:1 sur le puits sombre sans lui, 3,58:1 avec). Sommes et tailles de la charte § 5.7, `pierres.toml`, planches `rendus-{clair,sombre}.png` et empreintes de référence du bureau (le bouton-logo est à l'écran partout) régénérées.

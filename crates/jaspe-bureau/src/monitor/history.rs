@@ -186,6 +186,22 @@ pub struct History {
     seen: u64,
 }
 
+/// Ce que la dernière mesure mesure, hors des séries (qui comptent zéro pour
+/// ce qui manque).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Measured {
+    /// La mémoire du noyau.
+    pub kernel: bool,
+    /// Celle des tampons de fichiers.
+    pub buffers: bool,
+    /// La mémoire libre (octets).
+    pub free: Option<i64>,
+    /// Les compteurs du réseau.
+    pub net: bool,
+    /// Ceux du disque.
+    pub disk: bool,
+}
+
 fn rate(now: u64, before: u64, dt_ms: u64) -> i64 {
     // Un compteur qui recule (service relancé) ne donne pas de débit.
     let d = now.saturating_sub(before);
@@ -237,8 +253,13 @@ impl History {
         self.seen = self.seen.saturating_add(1);
         self.cores = sample.cpu.len();
         let used = |s: &Sample| {
-            [s.mem_kernel, s.mem_services, s.mem_buffers, s.mem_drivers]
-                .map(|v| i64::try_from(v).unwrap_or(i64::MAX))
+            [
+                s.mem_kernel.unwrap_or(0),
+                s.mem_services,
+                s.mem_buffers.unwrap_or(0),
+                s.mem_drivers,
+            ]
+            .map(|v| i64::try_from(v).unwrap_or(i64::MAX))
         };
         let (dt, tick) = match &self.prev {
             Some(prev) => {
@@ -257,10 +278,18 @@ impl History {
                         total,
                         mem: used(&sample),
                         mem_total: i64::try_from(sample.mem_total).unwrap_or(i64::MAX),
-                        rx: rate(sample.net_rx, prev.net_rx, dt),
-                        tx: rate(sample.net_tx, prev.net_tx, dt),
-                        read: rate(sample.disk_read, prev.disk_read, dt),
-                        write: rate(sample.disk_write, prev.disk_write, dt),
+                        rx: rate(sample.net_rx.unwrap_or(0), prev.net_rx.unwrap_or(0), dt),
+                        tx: rate(sample.net_tx.unwrap_or(0), prev.net_tx.unwrap_or(0), dt),
+                        read: rate(
+                            sample.disk_read.unwrap_or(0),
+                            prev.disk_read.unwrap_or(0),
+                            dt,
+                        ),
+                        write: rate(
+                            sample.disk_write.unwrap_or(0),
+                            prev.disk_write.unwrap_or(0),
+                            dt,
+                        ),
                         irq: rate(sample.irq, prev.irq, dt),
                         ipc: rate(sample.ipc, prev.ipc, dt),
                     }),
@@ -298,7 +327,7 @@ impl History {
                     .unwrap_or(0)
                     .min(1000)
             });
-            let ipc = old.map_or(0, |o| rate(p.ipc, o.ipc, dt_ms));
+            let ipc = old.map_or(0, |o| rate(p.ipc.unwrap_or(0), o.ipc.unwrap_or(0), dt_ms));
             if self.procs.len() >= MAX_PROCESSES && !self.procs.contains_key(&p.pid) {
                 continue;
             }
@@ -363,6 +392,20 @@ impl History {
         s.iter().sum::<i64>() / n
     }
 
+    /// Ce que la dernière mesure mesure.
+    #[must_use]
+    pub fn measured(&self) -> Measured {
+        self.prev
+            .as_ref()
+            .map_or_else(Measured::default, |s| Measured {
+                kernel: s.mem_kernel.is_some(),
+                buffers: s.mem_buffers.is_some(),
+                free: s.mem_free.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+                net: s.net_rx.is_some() && s.net_tx.is_some(),
+                disk: s.disk_read.is_some() && s.disk_write.is_some(),
+            })
+    }
+
     /// Les processus de la dernière mesure, dans l'ordre de la source.
     pub fn processes(&self) -> impl Iterator<Item = &ProcHist> {
         self.alive.iter().filter_map(|pid| self.procs.get(pid))
@@ -385,7 +428,7 @@ mod tests {
             at_ms: at_s * 1000,
             cpu: alloc::vec![500, 1000],
             mem_total: 1000,
-            net_rx: rx,
+            net_rx: Some(rx),
             ..Sample::default()
         }
     }
@@ -453,7 +496,7 @@ mod tests {
             quota_used: 1,
             quota: 2,
             caps: 3,
-            ipc: 10 * ns / 1_000_000,
+            ipc: Some(10 * ns / 1_000_000),
         };
         let mut a = counters(1, 0);
         a.processes = alloc::vec![p(1, 0), p(2, 0)];

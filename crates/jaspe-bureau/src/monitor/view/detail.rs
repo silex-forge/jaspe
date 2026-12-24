@@ -9,7 +9,7 @@ use jaspe_geom::{PanRect, Rect};
 use jaspe_raster::Color;
 
 use super::processes::quota_share;
-use super::{Ctx, Hit, Line, Metric, State, Tile, Value};
+use super::{Ctx, Hit, Line, Metric, NOT_MEASURED, State, Tile, Value};
 use crate::monitor::domain::{self, process_hue};
 use crate::monitor::history::{History, ProcHist, Range};
 
@@ -66,17 +66,27 @@ impl Ctx<'_, '_> {
                 range,
             ),
         );
-        self.metric(
-            cell(0, 1),
-            &Self::series_card(
-                domain::IPC,
-                ("Appels IPC", "par seconde"),
-                &ipc,
-                (green, Quantity::Count),
-                nice_axis(peak(&ipc), 3),
-                range,
-            ),
-        );
+        if p.last.ipc.is_some() {
+            self.metric(
+                cell(0, 1),
+                &Self::series_card(
+                    domain::IPC,
+                    ("Appels IPC", "par seconde"),
+                    &ipc,
+                    (green, Quantity::Count),
+                    nice_axis(peak(&ipc), 3),
+                    range,
+                ),
+            );
+        } else {
+            let none = Value {
+                text: "—".into(),
+                trend: None,
+            };
+            let card = cell(0, 1);
+            let top = self.head(card, domain::IPC, ("Appels IPC", "par seconde"), &none);
+            self.not_measured(card, top);
+        }
         self.quota_card(cell(1, 1), p, &quota, range);
     }
 
@@ -99,15 +109,16 @@ impl Ctx<'_, '_> {
             &PanRect::new(dot, 3 * k as u32),
             self.c.data(process_hue(&p.name)),
         );
+        let name = self.fit(Face::Strong, 20, &p.name, body.x1() - x - 18 * k);
         self.txt(
             Face::Strong,
             20,
-            &p.name,
+            &name,
             (x + 18 * k, cy),
             Align::Start,
             self.c.text,
         );
-        let name_w = self.width(Face::Strong, 20, &p.name);
+        let name_w = self.width(Face::Strong, 20, &name);
         let range = if st.range == Range::Hour {
             Range::Five
         } else {
@@ -118,10 +129,16 @@ impl Ctx<'_, '_> {
         } else {
             ""
         };
-        self.txt(
+        let id = self.fit(
             Face::Regular,
             12,
             &format!("identifiant {pid}{note}"),
+            body.x1() - x - 30 * k - name_w,
+        );
+        self.txt(
+            Face::Regular,
+            12,
+            &id,
             (x + 30 * k + name_w, cy + 2 * k),
             Align::Start,
             self.c.soft,
@@ -180,7 +197,14 @@ impl Ctx<'_, '_> {
             Tile {
                 domain: domain::IPC,
                 label: "Appels IPC",
-                value: Value::of(&ipc, Quantity::Count),
+                value: if p.last.ipc.is_some() {
+                    Value::of(&ipc, Quantity::Count)
+                } else {
+                    Value {
+                        text: NOT_MEASURED.into(),
+                        trend: None,
+                    }
+                },
                 color: None,
             },
         ];
@@ -242,11 +266,17 @@ impl Ctx<'_, '_> {
             ),
             &value,
         );
+        let room = rect.x1() - rect.x0() - 28 * k;
+        // Une carte trop basse ne montre que ce que son en-tête a pu poser.
+        if top + 30 * k > rect.y1() {
+            return;
+        }
         if quota == 0 {
+            let none = self.fit(Face::Regular, 13, "Ce processus n'a pas de quota.", room);
             self.txt(
                 Face::Regular,
                 13,
-                "Ce processus n'a pas de quota.",
+                &none,
                 (rect.x0() + 14 * k, top + 16 * k),
                 Align::Start,
                 self.c.soft,
@@ -257,6 +287,7 @@ impl Ctx<'_, '_> {
         let bar = Rect::from_ltrb(rect.x0() + 14 * k, top, rect.x1() - 14 * k, top + 10 * k);
         meter(self.cv, bar, share, k, &self.c, tier);
         let note = format!("{} sur {} · {}", bytes(taken), bytes(quota), percent(share));
+        let note = self.fit(Face::Mono, 12, &note, room);
         self.txt(
             Face::Mono,
             12,

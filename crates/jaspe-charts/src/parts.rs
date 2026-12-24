@@ -166,11 +166,18 @@ pub fn legend(
             );
             text_x = text_x.saturating_add(SENSE_WIDTH.saturating_mul(k));
         }
+        // Un nom trop long pour la largeur se raccourcit par « … ».
+        let name = text.fit(
+            Face::Regular,
+            12i32.saturating_mul(k),
+            name,
+            right.saturating_sub(text_x),
+        );
         text.line(
             canvas,
             Face::Regular,
             12i32.saturating_mul(k),
-            name,
+            &name,
             (text_x, cy),
             Align::Start,
             colors.text,

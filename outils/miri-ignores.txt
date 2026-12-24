@@ -509,3 +509,15 @@ jaspe-bureau --test=verrouillage an_external_lock_is_seen_at_the_desktops_own_wa
 jaspe-bureau --test=verrouillage a_dead_key_service_is_treated_as_locked
 # Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, jaspe-widgets (champ de saisie, collage marqué) parcourt le même collage
 jaspe-bureau --lib settings::tests::a_volume_text_pasted_in_the_search_is_removed_at_the_lock
+# Ignoré sous Miri seulement — des centaines de vues entières ; sur l'hôte
+jaspe-bureau --lib monitor::view::tests::no_two_texts_overlap_in_any_view_at_any_screen_size
+# Ignoré sous Miri seulement — deux vues entières ; sur l'hôte
+jaspe-bureau --lib monitor::view::tests::what_the_source_does_not_measure_is_said_so_and_never_shown_as_zero
+# Ignoré sous Miri seulement — des centaines de fenêtres entières ; sur l'hôte
+jaspe-bureau --lib apps::tests::no_text_of_any_application_overlaps_or_is_cut_at_any_screen_size
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib apps::tests::without_a_program_the_terminal_window_is_named_after_the_journal
+# Ignoré sous Miri seulement — des centaines de panneaux entiers ; sur l'hôte
+jaspe-bureau --lib settings::tests::no_text_of_any_panel_overlaps_or_is_cut_at_any_screen_size
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib settings::tests::about_names_jaspe_once_and_keeps_the_given_order

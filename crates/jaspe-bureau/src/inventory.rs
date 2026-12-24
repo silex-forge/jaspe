@@ -28,6 +28,9 @@ use core::fmt::Write as _;
 pub const MAX_LINES: usize = 128;
 /// Octets gardés d'un libellé ou d'une valeur, au plus.
 pub const MAX_TEXT: usize = 96;
+/// Caractères d'une rangée : au-delà, la ligne continue à la suivante (tient
+/// dans la fenêtre « Matériel » à sa taille d'ouverture).
+const WRAP: usize = 72;
 
 /// Chapitre de l'inventaire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -166,6 +169,7 @@ fn label(section: Section, label: &str) -> &str {
         (Section::Processor, "brand") => "Modèle",
         (Section::Processor, "threads") => "Processeurs logiques",
         (Section::Memory, "total") => "Totale",
+        (Section::Memory, "usable") => "Utilisable",
         (Section::Screen, "mode") => "Mode",
         (Section::Screen, "scale") => "Échelle",
         (Section::Input, "keyboard") => "Clavier",
@@ -179,6 +183,66 @@ fn label(section: Section, label: &str) -> &str {
 
 /// Fabricants courants, par identifiant PCI. Une table courte, embarquée :
 /// ce qui n'y est pas garde son identifiant, toujours montré.
+/// Une partie de valeur (entre deux virgules) dite en français : les
+/// tailles en Mo et Go comme dans le Moniteur, et les quelques mots que les
+/// services disent en anglais.
+fn french_part(part: &str) -> String {
+    if let Some(name) = part.strip_prefix("driver ") {
+        return format!("pilote {name}");
+    }
+    if let Some(class) = part.strip_prefix("class ") {
+        return format!("classe {class}");
+    }
+    match part {
+        "keyboard" => return String::from("clavier"),
+        "mouse" => return String::from("souris"),
+        _ => {}
+    }
+    if let Some((number, unit)) = part.split_once(' ') {
+        let shift = match unit {
+            "KiB" => Some(10),
+            "MiB" => Some(20),
+            "GiB" => Some(30),
+            _ => None,
+        };
+        if let (Some(shift), Ok(n)) = (shift, number.parse::<u32>()) {
+            return jaspe_charts::bytes(u64::from(n) << shift);
+        }
+    }
+    String::from(part)
+}
+
+fn french(value: &str) -> String {
+    value
+        .split(", ")
+        .map(french_part)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `text` en rangées d'au plus [`WRAP`] caractères, coupées aux espaces ;
+/// les suivantes en retrait. Un mot plus long qu'une rangée reste entier
+/// (la liste l'abrège).
+fn wrapped(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut row = String::new();
+    for word in text.split(' ') {
+        let empty = row.trim_start().is_empty();
+        let long = row.chars().count().saturating_add(word.chars().count()) >= WRAP;
+        if !empty && long {
+            out.push(core::mem::replace(&mut row, String::from("    ")));
+            row.push_str(word);
+        } else {
+            if !empty {
+                row.push(' ');
+            }
+            row.push_str(word);
+        }
+    }
+    out.push(row);
+    out
+}
+
 const VENDORS: [(u16, &str); 26] = [
     (0x1002, "AMD"),
     (0x1022, "AMD"),
@@ -313,7 +377,11 @@ pub(crate) fn lines(source: &mut dyn Inventory) -> Vec<Line> {
             out.push(Line {
                 section,
                 label: shown(label(section, l)),
-                value: shown(v),
+                value: if section == Section::Pci {
+                    shown(v)
+                } else {
+                    shown(&french(v))
+                },
             });
         }
     });
@@ -340,7 +408,10 @@ pub(crate) fn rows(lines: &[Line]) -> Vec<(String, Option<Section>)> {
                     text.push_str(&line.value);
                 }
             }
-            rows.push((text, None));
+            if line.label.is_empty() && line.value == "aucun" {
+                text = String::from("Aucun");
+            }
+            rows.extend(wrapped(&text).into_iter().map(|t| (t, None)));
             empty = false;
         }
         if empty {
@@ -374,6 +445,81 @@ mod tests {
                 .map(|(s, l, v)| (*s, String::from(*l), String::from(*v)))
                 .collect(),
         )
+    }
+
+    fn texts(source: &mut Fixed) -> Vec<String> {
+        rows(&lines(source)).into_iter().map(|r| r.0).collect()
+    }
+
+    /// Ce que la plateforme dit en anglais ou en unités binaires se lit en
+    /// français, en Mo et Go comme dans le Moniteur.
+    #[test]
+    fn what_the_platform_says_in_english_is_shown_in_french() {
+        let mut source = fixed(&[
+            (Section::Memory, "total", "32197 MiB"),
+            (Section::Memory, "usable", "512 MiB"),
+            (
+                Section::Storage,
+                "00:04.0",
+                "QEMU NVMe Ctrl, 64 MiB, driver quartz-nvmed",
+            ),
+            (
+                Section::Usb,
+                "1-1",
+                "class 03.01.01, keyboard, driver quartz-xhci",
+            ),
+            (Section::Usb, "1-2", "class 03.01.02, mouse"),
+        ]);
+        let shown = texts(&mut source);
+        for wanted in [
+            "Totale : 33\u{a0}Go",
+            "Utilisable : 536\u{a0}Mo",
+            "00:04.0 : QEMU NVMe Ctrl, 67\u{a0}Mo, pilote quartz-nvmed",
+            "1-1 : classe 03.01.01, clavier, pilote quartz-xhci",
+            "1-2 : classe 03.01.02, souris",
+        ] {
+            assert!(shown.iter().any(|t| t == wanted), "{wanted} : {shown:?}");
+        }
+    }
+
+    /// Une ligne sans nom qui dit « aucun » : le service est là et n'a rien
+    /// trouvé ; « Non disponible » reste pour le service absent.
+    #[test]
+    fn nothing_found_is_not_the_same_as_no_service() {
+        let shown = texts(&mut fixed(&[(Section::Usb, "", "aucun")]));
+        let after = |title: &str| {
+            let at = shown.iter().position(|t| t == title).unwrap();
+            shown[at + 1].clone()
+        };
+        assert_eq!(after("Périphériques USB"), "Aucun");
+        assert_eq!(after("Disques"), "Non disponible");
+    }
+
+    /// Une ligne longue continue à la rangée suivante au lieu d'être rognée :
+    /// rien ne se perd.
+    #[test]
+    fn a_long_line_wraps_onto_indented_rows() {
+        let tables = "RSDP XSDT FACP DSDT SSDT SSDT SSDT SSDT SSDT SSDT SSDT HPET APIC MCFG";
+        let mut source = fixed(&[
+            (
+                Section::Pci,
+                "00:14.0",
+                "8086:777d class 0c.03.30 driver quartz-xhci",
+            ),
+            (Section::Acpi, "tables", tables),
+        ]);
+        let shown = texts(&mut source);
+        assert!(shown.iter().all(|t| t.chars().count() <= WRAP), "{shown:?}");
+        let joined = shown
+            .iter()
+            .map(|t| t.trim_start())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(joined.contains(
+            "00:14.0 : Contrôleur USB xHCI, Intel (8086:777d, classe 0c.03.30), pilote quartz-xhci"
+        ));
+        assert!(joined.contains(&format!("Tables : {tables}")));
+        assert!(shown.iter().filter(|t| t.starts_with("    ")).count() >= 2);
     }
 
     /// Les numéros 1 à 8 sont ceux du protocole de Quartz ; chaque section

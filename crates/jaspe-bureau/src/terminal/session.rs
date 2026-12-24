@@ -231,7 +231,8 @@ impl Journal for MemoryJournal {
 
 /// Bannière du journal ; le curseur est caché : rien ne s'y tape.
 const JOURNAL_BANNER: &[u8] =
-    "\x1b[?25lJournal du système, en lecture seule (aucun programme).\r\n\r\n".as_bytes();
+    "\x1b[?25lJournal du système. Le shell n'est pas encore là : rien ne se saisit.\r\n\r\n"
+        .as_bytes();
 
 /// Session du journal du système : son texte défile, rien de ce qui est
 /// tapé n'est lu. Le texte est assaini : ses contrôles et ses séquences
@@ -367,6 +368,7 @@ mod tests {
         journal.push_line("pirate \x1b]0;titre\x07 \x1b[2J fin\x7f");
         let text = drain(&mut s);
         assert!(text.starts_with("\x1b[?25lJournal du système"));
+        assert!(text.contains("Le shell n'est pas encore là"));
         assert!(text.ends_with("basalte : démarré\r\npirate ^[]0;titre^G ^[[2J fin^?\r\n"));
         s.write(b"ignored");
         assert_eq!(drain(&mut s), "");

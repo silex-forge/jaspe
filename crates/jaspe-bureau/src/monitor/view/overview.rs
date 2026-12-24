@@ -11,9 +11,15 @@ use jaspe_charts::{
 use jaspe_geom::Rect;
 use jaspe_raster::Color;
 
-use super::{Ctx, Line, Metric, Value};
+use super::{Ctx, Line, Metric, NOT_MEASURED, Value};
 use crate::monitor::domain::{self, Domain};
 use crate::monitor::history::{History, Range, Tick};
+
+/// Largeur d'une case de cœur (unités) : le numéro, la part « 100 % » et
+/// leurs marges.
+const CORE_CELL_W: i32 = 58;
+/// Hauteur (unités) gardée à la courbe du total au-dessus de la grille.
+const CHART_MIN: i32 = 60;
 
 /// Part du haut de la vue (millièmes de sa hauteur).
 const TOP_ROW: i32 = 560;
@@ -100,11 +106,27 @@ impl Ctx<'_, '_> {
             ("Processeur", &sub),
             &Value::of(&total, Quantity::Percent),
         );
-        // La grille des cœurs en bas, la courbe du total au-dessus.
-        let per_row = if rect.width() as i32 >= 460 * k { 8 } else { 4 };
-        let rows = cores.div_ceil(per_row).max(1) as i32;
-        let cell_h = 40 * k;
-        let grid_h = if cores == 0 { 0 } else { rows * cell_h + 4 * k };
+        // La grille des cœurs en bas, la courbe du total au-dessus. Autant
+        // de colonnes (8 au plus) que la largeur en porte avec leur numéro et
+        // leur part ; des rangées moins hautes (sans courbe), voire pas de
+        // grille, plutôt qu'une grille hors de la carte ou des textes
+        // empilés.
+        let inner_w = rect.width() as i32 - 28 * k;
+        let fits = usize::try_from(inner_w / (CORE_CELL_W * k)).unwrap_or(0);
+        let per_row = fits.min(if rect.width() as i32 >= 460 * k { 8 } else { 4 });
+        let (per_row, rows) = if per_row == 0 || cores == 0 {
+            (1, 0)
+        } else {
+            (per_row, cores.div_ceil(per_row) as i32)
+        };
+        let room = rect.y1() - 10 * k - top - CHART_MIN * k;
+        let cell_h = if rows == 0 {
+            0
+        } else {
+            (room / rows).min(40 * k)
+        };
+        let shown = rows > 0 && cell_h >= 14 * k;
+        let grid_h = if shown { rows * cell_h + 4 * k } else { 0 };
         let chart_bottom = rect.y1() - 10 * k - grid_h;
         let blue = self.c.data(domain::CPU.hue);
         let marker = Some(percent(total.last().copied().unwrap_or(0)));
@@ -120,8 +142,8 @@ impl Ctx<'_, '_> {
             Axis::fixed(1000, 250),
             range,
         );
-        let cell_w = (rect.width() as i32 - 28 * k) / per_row as i32;
-        for core in 0..cores {
+        let cell_w = inner_w / per_row as i32;
+        for core in 0..if shown { cores } else { 0 } {
             let (col, row) = ((core % per_row) as i32, (core / per_row) as i32);
             let x0 = rect.x0() + 14 * k + col * cell_w;
             let y0 = chart_bottom + 6 * k + row * cell_h;
@@ -145,21 +167,26 @@ impl Ctx<'_, '_> {
                 Align::End,
                 text,
             );
-            let spark = Rect::from_ltrb(
-                x0 + 4 * k,
-                y0 + 14 * k,
-                x0 + cell_w - 8 * k,
-                y0 + cell_h - 3 * k,
-            );
-            sparkline(
-                self.cv,
-                spark,
-                &values,
-                (1000, range.slots()),
-                k,
-                &self.c,
-                heat,
-            );
+            if cell_h >= 28 * k {
+                let spark = Rect::from_ltrb(
+                    x0 + 4 * k,
+                    y0 + 14 * k,
+                    x0 + cell_w - 8 * k,
+                    y0 + cell_h - 3 * k,
+                );
+                // Le fond marque l'échelle de la case : de 0 % en bas à
+                // 100 % en haut, la même pour tous les cœurs.
+                self.cv.fill_rect(spark, self.c.track);
+                sparkline(
+                    self.cv,
+                    spark,
+                    &values,
+                    (1000, range.slots()),
+                    k,
+                    &self.c,
+                    heat,
+                );
+            }
         }
     }
 
@@ -169,12 +196,11 @@ impl Ctx<'_, '_> {
         let total = tick.map_or(1, |t| t.mem_total).max(1);
         let layers: Vec<Vec<i64>> = (0..4).map(|i| h.series(range, move |t| t.mem[i])).collect();
         let used_series = h.series(range, |t| t.mem.iter().sum::<i64>());
-        let used = used_series.last().copied().unwrap_or(0);
-        let sub = format!(
-            "sur {} · libre {}",
-            bytes(natural(total)),
-            bytes(natural(total - used))
-        );
+        let measured = h.measured();
+        let free = measured
+            .free
+            .map_or_else(|| NOT_MEASURED.into(), |v| bytes(natural(v)));
+        let sub = format!("sur {} · libre {free}", bytes(natural(total)));
         let top = self.head(
             rect,
             domain::MEMORY,
@@ -195,25 +221,53 @@ impl Ctx<'_, '_> {
             .collect();
         meter_segments(self.cv, bar, &parts, k, &self.c);
         let names = ["Noyau", "Services", "Tampons de fichiers", "Pilotes"];
-        let col_w = (right - left) / 2;
+        let value_of = |i: usize| {
+            if (i == 0 && !measured.kernel) || (i == 2 && !measured.buffers) {
+                NOT_MEASURED.into()
+            } else {
+                bytes(natural(tick.map_or(0, |t| t.mem[i])))
+            }
+        };
+        // Deux colonnes si chaque nom et sa valeur y tiennent, sinon une.
+        let need = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                14 * k
+                    + self.width(Face::Regular, 12, n)
+                    + 8 * k
+                    + self.width(Face::Mono, 12, &value_of(i))
+                    + 16 * k
+            })
+            .max()
+            .unwrap_or(0);
+        let cols = if need <= (right - left) / 2 { 2 } else { 1 };
+        let col_w = (right - left) / cols;
+        let mut below = bar.y1() + 8 * k;
         for (i, name) in names.iter().enumerate() {
-            let (col, row) = ((i % 2) as i32, (i / 2) as i32);
+            let (col, row) = (i as i32 % cols, i as i32 / cols);
             let x0 = left + col * col_w;
             let cy = bar.y1() + 16 * k + row * 18 * k;
+            if cy + 8 * k > rect.y1() {
+                break;
+            }
+            below = cy + 10 * k;
             let dot = Rect::from_ltrb(x0, cy - 4 * k, x0 + 8 * k, cy + 4 * k);
             self.cv.fill_pan(
                 &jaspe_geom::PanRect::new(dot, 2 * k as u32),
                 self.c.data(domain::MEMORY_LAYERS[i]),
             );
+            let value = value_of(i);
+            let value_w = self.width(Face::Mono, 12, &value);
+            let name = self.fit(Face::Regular, 12, name, col_w - 30 * k - value_w - 8 * k);
             self.txt(
                 Face::Regular,
                 12,
-                name,
+                &name,
                 (x0 + 14 * k, cy),
                 Align::Start,
                 self.c.text,
             );
-            let value = bytes(natural(tick.map_or(0, |t| t.mem[i])));
             self.txt(
                 Face::Mono,
                 12,
@@ -225,7 +279,7 @@ impl Ctx<'_, '_> {
         }
         let outer = Rect::from_ltrb(
             rect.x0() + 14 * k,
-            top + 70 * k,
+            (top + 70 * k).max(below),
             rect.x1() - 12 * k,
             rect.y1() - 10 * k,
         );
@@ -268,6 +322,21 @@ impl Ctx<'_, '_> {
         );
         let peak = first.iter().chain(&second).copied().max().unwrap_or(0);
         let q = Quantity::Rate;
+        let measured = h.measured();
+        let known = if series == domain::NETWORK_SERIES {
+            measured.net
+        } else {
+            measured.disk
+        };
+        if !known {
+            let none = Value {
+                text: "—".into(),
+                trend: None,
+            };
+            let top = self.head(rect, domain, (title, names[2]), &none);
+            self.not_measured(rect, top);
+            return;
+        }
         self.metric(
             rect,
             &Metric {

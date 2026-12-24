@@ -50,13 +50,26 @@ pub fn y_axis(
             colors.soft,
         );
     };
-    for v in plot.axis.ticks() {
-        let y = plot.y_px(v);
-        hline(canvas, plot, y, colors.grid);
-        tick(canvas, text, v, y);
-    }
+    // Les lignes à chaque pas ; les valeurs seulement quand elles ne
+    // s'empilent pas : la base, puis le haut, puis les intermédiaires qui
+    // gardent une hauteur de texte d'écart avec toutes les précédentes.
     hline(canvas, plot, plot.rect.y1(), colors.edge);
     tick(canvas, text, 0, plot.rect.y1());
+    let mut drawn = alloc::vec![plot.rect.y1()];
+    let ticks: alloc::vec::Vec<i64> = plot.axis.ticks().collect();
+    for &v in &ticks {
+        hline(canvas, plot, plot.y_px(v), colors.grid);
+    }
+    for &v in ticks.iter().rev() {
+        let y = plot.y_px(v);
+        if drawn
+            .iter()
+            .all(|&d: &i32| d.abs_diff(y) >= px.unsigned_abs())
+        {
+            tick(canvas, text, v, y);
+            drawn.push(y);
+        }
+    }
 }
 
 /// Graduations du temps sous le tracé : `(case, texte)`, le texte centré
@@ -102,10 +115,7 @@ pub fn x_axis(
     for (slot, name) in labels {
         let (left, right, anchor, align, x) = place(text, *slot, name);
         let is_last = *slot >= last_slot;
-        if !is_last
-            && (left < edge.saturating_add(gap) || right.saturating_add(gap) > reserved)
-            && *slot != 0
-        {
+        if !is_last && (left < edge.saturating_add(gap) || right.saturating_add(gap) > reserved) {
             continue;
         }
         canvas.fill_rect(

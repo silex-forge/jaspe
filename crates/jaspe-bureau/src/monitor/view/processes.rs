@@ -48,7 +48,6 @@ pub(super) fn quota_share(used: u64, quota: u64) -> i64 {
 struct Column {
     sort: Sort,
     title: &'static str,
-    at: i32,
     align: Align,
 }
 
@@ -56,36 +55,95 @@ const COLUMNS: [Column; 5] = [
     Column {
         sort: Sort::Name,
         title: "Nom",
-        at: 0,
         align: Align::Start,
     },
     Column {
         sort: Sort::Cpu,
         title: "Processeur",
-        at: 330,
         align: Align::End,
     },
     Column {
         sort: Sort::Memory,
         title: "Mémoire",
-        at: 700,
         align: Align::End,
     },
     Column {
         sort: Sort::Quota,
         title: "Quota utilisé",
-        at: 735,
         align: Align::Start,
     },
     Column {
         sort: Sort::Caps,
         title: "Capacités",
-        at: 990,
         align: Align::End,
     },
 ];
 
 /// La bande des tuiles de synthèse, en haut du corps.
+/// Où se posent les colonnes (pixels écran), selon la largeur de la table :
+/// les colonnes les moins utiles disparaissent (capacités, puis quota, puis
+/// mémoire) plutôt que de se chevaucher ; la barre du quota s'efface avant
+/// sa part.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Columns {
+    /// Bord gauche du nom.
+    name: i32,
+    /// Bord droit de la part de processeur.
+    cpu: i32,
+    /// Bord droit de la mémoire.
+    memory: Option<i32>,
+    /// Bord gauche du quota, et sa barre (sinon la part seule).
+    quota: Option<(i32, bool)>,
+    /// Bord droit des capacités.
+    caps: Option<i32>,
+}
+
+impl Columns {
+    fn of(inner: Rect, k: i32) -> Self {
+        let name = inner.x0() + 14 * k;
+        let w = inner.width() as i32 - 28 * k;
+        let units = w / k.max(1);
+        // Un peu d'air avant la barre de défilement.
+        let mut right = name + w - 8 * k;
+        let caps = (units >= 480).then(|| {
+            let at = right;
+            right -= 90 * k;
+            at
+        });
+        let quota = (units >= 370).then(|| {
+            let bar = units >= 720;
+            right -= if bar { 140 * k } else { 100 * k };
+            let at = right;
+            right -= 14 * k;
+            (at, bar)
+        });
+        let memory = (units >= 250).then(|| {
+            let at = right;
+            right -= 90 * k;
+            at
+        });
+        let cpu = right.min(name + (w * 330 / 1000).max(170 * k));
+        Self {
+            name,
+            cpu,
+            memory,
+            quota,
+            caps,
+        }
+    }
+
+    /// Bord d'attache du titre et du contenu de la colonne.
+    fn at(&self, sort: Sort) -> Option<i32> {
+        match sort {
+            Sort::Name => Some(self.name),
+            Sort::Cpu => Some(self.cpu),
+            Sort::Memory => self.memory,
+            Sort::Quota => self.quota.map(|q| q.0),
+            Sort::Caps => self.caps,
+        }
+    }
+}
+
 pub(super) fn geo_strip(body: Rect, k: i32) -> Rect {
     Rect::from_ltrb(body.x0(), body.y0(), body.x1(), body.y0() + 56 * k)
 }
@@ -146,9 +204,8 @@ impl Ctx<'_, '_> {
         let (table, head_h, row_h, shown) = (geo.table, geo.head_h, geo.row_h, geo.shown);
         card(self.cv, table, k, &self.c);
         let inner = table.inset(8 * k);
-        let w = inner.width() as i32 - 28 * k;
-        let at = |p: i32| inner.x0() + 14 * k + w * p / 1000;
-        self.head_row(st, inner, head_h, &at);
+        let cols = Columns::of(inner, k);
+        self.head_row(st, inner, head_h, &cols);
         let line_y = inner.y0() + head_h;
         self.cv.fill_rect(
             Rect::from_ltrb(inner.x0() + 6 * k, line_y, inner.x1() - 6 * k, line_y + k),
@@ -168,7 +225,7 @@ impl Ctx<'_, '_> {
         let first = st.scroll.min(procs.len().saturating_sub(shown));
         for (i, p) in procs.iter().skip(first).take(shown).enumerate() {
             let y0 = line_y + 2 * k + i as i32 * row_h;
-            self.row(p, st, (inner, y0, row_h), &at);
+            self.row(p, st, (inner, y0, row_h), &cols);
         }
         if procs.len() > shown {
             let track = Rect::from_ltrb(
@@ -231,12 +288,15 @@ impl Ctx<'_, '_> {
     }
 
     /// Les titres des colonnes, avec la flèche du tri.
-    fn head_row(&mut self, st: &State, inner: Rect, head_h: i32, at: &dyn Fn(i32) -> i32) {
+    fn head_row(&mut self, st: &State, inner: Rect, head_h: i32, cols: &Columns) {
         let k = self.k;
         let cy = inner.y0() + head_h / 2;
         let down = st.sort.descending() ^ st.reverse;
         for (i, col) in COLUMNS.iter().enumerate() {
-            let x = at(col.at)
+            let Some(anchor) = cols.at(col.sort) else {
+                continue;
+            };
+            let x = anchor
                 + if col.align == Align::Start && i == 0 {
                     14 * k
                 } else {
@@ -277,7 +337,7 @@ impl Ctx<'_, '_> {
         p: &ProcHist,
         st: &State,
         (inner, y0, row_h): (Rect, i32, i32),
-        at: &dyn Fn(i32) -> i32,
+        cols: &Columns,
     ) {
         let k = self.k;
         let pid = p.last.pid;
@@ -307,14 +367,20 @@ impl Ctx<'_, '_> {
         self.hits.push((band, Hit::Row(pid)));
         let cy = y0 + (row_h - 2 * k) / 2;
         // Pastille et nom.
-        let dot = Rect::from_ltrb(at(0) + 2 * k, cy - 4 * k, at(0) + 10 * k, cy + 4 * k);
+        let dot = Rect::from_ltrb(
+            cols.name + 2 * k,
+            cy - 4 * k,
+            cols.name + 10 * k,
+            cy + 4 * k,
+        );
         self.cv.fill_pan(&PanRect::new(dot, 2 * k as u32), hue);
         let face = if chosen { Face::Strong } else { Face::Regular };
+        let name = self.fit(face, 13, &p.name, cols.cpu - cols.name - 18 * k - 56 * k);
         self.txt(
             face,
             13,
-            &p.name,
-            (at(0) + 18 * k, cy),
+            &name,
+            (cols.name + 18 * k, cy),
             Align::Start,
             self.c.text,
         );
@@ -324,61 +390,66 @@ impl Ctx<'_, '_> {
             Face::Mono,
             12,
             &percent(cpu),
-            (at(330), cy),
+            (cols.cpu, cy),
             Align::End,
             self.c.text,
         );
         let values: Vec<i64> = p.cpu.recent(60).copied().collect();
         let peak = values.iter().copied().max().unwrap_or(0).max(20);
-        let spark = Rect::from_ltrb(
-            at(330) + 12 * k,
-            y0 + 4 * k,
-            at(700) - 90 * k,
-            y0 + row_h - 6 * k,
-        );
-        sparkline(self.cv, spark, &values, (peak, 60), k, &self.c, hue);
-        self.txt(
-            Face::Mono,
-            12,
-            &bytes(p.last.resident),
-            (at(700), cy),
-            Align::End,
-            self.c.text,
-        );
-        // Quota : barre à trois paliers et pourcentage.
-        let (used, quota) = (p.last.quota_used, p.last.quota);
-        if quota == 0 {
-            self.txt(
-                Face::Regular,
-                12,
-                "sans quota",
-                (at(735), cy),
-                Align::Start,
-                self.c.soft,
+        if let Some(memory) = cols.memory {
+            let spark = Rect::from_ltrb(
+                cols.cpu + 12 * k,
+                y0 + 4 * k,
+                memory - 90 * k,
+                y0 + row_h - 6 * k,
             );
-        } else {
-            let share = quota_share(used, quota);
-            let tier = self.c.tier(share);
-            let bar = Rect::from_ltrb(at(735), cy - 3 * k, at(735) + 84 * k, cy + 3 * k);
-            meter(self.cv, bar, share, k, &self.c, tier);
-            let text = if share >= 850 { tier } else { self.c.text };
+            if spark.width() as i32 >= 24 * k {
+                sparkline(self.cv, spark, &values, (peak, 60), k, &self.c, hue);
+            }
             self.txt(
                 Face::Mono,
                 12,
-                &percent(share),
-                (bar.x1() + 44 * k, cy),
+                &bytes(p.last.resident),
+                (memory, cy),
                 Align::End,
-                text,
+                self.c.text,
             );
         }
-        self.txt(
-            Face::Mono,
-            12,
-            &format!("{}", p.last.caps),
-            (at(990), cy),
-            Align::End,
-            self.c.text,
-        );
+        if let Some((left, with_bar)) = cols.quota {
+            let (used, quota) = (p.last.quota_used, p.last.quota);
+            if quota == 0 {
+                self.txt(
+                    Face::Regular,
+                    12,
+                    "sans quota",
+                    (left, cy),
+                    Align::Start,
+                    self.c.soft,
+                );
+            } else {
+                let share = quota_share(used, quota);
+                let tier = self.c.tier(share);
+                let text = if share >= 850 { tier } else { self.c.text };
+                let at = if with_bar {
+                    let bar = Rect::from_ltrb(left, cy - 3 * k, left + 84 * k, cy + 3 * k);
+                    meter(self.cv, bar, share, k, &self.c, tier);
+                    (bar.x1() + 44 * k, cy)
+                } else {
+                    (left + 44 * k, cy)
+                };
+                self.txt(Face::Mono, 12, &percent(share), at, Align::End, text);
+            }
+        }
+        if let Some(caps) = cols.caps {
+            self.txt(
+                Face::Mono,
+                12,
+                &format!("{}", p.last.caps),
+                (caps, cy),
+                Align::End,
+                self.c.text,
+            );
+        }
     }
 
     fn scrollbar(&mut self, track: Rect, first: usize, shown: usize, total: usize) {

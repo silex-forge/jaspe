@@ -1373,6 +1373,56 @@ impl<'f, 'a> Ui<'f, 'a> {
         self.slot(i).map(|s| &s.list)
     }
 
+    /// Les textes dessinés au dernier [`Ui::frame`] : la boîte entière de
+    /// chaque paragraphe et ce que les rognages en laissent voir. Pour les
+    /// essais, qui vérifient qu'aucun texte n'en recouvre un autre ni n'est
+    /// coupé.
+    #[cfg(any(test, feature = "witness"))]
+    pub fn text_boxes(&mut self) -> alloc::vec::Vec<(Rect, Rect)> {
+        let mut work = self.default_work();
+        let mut boxes = alloc::vec::Vec::new();
+        for i in self.order.clone() {
+            let id = self.id_of(i);
+            let Some(s) = self.slot(i).filter(|s| s.live) else {
+                continue;
+            };
+            let mut clips = alloc::vec![s.list_clip];
+            let items = s.list.items().to_vec();
+            for item in items {
+                let clip = clips.last().copied().unwrap_or(Rect::EMPTY);
+                match item {
+                    Item::PushClip(r) => clips.push(clip.intersect(&r)),
+                    Item::PopClip => {
+                        clips.pop();
+                    }
+                    Item::Text {
+                        origin,
+                        text,
+                        width,
+                        lines,
+                        ..
+                    } => {
+                        let Some(Ok((p, _))) = self
+                            .texts
+                            .paint_paragraph(id, text, width, lines, &mut work)
+                        else {
+                            continue;
+                        };
+                        let all = Rect::from_ltrb(
+                            origin.x,
+                            origin.y,
+                            origin.x.saturating_add(p.width().ceil()),
+                            origin.y.saturating_add(p.height().ceil()),
+                        );
+                        boxes.push((all, all.intersect(&clip)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        boxes
+    }
+
     /// Rend le widget inactif (ou actif) ; son sous-arbre hérite de son
     /// inactivité. Un widget est inactif s'il l'est lui-même ou si un
     /// ancêtre l'est : réactiver un enfant d'un parent inactif ne le

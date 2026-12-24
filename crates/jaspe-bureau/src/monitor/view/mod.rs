@@ -150,6 +150,9 @@ pub(super) struct Ctx<'a, 'b> {
     pub hits: &'a mut Vec<(Rect, Hit)>,
 }
 
+/// Ce qui s'écrit à la place d'une valeur que la source ne fournit pas.
+pub(super) const NOT_MEASURED: &str = "non mesuré";
+
 /// Dessine tout et rend le nombre de rangées que la liste montre, avec le
 /// haut du corps (pixels), d'où part ce qui change à chaque seconde.
 pub(crate) fn paint(
@@ -258,7 +261,15 @@ impl Ctx<'_, '_> {
             } else {
                 st.range
             };
-            for range in Range::ALL.iter().rev() {
+            // Toutes les durées si elles tiennent à côté des onglets ; sinon
+            // la seule durée montrée, ou aucune (les raccourcis restent).
+            let all = right - 64 * k * Range::ALL.len() as i32 >= x;
+            let one = right - 58 * k >= x;
+            for range in Range::ALL
+                .iter()
+                .rev()
+                .filter(|r| all || (one && **r == shown))
+            {
                 let rect = Rect::from_ltrb(right - 58 * k, y0, right, y0 + h);
                 jaspe_charts::pill(
                     self.cv,
@@ -357,39 +368,71 @@ impl Ctx<'_, '_> {
     ) -> i32 {
         let k = self.k;
         card(self.cv, rect, k, &self.c);
-        self.badge(
-            Point::new(rect.x0() + 14 * k, rect.y0() + 12 * k),
-            28,
-            domain,
-        );
-        let tx = rect.x0() + 52 * k;
+        // Une carte trop basse pour son en-tête reste vide, plutôt que de
+        // déborder sur la suivante.
+        if (rect.height() as i32) < 48 * k {
+            return rect.y1();
+        }
+        let right = rect.x1() - 16 * k;
+        // Dans une carte étroite, la pastille cède sa place aux textes.
+        let need =
+            self.width(Face::Strong, 14, title) + 8 * k + self.width(Face::Mono, 20, &value.text);
+        let tx = if need <= right - rect.x0() - 52 * k {
+            self.badge(
+                Point::new(rect.x0() + 14 * k, rect.y0() + 12 * k),
+                28,
+                domain,
+            );
+            rect.x0() + 52 * k
+        } else {
+            rect.x0() + 14 * k
+        };
+        // La valeur, à droite, est posée d'abord ; le titre et le
+        // sous-titre se raccourcissent par « … » pour lui laisser sa place.
+        let shown = self.fit(Face::Mono, 20, &value.text, right - tx);
+        let value_w = self.width(Face::Mono, 20, &shown);
+        let title_room = right - tx - value_w - 8 * k;
+        let title = self.fit(Face::Strong, 14, title, title_room);
         self.txt(
             Face::Strong,
             14,
-            title,
+            &title,
             (tx, rect.y0() + 21 * k),
             Align::Start,
             self.c.text,
         );
+        // La tendance ne se montre que si le sous-titre garde de la place.
+        let trend_w = value
+            .trend
+            .as_ref()
+            .map_or(0, |(_, delta)| self.width(Face::Mono, 11, delta) + 15 * k);
+        let with_trend = trend_w > 0 && right - tx - trend_w - 8 * k >= 60 * k;
+        let sub_room = if with_trend {
+            right - tx - trend_w - 8 * k
+        } else {
+            right - tx
+        };
+        let subtitle = self.fit(Face::Regular, 12, subtitle, sub_room);
         self.txt(
             Face::Regular,
             12,
-            subtitle,
+            &subtitle,
             (tx, rect.y0() + 38 * k),
             Align::Start,
             self.c.soft,
         );
-        let right = rect.x1() - 16 * k;
         self.txt(
             Face::Mono,
             20,
-            &value.text,
+            &shown,
             (right, rect.y0() + 21 * k),
             Align::End,
             self.c.text,
         );
-        let hue = self.c.data(domain.hue);
-        self.trend_line(right, rect.y0() + 39 * k, value, hue);
+        if with_trend {
+            let hue = self.c.data(domain.hue);
+            self.trend_line(right, rect.y0() + 39 * k, value, hue);
+        }
         rect.y0() + 52 * k
     }
 
@@ -445,6 +488,10 @@ impl Ctx<'_, '_> {
         let refs: Vec<(Color, &str)> = items.iter().map(|(c, s)| (*c, s.as_str())).collect();
         let width = rect.width() as i32 - 28 * k;
         let height = legend_height(self.t, width, k, &refs);
+        // Une légende qui sortirait de sa carte ne se montre pas.
+        if top - 4 * k + height > rect.y1() {
+            return top;
+        }
         legend(
             self.cv,
             self.t,
@@ -471,6 +518,24 @@ impl Ctx<'_, '_> {
         self.chart(chart, &m.lines, m.quantity, m.axis, m.range);
     }
 
+    /// Le corps d'une carte dont la source ne mesure rien.
+    pub(super) fn not_measured(&mut self, rect: Rect, top: i32) {
+        let k = self.k;
+        if top + 24 * k > rect.y1() {
+            return;
+        }
+        let room = rect.x1() - rect.x0() - 28 * k;
+        let shown = self.fit(Face::Regular, 13, NOT_MEASURED, room);
+        self.txt(
+            Face::Regular,
+            13,
+            &shown,
+            (rect.x0() + 14 * k, top + 14 * k),
+            Align::Start,
+            self.c.soft,
+        );
+    }
+
     /// Une rangée de tuiles de synthèse.
     pub(super) fn tiles(&mut self, row: Rect, tiles: &[Tile]) {
         let k = self.k;
@@ -495,9 +560,22 @@ impl Ctx<'_, '_> {
                 ),
                 color,
             );
-            self.badge(Point::new(x + 14 * k, rect.y0() + 14 * k), 28, tile.domain);
-            let tx = x + 52 * k;
             let right = rect.x1() - 14 * k;
+            // « non mesuré » n'est pas un chiffre : il s'écrit plus petit,
+            // pour tenir entier.
+            let unmeasured = tile.value.text == NOT_MEASURED;
+            let (face, size) = if unmeasured {
+                (Face::Regular, 13)
+            } else {
+                (Face::Mono, 19)
+            };
+            // Dans une tuile étroite, la pastille cède sa place à la valeur.
+            let tx = if self.width(face, size, &tile.value.text) <= right - x - 52 * k {
+                self.badge(Point::new(x + 14 * k, rect.y0() + 14 * k), 28, tile.domain);
+                x + 52 * k
+            } else {
+                x + 14 * k
+            };
             let room = right - tx;
             // Rien ne déborde sur le voisin : le libellé et la valeur se
             // raccourcissent par « … » ; la tendance, à droite de la valeur,
@@ -511,16 +589,20 @@ impl Ctx<'_, '_> {
                 Align::Start,
                 self.c.soft,
             );
-            let value = tile.color.unwrap_or(self.c.text);
-            let value_w = self.width(Face::Mono, 19, &tile.value.text);
+            let value = if unmeasured {
+                self.c.soft
+            } else {
+                tile.color.unwrap_or(self.c.text)
+            };
+            let value_w = self.width(face, size, &tile.value.text);
             let trend = tile.value.trend.as_ref().filter(|(_, delta)| {
                 let w = self.width(Face::Mono, 11, delta) + 15 * k;
                 value_w + 10 * k + w <= room
             });
-            let shown = self.fit(Face::Mono, 19, &tile.value.text, room);
+            let shown = self.fit(face, size, &tile.value.text, room);
             self.txt(
-                Face::Mono,
-                19,
+                face,
+                size,
                 &shown,
                 (tx, rect.y0() + 42 * k),
                 Align::Start,
@@ -704,7 +786,7 @@ mod tests {
 
     #[test]
     fn the_empty_window_says_it_waits() {
-        let mut buffer = Surface::new(300, 150, Color::rgb(1, 2, 3)).unwrap();
+        let mut buffer = Surface::new(640, 150, Color::rgb(1, 2, 3)).unwrap();
         let mut text = TextPainter::new(crate::FONT, crate::terminal::MONO).unwrap();
         let mut icons = Icons::new(empty_atlas());
         let mut hits = Vec::new();
@@ -855,6 +937,146 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Aucun texte n'en recouvre un autre, et aucun ne sort de la fenêtre,
+    /// sur toutes les vues, à toute taille d'écran (de 640 × 480 à
+    /// 3840 × 2400, échelles 1 et 2), avec 16 cœurs et des processus.
+    /// Constats M1 et M2 du premier essai sur une vraie machine.
+    #[test]
+    #[cfg_attr(miri, ignore = "des centaines de vues entières ; sur l'hôte")]
+    #[allow(clippy::arithmetic_side_effects)]
+    fn no_two_texts_overlap_in_any_view_at_any_screen_size() {
+        use jaspe_desktop::Look;
+        use jaspe_geom::{Scale, Size};
+        let h = history(120, 16, 24);
+        let pid = h.processes().next().unwrap().last.pid;
+        let mut text = TextPainter::new(crate::FONT, crate::terminal::MONO).unwrap();
+        let mut icons = Icons::new(empty_atlas());
+        let mut failures = Vec::new();
+        let screens = [
+            (640, 480),
+            (800, 600),
+            (1024, 768),
+            (1280, 720),
+            (1360, 768),
+            (1920, 1080),
+            (2560, 1600),
+            (3840, 2400),
+        ];
+        for (sw, sh) in screens {
+            for k in [1u8, 2] {
+                // La fenêtre par défaut, réduite à la place de l'écran (le
+                // panneau et la barre de titre retirés), puis agrandie.
+                let max = (sw / i32::from(k) - 56, sh / i32::from(k) - 32);
+                let def = (
+                    (crate::monitor::SIZE.width as i32).min(max.0),
+                    (crate::monitor::SIZE.height as i32).min(max.1),
+                );
+                for (w, ht) in [def, max] {
+                    for view in [View::Overview, View::Processes, View::Detail(pid)] {
+                        let mut st = state();
+                        st.view = view;
+                        let size = Size::new(w as u32, ht as u32);
+                        let mut buffer =
+                            Surface::scaled(size, Scale::new(k).unwrap(), Color::rgb(1, 2, 3))
+                                .unwrap();
+                        text.trace();
+                        let mut hits = Vec::new();
+                        paint(
+                            &mut buffer,
+                            Look::default(),
+                            (&mut text, &mut icons),
+                            &h,
+                            &st,
+                            &mut hits,
+                        );
+                        let boxes: Vec<_> = text
+                            .take_trace()
+                            .into_iter()
+                            .filter(|(_, t)| !t.is_empty())
+                            .collect();
+                        let window = Rect::from_ltrb(0, 0, w * i32::from(k), ht * i32::from(k));
+                        for (i, (a, ta)) in boxes.iter().enumerate() {
+                            if a.x1() > window.x1() || a.x0() < 0 || a.y1() > window.y1() {
+                                failures.push(format!("{view:?} {w}x{ht}x{k} « {ta} » sort"));
+                            }
+                            for (b, tb) in &boxes[i + 1..] {
+                                if a.intersects(b) {
+                                    failures
+                                        .push(format!("{view:?} {w}x{ht}x{k} « {ta} » / « {tb} »"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} chevauchements, dont : {:#?}",
+            failures.len(),
+            &failures[..failures.len().min(30)]
+        );
+    }
+
+    /// Ce que la source ne mesure pas s'écrit « non mesuré », jamais
+    /// « 0 o » : un zéro serait pris pour une mesure.
+    #[test]
+    #[cfg_attr(miri, ignore = "deux vues entières ; sur l'hôte")]
+    fn what_the_source_does_not_measure_is_said_so_and_never_shown_as_zero() {
+        use jaspe_desktop::Look;
+        let mut h = History::new();
+        let mut s = SimulatedMetrics::new(5);
+        for mut sample in s.backlog(0, 30) {
+            sample.mem_kernel = None;
+            sample.mem_buffers = None;
+            sample.mem_free = None;
+            sample.net_rx = None;
+            sample.net_tx = None;
+            sample.disk_read = None;
+            sample.disk_write = None;
+            for p in &mut sample.processes {
+                p.ipc = None;
+            }
+            h.push(sample);
+        }
+        let pid = h.processes().next().unwrap().last.pid;
+        let mut text = TextPainter::new(crate::FONT, crate::terminal::MONO).unwrap();
+        let mut icons = Icons::new(empty_atlas());
+        let mut texts = |view| {
+            let mut st = state();
+            st.view = view;
+            let mut buffer = Surface::new(1040, 660, Color::rgb(1, 2, 3)).unwrap();
+            text.trace();
+            paint(
+                &mut buffer,
+                Look::default(),
+                (&mut text, &mut icons),
+                &h,
+                &st,
+                &mut Vec::new(),
+            );
+            text.take_trace()
+                .into_iter()
+                .map(|(_, t)| t)
+                .collect::<Vec<_>>()
+        };
+        let overview = texts(View::Overview);
+        let count = |all: &[alloc::string::String], needle: &str| {
+            all.iter().filter(|t| t.contains(needle)).count()
+        };
+        // Noyau, tampons, libre, réseau, disque.
+        assert_eq!(count(&overview, "non mesuré"), 5, "{overview:?}");
+        for zero in ["0\u{a0}o", "0\u{a0}o/s", "Reçu", "Lu "] {
+            assert!(
+                !overview.iter().any(|t| t == zero || t.starts_with(zero)),
+                "{zero} : {overview:?}"
+            );
+        }
+        let detail = texts(View::Detail(pid));
+        // La tuile et la carte des appels IPC.
+        assert_eq!(count(&detail, "non mesuré"), 2, "{detail:?}");
     }
 
     #[test]

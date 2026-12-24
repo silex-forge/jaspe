@@ -695,3 +695,66 @@ fn a_replaced_or_closed_window_buffer_is_wiped_first() {
         "fermé : le tampon ({new_bytes} octets) est effacé"
     );
 }
+
+/// Dans le sélecteur, les flèches, Début et Fin déplacent le choix, Entrée
+/// le valide ; aucune de ces touches n'atteint une application.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "trois fenêtres et leurs aperçus sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer ouvre et valide le même sélecteur"
+)]
+fn the_switcher_is_driven_by_arrows_and_enter() {
+    let env = Env::new();
+    let mut d = env.desktop(SCREEN, light());
+    let a = d.open_window(&spec("Ardoise", 400, 300)).unwrap();
+    let b = d.open_window(&spec("Terminal", 400, 300)).unwrap();
+    let c = d.open_window(&spec("Notes", 400, 300)).unwrap();
+    let _ = events(&mut d);
+    let alt = Mods {
+        alt: true,
+        ..Mods::NONE
+    };
+    let press = |d: &mut Desktop, k: Key| {
+        d.handle(key(RawKey::Other, Some(k), true, alt)).unwrap();
+        d.handle(key(RawKey::Other, Some(k), false, alt)).unwrap();
+    };
+    // Ouvert sur b ; Droite : a.
+    hold_alt_tab(&mut d);
+    press(&mut d, Key::Right);
+    release_alt(&mut d);
+    assert_eq!(d.seat().stack().focused(), Some(a));
+    assert_eq!(d.seat().stack().recent(), [a, c, b]);
+    // Ouvert sur c ; Fin puis Gauche : c.
+    hold_alt_tab(&mut d);
+    press(&mut d, Key::End);
+    press(&mut d, Key::Left);
+    release_alt(&mut d);
+    assert_eq!(d.seat().stack().focused(), Some(c));
+    // Début : la fenêtre active ; Entrée valide, Alt encore tenu.
+    hold_alt_tab(&mut d);
+    press(&mut d, Key::Home);
+    press(&mut d, Key::Enter);
+    assert_eq!(d.seat().mode(), Mode::Normal);
+    assert_eq!(d.seat().stack().focused(), Some(c));
+    release_alt(&mut d);
+    assert_eq!(d.seat().stack().focused(), Some(c));
+    // Validé par Entrée, Alt tenu : Tab rouvre le sélecteur.
+    hold_alt_tab(&mut d);
+    press(&mut d, Key::Enter);
+    d.handle(key(RawKey::Tab, Some(Key::Tab), true, alt))
+        .unwrap();
+    assert_eq!(d.seat().mode(), Mode::Switcher);
+    release_alt(&mut d);
+    let got = events(&mut d);
+    assert!(
+        got.iter().all(|e| !matches!(
+            e,
+            DesktopEvent::Client {
+                event: ClientEvent::Input(Input::KeyDown { .. } | Input::Text(_)),
+                ..
+            }
+        )),
+        "{got:?}"
+    );
+    let _ = b;
+}

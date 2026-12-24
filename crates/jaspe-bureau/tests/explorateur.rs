@@ -442,3 +442,48 @@ fn the_explorer_is_drawn_on_both_screens() {
         }
     }
 }
+
+const TAB: u8 = 0x2B;
+/// Tab jusqu’au premier bouton de la barre d’outils.
+const TOOLBAR_TABS: usize = 1;
+
+/// Au clavier, le focus sur un bouton d'outil montre son nom dans une
+/// infobulle opaque sous le bouton ; Échap la retire sans toucher au
+/// focus ; passer au bouton voisin montre la sienne. Au pixel près.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, jaspe-ui et jaspe-widgets parcourent l'infobulle"
+)]
+fn a_focused_tool_shows_its_name_in_a_tip() {
+    for (screen, scale, label) in [
+        (Size::new(1360, 768), 1u8, "1360x768"),
+        (Size::new(2560, 1600), 2u8, "2560x1600"),
+    ] {
+        for (theme, suffix) in [(Theme::Dark, "sombre"), (Theme::Light, "clair")] {
+            let (mut session, mut bench) = desk(memory(), screen, scale, theme);
+            session.run(&mut bench).unwrap();
+            let before = pnm(&bench.display);
+            for _ in 0..TOOLBAR_TABS {
+                bench.tap(TAB);
+            }
+            session.run(&mut bench).unwrap();
+            let with_tip = pnm(&bench.display);
+            assert_digest(
+                &format!("explorateur_infobulle_{label}_{suffix}"),
+                &with_tip,
+            );
+            bench.tap(ESCAPE);
+            session.run(&mut bench).unwrap();
+            let without = pnm(&bench.display);
+            assert_ne!(with_tip.data, without.data, "Échap retire l'infobulle");
+            assert_ne!(before.data, without.data, "le focus reste visible");
+            bench.tap(RIGHT);
+            session.run(&mut bench).unwrap();
+            assert_digest(
+                &format!("explorateur_infobulle_suivant_{label}_{suffix}"),
+                &pnm(&bench.display),
+            );
+        }
+    }
+}

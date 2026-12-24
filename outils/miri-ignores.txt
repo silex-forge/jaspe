@@ -352,6 +352,10 @@ jaspe-bureau --test=explorateur hidden_files_are_shown_on_demand
 jaspe-bureau --test=explorateur a_refused_copy_is_undone_and_the_explorer_lives
 # Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
 jaspe-bureau --test=explorateur the_explorer_is_drawn_on_both_screens
+# Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, jaspe-ui et jaspe-widgets parcourent l'infobulle
+jaspe-bureau --test=explorateur a_focused_tool_shows_its_name_in_a_tip
+# Ignoré sous Miri seulement — trois fenêtres et leurs aperçus sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer ouvre et valide le même sélecteur
+jaspe-desktop --test=desktop the_switcher_is_driven_by_arrows_and_enter
 
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, les jumeaux par morceau de monitor::view::tests (correspondance fonction → jumeau en tête du module) et monitor::tests::the_monitor_draws_whole_once_then_keeps_still_and_closes et monitor::tests::a_new_second_repaints_only_the_body tracent les mêmes vues
 jaspe-bureau --test=moniteur it_opens_with_a_full_history_and_paints_every_pixel

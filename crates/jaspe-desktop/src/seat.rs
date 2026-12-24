@@ -281,6 +281,11 @@ impl Seat {
         }
         self.grab = None;
         self.leave();
+        // Fermé par Entrée ou un clic, Alt encore tenu : le moteur doit
+        // rouvrir au prochain Tab, pas avancer.
+        if self.mode == Mode::Switcher {
+            self.keys.end_switching();
+        }
         self.mode = mode;
         self.settle();
     }
@@ -451,8 +456,10 @@ impl Seat {
             self.manage(key, k.mods.shift);
         }
         // Un raccourci global n'est jamais livré ; un relâchement non plus
-        // (les widgets ne connaissent que l'appui).
-        if !verdict.deliver || !k.pressed {
+        // (les widgets ne connaissent que l'appui). Le sélecteur, lui, reçoit
+        // ses touches de déplacement, que le moteur avale tant qu'il est
+        // ouvert.
+        if !(verdict.deliver || self.mode == Mode::Switcher) || !k.pressed {
             return;
         }
         if let Some(key) = k.key {
@@ -514,8 +521,19 @@ impl Seat {
                 }
             }
             Mode::Launcher => self.push(Event::Overlay(input)),
-            // Le sélecteur n'est piloté que par les raccourcis globaux.
-            Mode::Switcher => {}
+            // Le sélecteur, ouvert par les raccourcis globaux, ne reçoit
+            // que les touches qui déplacent ou valident le choix.
+            Mode::Switcher => {
+                if matches!(
+                    input,
+                    Input::KeyDown(
+                        Key::Left | Key::Right | Key::Home | Key::End | Key::Enter,
+                        _
+                    )
+                ) {
+                    self.push(Event::Overlay(input));
+                }
+            }
         }
     }
 

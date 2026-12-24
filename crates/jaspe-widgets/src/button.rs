@@ -402,6 +402,12 @@ impl Widget for Button {
         Some(self.label)
     }
 
+    /// Un bouton à icône seule se nomme dans son infobulle.
+    #[cfg(feature = "engine")]
+    fn tip(&self) -> Option<TextId> {
+        matches!(self.shape, ButtonShape::Icon | ButtonShape::CompactIcon).then_some(self.label)
+    }
+
     fn texts(&self, out: &mut Vec<TextId>) {
         out.push(self.label);
     }

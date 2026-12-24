@@ -111,6 +111,12 @@ impl GlobalKeys {
         self.switching
     }
 
+    /// Le sélecteur a été fermé autrement que par le clavier global (Entrée,
+    /// clic) : le prochain Alt+Tab le rouvre.
+    pub const fn end_switching(&mut self) {
+        self.switching = false;
+    }
+
     /// La touche Silex est enfoncée.
     #[must_use]
     pub const fn silex_held(&self) -> bool {

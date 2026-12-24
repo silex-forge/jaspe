@@ -538,3 +538,79 @@ fn the_overflow_menu_lists_the_shed_tools() {
     let tools: Vec<_> = items.iter().map(|&i| o.tool(i)).collect();
     assert_eq!(tools, [Some(n.tools[3]), Some(n.tools[4])]);
 }
+
+/// Infobulles : au clavier tout de suite, au pointeur après un survol
+/// immobile de `Tips::DELAY_MS` ; seul un bouton à icône seule en a une ;
+/// un clic la ferme et elle ne revient pas avant que le pointeur parte.
+#[test]
+fn tips_follow_the_keyboard_at_once_and_the_pointer_after_a_delay() {
+    use jaspe_widgets::Tips;
+    let env = Env::new();
+    let mut b = bar(&env, Dir::Ltr);
+    let mut tips = Tips::default();
+    let over_up = center(b.ui.rect(b.up).unwrap());
+    // Un bouton à texte n'a pas d'infobulle ; une icône seule, si.
+    assert!(b.ui.tip_text(b.new).is_none());
+    assert_eq!(b.ui.tip_text(b.up), Some(&b"Dossier parent"[..]));
+    // Pointeur sur « Dossier parent » : rien avant le délai.
+    send(&mut b.ui, Input::PointerMove(over_up));
+    assert!(!tips.update(&mut b.ui, 1000));
+    assert!(tips.pending() && b.ui.tip().is_none());
+    assert!(!tips.update(&mut b.ui, 1000 + Tips::DELAY_MS - 1));
+    assert!(tips.update(&mut b.ui, 1000 + Tips::DELAY_MS));
+    assert!(b.ui.tip().is_some() && !tips.pending());
+    // Un clic ferme l'infobulle ; elle ne revient pas sous le pointeur.
+    send(&mut b.ui, Input::PointerDown(over_up, Mouse::Primary));
+    send(&mut b.ui, Input::PointerUp(over_up, Mouse::Primary));
+    tips.update(&mut b.ui, 5000);
+    tips.update(&mut b.ui, 9000);
+    assert!(b.ui.tip().is_none(), "fermée par le clic, pas rouverte");
+    // Le pointeur part : l'infobulle redevient possible.
+    send(&mut b.ui, Input::PointerLeave);
+    tips.update(&mut b.ui, 9500);
+    send(&mut b.ui, Input::PointerMove(over_up));
+    tips.update(&mut b.ui, 10_000);
+    assert!(tips.update(&mut b.ui, 10_000 + Tips::DELAY_MS));
+    assert!(b.ui.tip().is_some());
+    // Échap la ferme sans toucher au focus.
+    send(&mut b.ui, Input::PointerLeave);
+    tips.update(&mut b.ui, 19_000);
+    let mut work = b.ui.default_work();
+    b.ui.set_focus(Some(b.up), false, &mut work).unwrap();
+    send(&mut b.ui, Input::KeyDown(Key::Left, Mods::NONE));
+    tips.update(&mut b.ui, 20_000);
+    assert!(b.ui.tip().is_some(), "au clavier : tout de suite");
+    send(&mut b.ui, Input::KeyDown(Key::Escape, Mods::NONE));
+    tips.update(&mut b.ui, 20_001);
+    assert!(b.ui.tip().is_none());
+    assert!(b.ui.focused().is_some());
+}
+
+/// Charte 6.9 : 500 ms au pointeur, contour `bordure_forte`, et une
+/// infobulle de 320 unités au plus, même pour un long libellé.
+#[test]
+fn a_tip_follows_the_charter() {
+    use jaspe_widgets::Tips;
+    assert_eq!(Tips::DELAY_MS, 500);
+    let env = Env::new();
+    let mut b = bar(&env, Dir::Ltr);
+    let mut tips = Tips::default();
+    let mut work = b.ui.default_work();
+    b.ui.set_focus(Some(b.up), false, &mut work).unwrap();
+    send(&mut b.ui, Input::KeyDown(Key::Left, Mods::NONE));
+    tips.update(&mut b.ui, 0);
+    let tip = b.ui.tip().expect("infobulle au clavier");
+    assert!(b.ui.rect(tip).unwrap().width() <= 320);
+    frame(&mut b.ui, W, H);
+    let items = b.ui.display_list(tip).unwrap().items();
+    assert!(
+        items.iter().any(|i| matches!(
+            i,
+            Item::PanRing {
+                color: Token::BordureForte,
+                ..
+            }
+        )),
+        "{items:?}"
+    );
+}

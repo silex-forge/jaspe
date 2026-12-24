@@ -630,3 +630,112 @@ fn layer_effects_cost_nothing_until_used() {
     assert_eq!(s.ui.set_layer_effects(s.b, fx), Err(UiError::UnknownWidget));
     assert_eq!(s.ui.layer_effects(s.b), None);
 }
+
+/// Une infobulle : couche passive posée sous son ancre, dessinée au-dessus,
+/// mais qui ne prend ni le pointeur, ni le focus, ni la tabulation, et ne
+/// ferme rien en s'ouvrant.
+fn tip(s: &mut Scene<'_>, anchor: WidgetId) -> WidgetId {
+    let id =
+        s.ui.open_tip(
+            Anchor::Widget(anchor),
+            Placement::Below,
+            Style::new(Kind::Stack(Axis::Vertical)),
+            jaspe_ui::Group {
+                background: Some(Token::Eleve),
+            },
+        )
+        .unwrap();
+    s.ui.add(id, leaf(60, 20), probe(&s.log, "tip")).unwrap();
+    frame(&mut s.ui);
+    id
+}
+
+#[test]
+fn a_tip_is_drawn_last_but_lets_the_pointer_and_the_keyboard_through() {
+    let f = fonts();
+    let mut s = scene(&f);
+    let (a, b) = (s.a, s.b);
+    let t = tip(&mut s, a);
+    assert_eq!(s.ui.tip(), Some(t));
+    assert!(s.ui.rect(t).is_some_and(|r| r.y0() >= 30), "sous l'ancre");
+    // Le pointeur atteint ce qui est sous l'infobulle comme sans elle.
+    let under = s.ui.rect(t).unwrap();
+    let over = center(under);
+    send(&mut s.ui, Input::PointerMove(over));
+    assert_ne!(
+        s.ui.hovered(),
+        Some(t),
+        "l'infobulle ne prend pas le survol"
+    );
+    // Un clic sur `b` l'atteint (et ferme l'infobulle).
+    let on_b = center(s.ui.rect(b).unwrap());
+    send(&mut s.ui, Input::PointerMove(on_b));
+    send(
+        &mut s.ui,
+        Input::PointerDown(on_b, jaspe_ui::Button::Primary),
+    );
+    assert!(
+        got(&s.log, "b")
+            .iter()
+            .any(|e| matches!(e, Event::PointerDown { .. }))
+    );
+    assert_eq!(s.ui.tip(), None, "un clic ferme l'infobulle");
+}
+
+#[test]
+fn a_tip_does_not_trap_the_tab_key_or_count_as_a_layer_for_the_focus() {
+    let f = fonts();
+    let mut s = scene(&f);
+    let a = s.a;
+    send(&mut s.ui, Input::KeyDown(Key::Tab, Mods::NONE));
+    assert_eq!(s.ui.focused(), Some(a));
+    let t = tip(&mut s, a);
+    // Tab continue dans l'arbre, jusqu'au dernier puis boucle : jamais dans
+    // l'infobulle.
+    let b = s.b;
+    let after = press(&mut s.ui, Key::Tab);
+    assert_eq!(after, Some(b), "Tab suit l'arbre");
+    assert_eq!(s.ui.tip(), None, "une touche ferme l'infobulle");
+    assert!(s.ui.rect(t).is_none() || s.ui.tip() != Some(t));
+}
+
+#[test]
+fn escape_closes_the_tip_first_and_a_real_layer_replaces_it() {
+    let f = fonts();
+    let mut s = scene(&f);
+    let a = s.a;
+    let t = tip(&mut s, a);
+    send(&mut s.ui, Input::KeyDown(Key::Escape, Mods::NONE));
+    assert_eq!(s.ui.tip(), None);
+    assert!(s.ui.rect(t).is_none());
+    // Un menu qui s'ouvre ferme l'infobulle ; une infobulle refuse de
+    // s'ouvrir sous un menu.
+    let t = tip(&mut s, a);
+    let (layer, _) = menu(&mut s, Anchor::Widget(a), Placement::Below);
+    assert_eq!(s.ui.tip(), None, "le menu a pris la place");
+    assert!(s.ui.rect(t).is_none());
+    let refused = s.ui.open_tip(
+        Anchor::Widget(a),
+        Placement::Below,
+        leaf(10, 10),
+        jaspe_ui::Group::default(),
+    );
+    assert_eq!(refused, Err(UiError::TooManyLayers));
+    let _ = layer;
+}
+
+#[test]
+fn a_new_tip_replaces_the_old_one_and_the_tip_text_is_the_widgets_own() {
+    let f = fonts();
+    let mut s = scene(&f);
+    let (a, b) = (s.a, s.b);
+    let first = tip(&mut s, a);
+    let second = tip(&mut s, b);
+    assert_ne!(first, second);
+    assert_eq!(s.ui.tip(), Some(second));
+    assert!(s.ui.rect(first).is_none(), "l'ancienne est retirée");
+    assert_eq!(s.ui.layers().count(), 1);
+    s.ui.close_tip();
+    assert_eq!(s.ui.tip(), None);
+    assert_eq!(s.ui.layers().count(), 0);
+}

@@ -2,6 +2,12 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.75.0 — 2026-12-24 · « Qui es-tu, bouton ? »
+
+- **Infobulles** (`jaspe_ui::Ui::open_tip`, `jaspe_widgets::Tips`) : un bouton à icône seule dit son nom, tout de suite au focus clavier, après 500 ms de survol immobile au pointeur ; Échap, un clic ou une touche la ferment. Présentation de la charte 6.9 (`bordure_forte`, `legende`, 320 px au plus). Couche passive : ni pointeur, ni focus, ni tabulation. Le panneau du bureau et les onglets élidés n'en ont pas encore.
+- **Alt-Tab au clavier** : Gauche, Droite, Début et Fin déplacent le choix, Entrée le valide. Le moteur des raccourcis avalait ces touches tant que le sélecteur était ouvert. Fermé par Entrée ou un clic, Alt encore tenu, Tab le rouvre.
+- Profil de démarrage : les infobulles n'y entrent pas (compilées avec `engine` seulement) ; binaire nu 173 048 o, plafond inchangé à 173 080.
+
 ## 0.74.0 — 2026-12-24 · « Sur la vraie machine »
 
 Défauts vus au premier essai sur un portable. **Rupture d'API** pour l'assemblage : `monitor::Sample` et `ProcessSample`.

@@ -124,6 +124,8 @@ struct Layer {
     opener: Option<WidgetId>,
     /// Début de son sous-arbre dans l'ordre de dessin.
     start: usize,
+    /// Infobulle : ni pointeur, ni focus, ni tabulation, ne ferme rien.
+    passive: bool,
 }
 
 /// Identifiant stable d'un widget ; périmé quand le widget est retiré
@@ -736,10 +738,92 @@ impl<'f, 'a> Ui<'f, 'a> {
         style: Style,
         widget: W,
     ) -> Result<WidgetId, UiError> {
+        // Une couche qui s'ouvre prend la place de l'infobulle.
+        self.close_tip();
+        self.open_layer_as(anchor.into(), placement, style, widget, false)
+    }
+
+    /// Ouvre une **infobulle** : une couche passive, dessinée au-dessus de
+    /// tout mais qui ne prend ni le pointeur (il atteint ce qu'elle
+    /// recouvre), ni le focus, ni la tabulation, et qui ne ferme rien en
+    /// s'ouvrant ; une seule à la fois (la précédente est retirée). Elle se
+    /// ferme sur un clic, une touche, la molette, Échap ou
+    /// [`Ui::close_tip`] ; l'application la rouvre si elle la veut encore.
+    ///
+    /// # Errors
+    /// [`UiError::TooManyLayers`] sous un menu ouvert (pas d'infobulle sous
+    /// une couche modale), et celles de [`Ui::open_layer`].
+    pub fn open_tip<W: Widget>(
+        &mut self,
+        anchor: impl Into<Anchor>,
+        placement: Placement,
+        style: Style,
+        widget: W,
+    ) -> Result<WidgetId, UiError> {
+        if self.modal() {
+            return Err(UiError::TooManyLayers);
+        }
+        self.close_tip();
+        self.open_layer_as(anchor.into(), placement, style, widget, true)
+    }
+
+    /// Texte de l'infobulle de `id` (`None` : ce widget n'en a pas).
+    #[must_use]
+    pub fn tip_text(&self, id: WidgetId) -> Option<&[u8]> {
+        #[cfg(feature = "engine")]
+        {
+            let i = self.index(id).ok()?;
+            let t = self.slot(i)?.widget.as_ref()?.tip()?;
+            self.texts.get(t)
+        }
+        #[cfg(not(feature = "engine"))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    /// Racine de l'infobulle ouverte.
+    #[must_use]
+    pub fn tip(&self) -> Option<WidgetId> {
+        // Sans `engine` (démarrage), il n'y en a jamais : tout ce qui les
+        // ferme disparaît à la compilation.
+        if !cfg!(feature = "engine") {
+            return None;
+        }
+        self.layers
+            .first()
+            .filter(|l| l.passive)
+            .map(|l| self.id_of(l.root))
+    }
+
+    /// Ferme l'infobulle ouverte (rien si elle n'y est pas).
+    pub fn close_tip(&mut self) {
+        if let Some(id) = self.tip() {
+            let _ = self.remove(id);
+            if self.order_dirty {
+                self.rebuild_order();
+            }
+        }
+    }
+
+    /// Une couche modale (menu) est-elle ouverte ? (Une infobulle n'en est
+    /// pas une.)
+    fn modal(&self) -> bool {
+        self.layers.first().is_some_and(|l| !l.passive)
+    }
+
+    fn open_layer_as<W: Widget>(
+        &mut self,
+        anchor: Anchor,
+        placement: Placement,
+        style: Style,
+        widget: W,
+        passive: bool,
+    ) -> Result<WidgetId, UiError> {
         if self.layers.len() >= MAX_LAYERS {
             return Err(UiError::TooManyLayers);
         }
-        let anchor = anchor.into();
         let last = match anchor {
             Anchor::Rect(r) => edges(r),
             Anchor::Point(p) => [p.x, p.y, p.x, p.y],
@@ -777,6 +861,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 opener,
                 start: 0,
                 effects: LayerEffects::default(),
+                passive,
             },
             &mut self.growth,
         );
@@ -1381,8 +1466,16 @@ impl<'f, 'a> Ui<'f, 'a> {
     pub fn text_boxes(&mut self) -> alloc::vec::Vec<(Rect, Rect)> {
         let mut work = self.default_work();
         let mut boxes = alloc::vec::Vec::new();
+        // Ce qu'une infobulle recouvre ne se voit pas : la couche, opaque,
+        // vient en fin d'ordre.
+        let tip = self.tip();
+        let cover = tip.and_then(|t| self.rect(t));
+        let mut under = cover.is_some();
         for i in self.order.clone() {
             let id = self.id_of(i);
+            if tip == Some(id) {
+                under = false;
+            }
             let Some(s) = self.slot(i).filter(|s| s.live) else {
                 continue;
             };
@@ -1414,7 +1507,10 @@ impl<'f, 'a> Ui<'f, 'a> {
                             origin.x.saturating_add(p.width().ceil()),
                             origin.y.saturating_add(p.height().ceil()),
                         );
-                        boxes.push((all, all.intersect(&clip)));
+                        let visible = all.intersect(&clip);
+                        if !(under && cover.is_some_and(|c| !c.intersect(&visible).is_empty())) {
+                            boxes.push((all, visible));
+                        }
                     }
                     _ => {}
                 }
@@ -1800,6 +1896,9 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// Tranche de l'ordre où cherchent le pointeur (toutes les couches)
     /// quand une couche est ouverte.
     fn pointer_range(&self) -> core::ops::Range<usize> {
+        if !self.modal() {
+            return self.layer_range(None);
+        }
         let start = self.layers.first().map_or(0, |l| l.start);
         start..self.order.len()
     }
@@ -2392,7 +2491,7 @@ impl<'f, 'a> Ui<'f, 'a> {
     /// le même en droite-à-gauche), en bouclant.
     fn next_focus(&self, back: bool, work: &mut Work) -> Result<Option<u32>, UiError> {
         // Dans la couche du focus, ou la plus haute ; sans couche, l'arbre.
-        let range = if self.layers.is_empty() {
+        let range = if !self.modal() {
             self.layer_range(None)
         } else {
             let k = self
@@ -2603,10 +2702,11 @@ impl<'f, 'a> Ui<'f, 'a> {
             }
             Input::PointerDown(p, button) => {
                 self.pointer = Some(p);
+                self.close_tip();
                 if self.capture.is_some() {
                     return Ok(());
                 }
-                if !self.layers.is_empty() {
+                if self.modal() {
                     match self.layer_at(p) {
                         // Hors de toute couche : toutes se ferment, et le
                         // clic n'atteint rien.
@@ -2659,7 +2759,8 @@ impl<'f, 'a> Ui<'f, 'a> {
                 self.update_hover(Some(p), work)?;
             }
             Input::Wheel { at, dx, dy } => {
-                if !self.layers.is_empty() && self.layer_at(at).is_none() {
+                self.close_tip();
+                if self.modal() && self.layer_at(at).is_none() {
                     return Ok(());
                 }
                 let Some(t) = self.deepest(at, work)? else {
@@ -2671,6 +2772,12 @@ impl<'f, 'a> Ui<'f, 'a> {
                 self.pointer = Some(at);
             }
             Input::KeyDown(key, mods) => {
+                // Échap ferme d'abord l'infobulle, sans autre effet.
+                if key == Key::Escape && self.tip().is_some() {
+                    self.close_tip();
+                    return Ok(());
+                }
+                self.close_tip();
                 let target = self.focus.unwrap_or(self.root);
                 let handled = self.bubble(target, &Event::Key(key, mods), clipboard, work)?;
                 let plain = !mods.ctrl && !mods.alt && !mods.shift && !mods.logo;
@@ -2684,7 +2791,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                     if let Some(to) = self.roving_target(key, work)? {
                         self.move_focus(Some(to), true, clipboard, work)?;
                     }
-                } else if !handled && plain && key == Key::Escape && !self.layers.is_empty() {
+                } else if !handled && plain && key == Key::Escape && self.modal() {
                     let k = self
                         .focus
                         .and_then(|f| self.layer_of(f))
@@ -2698,6 +2805,7 @@ impl<'f, 'a> Ui<'f, 'a> {
                 }
             }
             Input::Text(c) => {
+                self.close_tip();
                 if let Some(f) = self.focus {
                     self.bubble(f, &Event::Text(c), clipboard, work)?;
                 }

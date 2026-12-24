@@ -197,8 +197,8 @@ impl Explorer {
         let root = ui.root();
         let bar = Toolbar::add(ui, root)?;
         let tools = [
-            Toolbar::add_directional_tool(ui, bar, "left", "right", "Précédent (Alt+←)")?,
-            Toolbar::add_directional_tool(ui, bar, "right", "left", "Suivant (Alt+→)")?,
+            Toolbar::add_directional_tool(ui, bar, "left", "right", "Précédent (Alt+Gauche)")?,
+            Toolbar::add_directional_tool(ui, bar, "right", "left", "Suivant (Alt+Droite)")?,
             Toolbar::add_tool(ui, bar, "up", "Dossier parent (Retour arrière)")?,
             Toolbar::add_tool(ui, bar, "folder-plus", "Nouveau dossier (Ctrl+Maj+N)")?,
             Toolbar::add_tool(ui, bar, "plus", "Nouveau fichier (Ctrl+N)")?,

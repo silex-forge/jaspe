@@ -683,6 +683,8 @@ Surface flottante `eleve`, pans de 4, strate de 2, contour `bordure`. Éléments
 
 `eleve`, pans de 4, strate de 2, contour `bordure_forte`, texte `legende` en `texte`, au plus 320 px de large, passe à la ligne. Apparaît après 500 ms de survol ou immédiatement au focus clavier ; disparaît avec Échap. Ne contient jamais d'action.
 
+Dans Jaspe (0.75.0) : `Tips` (`jaspe-widgets`), sur les boutons à icône seule des fenêtres. Pas encore : le panneau du bureau, les libellés élidés.
+
 ### 6.10 Barre de défilement
 
 Toujours visible quand le contenu déborde (pas de barres qui disparaissent : elles disent qu'il y a plus). 12 px, fond `champ`, filet côté début. Poignée de 6 px `bordure_forte` ; au survol, 8 px `texte_doux` ; saisie, 8 px `encre`. Placée côté fin du contenu.

@@ -18,7 +18,7 @@ use jaspe_ui::{
     Action, Align, Axis, Clipboard, Edges, GlyphCache, Input, Kind, MemoryClipboard, NoClipboard,
     Resources, Space, Style, Ui, UiError,
 };
-use jaspe_widgets::{AppList, Label, List, ListModel};
+use jaspe_widgets::{AppList, Label, List, ListModel, Tips};
 
 use crate::Assets;
 use crate::explorer::{self, ClipSlot, Explorer};
@@ -242,6 +242,8 @@ pub(crate) struct BuiltIn {
     seen_locked: bool,
     /// Heure (ms) du dernier relevé de l'état des clés.
     keys_polled_at: Option<u64>,
+    /// Une infobulle attend son délai : le bureau se réveille bientôt.
+    tip_wait: Rc<Cell<bool>>,
 }
 
 /// Intervalle entre deux relevés de l'état des clés (ms) : un verrouillage
@@ -269,6 +271,15 @@ impl BuiltIn {
             watchers: Rc::new(Cell::new(0)),
             seen_locked: false,
             keys_polled_at: None,
+            tip_wait: Rc::default(),
+        }
+    }
+
+    /// Ce que les infobulles des fenêtres partagent avec le bureau.
+    fn tips(&self) -> TipClock {
+        TipClock {
+            clock: Rc::clone(&self.clock),
+            wait: Rc::clone(&self.tip_wait),
         }
     }
 
@@ -335,7 +346,7 @@ impl BuiltIn {
             icon: self.assets.atlas.id("cpu"),
             size: HARDWARE_SIZE,
             min: Size::new(280, 160),
-            client: Box::new(UiClient::new(ui, Still)),
+            client: Box::new(UiClient::new(ui, Still).with_tips(self.tips())),
         })
     }
 
@@ -350,7 +361,9 @@ impl BuiltIn {
         };
         let Some(files) = self.services.files.clone() else {
             let ui = self.notice("Aucun service de fichiers : rien à montrer.")?;
-            return Ok(launched(Box::new(UiClient::new(ui, Still))));
+            return Ok(launched(Box::new(
+                UiClient::new(ui, Still).with_tips(self.tips()),
+            )));
         };
         let mut ui = self.list_ui()?;
         let note = self.services.files_note.clone();
@@ -358,7 +371,9 @@ impl BuiltIn {
         let clip = ClipSlot::clone(&self.clip);
         let app = Explorer::open(&mut ui, files, note, (slot, clip), &self.assets.atlas)?;
         Ok(launched(Box::new(
-            UiClient::new(ui, app).with_clipboard(Rc::clone(&self.clipboard)),
+            UiClient::new(ui, app)
+                .with_tips(self.tips())
+                .with_clipboard(Rc::clone(&self.clipboard)),
         )))
     }
 
@@ -404,7 +419,11 @@ impl BuiltIn {
             icon: self.assets.atlas.id("setting-two"),
             size: settings::SIZE,
             min: settings::MIN,
-            client: Box::new(UiClient::new(ui, app).with_clipboard(Rc::clone(&self.clipboard))),
+            client: Box::new(
+                UiClient::new(ui, app)
+                    .with_tips(self.tips())
+                    .with_clipboard(Rc::clone(&self.clipboard)),
+            ),
         })
     }
 
@@ -422,7 +441,11 @@ impl BuiltIn {
             icon: self.assets.atlas.id("file-text"),
             size: notes::SIZE,
             min: notes::MIN,
-            client: Box::new(UiClient::new(ui, app).with_clipboard(Rc::clone(&self.clipboard))),
+            client: Box::new(
+                UiClient::new(ui, app)
+                    .with_tips(self.tips())
+                    .with_clipboard(Rc::clone(&self.clipboard)),
+            ),
         })
     }
 
@@ -472,7 +495,7 @@ impl BuiltIn {
             icon: self.assets.atlas.id("lock"),
             size: app.screen().sizes().0,
             min: app.screen().sizes().1,
-            client: Box::new(UiClient::new(ui, app)),
+            client: Box::new(UiClient::new(ui, app).with_tips(self.tips())),
         })
     }
 
@@ -504,7 +527,7 @@ impl BuiltIn {
             icon: self.assets.atlas.id(icon),
             size: app.screen().sizes().0,
             min: app.screen().sizes().1,
-            client: Box::new(UiClient::new(ui, app)),
+            client: Box::new(UiClient::new(ui, app).with_tips(self.tips())),
         })
     }
 
@@ -518,7 +541,7 @@ impl BuiltIn {
             icon: self.assets.atlas.id("power"),
             size: power::SIZE,
             min: power::MIN,
-            client: Box::new(UiClient::new(ui, app)),
+            client: Box::new(UiClient::new(ui, app).with_tips(self.tips())),
         })
     }
 
@@ -566,7 +589,7 @@ impl BuiltIn {
             icon: Some(IconId::of("silex")),
             size: ABOUT_SIZE,
             min: Size::new(240, 120),
-            client: Box::new(UiClient::new(ui, Still)),
+            client: Box::new(UiClient::new(ui, Still).with_tips(self.tips())),
         })
     }
 }
@@ -646,6 +669,11 @@ impl Shell for BuiltIn {
             self.wake.reload.set(false);
             let _ = settings.reload();
         }
+        // Une infobulle attend : se réveiller pour la montrer.
+        let tip = self
+            .tip_wait
+            .replace(false)
+            .then(|| now.saturating_add(100));
         let second = (self.watchers.get() > 0).then(|| {
             now.saturating_add(1000_u64.saturating_sub(now.checked_rem(1000).unwrap_or(0)))
         });
@@ -665,14 +693,15 @@ impl Shell for BuiltIn {
             (a, b) => a.or(b),
         };
         // Une demande en attente : tout de suite.
-        if self.wake.asking.get() > 0 {
+        let due = if self.wake.asking.get() > 0 {
             Some(now)
         } else if self.wake.polling.get() > 0 || self.wake.reload.get() {
             let soon = now.saturating_add(50);
             earliest(earliest(second, keys), Some(soon))
         } else {
             earliest(second, keys)
-        }
+        };
+        earliest(due, tip)
     }
 
     /// L'état du volume vu par le service des clés : le chemin unique du
@@ -774,6 +803,19 @@ struct UiClient<A> {
     /// texte. `None` : pas de presse-papiers (les surfaces du système et
     /// tout ce qui porte un secret : jamais de copie).
     clipboard: Option<Rc<RefCell<dyn Clipboard>>>,
+    /// Les infobulles de la fenêtre.
+    tips: Tips,
+    /// L'heure et l'attente partagées avec le bureau (`None` : pas
+    /// d'infobulle au pointeur ; au clavier, elle vient sans délai).
+    tip_clock: Option<TipClock>,
+}
+
+/// Ce que les infobulles partagent avec le bureau : son heure, et un
+/// drapeau levé quand l'une attend son délai.
+#[derive(Clone)]
+struct TipClock {
+    clock: monitor::Clock,
+    wait: Rc<Cell<bool>>,
 }
 
 impl<A: App> UiClient<A> {
@@ -785,7 +827,31 @@ impl<A: App> UiClient<A> {
             icons: IconCache::new(CACHE),
             held: false,
             clipboard: None,
+            tips: Tips::default(),
+            tip_clock: None,
         }
+    }
+
+    /// Avec l'heure du bureau pour les infobulles.
+    fn with_tips(mut self, clock: TipClock) -> Self {
+        self.tip_clock = Some(clock);
+        self
+    }
+
+    /// Met les infobulles au point ; `true` si l'interface a changé.
+    fn update_tips(&mut self) -> bool {
+        let now = self
+            .tip_clock
+            .as_ref()
+            .and_then(|c| c.clock.get())
+            .unwrap_or(0);
+        let changed = self.tips.update(&mut self.ui, now);
+        if self.tips.pending()
+            && let Some(c) = &self.tip_clock
+        {
+            c.wait.set(true);
+        }
+        changed
     }
 
     /// Avec le presse-papiers partagé du bureau.
@@ -886,11 +952,14 @@ impl<A: App> Client for UiClient<A> {
             };
         }
         self.actions();
+        self.update_tips();
         self.draw(buffer, look, matches!(event, ClientEvent::Resized(_)))
     }
 
     fn poll(&mut self, buffer: &mut Surface, look: Look) -> Rect {
-        if !self.app.tick(&mut self.ui) {
+        let ticked = self.app.tick(&mut self.ui);
+        let tipped = self.update_tips();
+        if !ticked && !tipped {
             return Rect::EMPTY;
         }
         self.actions();

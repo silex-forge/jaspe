@@ -53,6 +53,8 @@ mod secret;
 mod switch;
 mod switcher;
 mod tabs;
+#[cfg(feature = "engine")]
+mod tip;
 mod toolbar;
 
 pub use area::{STEP, ScrollArea, VirtualContent};
@@ -77,4 +79,6 @@ pub use switcher::{
     SwitcherTexts, WindowList,
 };
 pub use tabs::{MAX_TABS, TabOverflow, Tabs};
+#[cfg(feature = "engine")]
+pub use tip::{Tip, Tips};
 pub use toolbar::{Overflow, Separator, Toolbar};

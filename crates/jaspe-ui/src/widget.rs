@@ -173,6 +173,15 @@ pub trait Widget: Any + Send + Sync {
         None
     }
 
+    /// Texte de l'infobulle du widget (le plus souvent son nom, pour un
+    /// bouton qui n'a qu'une icône) ; `None` : pas d'infobulle. Le profil
+    /// de démarrage (sans `engine`) n'a pas d'infobulles : sa table de
+    /// widgets ne grossit pas.
+    #[cfg(feature = "engine")]
+    fn tip(&self) -> Option<TextId> {
+        None
+    }
+
     /// État coché, pour une case ou un interrupteur.
     fn checked(&self) -> Option<bool> {
         None

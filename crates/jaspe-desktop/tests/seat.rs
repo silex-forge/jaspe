@@ -667,7 +667,12 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
                 let w = ids.swap_remove(rng.below(ids.len() as u64) as usize);
                 s.close(w);
             }
-            2 => s.set_mode(Mode::Normal),
+            2 => {
+                if s.mode() == Mode::Switcher {
+                    oracle.end_switching();
+                }
+                s.set_mode(Mode::Normal);
+            }
             _ => {}
         }
         let _ = events(&mut s);
@@ -731,8 +736,14 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
                         assert_eq!(s.mode(), Mode::Normal, "surface modale traversée");
                     }
                 }
-                Event::Overlay(Input::KeyDown(_, m)) => {
-                    assert_eq!(deliverable, Some(true));
+                Event::Overlay(Input::KeyDown(k, m)) => {
+                    // Le sélecteur reçoit en plus ses touches de déplacement,
+                    // que le moteur avale tant qu'il est ouvert.
+                    let moves = matches!(
+                        k,
+                        Key::Left | Key::Right | Key::Home | Key::End | Key::Enter
+                    );
+                    assert!(deliverable == Some(true) || (mode == Mode::Switcher && moves));
                     assert!(!m.logo);
                 }
                 Event::Overlay(_) | Event::Panel(_) => {}

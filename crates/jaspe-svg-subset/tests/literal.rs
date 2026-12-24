@@ -111,18 +111,21 @@ fn colors_are_bounded() {
 /// fichier refusé, manquant ou en trop fait échouer ce test.
 #[test]
 fn every_stone_logo_is_accepted() {
-    const STONES: [&str; 11] = [
+    const STONES: [&str; 14] = [
         "ardoise",
         "basalte",
         "cornaline",
         "galet",
         "geode",
+        "gres",
         "jaspe",
         "obsidienne",
         "onyx",
+        "opale",
         "pyrite",
         "quartz",
         "silex",
+        "tourmaline",
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/logo");
     let mut found: Vec<String> = std::fs::read_dir(&dir)

@@ -2,6 +2,10 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.73.1 — 2026-12-24 · « Les nouvelles pierres »
+
+- **Icônes de la charte** (`design/logo/`, à l'octet près des dessins retenus) : `basalte.svg`, `quartz.svg`, `jaspe.svg` et `obsidienne.svg` remplacées, `tourmaline.svg`, `gres.svg` et `opale.svg` ajoutées (quatorze pierres ; rôles Réseau, Briques, Rendu) ; `silex.svg` inchangé. **Obsidienne retouchée** : le dessin choisi est gardé tel quel (contour noir, facettes, reflets) et reçoit un liseré extérieur fin (1 unité, `#6B7480`), seul moyen de passer le contrôle de contraste sans l'affaiblir (1,72:1 sur le puits sombre sans lui, 3,58:1 avec). Sommes et tailles de la charte § 5.7, `pierres.toml`, planches `rendus-{clair,sombre}.png` et empreintes de référence du bureau (le bouton-logo est à l'écran partout) régénérées.
+
 ## 0.73.0 — 2026-12-24 · « Verrouillé, c'est vide »
 
 Sujet sensible (secrets, verrouillage du volume). Corrigée après trois relectures indépendantes : chaque constat est traité (essai vu rouge d'abord pour le code) ou dit en limite exacte ci-dessous (m8, n4, n6, c5 en partie : ce ne sont pas des défauts, ou ils tiennent à ce que Jaspe ne voit pas).

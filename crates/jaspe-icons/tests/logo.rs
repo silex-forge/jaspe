@@ -126,11 +126,11 @@ fn logo_colors_are_its_own_or_the_line_color() {
     );
 }
 
-/// Les onze logos se rendent à toutes les tailles utiles, bornés.
+/// Les quatorze logos se rendent à toutes les tailles utiles, bornés.
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "onze logos rastérisés jusqu'à 256 px : trop long sous Miri"
+    ignore = "quatorze logos rastérisés jusqu'à 256 px : trop long sous Miri"
 )]
 fn every_stone_logo_renders_up_to_256() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/logo");
@@ -172,7 +172,7 @@ fn contrast(a: jaspe_theme::Rgb, b: jaspe_theme::Rgb) -> f64 {
 /// à 3:1 au moins, dans chaque schéma et chaque thème. Sur `systeme`
 /// directement, Basalte et Obsidienne tombent sous 3:1 en sombre.
 #[test]
-#[cfg_attr(miri, ignore = "onze logos rastérisés : trop long sous Miri")]
+#[cfg_attr(miri, ignore = "quatorze logos rastérisés : trop long sous Miri")]
 fn every_stone_reads_on_its_well() {
     use jaspe_theme::{Rgb, Scheme, Theme, app_palette};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/logo");
@@ -253,7 +253,7 @@ fn zigzag(points: usize, attrs: &str) -> Vec<u8> {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "onze logos à 256 px, deux fois : trop long sous Miri ; sous Miri, a_hostile_logo_is_refused_by_its_work"
+    ignore = "quatorze logos à 256 px, deux fois : trop long sous Miri ; sous Miri, a_hostile_logo_is_refused_by_its_work"
 )]
 fn every_stone_logo_costs_a_fraction_of_the_budget() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../design/logo");
@@ -274,7 +274,7 @@ fn every_stone_logo_costs_a_fraction_of_the_budget() {
             }
         }
     }
-    assert_eq!(seen, 11, "les onze pierres");
+    assert_eq!(seen, 14, "les quatorze pierres");
     println!(
         "I1 : logo le plus coûteux à 256 px : {} pas ({})",
         worst.0, worst.1

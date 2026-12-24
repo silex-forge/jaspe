@@ -71,3 +71,21 @@ cle_nom = "pierre.cornaline.nom"
 cle_role = "pierre.cornaline.role"
 nom = "Cornaline"
 role = "Comptes"
+
+[tourmaline]
+cle_nom = "pierre.tourmaline.nom"
+cle_role = "pierre.tourmaline.role"
+nom = "Tourmaline"
+role = "Réseau"
+
+[gres]
+cle_nom = "pierre.gres.nom"
+cle_role = "pierre.gres.role"
+nom = "Grès"
+role = "Briques"
+
+[opale]
+cle_nom = "pierre.opale.nom"
+cle_role = "pierre.opale.role"
+nom = "Opale"
+role = "Rendu"

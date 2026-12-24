@@ -182,7 +182,7 @@ fn literal_drawings_stay_out_of_atlases() {
 /// 24 px affiché (`--nocapture`) : un plan de 576 octets par couleur
 /// utilisée.
 #[test]
-#[cfg_attr(miri, ignore = "onze logos rastérisés : trop long sous Miri")]
+#[cfg_attr(miri, ignore = "quatorze logos rastérisés : trop long sous Miri")]
 fn every_logo_renders_at_every_size() {
     use jaspe_theme::{Scheme, Theme, Token, app_palette};
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/logo");

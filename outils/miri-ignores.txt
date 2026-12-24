@@ -412,6 +412,10 @@ jaspe-bureau --lib settings::tests::security_offers_what_the_volume_state_allows
 
 # Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, unlock::tests::the_security_window_closes_when_the_volume_gets_locked parcourt le même suivi
 jaspe-bureau --lib settings::tests::the_security_panel_follows_the_volume_state
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, jaspe-ui (TextStore::set) et jaspe-widgets (List::set_model) parcourent l'effacement
+jaspe-bureau --lib apps::tests::the_explorer_leaves_no_name_in_its_text_store_when_locked
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, jaspe-ui (TextStore::set) et jaspe-widgets (List::set_model) parcourent l'effacement
+jaspe-bureau --lib apps::tests::notes_leaves_no_line_in_its_text_store_and_makes_no_field_when_locked
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
 jaspe-desktop --test=session an_ordinary_application_cannot_launch_a_system_surface
 # Ignoré sous Miri seulement — recompose un écran de 2560 × 1600 ; sur l'hôte ; sous Miri, jaspe-raster a_wiped_surface_holds_only_zeros parcourt l'effacement du tampon
@@ -471,3 +475,37 @@ réduit crates/jaspe-widgets/tests/switcher.rs 7
 réduit crates/jaspe-widgets/tests/tabs.rs 1
 réduit crates/jaspe-widgets/tests/toolbar.rs 1
 réduit crates/jaspe-widgets/tests/widgets.rs 2
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop et jaspe-widgets parcourent l'effacement et la liste
+jaspe-bureau --test=verrouillage an_unsaved_text_is_hidden_and_wiped_from_the_screen_but_kept_for_the_unlock
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop et jaspe-widgets parcourent l'effacement et la liste
+jaspe-bureau --test=verrouillage an_opened_text_is_wiped_and_read_again_at_the_unlock
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop et jaspe-widgets parcourent l'effacement et la liste
+jaspe-bureau --test=verrouillage the_explorer_empties_its_list_and_acts_on_nothing_while_locked
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_dialog_flows_from_the_phrase_to_the_key_and_leaves_nothing_behind et jaspe-desktop parcourent les mêmes demandes
+jaspe-bureau --test=verrouillage the_phrase_window_empties_the_files_views_and_the_phrase_brings_them_back
+# Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
+jaspe-bureau --test=verrouillage the_locked_windows_are_drawn_on_both_screens
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop parcourt l'avis du bureau
+jaspe-bureau --test=verrouillage a_lock_seen_in_the_key_state_empties_the_views_without_any_window
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-ui parcourt le presse-papiers marqué
+jaspe-bureau --test=verrouillage the_clipboard_filled_from_the_volume_is_wiped_at_the_lock
+# Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, jaspe-desktop parcourt le sélecteur verrouillé
+jaspe-bureau --test=verrouillage the_switcher_open_at_the_lock_shows_nothing_of_the_volume
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session the_volume_lock_reaches_every_application_and_only_the_system_may_ask_for_it
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session the_lock_comes_from_the_volume_state_and_precedes_any_window
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session a_window_opened_on_a_locked_volume_knows_it
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session the_session_wipes_the_titles_of_windows_that_show_the_volume
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session an_open_switcher_is_redrawn_from_the_wiped_buffers_at_the_lock
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session a_closed_switcher_keeps_no_title_of_its_last_opening
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop parcourt l'avis du bureau
+jaspe-bureau --test=verrouillage an_external_lock_is_seen_at_the_desktops_own_wake_up
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop parcourt l'avis du bureau
+jaspe-bureau --test=verrouillage a_dead_key_service_is_treated_as_locked
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, jaspe-widgets (champ de saisie, collage marqué) parcourt le même collage
+jaspe-bureau --lib settings::tests::a_volume_text_pasted_in_the_search_is_removed_at_the_lock

@@ -20,7 +20,7 @@ use jaspe_icons::{IconId, IconSize};
 use jaspe_theme::{Token, font, height};
 use jaspe_ui::{
     ActionKind, Content, Dim, Dir, DisplayList, Event, EventCx, Item, Key, Kind, Mods, PaintCx,
-    Reply, Role, Style, TextId, TextStyle, Ui, UiError, Widget, WidgetId,
+    Reply, Role, Style, TextId, TextStore, TextStyle, Ui, UiError, Widget, WidgetId,
 };
 
 use crate::scroll::{Extent, ScrollBar, bar_rect};
@@ -48,6 +48,18 @@ pub trait ListModel: Send + Sync {
         self.len() == 0
     }
     /// Écrit le texte de la rangée `index` dans `out` (vidé avant).
+    ///
+    /// **Contrat** : `out` est une copie de travail que la liste met à zéro
+    /// elle-même, sur sa longueur, avant chaque rangée et à la chute ; le
+    /// modèle l'**allonge seulement** (un ou plusieurs ajouts, jamais de
+    /// troncature ni de `clear`) : ce qu'il tronquerait resterait derrière la
+    /// longueur. **Limite dite** : si une rangée dépasse la capacité atteinte
+    /// jusque-là, le vecteur se réalloue et le bloc libéré garde le début de
+    /// cette rangée (la liste n'en réserve pas d'avance : la réserve pesait 16
+    /// octets de trop sur le binaire de démarrage). La copie ne grandit que
+    /// jusqu'à la plus longue rangée vue (au plus [`MAX_ROW_BYTES`] octets,
+    /// le texte étant coupé à cette borne) : la fuite se limite aux premières
+    /// rangées longues.
     fn text(&self, index: usize, out: &mut Vec<u8>);
     /// Icône de tête de la rangée `index` (aucune par défaut), dessinée
     /// seulement si [`ListModel::has_icons`].
@@ -96,9 +108,23 @@ pub struct List {
     /// Texte en 600 de la rangée choisie.
     chosen: Option<Slot>,
     buf: Vec<u8>,
+    /// Plus grande longueur écrite dans `buf` depuis sa dernière allocation (le
+    /// début initialisé de sa capacité ; essais seulement).
+    #[cfg(any(test, feature = "witness"))]
+    scratch_high: usize,
+    /// Capacité vue au dernier relevé (essais seulement).
+    #[cfg(any(test, feature = "witness"))]
+    scratch_cap: usize,
     /// La rangée choisie par le programme est à amener dans la vue au
     /// prochain dessin (sa taille n'est connue que là).
     reveal: bool,
+}
+
+/// La dernière rangée relue du modèle ne part pas au tas avec la liste.
+impl Drop for List {
+    fn drop(&mut self) {
+        jaspe_wipe::wipe(&mut self.buf);
+    }
 }
 
 impl core::fmt::Debug for List {
@@ -148,6 +174,10 @@ impl List {
                 pool: Vec::new(),
                 chosen: None,
                 buf: Vec::new(),
+                #[cfg(any(test, feature = "witness"))]
+                scratch_high: 0,
+                #[cfg(any(test, feature = "witness"))]
+                scratch_cap: 0,
                 reveal: false,
             },
         )
@@ -198,8 +228,10 @@ impl List {
     }
 
     /// Remplace le modèle (choix et défilement remis à zéro) ; l'appelant
-    /// redessine ([`Ui::update`]).
-    pub fn set_model(&mut self, model: Box<dyn ListModel>) {
+    /// redessine ([`Ui::update`]). Les rangées déjà montrées sont effacées du
+    /// magasin de textes (octets et mises en forme) : aucune ne survit au
+    /// changement de modèle, qu'elle vienne d'un volume ou non.
+    pub fn set_model(&mut self, texts: &mut TextStore<'_, '_>, model: Box<dyn ListModel>) {
         self.model = model;
         self.offset = 0;
         self.cursor = None;
@@ -208,7 +240,20 @@ impl List {
         self.reveal = false;
         for s in self.pool.iter_mut().chain(self.chosen.as_mut()) {
             s.row = None;
+            texts.scrub(s.text);
         }
+        // La copie de travail garde la dernière rangée relue du modèle.
+        jaspe_wipe::wipe(&mut self.buf);
+    }
+
+    /// Essais : la copie de travail porte-t-elle `needle`, dans sa longueur ou
+    /// derrière (jusqu'à la plus grande longueur écrite, seule partie de la
+    /// capacité qui soit initialisée) ?
+    #[cfg(any(test, feature = "witness"))]
+    #[must_use]
+    pub fn scratch_residue(&self, needle: &[u8]) -> bool {
+        jaspe_wipe::stale_contains(&self.buf, self.scratch_high, needle)
+            || self.buf.windows(needle.len().max(1)).any(|w| w == needle)
     }
 
     /// Choisit la rangée `index` (sans action émise) ; hors de la vue, elle
@@ -356,7 +401,9 @@ impl List {
         if slot.row == Some(row) {
             return;
         }
-        buf.clear();
+        // La rangée précédente (un nom du volume) est mise à zéro avant que la
+        // suivante soit écrite : rien ne reste derrière la longueur.
+        jaspe_wipe::wipe(buf);
         model.text(row, buf);
         // Coupé à la borne sur une frontière de caractère (au plus trois
         // octets de suite reculés) ; les séquences invalides restent, la
@@ -553,6 +600,13 @@ impl Widget for List {
             };
             if let Some(slot) = slot {
                 Self::fill(self.model.as_ref(), &mut self.buf, cx, slot, row);
+                #[cfg(any(test, feature = "witness"))]
+                if self.scratch_cap == self.buf.capacity() {
+                    self.scratch_high = self.scratch_high.max(self.buf.len());
+                } else {
+                    self.scratch_cap = self.buf.capacity();
+                    self.scratch_high = self.buf.len();
+                }
                 let text = slot.text;
                 let ink = if s.disabled {
                     Token::TexteInactif

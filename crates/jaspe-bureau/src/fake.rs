@@ -380,6 +380,8 @@ pub struct MemoryKeys {
     pending: Option<(u32, Result<crate::keys::KeysReply, crate::keys::KeysError>)>,
     /// Appels de `start` qui ont attendu (essais).
     waits: u32,
+    /// Le service est mort : `state` échoue ([`crate::KeysError::Unavailable`]).
+    dead: bool,
 }
 
 /// La clé de secours que fabrique [`MemoryKeys::activate`].
@@ -401,6 +403,7 @@ impl MemoryKeys {
             delay: 0,
             pending: None,
             waits: 0,
+            dead: false,
         }
     }
 
@@ -438,6 +441,12 @@ impl MemoryKeys {
     /// Change le délai d'un service lent (essais).
     pub const fn set_delay(&mut self, polls: u32) {
         self.delay = polls;
+    }
+
+    /// Le service des clés meurt (`true`) ou revient : `state` échoue tant
+    /// qu'il est mort (essais).
+    pub const fn set_dead(&mut self, dead: bool) {
+        self.dead = dead;
     }
 
     /// Demandes qui ont dû attendre leur réponse.
@@ -500,6 +509,9 @@ impl MemoryKeys {
 
 impl crate::keys::Keys for MemoryKeys {
     fn state(&mut self) -> Result<crate::keys::KeyState, crate::keys::KeysError> {
+        if self.dead {
+            return Err(crate::keys::KeysError::Unavailable);
+        }
         Ok(self.state)
     }
 

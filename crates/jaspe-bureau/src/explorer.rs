@@ -34,7 +34,7 @@ use jaspe_ui::{
 };
 use jaspe_widgets::{Label, List, TextField, Toolbar};
 
-use crate::apps::{App, NOTES, OpenSlot, Rows};
+use crate::apps::{App, LOCKED, LOCKED_NOTE, NOTES, OpenSlot, Rows, wipe_string};
 use crate::files::{
     FileKind, Files, FilesError, MAX_ENTRIES, Meta, join, read_start, size_text, split, text_of,
     valid_name,
@@ -67,6 +67,16 @@ enum Pending {
     Delete(String),
 }
 
+/// Les noms que la demande porte sont mis à zéro quand elle tombe (terminée,
+/// annulée, verrouillage).
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Self::Rename(name) | Self::Delete(name) = self {
+            wipe_string(name);
+        }
+    }
+}
+
 /// Ce que l'utilisateur a copié ou coupé.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Clip {
@@ -84,6 +94,14 @@ pub(crate) type ClipSlot = Rc<RefCell<Option<Clip>>>;
 struct Entry {
     name: String,
     meta: Meta,
+}
+
+/// Le nom d'une entrée est un contenu du volume : mis à zéro quand elle tombe
+/// (relecture du dossier, verrouillage, fermeture).
+impl Drop for Entry {
+    fn drop(&mut self) {
+        wipe_string(&mut self.name);
+    }
 }
 
 /// Rangée à choisir après une relecture du dossier.
@@ -128,6 +146,9 @@ pub(crate) struct Explorer {
     show_hidden: bool,
     /// Demande au bureau, à lire après l'événement.
     ask: Option<ClientRequest>,
+    /// Le volume est verrouillé : rien n'est montré ni fait sur les
+    /// fichiers.
+    locked: bool,
 }
 
 fn set_label(ui: &mut Ui<'static, 'static>, id: WidgetId, text: &str) {
@@ -213,6 +234,7 @@ impl Explorer {
             history: History::default(),
             show_hidden: false,
             ask: None,
+            locked: false,
         };
         explorer.reload(ui, &Choose::First);
         focus(ui, list);
@@ -271,8 +293,8 @@ impl Explorer {
 
     /// Remplace les rangées de la liste et choisit `at`.
     fn show(&self, ui: &mut Ui<'static, 'static>, rows: Rows, at: Option<usize>) {
-        let _ = ui.update::<List, _>(self.list, |list, _| {
-            list.set_model(Box::new(rows));
+        let _ = ui.update::<List, _>(self.list, |list, texts| {
+            list.set_model(texts, Box::new(rows));
             list.select(at);
             (Reply::REPAINT, ())
         });
@@ -360,7 +382,7 @@ impl Explorer {
         let choose = chosen.as_deref().map_or(Choose::First, Choose::Name);
         let mut read = self.load(ui, &choose);
         if read == Err(FilesError::NotFound) && !self.dir.is_empty() {
-            self.dir.clear();
+            wipe_string(&mut self.dir);
             read = self.load(ui, &Choose::First);
         }
         match read {
@@ -371,6 +393,12 @@ impl Explorer {
             ),
             Err(e) => self.say(ui, e.text()),
         }
+    }
+
+    /// Change de dossier : l'ancien chemin est mis à zéro.
+    fn set_dir(&mut self, dir: String) {
+        let mut old = core::mem::replace(&mut self.dir, dir);
+        wipe_string(&mut old);
     }
 
     /// Oublie la demande en cours et retire le champ du nom.
@@ -498,7 +526,7 @@ impl Explorer {
         let (above, name) = split(&self.dir);
         let (above, name) = (String::from(above), String::from(name));
         self.history.visit(&self.dir);
-        self.dir = above;
+        self.set_dir(above);
         self.reload(ui, &Choose::Name(&name));
     }
 
@@ -539,7 +567,7 @@ impl Explorer {
                 self.describe(ui);
             }
             Err(e) => {
-                self.dir = from;
+                self.set_dir(from);
                 self.history.forget(&target);
                 let _ = self.load(ui, &Choose::First);
                 self.refuse(ui, e);
@@ -676,7 +704,7 @@ impl Explorer {
                 let from = core::mem::replace(&mut self.dir, path);
                 if let Err(e) = self.load(ui, &Choose::First) {
                     // Le dossier ne s'ouvre pas : on reste où l'on était.
-                    self.dir = from;
+                    self.set_dir(from);
                     let _ = self.load(ui, &Choose::Name(&entry.name));
                     self.refuse(ui, e);
                 } else {
@@ -736,11 +764,82 @@ impl Explorer {
     }
 }
 
+impl Explorer {
+    /// Le volume se verrouille : liste, noms, historique, chemin, texte lu
+    /// et presse-papiers de chemins sont mis à zéro et retirés ; un bandeau
+    /// les remplace. Vider d'abord, dire ensuite : rien ici ne peut empêcher
+    /// le verrouillage.
+    fn forget(&mut self, ui: &mut Ui<'static, 'static>) {
+        self.finish(ui);
+        for entry in &mut self.entries {
+            wipe_string(&mut entry.name);
+        }
+        self.entries.clear();
+        self.history.wipe();
+        wipe_string(&mut self.dir);
+        if let Some(mut name) = self.view.take() {
+            wipe_string(&mut name);
+        }
+        self.more = false;
+        self.ask = None;
+        if let Ok(mut clip) = self.clip.try_borrow_mut()
+            && let Some(mut kept) = clip.take()
+        {
+            wipe_string(&mut kept.path);
+        }
+        if let Ok(mut slot) = self.slot.try_borrow_mut()
+            && let Some(mut path) = slot.take()
+        {
+            wipe_string(&mut path);
+        }
+        let banner = Rows {
+            rows: alloc::vec![(String::from(LOCKED), None)],
+            icons: false,
+        };
+        self.show(ui, banner, None);
+        set_label(ui, self.path, LOCKED);
+        self.say(ui, LOCKED_NOTE);
+        for tool in self.tools {
+            let _ = ui.set_disabled(tool, true);
+        }
+    }
+
+    /// Le volume s'ouvre : la racine est relue.
+    fn reopen(&mut self, ui: &mut Ui<'static, 'static>) {
+        for tool in self.tools {
+            let _ = ui.set_disabled(tool, false);
+        }
+        self.reload(ui, &Choose::First);
+        focus(ui, self.list);
+    }
+}
+
 impl App for Explorer {
+    fn shows_volume(&self) -> bool {
+        true
+    }
+
+    fn volume_locked(&mut self, ui: &mut Ui<'static, 'static>, locked: bool) -> bool {
+        if locked == self.locked {
+            return false;
+        }
+        self.locked = locked;
+        if locked {
+            self.forget(ui);
+        } else {
+            self.reopen(ui);
+        }
+        true
+    }
+
     fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
         let Input::KeyDown(key, mods) = input else {
             return false;
         };
+        // Verrouillé : aucun raccourci de fichiers (Suppr, Ctrl+N, Alt+←…).
+        if self.locked {
+            return mods.ctrl || mods.alt || matches!(key, Key::Delete | Key::Backspace | Key::F2);
+        }
         if mods.logo || mods.ctrl && mods.alt {
             return false;
         }
@@ -785,6 +884,9 @@ impl App for Explorer {
     }
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {
+        if self.locked {
+            return;
+        }
         let [back, forward, up, new_dir, new_file, rename, delete] = self.tools;
         match action.kind {
             ActionKind::Selected(_) if action.id == self.list => {

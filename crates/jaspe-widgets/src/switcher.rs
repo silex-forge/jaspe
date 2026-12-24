@@ -296,6 +296,28 @@ impl Switcher {
         }
     }
 
+    /// Vide le sélecteur (fermé, ou verrouillé) : plus de fenêtre dans le
+    /// modèle, et les noms, titres et initiales de la dernière ouverture sont
+    /// mis à zéro dans le magasin de textes. L'appelant redessine.
+    pub fn forget(&mut self, texts: &mut TextStore<'_, '_>) {
+        struct Nothing;
+        impl WindowList for Nothing {
+            fn len(&self) -> usize {
+                0
+            }
+            fn name(&self, _index: usize) -> &str {
+                ""
+            }
+        }
+        self.set_model(Box::new(Nothing));
+        for c in &self.cases {
+            for t in [c.name, c.strong, c.initial, c.title] {
+                texts.scrub(t);
+            }
+        }
+        texts.scrub(self.title);
+    }
+
     /// Fenêtre choisie (rang dans le modèle) : celle que le relâchement
     /// d'Alt valide.
     #[must_use]

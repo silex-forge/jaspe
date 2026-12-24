@@ -109,6 +109,10 @@ enum Job {
 /// Le dialogue.
 pub(crate) struct UnlockApp {
     keys: Rc<RefCell<dyn Keys>>,
+    /// Un essai a été demandé depuis le dernier tour du bureau : sans horloge,
+    /// ce tour n'avance pas le compteur de secours (une touche tenue ne use
+    /// pas le délai).
+    attempted: bool,
     screen: Screen,
     controls: Vec<(WidgetId, Control)>,
     /// La phrase d'erreur (ou une ligne vide).
@@ -142,6 +146,11 @@ pub(crate) struct UnlockApp {
     /// fenêtre ne se ferme qu'une fois qu'elle est ouverte.
     confirming: bool,
     reload: Rc<Cell<bool>>,
+    /// Échecs de suite et échéance du prochain essai (au bureau).
+    misses: Rc<Cell<u32>>,
+    retry_at: Rc<Cell<Option<u64>>>,
+    /// Dernière heure connue du délai (voir `Wake::seen`).
+    seen: Rc<Cell<u64>>,
     /// Où poser l'écran de la fenêtre suivante.
     secure: Rc<Cell<Screen>>,
     sent: Option<u64>,
@@ -225,6 +234,44 @@ pub(crate) struct Wake {
     /// Les réglages n'ont pas pu se relire à l'ouverture du volume (ils
     /// étaient pris) : le bureau réessaie à son tour suivant.
     pub(crate) reload: Rc<Cell<bool>>,
+    /// Phrases (ou clés de secours) fausses de suite : au bureau, pas à la
+    /// fenêtre, pour que fermer et rouvrir la fenêtre ne remette rien à
+    /// zéro. Une réussite le remet à zéro.
+    pub(crate) misses: Rc<Cell<u32>>,
+    /// Avant cette heure (ms du bureau), aucun nouvel essai ne part.
+    /// `None` : pas de délai en cours (ou heure inconnue).
+    pub(crate) retry_at: Rc<Cell<Option<u64>>>,
+    /// Dernière heure connue pour compter le délai : la plus grande heure lue
+    /// (jamais en arrière) ; horloge illisible, elle avance de
+    /// [`FALLBACK_STEP_MS`] à chaque tour du bureau sans essai ni touche, comme
+    /// le compteur de secours du service des clés, si bien qu'une attente finit
+    /// toujours (et qu'une touche tenue ne l'use pas ; un mouvement du pointeur
+    /// l'avance).
+    pub(crate) seen: Rc<Cell<u64>>,
+}
+
+/// Délai maximal (ms) entre deux essais.
+const DELAY_MAX_MS: u64 = 30_000;
+/// Avance du compteur de secours à chaque tour du bureau sans essai, horloge illisible (ms).
+const FALLBACK_STEP_MS: u64 = 100;
+
+/// Délai (ms) avant le prochain essai après `misses` échecs de suite : aucun
+/// avant le premier essai, puis une seconde après le premier échec, doublée à
+/// chaque échec, au plus trente secondes — le calendrier de `pause_after` du
+/// service des clés de l'assemblage. Il freine la frappe devant la fenêtre ;
+/// il ne protège pas d'un appelant direct du service des clés (celui-ci a
+/// le sien).
+pub(crate) const fn retry_delay_ms(misses: u32) -> u64 {
+    match misses.checked_sub(1) {
+        None => 0,
+        Some(n) if n >= 5 => DELAY_MAX_MS,
+        Some(n) => 1_000 << n,
+    }
+}
+
+/// Les demandes qui devinent un secret (les autres n'ont rien à deviner).
+const fn guesses(job: Job) -> bool {
+    matches!(job, Job::Phrase | Job::Recovery | Job::Renew | Job::Change)
 }
 
 /// Au bout de ce délai (ms) sans réponse du service des clés, la demande
@@ -342,6 +389,10 @@ impl UnlockApp {
             abandoned: None,
             confirming: false,
             reload: wake.reload,
+            misses: wake.misses,
+            retry_at: wake.retry_at,
+            seen: wake.seen,
+            attempted: false,
             secure: wake.secure,
             sent: None,
             status: None,
@@ -350,6 +401,11 @@ impl UnlockApp {
             zeroed: Rc::default(),
         };
         app.build(ui)?;
+        if state == KeyState::Locked {
+            // Le volume est fermé : les vues de fichiers se vident, quel que
+            // soit celui qui l'a fermé.
+            app.asks.push(ClientRequest::VolumeLocked(true));
+        }
         Ok(Some(app))
     }
 
@@ -370,6 +426,9 @@ impl UnlockApp {
         }
         let mut app =
             Self::open(ui, keys, KeyState::Locked, wake, settings)?.ok_or(UiError::Exhausted)?;
+        // Le volume est ouvert : l'ouverture « verrouillée » de `open` ne
+        // compte pas.
+        app.asks.clear();
         app.screen = ask;
         app.rebuild(ui);
         Ok(Some(app))
@@ -842,8 +901,73 @@ impl UnlockApp {
         }
     }
 
+    /// L'heure du délai, et si elle a été lue. Horloge illisible, le compteur
+    /// de secours (qui n'avance qu'aux tours du bureau sans essai, voir
+    /// [`UnlockApp::tick`]) en tient lieu : une entrée ne l'avance jamais.
+    fn delay_now(&self) -> (u64, bool) {
+        match self.clock.get() {
+            Some(read) => {
+                self.seen.set(self.seen.get().max(read));
+                (self.seen.get(), true)
+            }
+            None => (self.seen.get(), false),
+        }
+    }
+
+    /// Un essai de plus peut-il partir ? Après des échecs de suite, pas avant
+    /// l'échéance : la fenêtre le dit et garde la saisie.
+    fn attempt_allowed(&mut self, ui: &mut Ui<'static, 'static>, job: Job) -> bool {
+        if !guesses(job) {
+            return true;
+        }
+        self.attempted = true;
+        let Some(until) = self.retry_at.get() else {
+            return true;
+        };
+        let (now, _) = self.delay_now();
+        let left = until.saturating_sub(now);
+        if left == 0 {
+            return true;
+        }
+        let seconds = left.saturating_add(999) / 1_000;
+        let text = alloc::format!("Trop d'essais. Patientez {seconds} s avant de réessayer.");
+        self.say(ui, &text);
+        false
+    }
+
+    /// Compte le résultat d'une demande qui devine : un échec allonge le
+    /// délai, une réussite le remet à zéro.
+    fn count_attempt(&self, job: Job, result: &Result<KeysReply, KeysError>) {
+        if !guesses(job) {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                self.misses.set(0);
+                self.retry_at.set(None);
+            }
+            Err(KeysError::WrongSecret) => {
+                let misses = self.misses.get().saturating_add(1);
+                self.misses.set(misses);
+                // Horloge illisible : le délai maximal, jamais aucun.
+                let (now, read) = self.delay_now();
+                let delay = if read {
+                    retry_delay_ms(misses)
+                } else {
+                    DELAY_MAX_MS
+                };
+                self.retry_at
+                    .set((delay > 0).then(|| now.saturating_add(delay)));
+            }
+            Err(_) => {}
+        }
+    }
+
     /// Met la demande en attente et le dit.
     fn queue(&mut self, ui: &mut Ui<'static, 'static>, job: Job, text: &str) {
+        if !self.attempt_allowed(ui, job) {
+            return;
+        }
         if self.abandoned.is_some() {
             // Une demande précédente est encore en vol : pas de seconde.
             self.say(ui, KeysError::Busy.text());
@@ -997,6 +1121,7 @@ impl UnlockApp {
         job: Job,
         result: Result<KeysReply, KeysError>,
     ) {
+        self.count_attempt(job, &result);
         self.waiting = None;
         self.sent = None;
         self.polling.set(false);
@@ -1041,6 +1166,7 @@ impl UnlockApp {
     /// (il a démarré avant la phrase). Un refus ne gêne pas : les réglages
     /// restent en mémoire, et le panneau le dit.
     fn volume_opened(&mut self) {
+        self.asks.push(ClientRequest::VolumeLocked(false));
         let Some(settings) = &self.settings else {
             return;
         };
@@ -1071,6 +1197,11 @@ impl UnlockApp {
 
 impl App for UnlockApp {
     fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
+        // Une touche (tenue ou non) fait de ce tour un tour occupé : il
+        // n'avance pas le compteur de secours.
+        if matches!(input, Input::KeyDown(..) | Input::Text(_)) {
+            self.attempted = true;
+        }
         // Pendant une demande, le clavier attend.
         if self.job.is_some() || self.waiting.is_some() {
             return true;
@@ -1160,7 +1291,17 @@ impl App for UnlockApp {
     /// Un tour sans événement : la demande en attente part, une fois que
     /// l'image qui dit « Vérification… » a été montrée.
     fn tick(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        // Sans horloge : un tour sans essai ni touche avance le compteur de
+        // secours de 100 ms. Portée : seules les touches (essai, lettre tenue)
+        // le retiennent ; un pointeur qui bouge ou une seconde fenêtre
+        // « Sécurité » (le compteur est partagé) l'avancent, ce qui ne raccourcit
+        // jamais l'attente de plus que le temps que ces tours prennent.
+        if !core::mem::take(&mut self.attempted) && self.clock.get().is_none() {
+            self.seen
+                .set(self.seen.get().saturating_add(FALLBACK_STEP_MS));
+        }
         if self.volume_closed_under_us() {
+            self.asks.push(ClientRequest::VolumeLocked(true));
             self.asks.push(ClientRequest::Close);
             return true;
         }
@@ -1271,23 +1412,32 @@ mod tests {
         app: UnlockApp,
         keys: Rc<RefCell<MemoryKeys>>,
         wake: Wake,
+        /// Ce que la fenêtre a demandé en s'ouvrant.
+        opened: Vec<ClientRequest>,
     }
 
     fn bench(keys: MemoryKeys) -> Bench {
         let keys = Rc::new(RefCell::new(keys));
+        let state = keys.borrow_mut().state().unwrap();
+        bench_on(keys, state, Wake::default())
+    }
+
+    /// Une fenêtre de phrase sur un bureau (et des clés) déjà là.
+    fn bench_on(keys: Rc<RefCell<MemoryKeys>>, state: KeyState, wake: Wake) -> Bench {
         let mut root = Style::new(Layout::Stack(Axis::Vertical));
         root.gap = Space::M;
         let mut ui = Ui::new(fonts(), root).unwrap();
-        let state = keys.borrow_mut().state().unwrap();
-        let wake = Wake::default();
         let app = UnlockApp::open(&mut ui, keys.clone(), state, wake.clone(), None)
             .unwrap()
             .unwrap();
+        let mut app = app;
+        let opened = core::iter::from_fn(|| app.request()).collect();
         Bench {
             ui,
             app,
             keys,
             wake,
+            opened,
         }
     }
 
@@ -1382,6 +1532,7 @@ mod tests {
         b.key(Key::Enter);
         b.settle();
         assert_zeroed(&zeroed(&b), &["mauvaise".len()]);
+        b.wait_out();
         // Phrase juste.
         b.type_text(phrase);
         b.key(Key::Enter);
@@ -1494,8 +1645,169 @@ mod tests {
         assert!((b.wake.polling.get() > 0));
         assert!(b.app.tick(&mut b.ui), "l'image change à la réponse");
         assert!(b.wake.polling.get() == 0);
-        assert_eq!(b.asked(), [ClientRequest::Close]);
+        assert_eq!(
+            b.asked(),
+            [ClientRequest::VolumeLocked(false), ClientRequest::Close]
+        );
         assert!(b.keys.borrow().is_unlocked());
+    }
+
+    /// La fenêtre de phrase dit au bureau, en s'ouvrant, que le volume est
+    /// fermé (les vues de fichiers se vident) ; celle de « Sécurité », sur
+    /// un volume ouvert, ne dit rien.
+    #[test]
+    fn the_phrase_window_tells_the_desktop_the_volume_is_locked_when_it_opens() {
+        let b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        assert_eq!(b.opened, [ClientRequest::VolumeLocked(true)]);
+        let mut s = security(
+            MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY),
+            Screen::Change,
+        );
+        assert!(s.asked().is_empty());
+    }
+
+    /// Un essai refusé de phrase : tapée, validée, réponse relevée.
+    fn try_phrase(b: &mut Bench, phrase: &str) {
+        b.type_text(phrase);
+        b.key(Key::Enter);
+        b.settle();
+    }
+
+    /// Le délai entre deux essais : aucun avant le premier essai, puis, après
+    /// chaque échec, une seconde doublée, au plus trente secondes : le même
+    /// calendrier que `pause_after` du service des clés de l'assemblage.
+    #[test]
+    fn the_delay_between_attempts_doubles_up_to_thirty_seconds() {
+        let ms: Vec<u64> = (0..10).map(retry_delay_ms).collect();
+        assert_eq!(
+            ms,
+            [
+                0, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000, 30_000
+            ]
+        );
+        assert_eq!(retry_delay_ms(u32::MAX), 30_000, "pas de débordement");
+    }
+
+    /// Après une phrase fausse, la fenêtre refuse de lancer l'essai suivant
+    /// avant le délai, le dit sans rien demander au service, et garde ce qui
+    /// est tapé ; passé le délai, l'essai part.
+    #[test]
+    fn wrong_phrases_slow_the_next_attempt_down() {
+        let mut b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        b.wake.clock.set(Some(10_000));
+        try_phrase(&mut b, "faux");
+        assert!(
+            said(&b).contains("incorrecte") || said(&b).contains("Phrase"),
+            "{}",
+            said(&b)
+        );
+        try_phrase(&mut b, "pierre à feu");
+        assert!(said(&b).contains("Patientez 1 s"), "{}", said(&b));
+        assert!(!b.keys.borrow().is_unlocked());
+        assert!(!b.secret_is_empty(Control::Secret), "la saisie reste");
+        b.wake.clock.set(Some(10_999));
+        b.key(Key::Enter);
+        b.settle();
+        assert!(said(&b).contains("Patientez 1 s"), "{}", said(&b));
+        b.wake.clock.set(Some(11_000));
+        b.key(Key::Enter);
+        b.settle();
+        assert!(b.keys.borrow().is_unlocked(), "le bon essai passe le délai");
+        assert_eq!(b.wake.misses.get(), 0, "une réussite remet à zéro");
+    }
+
+    /// Fermer la fenêtre et en ouvrir une autre ne remet rien à zéro : le
+    /// compte et l'échéance sont au bureau, pas à la fenêtre.
+    #[test]
+    fn closing_and_reopening_the_window_does_not_reset_the_delay() {
+        let mut b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        b.wake.clock.set(Some(5_000));
+        try_phrase(&mut b, "faux");
+        let state = b.keys.borrow_mut().state().unwrap();
+        let wake = b.wake.clone();
+        let keys = b.keys.clone();
+        drop(b);
+        let mut again = bench_on(keys, state, wake);
+        try_phrase(&mut again, "pierre à feu");
+        assert!(said(&again).contains("Patientez"), "{}", said(&again));
+        assert!(!again.keys.borrow().is_unlocked());
+    }
+
+    /// La clé de secours et la vérification de la phrase actuelle (changer,
+    /// renouveler) comptent dans les mêmes essais ; la pose de la protection
+    /// (aucune phrase à deviner) n'est jamais retardée.
+    #[test]
+    fn every_guess_counts_and_choosing_a_phrase_is_never_delayed() {
+        let mut b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        b.wake.misses.set(5);
+        b.wake.clock.set(Some(1_000));
+        b.wake.retry_at.set(Some(1_000 + 8_000));
+        assert!(!b.app.attempt_allowed(&mut b.ui, Job::Recovery));
+        assert!(!b.app.attempt_allowed(&mut b.ui, Job::Renew));
+        assert!(!b.app.attempt_allowed(&mut b.ui, Job::Change));
+        assert!(b.app.attempt_allowed(&mut b.ui, Job::Activate));
+    }
+
+    /// Sans horloge lisible, le délai n'est jamais nul : le délai maximal,
+    /// compté en tours de `tick` du bureau sans essai (100 ms par tour, comme
+    /// le compteur de secours du service des clés). Une touche tenue (Entrée
+    /// qui se répète) n'use pas le délai : elle n'avance pas le compteur, et
+    /// aucun de ses essais ne part.
+    #[test]
+    fn without_a_readable_clock_the_delay_counts_idle_turns_and_not_key_repeats() {
+        let mut b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        b.wake.clock.set(None);
+        try_phrase(&mut b, "faux");
+        try_phrase(&mut b, "pierre à feu");
+        assert!(said(&b).contains("Patientez 30 s"), "{}", said(&b));
+        assert!(!b.keys.borrow().is_unlocked(), "jamais aucun délai");
+        // Entrée tenue : mille répétitions, chacune suivie d'un tour du
+        // bureau (une touche tenue produit un tour par répétition).
+        for _ in 0..1_000 {
+            b.key(Key::Enter);
+            b.app.tick(&mut b.ui);
+        }
+        assert!(
+            !b.keys.borrow().is_unlocked(),
+            "la répétition n'use pas le délai"
+        );
+        assert!(said(&b).contains("Patientez"), "{}", said(&b));
+        // Une lettre tenue (ni essai ni Entrée) n'avance pas non plus le
+        // compteur : tout tour qui porte une touche est un tour occupé.
+        let before = b.wake.seen.get();
+        for _ in 0..1_000 {
+            // Le bureau passe chaque entrée à l'application avant l'interface.
+            b.app.input(&mut b.ui, Input::Text('a'));
+            b.app.tick(&mut b.ui);
+        }
+        assert_eq!(
+            b.wake.seen.get(),
+            before,
+            "la lettre tenue n'use pas le délai"
+        );
+        // Des tours sans entrée : l'attente finit en au plus 300 tours, et pas
+        // avant 250 (30 s moins ceux déjà pris).
+        let mut turns = 0;
+        loop {
+            b.app.tick(&mut b.ui);
+            turns += 1;
+            assert!(turns <= 301, "l'attente ne finit pas");
+            if b.wake.seen.get() >= b.wake.retry_at.get().unwrap_or(0) {
+                break;
+            }
+        }
+        assert!(turns >= 250, "trop tôt : {turns} tours");
+        b.key(Key::Enter);
+        b.settle();
+        assert!(b.keys.borrow().is_unlocked(), "l'essai part enfin");
+    }
+
+    impl Bench {
+        /// Laisse passer le délai entre deux essais (l'heure saute de 31 s).
+        fn wait_out(&self) {
+            let now = self.wake.seen.get().max(self.wake.clock.get().unwrap_or(0));
+            self.wake.clock.set(Some(now.saturating_add(31_000)));
+        }
     }
 
     fn said(b: &Bench) -> alloc::string::String {
@@ -1840,7 +2152,10 @@ mod tests {
         shown(&mut b);
         b.keys.borrow_mut().lock().unwrap();
         assert!(b.app.tick(&mut b.ui));
-        assert_eq!(b.asked(), [ClientRequest::Close]);
+        assert_eq!(
+            b.asked(),
+            [ClientRequest::VolumeLocked(true), ClientRequest::Close]
+        );
         jaspe_wipe::witness::reset();
         drop(b);
         assert!(
@@ -1862,7 +2177,10 @@ mod tests {
         assert!(b.asked().is_empty());
         b.keys.borrow_mut().lock().unwrap();
         assert!(b.app.tick(&mut b.ui));
-        assert_eq!(b.asked(), [ClientRequest::Close]);
+        assert_eq!(
+            b.asked(),
+            [ClientRequest::VolumeLocked(true), ClientRequest::Close]
+        );
     }
 
     /// Une phrase fausse, service lent : le refus arrive à son tour, les
@@ -1898,6 +2216,7 @@ mod tests {
             app,
             keys,
             wake,
+            opened: Vec::new(),
         }
     }
 
@@ -2001,7 +2320,10 @@ mod tests {
         );
         assert_eq!(next.app.screen(), Screen::Changed);
         next.app.finish(&mut next.ui);
-        assert_eq!(next.asked(), [ClientRequest::Close]);
+        assert_eq!(
+            next.asked(),
+            [ClientRequest::VolumeLocked(false), ClientRequest::Close]
+        );
     }
 
     /// Clé de secours neuve : la phrase d'abord ; la clé paraît une fois,
@@ -2022,6 +2344,7 @@ mod tests {
             "phrase fausse : rien de neuf"
         );
         assert_eq!(b.keys.borrow().recovery_text(), SAMPLE_RECOVERY.as_bytes());
+        b.wait_out();
         b.type_text("pierre à feu");
         b.key(Key::Enter);
         b.settle();
@@ -2039,7 +2362,10 @@ mod tests {
             },
         );
         b.app.finish(&mut b.ui);
-        assert_eq!(b.asked(), [ClientRequest::Close]);
+        assert_eq!(
+            b.asked(),
+            [ClientRequest::VolumeLocked(false), ClientRequest::Close]
+        );
         assert!(b.app.key.is_empty(), "la clé est effacée");
     }
 
@@ -2210,11 +2536,15 @@ mod tests {
         assert!(b.secret_is_empty(Control::Secret), "vidée après l'essai");
         assert_eq!(b.keys.borrow().misses(), 1);
         assert!(b.asked().is_empty());
+        b.wait_out();
         b.type_text("pierre à feu");
         b.key(Key::Enter);
         b.settle();
         assert!(b.keys.borrow().is_unlocked());
-        assert_eq!(b.asked(), [ClientRequest::Close]);
+        assert_eq!(
+            b.asked(),
+            [ClientRequest::VolumeLocked(false), ClientRequest::Close]
+        );
         assert!(b.secret_is_empty(Control::Secret));
         // Échap : plus tard.
         let mut b = bench(MemoryKeys::locked("a", "b"));
@@ -2303,7 +2633,10 @@ mod tests {
                 kind: ActionKind::Activated,
             },
         );
-        assert_eq!(b.asked(), [ClientRequest::Close]);
+        assert_eq!(
+            b.asked(),
+            [ClientRequest::VolumeLocked(false), ClientRequest::Close]
+        );
         assert!(b.app.key.is_empty(), "la clé est effacée");
         assert!(b.app.key_lines.is_empty());
         assert!(b.keys.borrow().is_unlocked());

@@ -505,8 +505,8 @@ impl SettingsApp {
             .iter()
             .position(|t| *t == Target::Category(self.current))
             .or((!self.rows.is_empty()).then_some(0));
-        let _ = ui.update::<List, _>(self.list, |list, _| {
-            list.set_model(Box::new(Rows { rows, icons: true }));
+        let _ = ui.update::<List, _>(self.list, |list, texts| {
+            list.set_model(texts, Box::new(Rows { rows, icons: true }));
             list.select(at);
             (Reply::REPAINT, ())
         });
@@ -1376,6 +1376,25 @@ impl App for SettingsApp {
         true
     }
 
+    /// Un texte du volume collé dans la recherche (un nom de fichier copié dans
+    /// « Fichiers ») n'y reste pas quand le volume se verrouille : le champ est
+    /// vidé et la liste des réglages revient entière.
+    fn volume_locked(&mut self, ui: &mut Ui<'static, 'static>, locked: bool) -> bool {
+        if !locked
+            || !ui
+                .get::<TextField>(self.search)
+                .is_some_and(TextField::from_volume)
+        {
+            return false;
+        }
+        if let Some(t) = ui.get::<TextField>(self.search).map(TextField::text) {
+            let _ = ui.set_text(self.search, t, b"");
+        }
+        self.refill(ui, "");
+        self.show(ui, self.current);
+        true
+    }
+
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {
         match action.kind {
             ActionKind::Changed if action.id == self.search => {
@@ -1821,6 +1840,46 @@ mod tests {
         app.show(&mut ui, Category::Security);
         assert!(tree(&mut ui).contains("ne sont pas protégés"));
         assert!(app.controls.iter().any(|c| c.1 == Control::Launch(UNLOCK)));
+    }
+
+    /// Un texte du volume collé dans la recherche (la marque du presse-papiers
+    /// suit le collage) n'y reste pas au verrouillage ; une saisie ordinaire
+    /// reste.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, jaspe-widgets (champ de saisie, collage marqué) parcourt le même collage"
+    )]
+    fn a_volume_text_pasted_in_the_search_is_removed_at_the_lock() {
+        use jaspe_ui::{Clipboard, MemoryClipboard, Mods};
+        for (from_volume, kept) in [(true, false), (false, true)] {
+            let (mut ui, mut app) = open(Context::default());
+            let mut work = ui.default_work();
+            ui.frame(SIZE, &mut work).unwrap();
+            focus(&mut ui, app.search);
+            let mut clip = MemoryClipboard::default();
+            if from_volume {
+                clip.write_from_volume(b"carnet-secret");
+            } else {
+                clip.write(b"carnet-secret");
+            }
+            ui.dispatch(
+                Input::KeyDown(Key::Char('v'), Mods::CTRL),
+                &mut clip,
+                &mut work,
+            )
+            .unwrap();
+            assert_eq!(app.query(&ui), "carnet-secret");
+            assert_eq!(app.volume_locked(&mut ui, true), !kept);
+            assert_eq!(
+                app.query(&ui) == "carnet-secret",
+                kept,
+                "marqué : vidé ; ordinaire : gardé"
+            );
+            if !kept {
+                assert_eq!(ui.texts_mut().residue(b"carnet-secret"), 0);
+            }
+        }
     }
 
     /// La recherche trouve les nouveaux panneaux par leurs mots.

@@ -122,10 +122,19 @@ pub(crate) struct History {
 }
 
 impl History {
+    /// Oublie les dossiers visités et met leurs noms à zéro.
+    pub(crate) fn wipe(&mut self) {
+        for path in self.back.iter_mut().chain(self.forward.iter_mut()) {
+            crate::apps::wipe_string(path);
+        }
+        self.back.clear();
+        self.forward.clear();
+    }
+
     /// L'utilisateur quitte `from` pour ailleurs : on peut y revenir, et
     /// ce qu'il avait défait ne se refait plus.
     pub(crate) fn visit(&mut self, from: &str) {
-        self.forward.clear();
+        wipe_all(&mut self.forward);
         if self.back.last().map(String::as_str) != Some(from) {
             push_bounded(&mut self.back, String::from(from));
         }
@@ -143,28 +152,50 @@ impl History {
 
     /// « Précédent » a eu lieu, depuis `current`.
     pub(crate) fn step_back(&mut self, current: &str) {
-        if self.back.pop().is_some() {
+        if let Some(mut left) = self.back.pop() {
+            crate::apps::wipe_string(&mut left);
             push_bounded(&mut self.forward, String::from(current));
         }
     }
 
     /// « Suivant » a eu lieu, depuis `current`.
     pub(crate) fn step_forward(&mut self, current: &str) {
-        if self.forward.pop().is_some() {
+        if let Some(mut left) = self.forward.pop() {
+            crate::apps::wipe_string(&mut left);
             push_bounded(&mut self.back, String::from(current));
         }
     }
 
     /// Oublie `dir` (il n'existe plus).
     pub(crate) fn forget(&mut self, dir: &str) {
-        self.back.retain(|d| d != dir);
-        self.forward.retain(|d| d != dir);
+        for stack in [&mut self.back, &mut self.forward] {
+            for gone in stack.extract_if(.., |d| d == dir) {
+                let mut gone = gone;
+                crate::apps::wipe_string(&mut gone);
+            }
+        }
     }
+}
+
+/// L'historique mis à zéro quand il tombe (fermeture de la fenêtre).
+impl Drop for History {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+/// Met à zéro chaque chemin de `stack`, puis la vide.
+fn wipe_all(stack: &mut Vec<String>) {
+    for path in stack.iter_mut() {
+        crate::apps::wipe_string(path);
+    }
+    stack.clear();
 }
 
 fn push_bounded(stack: &mut Vec<String>, dir: String) {
     if stack.len() >= MAX_HISTORY {
-        stack.remove(0);
+        let mut oldest = stack.remove(0);
+        crate::apps::wipe_string(&mut oldest);
     }
     stack.push(dir);
 }

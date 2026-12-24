@@ -23,9 +23,14 @@ default = ["engine"]
 # de démarrage : étiquette, bouton, liste…, sans champ de saisie).
 engine = ["jaspe-ui/engine", "dep:jaspe-text"]
 atlas = ["jaspe-ui/atlas"]
+# Essais seulement : accesseurs qui cherchent un motif dans les copies de
+# travail des widgets (même garde que le témoin de jaspe-wipe).
+witness = ["jaspe-wipe/witness"]
 
 [dev-dependencies]
+jaspe-widgets = { path = ".", default-features = false, features = ["witness"] }
 jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
+jaspe-ui = { path = "../jaspe-ui", default-features = false, features = ["witness"] }
 jaspe-atlas = { path = "../jaspe-atlas" }
 jaspe-text = { path = "../jaspe-text" }
 jaspe-iconpark = { path = "../jaspe-iconpark" }

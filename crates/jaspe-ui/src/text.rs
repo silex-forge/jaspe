@@ -118,6 +118,14 @@ struct Entry {
     /// Place réservée ([`TextStore::reserve`]) : un texte plus long est
     /// refusé plutôt que de laisser le vecteur se réallouer en silence.
     fixed: Option<usize>,
+    /// Plus grande longueur atteinte depuis la dernière allocation du texte :
+    /// ce qui a été écrit dans son tampon (et que `residue` relit). Suivi
+    /// réservé aux essais : le binaire de démarrage ne le porte pas.
+    #[cfg(any(test, feature = "witness"))]
+    high: usize,
+    /// Capacité vue au dernier changement (essais seulement).
+    #[cfg(any(test, feature = "witness"))]
+    cap: usize,
 }
 
 /// Le texte d'une entrée est mis à zéro quand elle tombe (retrait, magasin
@@ -133,6 +141,13 @@ impl Entry {
     /// plus aucune mise en forme n'est gardée (une vieille révision ne
     /// passe jamais pour la nouvelle).
     fn bump(&mut self) {
+        #[cfg(any(test, feature = "witness"))]
+        if self.cap == self.text.capacity() {
+            self.high = self.high.max(self.text.len());
+        } else {
+            self.cap = self.text.capacity();
+            self.high = self.text.len();
+        }
         self.rev = self.rev.wrapping_add(1);
         self.natural = None;
         if self.rev == 0 {
@@ -329,20 +344,27 @@ impl<'f, 'a> TextStore<'f, 'a> {
     /// (0 : sans limite). `None` au-delà de 2³² textes.
     pub fn add(&mut self, text: &[u8], style: TextStyle, lines: u8) -> Option<TextId> {
         let text = clamp_len(text);
-        let entry = |generation| Entry {
-            generation,
-            live: true,
-            text: text.to_vec(),
-            style,
-            lines,
-            rev: 0,
-            natural: None,
-            extra: (Fixed::ZERO, Fixed::ZERO),
-            layout: None,
-            pending: None,
-            drawn: None,
-            owner: None,
-            fixed: None,
+        let entry = |generation| {
+            let bytes = text.to_vec();
+            Entry {
+                generation,
+                live: true,
+                #[cfg(any(test, feature = "witness"))]
+                high: bytes.len(),
+                #[cfg(any(test, feature = "witness"))]
+                cap: bytes.capacity(),
+                text: bytes,
+                style,
+                lines,
+                rev: 0,
+                natural: None,
+                extra: (Fixed::ZERO, Fixed::ZERO),
+                layout: None,
+                pending: None,
+                drawn: None,
+                owner: None,
+                fixed: None,
+            }
         };
         let id = if let Some(index) = self.free.pop() {
             let e = self.entries.get_mut(usize::try_from(index).ok()?)?;
@@ -444,10 +466,31 @@ impl<'f, 'a> TextStore<'f, 'a> {
         if e.text == text || e.fixed.is_some_and(|room| text.len() > room) {
             return false;
         }
-        e.text.clear();
+        // L'ancien texte est mis à zéro avant d'être remplacé : ni sa fin
+        // (si le nouveau est plus court), ni l'ancien bloc (si le texte se
+        // réalloue) ne gardent de copie. Vrai pour tous les textes, pas
+        // seulement les secrets : un nom de fichier est un contenu du volume.
+        jaspe_wipe::wipe(&mut e.text);
         e.text.extend_from_slice(text);
         e.bump();
         true
+    }
+
+    /// Combien de textes du magasin portent encore `needle`, dans leur
+    /// contenu ou dans ce que leur tampon a gardé derrière (zone mise à zéro
+    /// par un effacement). Pour les essais : `0` prouve qu'aucune copie ne
+    /// reste dans la réserve du magasin.
+    #[cfg(any(test, feature = "witness"))]
+    #[must_use]
+    pub fn residue(&self, needle: &[u8]) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| {
+                !needle.is_empty()
+                    && (e.text.windows(needle.len()).any(|w| w == needle)
+                        || jaspe_wipe::stale_contains(&e.text, e.high, needle))
+            })
+            .count()
     }
 
     /// Octets du texte.
@@ -832,6 +875,42 @@ impl TextStore<'_, '_> {
 #[cfg(all(test, feature = "engine"))]
 mod tests {
     use super::*;
+
+    /// Remplacer un texte par un plus court, ou par un plus long (réallocation),
+    /// ne laisse aucune copie de l'ancien : ni sa fin, ni l'ancien bloc. La
+    /// recherche couvre toute la réserve du magasin, pas seulement les
+    /// effacements vus.
+    #[test]
+    fn replacing_a_text_leaves_no_copy_of_the_old_one() {
+        let fonts = Fonts {
+            regular: &[],
+            strong: &[],
+        };
+        let mut store = TextStore::new(fonts);
+        let style = TextStyle::label(jaspe_theme::font::CORPS);
+        let id = store
+            .add(b"liste-de-courses-secrete.txt", style, 1)
+            .unwrap();
+        assert_eq!(store.residue(b"courses-secrete"), 1, "le détecteur voit");
+        // Plus court : la fin de l'ancien ne reste pas.
+        assert!(store.set(id, b"liste"));
+        assert_eq!(store.residue(b"courses-secrete"), 0, "fin effacée");
+        assert_eq!(store.residue(b"secrete.txt"), 0);
+        // Plus long (réallocation) : l'ancien texte est mis à zéro AVANT que
+        // le bloc soit libéré (`residue` ne voit pas un bloc libéré : c'est le
+        // témoin de l'effacement qui le prouve ; sans effacement, il compte 0).
+        let long = [b'x'; 300];
+        jaspe_wipe::witness::reset();
+        assert!(store.set(id, &long));
+        assert_eq!(
+            jaspe_wipe::witness::count(b"liste"),
+            1,
+            "ancien texte mis à zéro avant la réallocation"
+        );
+        assert!(store.set(id, b"visible"));
+        assert_eq!(store.residue(b"visible"), 1, "le détecteur voit encore");
+        assert_eq!(store.residue(&long[..20]), 0);
+    }
 
     /// Un texte réservé ne grandit pas au-delà de sa réserve : `set` refuse
     /// plutôt que de laisser le vecteur se réallouer (copie dans le tas).

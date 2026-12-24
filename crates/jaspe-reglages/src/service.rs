@@ -254,6 +254,27 @@ impl Service {
         Ok(())
     }
 
+    /// Oublie ce que le volume a donné : à appeler quand il se verrouille.
+    /// Les valeurs reviennent à leur départ (les abonnés l'apprennent, et
+    /// restent abonnés), le disque repasse en attente (il sera relu par
+    /// [`Service::reload`], rien n'est écrit d'ici là), et les choix faits
+    /// pendant que le fichier était illisible sont oubliés avec le reste.
+    /// Sans disque, les réglages ne viennent d'aucun volume : rien ne change.
+    ///
+    /// Pas de demande sur le fil : n'importe quel appelant pourrait sinon
+    /// remettre les réglages à zéro ; seul le détenteur du service l'appelle.
+    pub fn forget(&mut self) {
+        let Some(disk) = self.backend.take().or_else(|| self.retry.take()) else {
+            return;
+        };
+        self.retry = Some(disk);
+        self.keeping = Keeping::DiskFailed;
+        self.dirty.clear();
+        self.held.clear();
+        self.loaded = Loaded::default();
+        self.store.reset_all();
+    }
+
     /// Retient qu'une clé a changé tant que le fichier n'est pas lu.
     fn note_dirty(&mut self, key: &str) {
         if self.retry.is_some() && !self.dirty.iter().any(|k| k == key) {

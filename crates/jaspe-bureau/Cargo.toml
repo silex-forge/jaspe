@@ -29,6 +29,7 @@ jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 
 [dev-dependencies]
 jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
+jaspe-ui = { path = "../jaspe-ui", features = ["witness"] }
 jaspe-testkit = { path = "../jaspe-testkit" }
 
 [lints]

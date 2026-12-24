@@ -18,9 +18,11 @@ jaspe-theme = { path = "../jaspe-theme", features = ["system"] }
 jaspe-ui = { path = "../jaspe-ui" }
 jaspe-widgets = { path = "../jaspe-widgets" }
 jaspe-wire = { path = "../jaspe-wire" }
+jaspe-wipe = { path = "../jaspe-wipe" }
 
 [dev-dependencies]
 jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
+jaspe-ui = { path = "../jaspe-ui", features = ["witness"] }
 jaspe-iconpark = { path = "../jaspe-iconpark" }
 jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 jaspe-testkit = { path = "../jaspe-testkit" }

@@ -1120,3 +1120,32 @@ fn switcher_sheets_match_their_digest() {
     assert_digest("selecteur_planche_sombre", &planche(&env, Theme::Dark));
     assert_digest("selecteur_planche_clair", &planche(&env, Theme::Light));
 }
+
+/// Un sélecteur oublié ne garde ni le nom, ni le titre, ni l'initiale de sa
+/// dernière ouverture : ni dans le texte vivant du magasin, ni derrière sa
+/// longueur (le magasin garde la trace des octets déjà écrits).
+#[test]
+fn a_forgotten_switcher_keeps_no_name_title_or_initial_in_the_store() {
+    let env = Env::new();
+    let wins = Wins(vec![
+        (
+            "zorglub-nom".to_owned(),
+            "carnet-secret.txt".to_owned(),
+            None,
+            None,
+        ),
+        ("autre".to_owned(), "autre-titre".to_owned(), None, None),
+    ]);
+    let (mut ui, s) = setup(&env, wins, 1360, 768);
+    for needle in [&b"carnet-secret"[..], b"zorglub-nom", b"autre-titre"] {
+        assert!(ui.texts().residue(needle) >= 1, "montré avant l'oubli");
+    }
+    ui.update::<Switcher, _>(s, |sw, texts| {
+        sw.forget(texts);
+        (Reply::default(), ())
+    })
+    .unwrap();
+    for needle in [&b"carnet-secret"[..], b"zorglub-nom", b"autre-titre"] {
+        assert_eq!(ui.texts().residue(needle), 0, "oublié");
+    }
+}

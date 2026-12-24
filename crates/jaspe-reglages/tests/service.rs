@@ -529,3 +529,75 @@ fn a_local_link_speaks_for_its_application() {
     desk.set("bureau.horloge", &Value::Bool(false)).unwrap();
     assert_eq!(notes.get("bureau.horloge"), Err(Error::Denied));
 }
+
+/// Au verrouillage du volume, `forget` ne laisse rien des réglages lus sur
+/// lui : valeurs de départ (les abonnés l'apprennent, ils restent abonnés),
+/// disque remis en attente, rien écrit ; à la réouverture, le fichier est
+/// relu et ses valeurs reviennent.
+#[test]
+fn forgetting_resets_to_defaults_keeps_subscriptions_and_waits_for_the_disk() {
+    let disk = Shared::default();
+    let saved = b"# reglages 1\nbureau.horloge=false\nbureau.nom=Atelier\n".to_vec();
+    disk.0.borrow_mut().bytes = Some(saved.clone());
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut desk = client(&service, "bureau");
+    let id = desk.subscribe("bureau").unwrap();
+    let mut c = client(&service, "reglages");
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Atelier".into())));
+    let mut seen = Vec::new();
+    desk.changes(id, &mut seen).unwrap();
+    let writes = disk.0.borrow().writes;
+
+    service.borrow_mut().forget();
+
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Silex".into())));
+    assert_eq!(c.get("bureau.horloge"), Ok(Value::Bool(true)));
+    assert_eq!(c.keeping(), Ok(Keeping::DiskFailed), "disque en attente");
+    let mut told = Vec::new();
+    desk.changes(id, &mut told).unwrap();
+    assert!(
+        told.iter()
+            .any(|(k, v)| k == "bureau.nom" && *v == Value::Text("Silex".into())),
+        "l'abonné apprend les valeurs de départ : {told:?}"
+    );
+    assert_eq!(disk.0.borrow().writes, writes, "rien n'est écrit");
+    assert_eq!(disk.0.borrow().bytes.as_deref(), Some(saved.as_slice()));
+    // Un réglage pendant que le volume est fermé n'écrit pas non plus.
+    c.set("bureau.nom", &Value::Text("Autre".into())).unwrap();
+    assert_eq!(disk.0.borrow().writes, writes);
+    // Réouverture : le fichier est relu, le choix fait fermé l'emporte.
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    assert_eq!(c.get("bureau.horloge"), Ok(Value::Bool(false)));
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Autre".into())));
+}
+
+/// Les clés changées en attente d'un disque lu plus tard sont oubliées aussi
+/// (elles seraient écrites sur le volume à la réouverture) ; sans disque, il
+/// n'y a rien à oublier : les réglages en mémoire seule restent.
+#[test]
+fn forgetting_drops_pending_choices_and_leaves_memory_only_settings_alone() {
+    let disk = Shared::default();
+    disk.0.borrow_mut().bytes = Some(b"# reglages 1\nbureau.nom=Atelier\n".to_vec());
+    disk.0.borrow_mut().broken_read = true;
+    let service = Rc::new(RefCell::new(Service::new(
+        store(),
+        Some(Box::new(disk.clone())),
+    )));
+    let mut c = client(&service, "reglages");
+    c.set("bureau.horloge", &Value::Bool(false)).unwrap();
+    service.borrow_mut().forget();
+    assert_eq!(c.get("bureau.horloge"), Ok(Value::Bool(true)));
+    disk.0.borrow_mut().broken_read = false;
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    assert_eq!(c.get("bureau.nom"), Ok(Value::Text("Atelier".into())));
+    assert_eq!(disk.0.borrow().writes, 0, "le choix oublié n'est pas écrit");
+
+    let mem = Rc::new(RefCell::new(Service::new(store(), None)));
+    let mut m = client(&mem, "reglages");
+    m.set("bureau.nom", &Value::Text("Local".into())).unwrap();
+    mem.borrow_mut().forget();
+    assert_eq!(m.get("bureau.nom"), Ok(Value::Text("Local".into())));
+}

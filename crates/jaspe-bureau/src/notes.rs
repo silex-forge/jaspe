@@ -37,7 +37,7 @@ use jaspe_ui::{
 };
 use jaspe_widgets::{Button, ButtonKind, Label, List, MAX_FIELD_BYTES, TextField, Toolbar};
 
-use crate::apps::{App, Rows};
+use crate::apps::{App, LOCKED, LOCKED_NOTE, Rows, wipe_string};
 use crate::files::{Files, FilesError, MAX_PREVIEW, read_start, text_of, valid_path};
 
 /// Zone cliente que « Notes » demande : elle tient, décorée, dans la zone
@@ -109,6 +109,25 @@ pub(crate) struct Notes {
     title: String,
     /// Demandes au bureau, la plus ancienne en tête.
     asks: Vec<ClientRequest>,
+    /// Le volume est verrouillé : le document n'est plus montré (sa mémoire
+    /// n'est gardée que s'il est modifié et pas enregistré).
+    locked: bool,
+}
+
+/// Ce que dit « Notes » d'un texte non enregistré quand le volume se
+/// verrouille (deux rangées : la fenêtre est étroite).
+const KEPT: [&str; 2] = [
+    "Votre texte non enregistré est gardé",
+    "en mémoire ; il revient au déverrouillage.",
+];
+
+/// Les lignes du document sont mises à zéro quand la fenêtre tombe.
+impl Drop for Notes {
+    fn drop(&mut self) {
+        for line in &mut self.lines {
+            wipe_string(line);
+        }
+    }
 }
 
 fn set_label(ui: &mut Ui<'static, 'static>, id: WidgetId, text: &str) {
@@ -171,6 +190,7 @@ impl Notes {
             after: None,
             title: String::new(),
             asks: Vec::new(),
+            locked: false,
         };
         notes.retool(ui, Mode::Write, "");
         if let Some(path) = open {
@@ -192,8 +212,8 @@ impl Notes {
             .len()
             .checked_sub(1)
             .map(|last| chosen.map_or(last, |c| c.min(last)));
-        let _ = ui.update::<List, _>(self.list, |list, _| {
-            list.set_model(Box::new(Rows { rows, icons: false }));
+        let _ = ui.update::<List, _>(self.list, |list, texts| {
+            list.set_model(texts, Box::new(Rows { rows, icons: false }));
             list.select(chosen);
             (Reply::REPAINT, ())
         });
@@ -203,6 +223,10 @@ impl Notes {
     /// Le nom du document et la marque « (modifié) », dans la fenêtre et
     /// dans son titre.
     fn mark(&mut self, ui: &mut Ui<'static, 'static>) {
+        // Verrouillé : ni nom de fichier ni titre ne sont montrés.
+        if self.locked {
+            return;
+        }
         let mark = if self.dirty { " (modifié)" } else { "" };
         let name = format!("{}{mark}", self.path.as_deref().unwrap_or(UNTITLED));
         set_label(ui, self.name, &name);
@@ -233,6 +257,12 @@ impl Notes {
             let _ = ui.remove(id);
         }
         (self.field, self.ok, self.choices) = (None, None, None);
+        // Volume verrouillé : seule la question « enregistrer ? » a un
+        // contrôle ; aucun champ où taper (la frappe n'entrerait nulle part).
+        if self.locked && mode != Mode::Confirm {
+            self.mode = Mode::Write;
+            return;
+        }
         self.mode = mode;
         let made = match mode {
             Mode::Confirm => self.choice_row(ui),
@@ -346,7 +376,7 @@ impl Notes {
     }
 
     /// Abandonne la question ou la correction en cours : tout reste.
-    fn cancel(&mut self, ui: &mut Ui<'static, 'static>) {
+    pub(crate) fn cancel(&mut self, ui: &mut Ui<'static, 'static>) {
         self.after = None;
         self.retool(ui, Mode::Write, "");
         self.say(ui, " ");
@@ -578,11 +608,91 @@ impl Notes {
     }
 }
 
+impl Notes {
+    /// Le volume se verrouille. Un document intact est effacé de la mémoire
+    /// (son chemin reste, pour le rouvrir). Un document modifié et pas
+    /// enregistré reste en mémoire, sans être montré : le bureau ne peut ni
+    /// l'enregistrer (le volume est fermé) ni le perdre sans le dire. Dans
+    /// les deux cas le nom du fichier et le titre de la fenêtre disparaissent,
+    /// la rangée du bas n'a plus de champ, et un bandeau le dit.
+    fn forget(&mut self, ui: &mut Ui<'static, 'static>) {
+        if !self.dirty {
+            for line in &mut self.lines {
+                wipe_string(line);
+            }
+            self.lines.clear();
+        }
+        // Plus de champ (ligne neuve, chemin tapé) : ce qui y était est
+        // retiré, la question « enregistrer ? » aussi.
+        for id in self.content.drain(..) {
+            let _ = ui.remove(id);
+        }
+        (self.field, self.ok, self.choices) = (None, None, None);
+        self.mode = Mode::Write;
+        self.after = None;
+        let mut rows = alloc::vec![(String::from(LOCKED), None)];
+        if self.dirty {
+            rows.extend(KEPT.map(|line| (String::from(line), None)));
+        }
+        let _ = ui.update::<List, _>(self.list, |list, texts| {
+            list.set_model(texts, Box::new(Rows { rows, icons: false }));
+            list.select(None);
+            (Reply::REPAINT, ())
+        });
+        set_label(ui, self.name, LOCKED);
+        self.say(ui, LOCKED_NOTE);
+        if !self.title.is_empty() {
+            wipe_string(&mut self.title);
+            self.asks.push(ClientRequest::Title(String::new()));
+        }
+    }
+
+    /// Le volume s'ouvre : un document modifié revient tel quel, un
+    /// document intact est relu de son fichier.
+    fn reopen(&mut self, ui: &mut Ui<'static, 'static>) {
+        self.retool(ui, Mode::Write, "");
+        match (self.dirty, self.path.clone()) {
+            (false, Some(path)) => {
+                if !self.load(ui, &path) {
+                    self.show(ui, None);
+                }
+            }
+            _ => self.show(ui, None),
+        }
+    }
+}
+
 impl App for Notes {
+    fn shows_volume(&self) -> bool {
+        true
+    }
+
+    fn volume_locked(&mut self, ui: &mut Ui<'static, 'static>, locked: bool) -> bool {
+        if locked == self.locked {
+            return false;
+        }
+        self.locked = locked;
+        if locked {
+            self.forget(ui);
+        } else {
+            self.reopen(ui);
+        }
+        true
+    }
+
     fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
         let Input::KeyDown(key, mods) = input else {
             return false;
         };
+        // Verrouillé : pas d'ouverture, de ligne corrigée, de suppression ni
+        // d'enregistrement ; le volume est fermé, le texte reste gardé.
+        if self.locked {
+            let shortcut = mods.ctrl || mods.alt || mods.logo || key == Key::Delete;
+            if shortcut {
+                self.say(ui, LOCKED_NOTE);
+            }
+            return shortcut;
+        }
         if mods.alt || mods.logo {
             return false;
         }
@@ -613,6 +723,11 @@ impl App for Notes {
     }
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action) {
+        // Verrouillé : seule la question « enregistrer ? » (fermer la
+        // fenêtre) répond ; ni liste, ni outils, ni champ.
+        if self.locked && self.choices.is_none() {
+            return;
+        }
         let [open, save, save_as] = self.tools;
         let id = Some(action.id);
         match action.kind {

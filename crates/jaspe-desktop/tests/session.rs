@@ -23,8 +23,30 @@ use jaspe_gpu::fake::FakeCard;
 use jaspe_raster::{Color, Surface};
 use jaspe_theme::{Theme, Token, app_palette};
 use jaspe_ui::{Button, Dir, Input};
+use jaspe_wipe::witness;
 
 type Log = Rc<RefCell<Vec<(usize, ClientEvent)>>>;
+
+std::thread_local! {
+    /// Les avis de verrouillage reçus par les sondes : (application, verrouillé).
+    static LOCKS: RefCell<Vec<(usize, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+std::thread_local! {
+    /// Ce que le poste de la sonde dit du volume à la prochaine question.
+    static VOLUME: RefCell<Option<bool>> = const { RefCell::new(None) };
+    /// Ce que le poste a su, dans l'ordre : questions urgentes (« ? »), avis
+    /// du bureau (« locked »), ouvertures de fenêtre (« launch n »).
+    static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn trace() -> Vec<String> {
+    TRACE.with(|t| std::mem::take(&mut *t.borrow_mut()))
+}
+
+fn locks() -> Vec<(usize, bool)> {
+    LOCKS.with(|l| std::mem::take(&mut *l.borrow_mut()))
+}
 
 /// Application témoin : note ce qu'elle reçoit, peint sa zone d'une
 /// couleur qui change à chaque caractère tapé.
@@ -50,6 +72,8 @@ impl Client for Probe {
                     'x' => Some(ClientRequest::Close),
                     't' => Some(ClientRequest::Title(String::from("Un document"))),
                     'p' => Some(ClientRequest::PowerOff),
+                    'l' => Some(ClientRequest::VolumeLocked(true)),
+                    'u' => Some(ClientRequest::VolumeLocked(false)),
                     'h' => {
                         self.hold = !self.hold;
                         None
@@ -70,6 +94,19 @@ impl Client for Probe {
         self.ask.take()
     }
 
+    fn volume_locked(&mut self, locked: bool, buffer: &mut Surface, _look: Look) -> Rect {
+        LOCKS.with(|l| l.borrow_mut().push((self.app, locked)));
+        let all = buffer.bounds();
+        buffer
+            .canvas()
+            .fill_rect(all, Color::from_argb(0xFF00_0000));
+        all
+    }
+
+    fn shows_volume(&self) -> bool {
+        self.app == 0
+    }
+
     fn may_close(&mut self) -> bool {
         !self.hold
     }
@@ -87,6 +124,7 @@ struct Probes {
 
 impl Shell for Probes {
     fn launch(&mut self, app: usize) -> Option<Launched> {
+        TRACE.with(|t| t.borrow_mut().push(format!("launch {app}")));
         (self.refuse != Some(app)).then(|| Launched {
             app: format!("App {app}"),
             title: String::new(),
@@ -105,6 +143,17 @@ impl Shell for Probes {
 
     fn single(&self, app: usize) -> bool {
         self.single == Some(app)
+    }
+
+    fn volume_locked(&mut self, urgent: bool) -> Option<bool> {
+        if urgent {
+            TRACE.with(|t| t.borrow_mut().push(String::from("?")));
+        }
+        VOLUME.with(|v| v.borrow_mut().take())
+    }
+
+    fn volume_notice(&mut self, locked: bool) {
+        TRACE.with(|t| t.borrow_mut().push(format!("notice {locked}")));
     }
 
     fn system(&self, app: usize) -> bool {
@@ -1215,4 +1264,249 @@ fn an_ordinary_application_cannot_launch_a_system_surface() {
     // Une application ordinaire peut en lancer une autre.
     tap(&mut s, 0x1E);
     assert_eq!(s.windows(), 2);
+}
+
+/// Le bureau dit à chaque application que le volume se verrouille (ou
+/// s'ouvre) : chacune reçoit l'avis, redessine son tampon, et sa zone est
+/// montrée. Seule une surface du système peut le demander depuis une
+/// application ; une application ordinaire n'est pas écoutée.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_volume_lock_reaches_every_application_and_only_the_system_may_ask_for_it() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = Session::new(
+        env.fonts(),
+        env.atlas.clone(),
+        Setup {
+            screen: SCREEN,
+            look: look(Theme::Light, Dir::Ltr),
+            layout: Layout::Us,
+            autostart: &[],
+        },
+        Box::new(stones()),
+        Box::new(Probes {
+            log: Rc::clone(&log),
+            refuse: None,
+            single: None,
+            power: Some(2),
+        }),
+        &DesktopTexts::FR,
+    )
+    .unwrap();
+    let first = s.launch(0).unwrap().unwrap();
+    s.launch(3).unwrap();
+    locks();
+    // L'assemblage le dit directement.
+    s.volume_locked(true).unwrap();
+    let mut seen = locks();
+    seen.sort_unstable();
+    assert_eq!(seen, [(0, true), (3, true)]);
+    let buffer = s.desktop_mut().buffer(first).unwrap();
+    assert_eq!(buffer.pixel(5, 5), Some(0xFF00_0000), "tampon redessiné");
+    s.volume_locked(false).unwrap();
+    assert_eq!(locks().len(), 2);
+    // Une application ordinaire le demande : sans effet.
+    tap(&mut s, 0x0F); // « l »
+    assert!(locks().is_empty(), "une application ne verrouille pas");
+    // La surface du système (ici la confirmation d'arrêt) le peut.
+    click(&mut s, POWER);
+    tap(&mut s, 0x0F);
+    let mut seen = locks();
+    seen.sort_unstable();
+    assert!(
+        seen.iter().all(|(_, on)| *on) && seen.len() >= 2,
+        "{seen:?}"
+    );
+    tap(&mut s, 0x18); // « u »
+    assert!(locks().iter().all(|(_, on)| !*on));
+}
+
+/// Le verrouillage part de l'état du volume que le poste observe, jamais
+/// d'une fenêtre : sans aucune demande d'une application, au tour suivant ;
+/// et avant toute tentative d'ouvrir une fenêtre, même une tentative perdue
+/// (application refusée) — le poste est interrogé d'abord, les vues sont
+/// prévenues, puis seulement la fenêtre s'ouvre.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_lock_comes_from_the_volume_state_and_precedes_any_window() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[], Some(1), None);
+    s.launch(0).unwrap();
+    locks();
+    trace();
+    // Rien ne se passe sans changement du poste.
+    s.tick(Time::default()).unwrap();
+    assert!(locks().is_empty());
+    // Le poste voit le volume se fermer : au tour suivant, sans fenêtre de
+    // phrase ni demande d'une application.
+    VOLUME.with(|v| *v.borrow_mut() = Some(true));
+    s.tick(Time::default()).unwrap();
+    assert_eq!(locks(), [(0, true)]);
+    // Le même état ne le redit pas.
+    VOLUME.with(|v| *v.borrow_mut() = Some(true));
+    s.tick(Time::default()).unwrap();
+    assert!(locks().is_empty(), "idempotent");
+    VOLUME.with(|v| *v.borrow_mut() = Some(false));
+    s.tick(Time::default()).unwrap();
+    assert_eq!(locks(), [(0, false)]);
+
+    // Avant une ouverture de fenêtre, même perdue (application 1 refusée) :
+    // le poste est interrogé d'abord et l'avis part avant le lancement.
+    trace();
+    VOLUME.with(|v| *v.borrow_mut() = Some(true));
+    assert_eq!(s.launch(1).unwrap(), None, "lancement refusé");
+    let t = trace();
+    let ask = t.iter().position(|e| e == "?").unwrap();
+    let told = t.iter().position(|e| e == "notice true").unwrap();
+    let launch = t.iter().position(|e| e == "launch 1").unwrap();
+    assert!(ask < told && told < launch, "{t:?}");
+    assert_eq!(locks(), [(0, true)], "les vues sont déjà vides");
+}
+
+/// Une fenêtre ouverte sur un volume fermé le sait tout de suite ; au
+/// déverrouillage elle reçoit l'avis comme les autres.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn a_window_opened_on_a_locked_volume_knows_it() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[], Some(1), None);
+    s.volume_locked(true).unwrap();
+    locks();
+    s.launch(0).unwrap();
+    assert_eq!(locks(), [(0, true)], "avertie à l'ouverture");
+    s.volume_locked(false).unwrap();
+    assert_eq!(locks(), [(0, false)]);
+}
+
+/// Au verrouillage, la session efface elle-même, dans le même tour, le
+/// titre des fenêtres qui montrent le volume (« liste.txt (modifié) » est un
+/// contenu du volume) : sans attendre que le client le demande ; le titre de
+/// l'application qui ne montre rien reste.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_session_wipes_the_titles_of_windows_that_show_the_volume() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[], Some(1), None);
+    let shows = s.launch(0).unwrap().unwrap();
+    let other = s.launch(3).unwrap().unwrap();
+    // Un titre de document dans chacune.
+    for w in [shows, other] {
+        s.desktop_mut().set_title(w, "liste.txt (modifié)").unwrap();
+    }
+    witness::reset();
+    s.volume_locked(true).unwrap();
+    assert_eq!(s.title(shows), Some(""), "titre neutre dans le même tour");
+    assert_eq!(s.title(other), Some("liste.txt (modifié)"));
+    assert!(
+        witness::count(b"liste.txt (modifi") >= 1,
+        "l'ancien titre est mis à zéro, pas seulement remplacé"
+    );
+}
+
+/// Le sélecteur ouvert au verrouillage : ses aperçus (pixels du contenu) et
+/// ses titres sont refaits dans le même tour depuis les tampons effacés ;
+/// fermé, il ne garde aucun aperçu.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn an_open_switcher_is_redrawn_from_the_wiped_buffers_at_the_lock() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[], Some(1), None);
+    let shows = s.launch(0).unwrap().unwrap();
+    s.launch(3).unwrap();
+    s.desktop_mut()
+        .set_title(shows, "carnet-secret.txt")
+        .unwrap();
+    // Un caractère tapé : la sonde peint sa zone d'une couleur reconnaissable.
+    tap(&mut s, 0x04);
+    let painted = 0xFF10_2030 + 1;
+    // Alt+Tab : le sélecteur s'ouvre, avec les aperçus.
+    s.feed(DeviceEvent::Key {
+        usage: 0xE2,
+        pressed: true,
+    })
+    .unwrap();
+    tap(&mut s, 0x2B);
+    assert_eq!(s.desktop().seat().mode(), Mode::Switcher);
+    let mut screen = screen(SCREEN);
+    s.render(&mut screen).unwrap();
+    assert!(
+        screen.data().contains(&painted),
+        "le détecteur voit l'aperçu"
+    );
+    witness::reset();
+    s.volume_locked(true).unwrap();
+    assert_eq!(
+        s.desktop().seat().mode(),
+        Mode::Switcher,
+        "le sélecteur reste ouvert"
+    );
+    s.render(&mut screen).unwrap();
+    assert!(
+        screen.data().iter().all(|p| *p != painted),
+        "plus un pixel de l'ancien contenu dans l'aperçu"
+    );
+    assert!(
+        witness::count(b"carnet-secret.txt") >= 1,
+        "le titre de la liste du sélecteur est effacé"
+    );
+}
+
+/// Le sélecteur fermé ne garde ni aperçu ni titre de sa dernière ouverture :
+/// ses textes (nom, titre, nom accessible) sont mis à zéro à la fermeture.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn a_closed_switcher_keeps_no_title_of_its_last_opening() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_of(&env, &log, &[], Some(1), None);
+    let shows = s.launch(0).unwrap().unwrap();
+    s.launch(3).unwrap();
+    s.desktop_mut()
+        .set_title(shows, "carnet-secret.txt")
+        .unwrap();
+    s.feed(DeviceEvent::Key {
+        usage: 0xE2,
+        pressed: true,
+    })
+    .unwrap();
+    tap(&mut s, 0x2B);
+    assert_eq!(s.desktop().seat().mode(), Mode::Switcher);
+    let mut screen = screen(SCREEN);
+    s.render(&mut screen).unwrap();
+    // Alt relâché : le sélecteur se ferme.
+    witness::reset();
+    s.feed(DeviceEvent::Key {
+        usage: 0xE2,
+        pressed: false,
+    })
+    .unwrap();
+    s.render(&mut screen).unwrap();
+    assert_ne!(s.desktop().seat().mode(), Mode::Switcher);
+    assert!(
+        witness::count(b"carnet-secret.txt") >= 1,
+        "les textes du sélecteur sont mis à zéro à la fermeture"
+    );
 }

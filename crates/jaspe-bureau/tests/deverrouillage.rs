@@ -67,6 +67,9 @@ fn tab(bench: &mut Bench, times: usize) {
 /// demande aller au bout : un tour montre « Vérification… », le suivant
 /// appelle le service.
 fn enter(session: &mut Session<'static, 'static>, bench: &mut Bench, text: &str) {
+    // L'utilisateur laisse passer le délai entre deux essais (31 s).
+    bench.time.now = bench.time.now.saturating_add(31_000);
+    session.run(bench).unwrap();
     bench.type_text(text);
     bench.tap(ENTER);
     settle(session, bench);
@@ -182,8 +185,8 @@ fn the_screen_says_it_is_checking_before_the_service_is_asked() {
         session
             .tick(jaspe_bureau::Time { now: 6, day: None })
             .unwrap(),
-        None,
-        "plus de demande : plus de réveil"
+        Some(250),
+        "plus de demande : seulement le relevé de l'état des clés, 250 ms plus tard"
     );
 }
 

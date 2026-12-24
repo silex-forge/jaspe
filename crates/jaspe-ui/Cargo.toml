@@ -26,8 +26,12 @@ default = ["engine"]
 # lecteur de polices). Les deux actives : le moteur l'emporte.
 engine = ["dep:jaspe-text"]
 atlas = ["dep:jaspe-atlas"]
+# Essais seulement : `TextStore::residue` cherche un motif dans toute la
+# réserve du magasin (même garde que le témoin de jaspe-wipe).
+witness = ["jaspe-wipe/witness"]
 
 [dev-dependencies]
+jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
 jaspe-atlas = { path = "../jaspe-atlas" }
 jaspe-testkit = { path = "../jaspe-testkit" }
 

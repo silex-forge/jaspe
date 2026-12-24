@@ -53,10 +53,53 @@ pub fn zero_words(words: &mut [u32]) {
 }
 
 /// Met à zéro tout ce que le vecteur a pu contenir (sa longueur, pas sa
-/// capacité), puis le vide.
+/// capacité), puis le vide. Ce qui a été écrit puis laissé derrière la longueur
+/// (un retour arrière) se met à zéro par [`zero_spare`], là où le texte est
+/// raccourci : effacer toute la capacité à chaque remplacement n'apporterait
+/// rien de plus, alourdirait le binaire de démarrage (dont le plafond est
+/// tenu à l'octet près) et doublerait, sous Miri, le coût des essais de mise en
+/// page.
 pub fn wipe(bytes: &mut Vec<u8>) {
     zero(bytes);
     bytes.clear();
+}
+
+/// Met à zéro le reste de la capacité du vecteur (au-delà de sa longueur) :
+/// la fin qu'un texte plus court ou un retour arrière a laissée.
+pub fn zero_spare(bytes: &mut Vec<u8>) {
+    for spare in bytes.spare_capacity_mut() {
+        // SAFETY: `spare` pointe dans l'allocation du vecteur, qui la possède
+        // et est emprunté exclusivement ; écrire un `u8` dans de la mémoire
+        // possédée (même non initialisée) est toujours valide.
+        unsafe { core::ptr::write_volatile(spare.as_mut_ptr(), 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// [`wipe`] puis [`zero_spare`] : tout ce que le vecteur a pu contenir, longueur
+/// et capacité, est mis à zéro, puis il est vidé. Pour les copies de travail
+/// qui sortent de leur usage (collage, ancien bloc d'une saisie).
+pub fn wipe_all(bytes: &mut Vec<u8>) {
+    wipe(bytes);
+    zero_spare(bytes);
+}
+
+/// Réserve la place de `additional` octets de plus. Si elle manque, le
+/// contenu passe dans un bloc neuf (au moins deux fois plus grand) et l'ancien
+/// est mis à zéro avant d'être libéré : une saisie qui grandit ne laisse pas
+/// son début dans le tas rendu. Sans besoin, rien ne bouge.
+pub fn reserve(bytes: &mut Vec<u8>, additional: usize) {
+    if bytes.capacity().saturating_sub(bytes.len()) >= additional {
+        return;
+    }
+    let want = bytes
+        .len()
+        .saturating_add(additional)
+        .max(bytes.capacity().saturating_mul(2));
+    let mut grown = Vec::with_capacity(want);
+    grown.extend_from_slice(bytes);
+    wipe_all(bytes);
+    core::mem::swap(bytes, &mut grown);
 }
 
 /// Comme [`wipe`] pour un vecteur de valeurs simples (glyphes mis en forme,
@@ -76,6 +119,25 @@ pub fn wipe_pod<T: Copy>(values: &mut Vec<T>) {
         unsafe { core::ptr::write_volatile(values.as_mut_ptr().cast::<u8>().add(i), 0) };
     }
     compiler_fence(Ordering::SeqCst);
+}
+
+/// Le motif `needle` est-il encore dans la queue de `bytes`, entre sa
+/// longueur et `high` ? C'est la zone qu'un `wipe` laisse derrière lui : mise
+/// à zéro, donc vide de tout motif si l'effacement a eu lieu. Pour les essais
+/// seulement : `high` doit être une borne **déjà initialisée** (la plus grande
+/// longueur atteinte depuis la dernière allocation du vecteur).
+#[cfg(feature = "witness")]
+#[must_use]
+pub fn stale_contains(bytes: &Vec<u8>, high: usize, needle: &[u8]) -> bool {
+    let end = high.min(bytes.capacity());
+    let from = bytes.len();
+    if needle.is_empty() || end <= from {
+        return false;
+    }
+    // SAFETY: `[len, high)` a été écrit (donc initialisé) depuis l'allocation
+    // courante du vecteur, par contrat de l'appelant ; `end ≤ capacity`.
+    let tail = unsafe { core::slice::from_raw_parts(bytes.as_ptr().add(from), end - from) };
+    tail.windows(needle.len()).any(|w| w == needle)
 }
 
 #[cfg(test)]
@@ -109,6 +171,38 @@ mod tests {
             // SAFETY: les 16 premiers octets ont été écrits (initialisés) puis mis à zéro.
             unsafe { b.assume_init() == 0 }
         }));
+    }
+
+    /// `zero_spare` met à zéro la fin laissée derrière la longueur par un retour
+    /// arrière (`truncate`), que `wipe` (la longueur seulement) ne couvre pas.
+    #[test]
+    fn zero_spare_zeroes_the_tail_left_beyond_the_length() {
+        let mut v = b"ABCDEFGH".to_vec();
+        v.truncate(2);
+        zero_spare(&mut v);
+        let zone = v.spare_capacity_mut();
+        assert_eq!(zone.len(), 6, "les six octets derrière la longueur");
+        assert!(zone.iter().all(|b| {
+            // SAFETY: ces octets ont été écrits (initialisés) puis mis à zéro.
+            unsafe { b.assume_init() == 0 }
+        }));
+    }
+
+    /// Grandir par `reserve` copie vers un bloc neuf et met l'ancien à zéro
+    /// avant de le libérer ; sans besoin, rien ne bouge.
+    #[test]
+    fn reserve_wipes_the_old_block_when_it_has_to_grow() {
+        witness::reset();
+        let mut w: Vec<u8> = Vec::with_capacity(16);
+        w.extend_from_slice(b"DEBUT-SECRET");
+        let at = w.as_ptr();
+        reserve(&mut w, 2);
+        assert_eq!(w.as_ptr(), at, "assez de place : aucun déplacement");
+        assert_eq!(witness::count(b"DEBUT-SECRET"), 0);
+        reserve(&mut w, 100);
+        assert_eq!(w, b"DEBUT-SECRET", "contenu gardé");
+        assert!(w.capacity() >= 112);
+        assert_eq!(witness::count(b"DEBUT-SECRET"), 1, "ancien bloc effacé");
     }
 
     #[test]

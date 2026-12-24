@@ -271,6 +271,26 @@ pub trait Clipboard {
     /// [`ClipboardError::TooLarge`] si le contenu dépasse `max` (les `max`
     /// premiers octets sont recopiés).
     fn read(&mut self, out: &mut Vec<u8>, max: usize) -> Result<(), ClipboardError>;
+
+    /// Comme [`Clipboard::write`], pour un texte qui **vient du volume**
+    /// (un nom de fichier, une ligne d'un document) : le presse-papiers s'en
+    /// souvient pour l'effacer au verrouillage. Par défaut, une écriture
+    /// ordinaire.
+    fn write_from_volume(&mut self, text: &[u8]) {
+        self.write(text);
+    }
+
+    /// Efface le contenu s'il vient du volume ([`Clipboard::write_from_volume`]),
+    /// et le met à zéro ; un contenu d'une autre origine reste. Par défaut :
+    /// rien n'est retenu, rien n'est effacé.
+    fn forget_volume(&mut self) {}
+
+    /// Le contenu actuel vient du volume ([`Clipboard::write_from_volume`]) :
+    /// un champ qui le reçoit par un collage garde la marque, et ce qu'on en
+    /// copie ensuite reste marqué. Par défaut : non.
+    fn holds_volume(&self) -> bool {
+        false
+    }
 }
 
 /// Presse-papiers en mémoire (tests, fenêtres sans compositeur).
@@ -278,12 +298,38 @@ pub trait Clipboard {
 pub struct MemoryClipboard {
     /// Contenu.
     pub text: Vec<u8>,
+    /// Le contenu vient du volume.
+    volume: bool,
+}
+
+impl Drop for MemoryClipboard {
+    fn drop(&mut self) {
+        jaspe_wipe::wipe(&mut self.text);
+    }
 }
 
 impl Clipboard for MemoryClipboard {
     fn write(&mut self, text: &[u8]) {
-        self.text.clear();
+        // L'ancien contenu est mis à zéro avant d'être remplacé.
+        jaspe_wipe::wipe(&mut self.text);
         self.text.extend_from_slice(text);
+        self.volume = false;
+    }
+
+    fn write_from_volume(&mut self, text: &[u8]) {
+        self.write(text);
+        self.volume = true;
+    }
+
+    fn forget_volume(&mut self) {
+        if self.volume {
+            jaspe_wipe::wipe(&mut self.text);
+            self.volume = false;
+        }
+    }
+
+    fn holds_volume(&self) -> bool {
+        self.volume
     }
 
     fn read(&mut self, out: &mut Vec<u8>, max: usize) -> Result<(), ClipboardError> {
@@ -312,5 +358,37 @@ impl Clipboard for NoClipboard {
     fn read(&mut self, out: &mut Vec<u8>, _max: usize) -> Result<(), ClipboardError> {
         out.clear();
         Err(ClipboardError::Refused)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+
+    /// Une copie du volume est effacée par `forget_volume` (mise à zéro, pas
+    /// seulement vidée) ; une copie d'ailleurs reste ; remplacer le contenu met
+    /// l'ancien à zéro et défait la marque.
+    #[test]
+    fn a_copy_from_the_volume_is_wiped_and_any_other_stays() {
+        jaspe_wipe::witness::reset();
+        let mut c = MemoryClipboard::default();
+        c.write_from_volume(b"ligne-du-volume");
+        c.forget_volume();
+        assert!(c.text.is_empty());
+        assert_eq!(jaspe_wipe::witness::count(b"ligne-du-volume"), 1);
+        c.write(b"copie-du-terminal");
+        c.forget_volume();
+        assert_eq!(c.text, b"copie-du-terminal", "d'ailleurs : gardée");
+        // Une écriture ordinaire par-dessus une copie du volume défait la marque.
+        c.write_from_volume(b"nom-de-fichier");
+        c.write(b"autre");
+        c.forget_volume();
+        assert_eq!(c.text, b"autre");
+        assert_eq!(
+            jaspe_wipe::witness::count(b"nom-de-fichier"),
+            1,
+            "l'ancien contenu est mis à zéro au remplacement"
+        );
     }
 }

@@ -629,3 +629,81 @@ fn line_separators_become_spaces_in_a_single_line_field() {
         }
     }
 }
+
+/// Un champ ordinaire ne laisse pas de copie de la saisie : quand le texte
+/// grandit, l'ancien bloc est mis à zéro avant d'être libéré ; un retour
+/// arrière ne laisse pas la fin effacée derrière la longueur.
+#[test]
+fn typing_leaves_no_copy_in_freed_blocks_or_beyond_the_length() {
+    let env = Env::new();
+    let (mut ui, f) = setup(&env, "");
+    let mut clip = MemoryClipboard::default();
+    jaspe_wipe::witness::reset();
+    typed(
+        &mut ui,
+        &mut clip,
+        "XYZ-debut-de-la-saisie-qui-grandit-jusqu'a-plusieurs-blocs",
+    );
+    assert!(
+        jaspe_wipe::witness::count(b"XYZ-debut") >= 1,
+        "un ancien bloc est mis à zéro quand le texte grandit"
+    );
+    let mut more = String::new();
+    more.push_str("FIN-SECRETE");
+    typed(&mut ui, &mut clip, &more);
+    assert_eq!(
+        ui.texts_mut().residue(b"FIN-SECRETE"),
+        1,
+        "le détecteur voit"
+    );
+    for _ in 0..more.len() {
+        key(&mut ui, &mut clip, Key::Backspace, Mods::default());
+    }
+    assert_eq!(ui.texts_mut().residue(b"FIN-SECRETE"), 0, "fin effacée");
+    assert_eq!(ui.texts_mut().residue(b"SECRETE"), 0);
+    let _ = value(&ui, f);
+}
+
+/// Un texte collé depuis un presse-papiers marqué « du volume » garde la
+/// marque dans le champ qui le reçoit : copié de nouveau depuis ce champ, il
+/// reste marqué (et sera effacé au verrouillage). Un champ qui n'a rien reçu
+/// du volume copie sans marque.
+#[test]
+fn a_paste_from_the_volume_keeps_its_mark_when_copied_again() {
+    let env = Env::new();
+    let (mut ui, f) = setup(&env, "");
+    let mut clip = MemoryClipboard::default();
+    clip.write_from_volume(b"nom-de-fichier.txt");
+    key(&mut ui, &mut clip, Key::Char('v'), CTRL);
+    assert_eq!(value(&ui, f), "nom-de-fichier.txt");
+    key(&mut ui, &mut clip, Key::Char('a'), CTRL);
+    key(&mut ui, &mut clip, Key::Char('c'), CTRL);
+    clip.forget_volume();
+    assert!(clip.text.is_empty(), "la copie du champ était marquée");
+    // Vidé, le champ n'a plus rien du volume : une saisie ordinaire copiée
+    // n'est pas marquée.
+    key(&mut ui, &mut clip, Key::Char('a'), CTRL);
+    key(&mut ui, &mut clip, Key::Backspace, Mods::NONE);
+    typed(&mut ui, &mut clip, "ordinaire");
+    key(&mut ui, &mut clip, Key::Char('a'), CTRL);
+    key(&mut ui, &mut clip, Key::Char('c'), CTRL);
+    clip.forget_volume();
+    assert_eq!(clip.text, b"ordinaire");
+}
+
+/// Le tampon de collage ne garde pas la fin du texte collé derrière sa
+/// longueur : `flatten` remplace chaque séparateur de trois octets par une
+/// espace, ce qui raccourcit le tampon sans rien mettre à zéro.
+#[test]
+fn the_paste_buffer_keeps_no_tail_of_what_was_pasted() {
+    let env = Env::new();
+    let (mut ui, f) = setup(&env, "");
+    let mut clip = MemoryClipboard::default();
+    clip.write("ABC\u{2028}DEF\u{2028}GHIJKLMNOPQ".as_bytes());
+    key(&mut ui, &mut clip, Key::Char('v'), CTRL);
+    assert_eq!(value(&ui, f), "ABC DEF GHIJKLMNOPQ");
+    assert!(
+        !field(&ui, f).paste_residue(b"NOPQ"),
+        "rien du texte collé derrière la longueur du tampon"
+    );
+}

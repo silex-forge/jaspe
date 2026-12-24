@@ -70,6 +70,9 @@ pub struct TextField {
     visual: Option<Caret>,
     /// Tampon réutilisé du presse-papiers.
     paste: Vec<u8>,
+    /// Le champ a reçu un collage venu du volume : ce qu'on en copie reste
+    /// marqué (effacé au verrouillage). Levé quand le champ est vidé.
+    from_volume: bool,
 }
 
 /// Début de la grappe qui précède `i` (une lettre et ses marques).
@@ -170,6 +173,7 @@ impl TextField {
             geometry: Geometry::default(),
             visual: None,
             paste: Vec::new(),
+            from_volume: false,
         };
         ui.add(parent, style, field).inspect_err(|_| {
             release(ui, &[text, name]);
@@ -204,6 +208,22 @@ impl TextField {
         self.paste.capacity()
     }
 
+    /// Le champ a-t-il reçu un collage venu du volume (presse-papiers marqué) ?
+    /// Levé quand il est vidé. Une application qui montre peu du volume s'en
+    /// sert pour vider ce champ au verrouillage.
+    #[must_use]
+    pub const fn from_volume(&self) -> bool {
+        self.from_volume
+    }
+
+    /// Essais : le tampon de collage garde-t-il `needle` derrière sa longueur ?
+    /// (Toute sa capacité est initialisée après un collage.)
+    #[cfg(any(test, feature = "witness"))]
+    #[must_use]
+    pub fn paste_residue(&self, needle: &[u8]) -> bool {
+        jaspe_wipe::stale_contains(&self.paste, self.paste.capacity(), needle)
+    }
+
     /// Marque le champ en erreur (contour `danger` de 2 px) ; l'appelant
     /// redessine ([`Ui::update`]).
     pub const fn set_error(&mut self, error: bool) {
@@ -236,7 +256,19 @@ impl TextField {
         if start == end && insert.is_empty() {
             return Reply::HANDLED;
         }
+        // Une saisie qui grandit passe dans un bloc neuf et l'ancien est mis à
+        // zéro ; ce qu'un retour arrière laisse derrière la longueur aussi.
+        if insert.len() > end.saturating_sub(start) {
+            jaspe_wipe::reserve(
+                bytes,
+                insert.len().saturating_sub(end.saturating_sub(start)),
+            );
+        }
         bytes.splice(start..end, insert.bytes());
+        jaspe_wipe::zero_spare(bytes);
+        if bytes.is_empty() {
+            self.from_volume = false;
+        }
         cx.text_changed(self.text);
         self.caret = start.saturating_add(insert.len());
         self.anchor = self.caret;
@@ -246,13 +278,15 @@ impl TextField {
 
     fn delete(&mut self, cx: &mut EventCx<'_, '_, '_>, forward: bool) -> Reply {
         if self.caret == self.anchor {
-            let s = Self::string(cx, self.text);
-            let s = core::str::from_utf8(&s).unwrap_or("");
+            let mut s = Self::string(cx, self.text);
+            let text = core::str::from_utf8(&s).unwrap_or("");
             self.anchor = if forward {
-                next_cluster(s, self.caret)
+                next_cluster(text, self.caret)
             } else {
-                prev_cluster(s, self.caret)
+                prev_cluster(text, self.caret)
             };
+            // La copie de travail du texte n'y reste pas.
+            jaspe_wipe::wipe(&mut s);
             if self.anchor == self.caret {
                 return Reply::HANDLED;
             }
@@ -265,14 +299,20 @@ impl TextField {
         if sel.is_empty() {
             return;
         }
-        let s = Self::string(cx, self.text);
+        let mut s = Self::string(cx, self.text);
         if let Some(part) = s.get(sel) {
-            cx.clipboard().write(part);
+            if self.from_volume {
+                cx.clipboard().write_from_volume(part);
+            } else {
+                cx.clipboard().write(part);
+            }
         }
+        jaspe_wipe::wipe(&mut s);
     }
 
     fn paste(&mut self, cx: &mut EventCx<'_, '_, '_>) -> Reply {
         let mut buf = core::mem::take(&mut self.paste);
+        self.from_volume |= cx.clipboard().holds_volume();
         // Jamais plus que la borne du champ : le contenu vient d'une autre
         // application. Trop long, il est coupé comme une saisie.
         let max = self.max;
@@ -293,7 +333,9 @@ impl TextField {
         // grossir le champ pour autant : le tampon gardé ne dépasse pas la
         // borne (mémoire rendue) ; `replace` coupe le texte à la place
         // qui reste.
-        buf.clear();
+        // Octets compris derrière la longueur : `truncate` et `flatten` ont
+        // raccourci le tampon, la fin du texte collé n'y reste pas.
+        jaspe_wipe::wipe_all(&mut buf);
         buf.shrink_to(max);
         self.paste = buf;
         reply

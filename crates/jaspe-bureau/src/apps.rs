@@ -129,6 +129,27 @@ pub(crate) struct Rows {
     pub icons: bool,
 }
 
+/// Les rangées tombent effacées : une liste de noms ou de lignes qu'on
+/// remplace ne laisse pas ses textes dans le tas.
+impl Drop for Rows {
+    fn drop(&mut self) {
+        for row in &mut self.rows {
+            wipe_string(&mut row.0);
+        }
+    }
+}
+
+/// Met à zéro le texte de `text` et le vide.
+pub(crate) fn wipe_string(text: &mut String) {
+    let mut bytes = core::mem::take(text).into_bytes();
+    jaspe_widgets::wipe(&mut bytes);
+}
+
+/// Ce que les fenêtres de fichiers montrent quand le volume est verrouillé.
+pub(crate) const LOCKED: &str = "Volume verrouillé";
+/// Ce que la ligne d'état en dit.
+pub(crate) const LOCKED_NOTE: &str = "Déverrouillez le volume pour revoir vos fichiers.";
+
 impl ListModel for Rows {
     fn len(&self) -> usize {
         self.rows.len()
@@ -217,7 +238,16 @@ pub(crate) struct BuiltIn {
     /// le bureau : demandes en attente (réveil tout de suite), réponses
     /// attendues (relevées toutes les 50 ms) et l'heure.
     wake: unlock::Wake,
+    /// Le volume était verrouillé à la dernière observation de ses clés.
+    seen_locked: bool,
+    /// Heure (ms) du dernier relevé de l'état des clés.
+    keys_polled_at: Option<u64>,
 }
+
+/// Intervalle entre deux relevés de l'état des clés (ms) : un verrouillage
+/// venu d'ailleurs est vu à ce rythme ; celui de « Réglages » l'est tout de
+/// suite (relevé demandé avant l'ouverture de toute fenêtre).
+const KEYS_POLL_MS: u64 = 250;
 
 impl BuiltIn {
     pub(crate) fn new(assets: Assets, mut services: Services, setup: &Setup) -> Self {
@@ -237,6 +267,8 @@ impl BuiltIn {
                 ..unlock::Wake::default()
             },
             watchers: Rc::new(Cell::new(0)),
+            seen_locked: false,
+            keys_polled_at: None,
         }
     }
 
@@ -611,14 +643,61 @@ impl Shell for BuiltIn {
         let second = (self.watchers.get() > 0).then(|| {
             now.saturating_add(1000_u64.saturating_sub(now.checked_rem(1000).unwrap_or(0)))
         });
+        // Un service des clés : le bureau se réveille de lui-même pour relever
+        // son état, même sans entrée ni horloge visible (un verrouillage venu
+        // d'ailleurs ne doit pas attendre la minute suivante).
+        // L'échéance est « dernier relevé + 250 ms » : un événement qui arrive
+        // avant ne la repousse pas (échue, elle repart de ce tour-ci).
+        let keys = self.services.keys.is_some().then(|| {
+            self.keys_polled_at
+                .map(|t| t.saturating_add(KEYS_POLL_MS))
+                .filter(|due| *due > now)
+                .unwrap_or_else(|| now.saturating_add(KEYS_POLL_MS))
+        });
+        let earliest = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         // Une demande en attente : tout de suite.
         if self.wake.asking.get() > 0 {
             Some(now)
         } else if self.wake.polling.get() > 0 || self.wake.reload.get() {
             let soon = now.saturating_add(50);
-            Some(second.map_or(soon, |s| s.min(soon)))
+            earliest(earliest(second, keys), Some(soon))
         } else {
-            second
+            earliest(second, keys)
+        }
+    }
+
+    /// L'état du volume vu par le service des clés : le chemin unique du
+    /// verrouillage des vues. `urgent` : relevé tout de suite ; sinon au plus
+    /// toutes les 250 ms. Un service des clés occupé ne change rien ; un service
+    /// mort vaut verrouillé.
+    fn volume_locked(&mut self, urgent: bool) -> Option<bool> {
+        let now = self.clock.get().unwrap_or(0);
+        if !urgent
+            && self
+                .keys_polled_at
+                .is_some_and(|t| now.saturating_sub(t) < KEYS_POLL_MS)
+        {
+            return None;
+        }
+        let keys = self.services.keys.as_ref()?;
+        // Service des clés occupé : on réessaie au tour suivant. Service mort
+        // (`state` échoue) : le volume n'est plus garanti ouvert, il est traité
+        // comme verrouillé.
+        let state = keys.try_borrow_mut().ok()?.state();
+        self.keys_polled_at = Some(now);
+        let locked = state.map_or(true, |s| s == crate::keys::KeyState::Locked);
+        (locked != core::mem::replace(&mut self.seen_locked, locked)).then_some(locked)
+    }
+
+    /// Verrouillé, ce qui a été copié depuis le volume (nom, ligne d'un
+    /// document) est effacé du presse-papiers partagé ; ce qui vient d'ailleurs
+    /// (le terminal, un champ des réglages) reste.
+    fn volume_notice(&mut self, locked: bool) {
+        if locked && let Ok(mut clipboard) = self.clipboard.try_borrow_mut() {
+            clipboard.forget_volume();
         }
     }
 
@@ -637,6 +716,20 @@ pub(crate) trait App {
     }
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action);
+
+    /// Le volume vient de se verrouiller (`true`) ou de s'ouvrir : retirer
+    /// de l'écran et de la mémoire ce qui vient du volume, ou le relire.
+    /// `true` si l'interface a changé (le tampon est alors effacé et
+    /// redessiné). Par défaut : rien à retirer.
+    fn volume_locked(&mut self, _ui: &mut Ui<'static, 'static>, _locked: bool) -> bool {
+        false
+    }
+
+    /// L'application montre-t-elle des fichiers ou leur contenu (titre de
+    /// fenêtre, presse-papiers, aperçus) ? Par défaut : non.
+    fn shows_volume(&self) -> bool {
+        false
+    }
 
     /// Ce que l'application demande au bureau, lu après chaque événement.
     fn request(&mut self) -> Option<ClientRequest> {
@@ -697,13 +790,29 @@ impl<A: App> UiClient<A> {
 }
 
 /// Le presse-papiers partagé, vu d'une interface le temps d'un événement.
-struct Shared(Rc<RefCell<dyn Clipboard>>);
+/// Le second champ dit si l'application qui l'utilise montre le volume : ce
+/// qu'elle copie est alors marqué pour être effacé au verrouillage.
+struct Shared(Rc<RefCell<dyn Clipboard>>, bool);
 
 impl Clipboard for Shared {
     fn write(&mut self, text: &[u8]) {
         if let Ok(mut c) = self.0.try_borrow_mut() {
-            c.write(text);
+            if self.1 {
+                c.write_from_volume(text);
+            } else {
+                c.write(text);
+            }
         }
+    }
+
+    fn write_from_volume(&mut self, text: &[u8]) {
+        if let Ok(mut c) = self.0.try_borrow_mut() {
+            c.write_from_volume(text);
+        }
+    }
+
+    fn holds_volume(&self) -> bool {
+        self.0.try_borrow().is_ok_and(|c| c.holds_volume())
     }
 
     fn read(&mut self, out: &mut Vec<u8>, max: usize) -> Result<(), jaspe_ui::ClipboardError> {
@@ -760,7 +869,11 @@ impl<A: App> Client for UiClient<A> {
             // Un budget épuisé laisse l'interface cohérente : l'entrée
             // est perdue, pas l'application.
             let _ = match self.clipboard.clone() {
-                Some(shared) => self.ui.dispatch(input, &mut Shared(shared), &mut work),
+                Some(shared) => {
+                    let from_volume = self.app.shows_volume();
+                    self.ui
+                        .dispatch(input, &mut Shared(shared, from_volume), &mut work)
+                }
                 None => self.ui.dispatch(input, &mut NoClipboard, &mut work),
             };
         }
@@ -778,6 +891,21 @@ impl<A: App> Client for UiClient<A> {
 
     fn request(&mut self) -> Option<ClientRequest> {
         self.app.request()
+    }
+
+    fn volume_locked(&mut self, locked: bool, buffer: &mut Surface, look: Look) -> Rect {
+        if !self.app.volume_locked(&mut self.ui, locked) {
+            return Rect::EMPTY;
+        }
+        self.actions();
+        // Rien du contenu d'avant ne reste dans le tampon : mis à zéro,
+        // puis tout est redessiné.
+        buffer.wipe();
+        self.draw(buffer, look, true)
+    }
+
+    fn shows_volume(&self) -> bool {
+        self.app.shows_volume()
     }
 
     fn may_close(&mut self) -> bool {
@@ -815,10 +943,38 @@ mod tests {
     use jaspe_ui::{Fonts, WidgetId};
     use std::vec;
 
+    /// Un champ d'une application qui ne montre pas le volume (la recherche de
+    /// « Réglages ») qui a reçu un collage marqué recopie, lui, avec la marque ;
+    /// le presse-papiers partagé dit d'où vient son contenu.
+    #[test]
+    fn the_shared_clipboard_passes_the_volume_mark_through() {
+        let inner: Rc<RefCell<dyn Clipboard>> = Rc::new(RefCell::new(MemoryClipboard::default()));
+        let mut from_notes = Shared(Rc::clone(&inner), true);
+        let mut from_settings = Shared(Rc::clone(&inner), false);
+        from_notes.write(b"ligne");
+        assert!(
+            from_settings.holds_volume(),
+            "l'écriture de Notes est marquée"
+        );
+        from_settings.write(b"autre");
+        assert!(
+            !from_notes.holds_volume(),
+            "une écriture d'ailleurs ne l'est pas"
+        );
+        from_settings.write_from_volume(b"collage-recopie");
+        assert!(from_notes.holds_volume(), "la marque suit la recopie");
+        inner.borrow_mut().forget_volume();
+        let mut out = Vec::new();
+        assert!(
+            inner.borrow_mut().read(&mut out, 100).is_err(),
+            "effacé : plus rien à coller"
+        );
+    }
+
     #[test]
     fn the_shared_clipboard_carries_text_between_clients() {
         let shared: Rc<RefCell<dyn Clipboard>> = Rc::new(RefCell::new(MemoryClipboard::default()));
-        let (mut one, mut two) = (Shared(Rc::clone(&shared)), Shared(shared));
+        let (mut one, mut two) = (Shared(Rc::clone(&shared), false), Shared(shared, false));
         let mut out = vec![1u8, 2];
         assert!(two.read(&mut out, 64).is_err() && out.is_empty());
         one.write(b"pain");
@@ -841,6 +997,119 @@ mod tests {
             autostart: &[],
         };
         BuiltIn::new(Assets { fonts, atlas }, Services::default(), &setup)
+    }
+
+    /// Verrouillé, « Fichiers » ne garde aucune copie des noms dans le magasin
+    /// de textes de sa fenêtre : ni la liste, ni le fil d'Ariane, ni ce que le
+    /// champ du nom ou la ligne d'état portaient (recherche dans toute la
+    /// réserve, pas seulement les effacements vus).
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, jaspe-ui (TextStore::set) et jaspe-widgets (List::set_model) parcourent l'effacement"
+    )]
+    fn the_explorer_leaves_no_name_in_its_text_store_when_locked() {
+        use crate::explorer::Explorer;
+        use crate::fake::MemoryFiles;
+        let built_in = built_in();
+        let mut ui = built_in.list_ui().unwrap();
+        let files: Rc<RefCell<dyn Files>> = Rc::new(RefCell::new(MemoryFiles::sample()));
+        let mut app = Explorer::open(
+            &mut ui,
+            files,
+            None,
+            (OpenSlot::default(), ClipSlot::default()),
+            &built_in.assets.atlas,
+        )
+        .unwrap();
+        let mut work = ui.default_work();
+        ui.frame(crate::explorer::SIZE, &mut work).unwrap();
+        // Dans le dossier « documents » : ses noms et le fil d'Ariane.
+        ui.dispatch(
+            Input::KeyDown(jaspe_ui::Key::Enter, jaspe_ui::Mods::NONE),
+            &mut NoClipboard,
+            &mut work,
+        )
+        .unwrap();
+        for a in ui.drain_actions().collect::<Vec<_>>() {
+            app.action(&mut ui, a);
+        }
+        ui.frame(crate::explorer::SIZE, &mut work).unwrap();
+        assert!(
+            ui.texts_mut().residue(b"courses.txt") >= 1,
+            "le détecteur voit le nom montré"
+        );
+        assert!(app.volume_locked(&mut ui, true));
+        ui.frame(crate::explorer::SIZE, &mut work).unwrap();
+        for needle in ["courses.txt", "lettre.txt", "documents", "images"] {
+            assert_eq!(ui.texts_mut().residue(needle.as_bytes()), 0, "{needle}");
+        }
+    }
+
+    /// « Notes » verrouillé : les lignes du document, ce qui était tapé dans le
+    /// champ et le titre ne restent dans aucun texte du magasin. Fermer puis
+    /// « Annuler » ne recrée pas de champ de saisie.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, jaspe-ui (TextStore::set) et jaspe-widgets (List::set_model) parcourent l'effacement"
+    )]
+    fn notes_leaves_no_line_in_its_text_store_and_makes_no_field_when_locked() {
+        use crate::fake::MemoryFiles;
+        let built_in = built_in();
+        let mut ui = built_in.list_ui().unwrap();
+        let files: Rc<RefCell<dyn Files>> = Rc::new(RefCell::new(MemoryFiles::sample()));
+        let mut app = Notes::open(&mut ui, Some(files), Some("documents/courses.txt")).unwrap();
+        let mut work = ui.default_work();
+        ui.frame(crate::notes::SIZE, &mut work).unwrap();
+        // Une ligne tapée puis validée (document modifié), une autre tapée
+        // dans le champ.
+        for c in "pierre-de-silex".chars() {
+            ui.dispatch(Input::Text(c), &mut NoClipboard, &mut work)
+                .unwrap();
+        }
+        assert!(ui.texts_mut().residue(b"pierre-de-silex") >= 1);
+        ui.dispatch(
+            Input::KeyDown(jaspe_ui::Key::Enter, jaspe_ui::Mods::NONE),
+            &mut NoClipboard,
+            &mut work,
+        )
+        .unwrap();
+        for a in ui.drain_actions().collect::<Vec<_>>() {
+            app.action(&mut ui, a);
+        }
+        ui.frame(crate::notes::SIZE, &mut work).unwrap();
+        for c in "brouillon-du-champ".chars() {
+            ui.dispatch(Input::Text(c), &mut NoClipboard, &mut work)
+                .unwrap();
+        }
+        // Un retour arrière laisse la fin effacée derrière la longueur : elle
+        // n'y reste pas non plus.
+        for _ in 0..8 {
+            ui.dispatch(
+                Input::KeyDown(jaspe_ui::Key::Backspace, jaspe_ui::Mods::NONE),
+                &mut NoClipboard,
+                &mut work,
+            )
+            .unwrap();
+        }
+        assert_eq!(ui.texts_mut().residue(b"du-champ"), 0, "fin du brouillon");
+        assert!(app.volume_locked(&mut ui, true));
+        ui.frame(crate::notes::SIZE, &mut work).unwrap();
+        for needle in ["pierre-de-silex", "brouillon", "café", "courses"] {
+            assert_eq!(ui.texts_mut().residue(needle.as_bytes()), 0, "{needle}");
+        }
+        // Fermer (la question), puis annuler : pas de champ recréé.
+        let fields = |ui: &Ui<'static, 'static>| {
+            ui.children(ui.root())
+                .flat_map(|c| ui.children(c).collect::<Vec<_>>())
+                .filter(|w| ui.get::<jaspe_widgets::TextField>(*w).is_some())
+                .count()
+        };
+        assert!(!app.close(&mut ui), "un texte modifié pose la question");
+        app.cancel(&mut ui);
+        ui.frame(crate::notes::SIZE, &mut work).unwrap();
+        assert_eq!(fields(&ui), 0, "aucune frappe ne peut entrer verrouillé");
     }
 
     /// À la taille qu'elle demande, chaque application montre tout son

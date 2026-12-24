@@ -14,7 +14,8 @@ use jaspe_geom::{Point, Rect};
 use jaspe_testkit::Rng;
 use jaspe_theme::{Theme, Token};
 use jaspe_ui::{
-    ActionKind, Axis, Button as Mouse, Dir, Input, Item, Key, MemoryClipboard, Mods, Ui, WidgetId,
+    ActionKind, Axis, Button as Mouse, Dir, Input, Item, Key, MemoryClipboard, Mods, Reply, Ui,
+    WidgetId,
 };
 use jaspe_widgets::{List, ListModel, MAX_POOL, MAX_ROWS};
 
@@ -913,9 +914,9 @@ fn a_row_chosen_by_the_program_is_brought_into_view() {
     frame(&mut ui, W, H);
     assert_eq!(list(&ui, l).offset(), 7 * 32 + 3200);
     // Un modèle neuf repart du haut, sans rangée à montrer.
-    ui.update::<List, _>(l, |li, _| {
+    ui.update::<List, _>(l, |li, texts| {
         li.select(Some(150));
-        li.set_model(Box::new(vec!["a".to_owned(); 100]));
+        li.set_model(texts, Box::new(vec!["a".to_owned(); 100]));
         (jaspe_ui::Reply::REPAINT, ())
     })
     .unwrap();
@@ -945,4 +946,125 @@ fn a_second_click_on_the_chosen_row_activates_it() {
     // Une autre rangée : choisie, pas activée.
     assert_eq!(click(&mut ui, at(4)), [ActionKind::Selected(4)]);
     assert_eq!(list(&ui, l).selected(), Some(4));
+}
+
+/// Changer le modèle efface les rangées déjà montrées : aucune ne reste dans
+/// la réserve de textes du magasin (recherche dans toute la réserve, pas
+/// seulement les effacements vus).
+#[test]
+fn replacing_the_model_leaves_no_row_in_the_text_store() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 50, false);
+    assert!(
+        ui.texts_mut().residue("Rangée 3".as_bytes()) >= 1,
+        "le détecteur voit la rangée montrée"
+    );
+    ui.update::<List, _>(l, |li, texts| {
+        li.set_model(texts, Box::new(vec!["Volume verrouillé".to_owned()]));
+        (jaspe_ui::Reply::REPAINT, ())
+    })
+    .unwrap();
+    // Avant même le dessin suivant : plus aucune copie.
+    for row in 0..8 {
+        let needle = format!("Rangée {row}");
+        assert_eq!(ui.texts_mut().residue(needle.as_bytes()), 0, "{needle}");
+    }
+    frame(&mut ui, W, H);
+    assert_eq!(ui.texts_mut().residue("Rangée".as_bytes()), 0);
+}
+
+/// La copie de travail de la liste (la dernière rangée relue du modèle) ne
+/// garde rien derrière elle : une rangée plus longue que la suivante est mise
+/// à zéro avant que la suivante soit écrite, et le changement de modèle la
+/// vide.
+#[test]
+fn the_scratch_row_keeps_nothing_behind_it_and_is_emptied_by_a_new_model() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 50, false);
+    assert!(
+        list(&ui, l).scratch_residue("Rangée".as_bytes()),
+        "le détecteur voit la dernière rangée relue"
+    );
+    // Une rangée longue puis une courte : la fin de la longue ne reste pas.
+    ui.update::<List, _>(l, |li, texts| {
+        li.set_model(
+            texts,
+            Box::new(vec![
+                "Rangée très longue qui dépasse toutes les suivantes".to_owned(),
+                "Rangée 1".to_owned(),
+            ]),
+        );
+        (jaspe_ui::Reply::REPAINT, ())
+    })
+    .unwrap();
+    assert!(!list(&ui, l).scratch_residue("Rangée".as_bytes()), "vidée");
+    frame(&mut ui, W, H);
+    assert!(list(&ui, l).scratch_residue("Rangée 1".as_bytes()));
+    assert!(!list(&ui, l).scratch_residue("dépasse".as_bytes()));
+}
+
+/// Une liste détruite (fenêtre fermée, volume ouvert) ne rend pas au tas la
+/// dernière rangée relue : sa copie de travail est mise à zéro à la chute. La
+/// dernière rangée est vue deux fois par le témoin (sa case et cette copie).
+#[test]
+fn a_dropped_list_wipes_its_scratch_row() {
+    let env = Env::new();
+    let (ui, _l, _) = setup(&env, 50, false);
+    jaspe_wipe::witness::reset();
+    drop(ui);
+    let most = (0..50)
+        .map(|row| jaspe_wipe::witness::count(format!("Rangée {row}").as_bytes()))
+        .max()
+        .unwrap_or(0);
+    assert!(most >= 2, "la copie de travail est effacée à la chute");
+}
+
+/// Modèle qui écrit chaque rangée octet par octet (« Pièce n »).
+struct Pieces;
+
+impl ListModel for Pieces {
+    fn len(&self) -> usize {
+        40
+    }
+
+    fn text(&self, index: usize, out: &mut Vec<u8>) {
+        for b in format!("Pièce {index} d'un nom du volume").bytes() {
+            out.push(b);
+        }
+    }
+}
+
+/// Un modèle qui écrit chaque rangée en plusieurs ajouts (le contrat : il
+/// allonge seulement) ne laisse rien dans la copie de travail finale : ni dans
+/// sa longueur, ni derrière, après un changement de modèle.
+#[test]
+fn a_model_that_writes_a_row_in_pieces_leaves_nothing_in_the_final_scratch() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let l = List::add(&mut ui, root, Box::new(Pieces), false).unwrap();
+    frame(&mut ui, W, H);
+    assert!(list(&ui, l).scratch_residue("Pièce".as_bytes()), "montrée");
+    ui.update::<List, _>(l, |li, texts| {
+        li.set_model(texts, Box::new(Vec::<String>::new()));
+        (Reply::default(), ())
+    })
+    .unwrap();
+    assert!(!list(&ui, l).scratch_residue("Pièce".as_bytes()));
+}
+
+/// La recherche dans la copie de travail ne lit que de la mémoire
+/// initialisée : une rangée de 9 octets puis une de 10 (la capacité a grossi
+/// sans que tout y soit écrit) ne la fait pas lire plus loin que ce qui a été
+/// écrit.
+#[test]
+fn the_scratch_search_reads_only_what_was_written() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let rows = vec!["123456789".to_owned(), "0123456789".to_owned()];
+    let l = List::add(&mut ui, root, Box::new(rows), false).unwrap();
+    frame(&mut ui, W, H);
+    assert!(list(&ui, l).scratch_residue(b"0123456789"));
+    assert!(!list(&ui, l).scratch_residue(b"absent"));
 }

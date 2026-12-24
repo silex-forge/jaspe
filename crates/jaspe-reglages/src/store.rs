@@ -277,6 +277,17 @@ impl Store {
         Ok(())
     }
 
+    /// Remet toutes les clés à leur valeur de départ, sans contrôle de
+    /// droit ; les abonnés l'apprennent comme d'un changement ordinaire.
+    pub(crate) fn reset_all(&mut self) {
+        for index in 0..self.entries.len() {
+            let Some(initial) = self.entries.get(index).map(|e| Value::from(e.def.initial)) else {
+                continue;
+            };
+            self.put(index, initial);
+        }
+    }
+
     /// Toutes les clés et leurs valeurs, sans contrôle de droit (écriture
     /// du fichier par le service).
     pub(crate) fn entries(&self) -> impl Iterator<Item = (&'static KeyDef, &Value)> + '_ {

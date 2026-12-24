@@ -274,6 +274,16 @@ struct Snapshot {
     rows: Vec<(String, String, Option<IconId>)>,
 }
 
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        // Noms et titres des fenêtres (des contenus du volume) : mis à zéro.
+        for (name, title, _) in &mut self.rows {
+            jaspe_wipe::wipe(&mut core::mem::take(name).into_bytes());
+            jaspe_wipe::wipe(&mut core::mem::take(title).into_bytes());
+        }
+    }
+}
+
 impl WindowList for Snapshot {
     fn len(&self) -> usize {
         self.rows.len()
@@ -408,6 +418,9 @@ pub struct Desktop<'f, 'a> {
     switcher_id: WidgetId,
     /// Fenêtres du sélecteur ouvert, dans l'ordre montré.
     switching: Vec<WindowId>,
+    /// Le sélecteur vient de se fermer : ses textes sont à mettre à zéro dès
+    /// que le choix qu'il porte a été pris (fin du tour, pas avant).
+    switcher_stale: bool,
     /// Leurs aperçus, pris à l'ouverture du sélecteur.
     previews: Vec<Surface>,
     /// Surface montrée par-dessus le bureau au dernier passage.
@@ -611,6 +624,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             switcher,
             switcher_id,
             switching: Vec::new(),
+            switcher_stale: false,
             previews: Vec::new(),
             shown: Mode::Normal,
             overlay: Mode::Normal,
@@ -1054,7 +1068,11 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Ui`].
     pub fn set_title(&mut self, id: WindowId, title: &str) -> Result<(), DesktopError> {
         let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
-        f.title = String::from(clip(title, crate::chrome::MAX_TITLE_BYTES));
+        let old = core::mem::replace(
+            &mut f.title,
+            String::from(clip(title, crate::chrome::MAX_TITLE_BYTES)),
+        );
+        jaspe_wipe::wipe(&mut old.into_bytes());
         let mut work = f.ui.default_work();
         TitleBar::set_title(&mut f.ui, f.bar, title, &mut work)?;
         self.layout()
@@ -1159,6 +1177,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
             }
         }
         self.sync_mode()?;
+        if self.switcher_stale && self.shown != Mode::Switcher {
+            self.forget_switcher_texts()?;
+        }
         self.sync_frames()?;
         self.layout()
     }
@@ -1278,6 +1299,14 @@ impl<'f, 'a> Desktop<'f, 'a> {
         if mode != Mode::Normal {
             self.overlay = mode;
         }
+        // Un sélecteur qui se ferme (ou se rouvre) ne garde pas ses aperçus :
+        // ils portaient le contenu des fenêtres.
+        if mode != Mode::Switcher {
+            self.wipe_previews();
+            // Le choix du sélecteur (Alt relâché) est pris après ce
+            // changement de mode : ses textes sont mis à zéro en fin de tour.
+            self.switcher_stale = true;
+        }
         self.damage_all();
         match mode {
             Mode::Normal => {}
@@ -1292,41 +1321,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 self.launcher
                     .set_focus(Some(self.launcher_id), true, &mut work)?;
             }
-            Mode::Switcher => {
-                self.switching = self
-                    .seat
-                    .stack()
-                    .recent()
-                    .iter()
-                    .copied()
-                    .take(MAX_WINDOWS)
-                    .collect();
-                let fill = self.color(Token::Champ);
-                // Une fenêtre dont l'aperçu est refusé sort du sélecteur :
-                // les rangs de la liste et des aperçus restent les mêmes.
-                let shown: Vec<(WindowId, Surface)> = self
-                    .switching
-                    .iter()
-                    .filter_map(|w| Some((*w, preview(&self.frame(*w)?.buffer, fill)?)))
-                    .collect();
-                self.switching = shown.iter().map(|s| s.0).collect();
-                let rows = self
-                    .switching
-                    .iter()
-                    .filter_map(|w| self.frame(*w))
-                    .map(|f| (f.app.clone(), f.title.clone(), f.icon))
-                    .collect();
-                self.previews = shown.into_iter().map(|s| s.1).collect();
-                self.switcher
-                    .update::<Switcher, _>(self.switcher_id, |s, _| {
-                        s.set_model(Box::new(Snapshot { rows }));
-                        (Reply::RELAYOUT, ())
-                    })?;
-                frame_ui(&mut self.switcher, self.seat.screen())?;
-                let mut work = self.switcher.default_work();
-                self.switcher
-                    .set_focus(Some(self.switcher_id), true, &mut work)?;
-            }
+            Mode::Switcher => self.build_switcher()?,
         }
         let open = mode == Mode::Launcher;
         self.panel.update::<LogoButton, _>(self.logo, |b, _| {
@@ -1334,6 +1329,100 @@ impl<'f, 'a> Desktop<'f, 'a> {
             (Reply::REPAINT, ())
         })?;
         Ok(())
+    }
+
+    /// Fige la liste des fenêtres du sélecteur et prend leurs aperçus.
+    fn build_switcher(&mut self) -> Result<(), DesktopError> {
+        self.wipe_previews();
+        self.switcher_stale = false;
+        self.switching = self
+            .seat
+            .stack()
+            .recent()
+            .iter()
+            .copied()
+            .take(MAX_WINDOWS)
+            .collect();
+        let fill = self.color(Token::Champ);
+        // Une fenêtre dont l'aperçu est refusé sort du sélecteur :
+        // les rangs de la liste et des aperçus restent les mêmes.
+        let shown: Vec<(WindowId, Surface)> = self
+            .switching
+            .iter()
+            .filter_map(|w| Some((*w, preview(&self.frame(*w)?.buffer, fill)?)))
+            .collect();
+        self.switching = shown.iter().map(|s| s.0).collect();
+        let rows = self
+            .switching
+            .iter()
+            .filter_map(|w| self.frame(*w))
+            .map(|f| (f.app.clone(), f.title.clone(), f.icon))
+            .collect();
+        self.previews = shown.into_iter().map(|s| s.1).collect();
+        self.switcher
+            .update::<Switcher, _>(self.switcher_id, |s, _| {
+                s.set_model(Box::new(Snapshot { rows }));
+                (Reply::RELAYOUT, ())
+            })?;
+        frame_ui(&mut self.switcher, self.seat.screen())?;
+        let mut work = self.switcher.default_work();
+        self.switcher
+            .set_focus(Some(self.switcher_id), true, &mut work)?;
+        Ok(())
+    }
+
+    /// Met à zéro les aperçus du sélecteur (pixels du contenu des fenêtres)
+    /// et les lâche.
+    fn wipe_previews(&mut self) {
+        for p in &mut self.previews {
+            p.wipe();
+        }
+        self.previews.clear();
+    }
+
+    /// Le volume vient de se verrouiller : la fenêtre `id` reprend son nom
+    /// d'application pour titre (le titre d'un document est un contenu du
+    /// volume), et les aperçus du sélecteur, s'il est ouvert, sont refaits
+    /// depuis les tampons déjà effacés.
+    ///
+    /// # Errors
+    /// [`DesktopError::UnknownWindow`] ; celles de [`Desktop::set_title`].
+    pub fn forget_window_title(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        self.set_title(id, "")
+    }
+
+    /// Les aperçus du sélecteur sont effacés, et refaits s'il est ouvert ;
+    /// tout l'écran est à recomposer.
+    ///
+    /// # Errors
+    /// Celles du sélecteur.
+    pub fn forget_previews(&mut self) -> Result<(), DesktopError> {
+        if self.shown == Mode::Switcher {
+            self.build_switcher()?;
+        } else {
+            self.wipe_previews();
+            self.forget_switcher_texts()?;
+        }
+        self.damage_all();
+        Ok(())
+    }
+
+    /// Le sélecteur fermé ne garde pas les noms ni les titres de sa dernière
+    /// ouverture.
+    fn forget_switcher_texts(&mut self) -> Result<(), DesktopError> {
+        self.switcher_stale = false;
+        self.switcher
+            .update::<Switcher, _>(self.switcher_id, |s, texts| {
+                s.forget(texts);
+                (Reply::REPAINT, ())
+            })?;
+        Ok(())
+    }
+
+    /// Titre de la fenêtre `id`.
+    #[must_use]
+    pub fn title(&self, id: WindowId) -> Option<&str> {
+        self.frame(id).map(|f| f.title.as_str())
     }
 
     /// Les barres de titre et les boutons du panneau suivent l'état que le

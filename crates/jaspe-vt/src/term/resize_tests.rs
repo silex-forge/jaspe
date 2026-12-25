@@ -137,8 +137,8 @@ fn resize_shrink_clamps_cursor_and_region() {
     feed(&mut t, "x");
     assert_eq!(
         t.text(),
-        vec!["", "   x"],
-        "écrire après resize ne panique pas"
+        vec!["", "x"],
+        "le curseur rendu était au-delà de la dernière colonne : à la ligne"
     );
 }
 
@@ -346,4 +346,85 @@ fn a_resize_under_the_alt_screen_keeps_the_scrolled_view() {
     t.resize(8, 4);
     feed(&mut t, "\x1b[?1049l");
     assert_eq!(first_shown(&t), "l2");
+}
+
+/// À largeur égale, une ligne pleine garde son retour en attente : le
+/// caractère suivant va à la ligne au lieu d'écraser le dernier.
+#[test]
+fn rows_only_change_keeps_the_pending_wrap() {
+    for rows in [2, 5] {
+        let mut t = term(4, 3);
+        feed(&mut t, "abcd");
+        assert!(t.cursor().pending_wrap);
+        t.resize(4, rows);
+        feed(&mut t, "e");
+        assert_eq!(t.text()[..2], ["abcd", "e"], "{rows} rangées");
+        // De même dans l'écran alternatif, et pour le curseur sauvegardé.
+        let mut t = term(4, 3);
+        feed(&mut t, "abcd\x1b[?1049h\x1b[Hwxyz");
+        t.resize(4, rows);
+        feed(&mut t, "!");
+        assert_eq!(t.text()[..2], ["wxyz", "!"], "{rows} rangées");
+        feed(&mut t, "\x1b[?1049le");
+        assert_eq!(t.text()[..2], ["abcd", "e"], "{rows} rangées");
+    }
+}
+
+/// La cellule du curseur partie, le retour en attente n'a plus de sens.
+#[test]
+fn a_cursor_moved_by_the_change_wraps_no_more() {
+    let mut t = term(4, 3);
+    feed(&mut t, "\x1b[?1049h\x1b[3;1Hwxyz");
+    t.resize(4, 2);
+    assert_eq!((t.cursor().row, t.cursor().pending_wrap), (1, false));
+}
+
+/// Rétrécir en hauteur ne perd aucune ligne, où que soit le curseur : le
+/// haut part dans l'historique, et revient en agrandissant.
+#[test]
+fn fewer_rows_lose_no_line_below_the_cursor() {
+    for (at, alt) in [(1, false), (2, false), (4, false), (1, true)] {
+        let mut t = term(4, 4);
+        feed(&mut t, &format!("a\r\nb\r\nc\r\nd\x1b[{at}H"));
+        if alt {
+            feed(&mut t, "\x1b[?1049hvi");
+        }
+        t.resize(4, 2);
+        t.resize(4, 1);
+        t.resize(4, 4);
+        if alt {
+            assert_eq!(t.text()[0], "vi");
+            feed(&mut t, "\x1b[?1049l");
+        }
+        assert_eq!(t.text(), ["a", "b", "c", "d"], "curseur en {at}, {alt}");
+        assert!(t.scrollback().is_empty());
+    }
+}
+
+/// Des rangées vides sous le texte partent sans toucher l'historique.
+#[test]
+fn fewer_rows_drop_the_blank_ones_first() {
+    let mut t = term(4, 4);
+    feed(&mut t, "a\r\nb\x1b[H");
+    t.resize(4, 2);
+    assert_eq!(t.text(), ["a", "b"]);
+    assert!(t.scrollback().is_empty());
+    assert_eq!(t.cursor().row, 0);
+}
+
+#[test]
+fn max_rows_is_the_most_that_fits() {
+    let (history, bytes) = (3 << 20, 39 << 20);
+    for cols in [1, 80, 626, 5000] {
+        let rows = crate::Term::max_rows(cols, history, bytes);
+        assert!(
+            crate::Term::peak_bytes(cols, rows, history) <= bytes,
+            "{cols}"
+        );
+        assert!(
+            crate::Term::peak_bytes(cols, rows + 1, history) > bytes,
+            "{cols}"
+        );
+    }
+    assert_eq!(crate::Term::max_rows(80, history, 0), 1);
 }

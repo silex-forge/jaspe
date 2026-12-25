@@ -526,6 +526,7 @@ jaspe-bureau --lib settings::tests::the_mouse_settings_are_written_and_restored
 jaspe-bureau --lib settings::tests::the_terminal_settings_are_written_and_restored
 jaspe-bureau --lib settings::tests::the_level_decides_what_every_page_shows
 jaspe-bureau --lib settings::tests::the_search_says_at_which_level_a_setting_is
+jaspe-bureau --lib settings::tests::a_changed_setting_is_never_hidden
 jaspe-bureau --lib settings::tests::an_unanswered_scale_goes_back
 jaspe-bureau --lib settings::tests::a_scale_is_kept_only_when_told_so
 jaspe-bureau --lib settings::tests::a_scale_too_big_for_the_screen_is_refused
@@ -564,6 +565,7 @@ jaspe-bureau --test=reglages the_level_changes_the_pages_and_the_open_help
 jaspe-bureau --lib apps::tests::every_help_window_fits_and_follows_the_level
 # Ignoré sous Miri seulement — écrans de 1280 × 720 ; sur l'hôte ; sous Miri, the_help_button_is_only_there_when_asked (tests/seat.rs) parcourt le bouton et la touche
 jaspe-desktop --test=session the_question_mark_opens_the_help_of_the_application
+jaspe-desktop --test=session the_help_never_takes_the_keyboard_from_a_secret
 # Ignoré sous Miri seulement — session complète sur des écrans jusqu'à 1920 × 1200 ; sur l'hôte ; sous Miri, no_window_leaves_a_smaller_area (tests/stack.rs) parcourt le calcul
 jaspe-desktop --test=preferences no_window_leaves_the_screen_at_any_scale
 jaspe-desktop --test=preferences a_scale_too_big_for_a_screen_comes_back_on_a_larger_one

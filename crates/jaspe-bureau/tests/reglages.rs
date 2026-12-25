@@ -433,10 +433,16 @@ fn wifi_asks_a_passphrase_refuses_a_wrong_one_and_connects() {
     let s = net.borrow_mut().status().unwrap();
     assert_eq!(s.prompt, Some(jaspe_reseau::Prompt::Rejected));
     assert_digest("reglages_reseau_phrase_refusee", &pnm(&bench.display));
-    bench.type_text(core::str::from_utf8(HOME_SECRET).unwrap());
+    // Silex + H au milieu de la phrase n'ouvre pas l'aide, qui prendrait la
+    // suite : la phrase arrive entière.
+    let (start, end) = core::str::from_utf8(HOME_SECRET).unwrap().split_at(3);
+    bench.type_text(start);
+    bench.chord(&[SILEX], H);
+    bench.type_text(end);
     bench.tap(ENTER);
     session.run(&mut bench).unwrap();
     session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 1);
     let s = net.borrow_mut().status().unwrap();
     assert_eq!((s.phase, s.ssid.as_deref()), (Phase::Connected, Some(HOME)));
     assert_digest("reglages_reseau_connecte", &pnm(&bench.display));

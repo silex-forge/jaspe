@@ -18,7 +18,7 @@ use jaspe_ui::{
     Action, Align, Axis, Clipboard, Edges, GlyphCache, Images, Input, Kind, MemoryClipboard,
     NoClipboard, Resources, Space, Style, Ui, UiError,
 };
-use jaspe_widgets::{AppList, Label, List, ListModel, Tips};
+use jaspe_widgets::{AppList, Label, List, ListModel, SecretField, Tips};
 
 use crate::Assets;
 use crate::explorer::{self, ClipSlot, Explorer};
@@ -493,16 +493,23 @@ impl BuiltIn {
         } else {
             "Terminal"
         };
-        let session: Box<dyn TermSession> = match (program, self.services.journal.as_mut()) {
-            (Some(program), _) => program,
-            (None, Some(journal)) => Box::new(JournalSession::new(journal())),
-            (None, None) => Box::new(EchoSession::new()),
-        };
+        let (session, guide): (Box<dyn TermSession>, _) =
+            match (program, self.services.journal.as_mut()) {
+                (Some(program), _) => (program, None),
+                (None, Some(journal)) => (
+                    Box::new(JournalSession::new(journal())),
+                    Some(help::JOURNAL),
+                ),
+                (None, None) => (Box::new(EchoSession::new()), Some(help::ECHO)),
+            };
         let mut client = Terminal::new(session, Rc::clone(&self.clipboard))?
             .with_wheel(Rc::clone(&self.follower.lines))
             .with_options(Rc::clone(&self.follower.terminal), self.blinker.clone());
         if let Some(spawn) = &self.spawn {
             client = client.with_program(Rc::clone(spawn));
+        }
+        if let Some(rank) = guide.and_then(|g| self.help(g)) {
+            client = client.with_help(rank);
         }
         Some(Launched {
             app: String::from(name),
@@ -591,10 +598,16 @@ impl BuiltIn {
             .ok()?;
         let client = HelpApp::open(&mut ui, app, Rc::clone(&self.follower.level)).ok()??;
         let catalog = Catalog::new(&self.assets.atlas);
+        // Les fenêtres sans programme ont le nom de ce qu'elles montrent.
+        let (title, icon) = match app {
+            help::JOURNAL => ("Journal du système", TERMINAL),
+            help::ECHO => ("Session d'écho", TERMINAL),
+            _ => (catalog.name(app), app),
+        };
         Some(Launched {
             app: String::from("Aide"),
-            title: String::from(catalog.name(app)),
-            icon: catalog.icon(app),
+            title: String::from(title),
+            icon: catalog.icon(icon),
             size: help::SIZE,
             min: help::MIN,
             client: Box::new(UiClient::new(ui, client).with_tips(self.tips())),
@@ -1079,6 +1092,11 @@ impl<A: App> Client for UiClient<A> {
         self.app.shows_volume()
     }
 
+    /// Le curseur est dans un champ masqué, quelle que soit l'application.
+    fn typing_secret(&self) -> bool {
+        (self.ui.focused()).is_some_and(|id| self.ui.get::<SecretField>(id).is_some())
+    }
+
     fn may_close(&mut self) -> bool {
         !self.held
     }
@@ -1278,8 +1296,8 @@ pub(crate) mod tests {
         let mut built_in = built_in();
         let mut failures = std::collections::BTreeSet::new();
         let look = Look::default();
-        for app in 0..=SECURITY {
-            let expected = app <= MONITOR && app != ABOUT;
+        for app in (0..=SECURITY).chain([help::JOURNAL, help::ECHO]) {
+            let expected = (app <= MONITOR || app > SECURITY) && app != ABOUT;
             assert_eq!(built_in.help(app).is_some(), expected, "{app}");
             let Some(rank) = built_in.help(app) else {
                 assert!(built_in.launch(HELP + app).is_none());
@@ -1339,9 +1357,21 @@ pub(crate) mod tests {
         let mut built_in = built_in();
         built_in.services.journal =
             Some(Box::new(|| Box::new(crate::terminal::MemoryJournal::new())));
-        assert_eq!(built_in.launch(TERMINAL).unwrap().app, "Journal du système");
+        let journal = built_in.launch(TERMINAL).unwrap();
+        assert_eq!(journal.app, "Journal du système");
         built_in.services.journal = None;
-        assert_eq!(built_in.launch(TERMINAL).unwrap().app, "Terminal");
+        let echo = built_in.launch(TERMINAL).unwrap();
+        assert_eq!(echo.app, "Terminal");
+        // Chacune a son aide, qui ne promet aucune commande.
+        for (window, title) in [(journal, "Journal du système"), (echo, "Session d'écho")] {
+            let help = built_in.launch(window.client.help().unwrap()).unwrap();
+            assert_eq!((help.app.as_str(), help.title.as_str()), ("Aide", title));
+        }
+        // Avec un programme, l'aide du Terminal.
+        built_in.spawn = Some(Rc::new(RefCell::new(Box::new(|| {
+            Some(Box::new(EchoSession::new()) as Box<dyn TermSession>)
+        }))));
+        assert_eq!(built_in.launch(TERMINAL).unwrap().client.help(), None);
     }
 
     fn built_in() -> BuiltIn {

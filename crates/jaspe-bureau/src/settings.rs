@@ -640,7 +640,7 @@ impl SettingsApp {
 
     /// Remplit la barre : les catégories, ou ce que la recherche trouve.
     fn refill(&mut self, ui: &mut Ui<'static, 'static>, query: &str) {
-        self.rows = targets(query, self.level);
+        self.rows = targets(query, self.level, |key| self.changed(key));
         let rows = self
             .rows
             .iter()
@@ -676,13 +676,24 @@ impl SettingsApp {
             // Caché à ce niveau : dire où le trouver, pas qu'il n'existe pas.
             let higher = Level::ALL
                 .into_iter()
-                .find(|l| !targets(query, *l).is_empty());
+                .find(|l| !targets(query, *l, |_| false).is_empty());
             let title = match higher {
                 Some(l) => format!("« {query} » : au niveau {}, dans Général", l.name()),
                 None => format!("Aucun réglage pour « {query} »"),
             };
             set_label(ui, self.title, &title);
+        } else {
+            // La page montrée n'a peut-être pas changé, elle : son titre si.
+            set_label(ui, self.title, self.current.name());
         }
+    }
+
+    /// La clé `key` a-t-elle quitté sa valeur de départ ? Le niveau ne la
+    /// cache plus.
+    fn changed(&self, key: &str) -> bool {
+        let held = self.settings.try_borrow_mut().ok();
+        let held = held.and_then(|mut s| s.get(key).ok());
+        guide::key(key).is_some_and(|d| held.is_some_and(|v| v != Value::from(d.initial)))
     }
 
     /// Montre le panneau de `category`.
@@ -727,7 +738,10 @@ impl SettingsApp {
     /// Le réglage de la clé `key`, s'il paraît à ce niveau : son libellé, son
     /// contrôle, ce que [`guide`] en dit.
     fn setting(&mut self, ui: &mut Ui<'static, 'static>, key: &str) -> Result<(), UiError> {
-        let (Some(def), Some(shown)) = (guide::key(key), guide::explain(key, self.level)) else {
+        let (Some(def), Some(shown)) = (
+            guide::key(key),
+            guide::explain(key, self.level, self.changed(key)),
+        ) else {
             self.hidden = self.hidden.saturating_add(1);
             return Ok(());
         };
@@ -850,7 +864,7 @@ impl SettingsApp {
         ui: &mut Ui<'static, 'static>,
         id: &str,
     ) -> Result<Option<WidgetId>, UiError> {
-        let Some(shown) = guide::explain(id, self.level) else {
+        let Some(shown) = guide::explain(id, self.level, false) else {
             self.hidden = self.hidden.saturating_add(1);
             return Ok(None);
         };
@@ -1166,7 +1180,7 @@ impl SettingsApp {
         id: &str,
         keys: &'static [&'static str],
     ) -> Result<(), UiError> {
-        let Some(shown) = guide::explain(id, self.level) else {
+        let Some(shown) = guide::explain(id, self.level, false) else {
             self.hidden = self.hidden.saturating_add(1);
             return Ok(());
         };
@@ -1246,7 +1260,7 @@ impl SettingsApp {
             ),
             Err(e) => ("chiffrement-muet", e.text()),
         };
-        let Some(shown) = guide::explain(id, self.level) else {
+        let Some(shown) = guide::explain(id, self.level, false) else {
             return Ok(());
         };
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
@@ -1570,8 +1584,8 @@ fn refusal(e: Error) -> String {
 
 /// Les rangées de la barre pour `query` : les catégories quand elle est
 /// vide ; sinon les catégories, clés et réglages sans clé qui répondent et
-/// qui paraissent à ce niveau.
-fn targets(query: &str, level: Level) -> Vec<Target> {
+/// qui paraissent à ce niveau, ou que `changed` dit modifiées.
+fn targets(query: &str, level: Level, changed: impl Fn(&str) -> bool) -> Vec<Target> {
     let query = query.trim();
     if query.is_empty() {
         return Category::ALL.iter().map(|c| Target::Category(*c)).collect();
@@ -1587,14 +1601,14 @@ fn targets(query: &str, level: Level) -> Vec<Target> {
     for def in DESKTOP_SCHEMA.keys {
         if let Some(c) = Category::of(def.id)
             && matches(def, query)
-            && guide::visible(def.id, level)
+            && guide::visible(def.id, level, changed(def.id))
         {
             out.push(Target::Key(c, def.id));
         }
     }
     for (i, (c, name, words, topic)) in ITEMS.iter().enumerate() {
         let found = contains_folded(name, query) || words.iter().any(|w| contains_folded(w, query));
-        if found && guide::visible(topic, level) {
+        if found && guide::visible(topic, level, false) {
             out.push(Target::Item(*c, i));
         }
     }
@@ -1964,10 +1978,26 @@ mod tests {
             (3840, 2400),
         ];
         let mut shown = 0;
-        for (level, category) in Level::ALL
+        // Puis les pages que des réglages modifiés allongent.
+        let longer = [
+            (Level::Novice, Category::Desktop),
+            (Level::Novice, Category::Input),
+            (Level::Novice, Category::Terminal),
+            (Level::Intermediate, Category::Terminal),
+        ];
+        let pages = Level::ALL
             .into_iter()
-            .flat_map(|l| Category::ALL.map(|c| (l, c)))
-        {
+            .flat_map(|l| Category::ALL.map(|c| (l, c, false)))
+            .chain(longer.map(|(l, c)| (l, c, true)));
+        for (level, category, changed) in pages {
+            if changed {
+                let mut store = app.settings.borrow_mut();
+                for def in DESKTOP_SCHEMA.keys {
+                    if ![SCALE, LEVEL].contains(&def.id) {
+                        store.set(def.id, &another(def)).unwrap();
+                    }
+                }
+            }
             app.context.level.set(level);
             app.follow_level(&mut ui);
             app.show(&mut ui, category);
@@ -2376,6 +2406,50 @@ mod tests {
         assert!(title("clignotant").contains("au niveau Intermédiaire, dans Général"));
         assert!(title("rotation").contains("au niveau Expert, dans Général"));
         assert!(title("zzz").contains("Aucun réglage pour « zzz »"));
+        // Des résultats sur la page déjà montrée : son titre revient.
+        app.show(&mut ui, Category::Terminal);
+        app.refill(&mut ui, "clignotant");
+        app.refill(&mut ui, "Terminal");
+        assert!(!app.rows.is_empty());
+        assert!(!tree(&mut ui).contains("au niveau Intermédiaire, dans"));
+    }
+
+    /// Un réglage que le niveau cacherait paraît, expliqué, dès qu'il n'a
+    /// plus sa valeur de départ : rien n'agit sans se voir, et « Rétablir »
+    /// ne remet que ce qui est montré.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de guide.rs parcourent chaque sujet à chaque niveau"
+    )]
+    fn a_changed_setting_is_never_hidden() {
+        for (level, category, keys) in [
+            (Level::Novice, Category::Input, &MOUSE[..]),
+            (Level::Novice, Category::Terminal, &TERMINAL[..]),
+            (Level::Intermediate, Category::Terminal, &TERMINAL[..]),
+        ] {
+            let (mut ui, mut app) = open(at(level));
+            for key in keys {
+                app.show(&mut ui, category);
+                let def = guide::key(key).unwrap();
+                let hidden = !guide::visible(key, level, false);
+                let shown =
+                    |app: &SettingsApp| app.controls.iter().any(|c| c.1.key() == Some(*key));
+                assert_eq!(shown(&app), !hidden, "{key}");
+                app.settings.borrow_mut().set(key, &another(def)).unwrap();
+                app.show(&mut ui, category);
+                assert!(shown(&app), "{key} changé, {}", level.name());
+                let page = tree(&mut ui);
+                assert_eq!(page.contains("parce qu'il a été modifié"), hidden, "{key}");
+                app.refill(&mut ui, def.label.fr);
+                assert!(app.rows.contains(&Target::Key(category, key)), "{key}");
+                act(&mut ui, &mut app, ActionKind::Activated, |c| {
+                    matches!(c, Control::Reset(_))
+                });
+                assert_eq!(held(&app, key), Value::from(def.initial));
+                assert_eq!(shown(&app), !hidden, "{key} rétabli");
+            }
+        }
     }
 
     /// La recherche trouve les nouveaux panneaux par leurs mots.
@@ -2402,11 +2476,23 @@ mod tests {
             ("echelle", Category::Display),
         ] {
             assert!(
-                targets(query, Level::Expert)
+                targets(query, Level::Expert, |_| false)
                     .iter()
                     .any(|t| t.category() == category),
                 "« {query} »"
             );
+        }
+    }
+
+    /// Une valeur que `def` admet, autre que celle de départ.
+    fn another(def: &KeyDef) -> Value {
+        match (def.kind, Value::from(def.initial)) {
+            (Kind::Bool, Value::Bool(on)) => Value::Bool(!on),
+            (Kind::Int { max, .. }, _) => Value::Int(max),
+            (_, initial) => (def.choices().iter())
+                .map(|c| Value::Choice(c.id.into()))
+                .find(|v| *v != initial)
+                .unwrap(),
         }
     }
 

@@ -73,8 +73,11 @@ impl Options {
                 _ => return false,
             },
             (TERMINAL_BLINK, Value::Bool(on)) => self.blink = *on,
-            (TERMINAL_HISTORY, Value::Choice(id)) => match id.parse() {
-                Ok(lines) if lines <= HISTORY => self.history = lines,
+            (TERMINAL_HISTORY, Value::Choice(id)) => match id.as_str() {
+                "0" => self.history = 0,
+                "500" => self.history = 500,
+                "1000" => self.history = 1000,
+                "2000" => self.history = HISTORY,
                 _ => return false,
             },
             (TERMINAL_FOLLOW_OUTPUT, Value::Bool(on)) => self.follow_output = *on,
@@ -139,6 +142,10 @@ mod tests {
             (TERMINAL_CURSOR, Value::Choice(std::string::String::new())),
             (TERMINAL_HISTORY, Value::Choice("2001".into())),
             (TERMINAL_HISTORY, Value::Choice("-1".into())),
+            (TERMINAL_HISTORY, Value::Choice("1".into())),
+            (TERMINAL_HISTORY, Value::Choice("1999".into())),
+            (TERMINAL_HISTORY, Value::Choice("0500".into())),
+            (TERMINAL_HISTORY, Value::Choice("+500".into())),
             (
                 TERMINAL_HISTORY,
                 Value::Choice("99999999999999999999999".into()),

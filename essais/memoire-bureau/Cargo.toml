@@ -24,3 +24,8 @@ jaspe-geom = { path = "../../crates/jaspe-geom" }
 jaspe-raster = { path = "../../crates/jaspe-raster" }
 jaspe-ui = { path = "../../crates/jaspe-ui" }
 jaspe-vt = { path = "../../crates/jaspe-vt" }
+
+# Le témoin lit chaque octet rendu, et un essai dessine des millions de
+# glyphes : optimisé, il dure des secondes au lieu de minutes.
+[profile.dev]
+opt-level = 2

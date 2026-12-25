@@ -91,6 +91,21 @@ pub trait Client {
         false
     }
 
+    /// Le rang de l'aide qui convient à ce que la fenêtre montre, quand ce
+    /// n'est pas celle de son application ([`Shell::help`]) : un terminal
+    /// sans programme n'a pas de commandes. Par défaut : aucune à soi.
+    fn help(&self) -> Option<usize> {
+        None
+    }
+
+    /// Un secret se tape-t-il (phrase d'un réseau, d'un volume) ? Si oui, ni
+    /// le « ? » de la fenêtre ni Silex + H n'ouvrent son aide, qui prendrait
+    /// le clavier : la suite de la phrase se taperait ailleurs, en clair. Par
+    /// défaut : non.
+    fn typing_secret(&self) -> bool {
+        false
+    }
+
     /// Le bureau peut-il fermer la fenêtre ? Lu juste après
     /// [`ClientEvent::CloseRequested`]. `false` la retient — un document
     /// non enregistré, une question posée — : la fenêtre reste, et
@@ -962,8 +977,15 @@ impl<'f, 'a> Session<'f, 'a> {
                     },
                     DesktopEvent::Launch(app) => self.start(app)?,
                     DesktopEvent::Help(window) => {
-                        let app = self.clients.iter().find(|c| c.0 == window);
-                        if let Some(help) = app.and_then(|c| c.1).and_then(|a| self.shell.help(a)) {
+                        // Le clavier ne quitte ni un secret qui se tape, ni
+                        // une surface du système.
+                        let app = (self.clients.iter())
+                            .find(|c| c.0 == window && !c.2.typing_secret())
+                            .filter(|_| !self.desktop.seat().guarded());
+                        if let Some(help) = app.and_then(|c| {
+                            let app = c.1.and_then(|a| self.shell.help(a))?;
+                            Some(c.2.help().unwrap_or(app))
+                        }) {
                             self.start(help)?;
                         }
                     }

@@ -341,3 +341,46 @@ fn a_change_of_width_has_a_bounded_peak() {
         assert!(peak <= bound, "{name} : pic {peak} o, borne {bound}");
     }
 }
+
+/// Une fenêtre entière ne demande jamais plus que
+/// [`jaspe_bureau::terminal::WINDOW_BYTES`], image de la fenêtre à part :
+/// moteur, ce que le dessin retient, glyphes et tampon de lecture, les deux
+/// écrans et l'historique pleins de combinants, dessinés, puis redécoupés.
+/// La troisième fenêtre, plus grande qu'aucun écran courant, montre que le
+/// code borne la grille au lieu de compter sur la taille de l'écran.
+#[test]
+fn a_whole_window_has_a_bounded_peak() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let look = Look::default();
+    let marks = "\u{301}".repeat(8);
+    for (name, from, to) in [
+        ("626 × 140", Size::new(5030, 2816), Size::new(4000, 2816)),
+        ("élargie", Size::new(4000, 2816), Size::new(5030, 2816)),
+        ("démesurée", Size::new(9000, 5000), Size::new(5000, 9000)),
+    ] {
+        let mut first = Surface::new(from.width, from.height, Color::from_argb(0)).unwrap();
+        let mut second = Surface::new(to.width, to.height, Color::from_argb(0)).unwrap();
+        let cells = (from.width / 8 * (from.height / 20)) as usize;
+        // Des lettres de toutes sortes : le cache de glyphes se remplit aussi.
+        let dense: String = (0..cells)
+            .flat_map(|i| {
+                [char::from(b'!' + (i % 94) as u8)]
+                    .into_iter()
+                    .chain(marks.chars())
+            })
+            .collect();
+        let said = format!("{dense}\x1b[?1049h{dense}").leak();
+        let clipboard = Rc::new(RefCell::new(MemoryClipboard::default()));
+        let start = LIVE.load(Ordering::Relaxed);
+        PEAK.store(start, Ordering::Relaxed);
+        let mut t = Terminal::new(Box::new(Says(said.as_bytes())), clipboard).unwrap();
+        t.event(ClientEvent::Resized(from), &mut first, look);
+        while !t.poll(&mut first, look).is_empty() {}
+        t.event(ClientEvent::Resized(to), &mut second, look);
+        t.event(ClientEvent::Resized(from), &mut first, look);
+        let peak = PEAK.load(Ordering::Relaxed) - start;
+        let bound = jaspe_bureau::terminal::WINDOW_BYTES;
+        println!("{name} : {:?}, pic {peak} o gardés sous {bound}", t.grid());
+        assert!(peak <= bound, "{name} : pic {peak} o, borne {bound}");
+    }
+}

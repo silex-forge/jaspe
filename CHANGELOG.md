@@ -2,6 +2,21 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.80.1 — 2026-12-25 · « Rien de perdu, rien de caché »
+
+Sujet sensible (saisie d'un secret, mémoire bornée). Suites de la relecture indépendante de 0.79.0 et 0.80.0 : douze constats, tous corrigés.
+
+- **Mémoire d'un Terminal, borne tenue par le code** : 40 Mio par fenêtre (`terminal::WINDOW_BYTES`), écrans, historique, dessin, glyphes et lecture compris. L'image de la fenêtre s'y ajoute (4 octets par pixel, 32 Mio en 3 840 × 2 160). Le chiffre de 0.79.0 ne comptait pas tout et rien ne le garantissait au-delà de cet écran : une fenêtre de 9 000 × 5 000 pixels demandait 107 Mo. La grille a maintenant moins de lignes quand il le faut, le bas de la fenêtre restant vide, et le dessin ne copie plus l'écran entier.
+- **Corrigé : l'aide prenait le clavier pendant la saisie d'une phrase secrète.** Ni le « ? » ni Silex + H n'ouvrent rien tant que le curseur est dans un champ masqué, ni tant qu'une demande du système (déverrouillage, changement de phrase) est à l'écran.
+- **Corrigé : changer la taille du texte pouvait écraser le dernier caractère d'une ligne pleine et perdre les lignes sous le curseur.** Elles vont à l'historique et reviennent en agrandissant, sous un programme plein écran aussi. `ESC 8` rend de même le retour à la ligne en attente.
+- **Un réglage modifié n'est plus jamais caché** : il paraît à tous les niveaux, expliqué, tant qu'il n'a pas retrouvé sa valeur de départ. « Rétablir » ne touche donc que ce qui est montré.
+- **Aides exactes** : Notes garde en mémoire ce qui n'est pas enregistré ; l'échelle se confirme dans les dix secondes ; le journal du système et la session d'écho ont chacun leur aide, sans commande promise ; la phrase sur la taille du texte est refaite.
+- **Recherche des Réglages** : un message d'absence ne reste plus au-dessus de résultats trouvés.
+- L'historique du Terminal n'accepte que les quatre valeurs du schéma.
+- `jaspe-desktop` : `Client::typing_secret` et `Client::help`, avec un corps par défaut. `jaspe-vt` : `Term::max_rows` ; `Cursor::clamp` garde le retour en attente si le curseur ne bouge pas.
+- Limite : une application d'un autre processus ne dit pas encore qu'un secret s'y tape ; aucune n'a d'aide aujourd'hui.
+- Images de référence : la page Clavier et souris et l'aide de Réglages au niveau novice.
+
 ## 0.80.0 — 2026-12-25 · « Novice, intermédiaire, expert »
 
 Demande de l'utilisateur : « il faut que tout soit autodocumenté dans l'interface avec plusieurs niveaux de maîtrise paramétrables ».

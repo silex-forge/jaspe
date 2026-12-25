@@ -18,11 +18,14 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    /// Ramène le curseur dans une grille `cols × rows` et annule le retour différé.
+    /// Ramène le curseur dans une grille `cols × rows`. Le retour différé ne
+    /// reste que si le curseur n'a pas bougé et qu'il est toujours sur la
+    /// dernière colonne.
     pub fn clamp(&mut self, cols: usize, rows: usize) {
-        self.col = self.col.min(cols.saturating_sub(1));
-        self.row = self.row.min(rows.saturating_sub(1));
-        self.pending_wrap = false;
+        let (last_col, last_row) = (cols.saturating_sub(1), rows.saturating_sub(1));
+        self.pending_wrap &= self.col == last_col && self.row <= last_row;
+        self.col = self.col.min(last_col);
+        self.row = self.row.min(last_row);
     }
 }
 
@@ -75,6 +78,14 @@ mod tests {
         c.clamp(4, 2);
         assert_eq!((c.col, c.row), (3, 1));
         assert!(!c.pending_wrap);
+        for (cols, rows, kept) in [(4, 2, true), (4, 9, true), (5, 2, false), (4, 1, false)] {
+            let mut c = Cursor {
+                pending_wrap: true,
+                ..c
+            };
+            c.clamp(cols, rows);
+            assert_eq!(c.pending_wrap, kept, "{cols} × {rows}");
+        }
     }
 
     #[test]

@@ -66,6 +66,11 @@ pub const HISTORY: usize = 2000;
 /// de largeur en tient deux un instant : voir
 /// [`Term::peak_bytes`].
 pub const HISTORY_BYTES: usize = 3 << 20;
+/// Octets qu'une fenêtre tient au plus, son image à part (celle-ci prend
+/// quatre octets par pixel) : écrans, historique, ce que le dessin retient,
+/// glyphes et tampon de lecture, tout caractère couvert d'accents, changement
+/// de taille compris. [`Metrics::grid`] y tient la grille.
+pub const WINDOW_BYTES: usize = 40 << 20;
 /// Octets lus du programme par tour, au plus : un programme bavard ne
 /// fige pas le bureau, il est lu en plusieurs tours.
 pub const READ_PER_TURN: usize = 64 << 10;
@@ -224,7 +229,9 @@ impl Metrics {
         }
     }
 
-    /// Colonnes et lignes qui tiennent dans `size` pixels.
+    /// Colonnes et lignes qui tiennent dans `size` pixels, et dans la part
+    /// que [`WINDOW_BYTES`] laisse au moteur : au-delà, des lignes en moins,
+    /// le bas de la fenêtre restant vide.
     fn grid(&self, size: Size) -> GridSize {
         let fit = |len: u32, end: u32, cell: u32| {
             let n = len
@@ -233,9 +240,13 @@ impl Metrics {
                 .unwrap_or(0);
             u16::try_from(n.max(1)).unwrap_or(u16::MAX)
         };
+        const ENGINE: usize = WINDOW_BYTES - GLYPH_CACHE - READ_PER_TURN;
+        let cols = fit(size.width, self.right, self.cell_w);
+        let most = Term::max_rows(cols.into(), HISTORY_BYTES, ENGINE);
         GridSize {
-            cols: fit(size.width, self.right, self.cell_w),
-            rows: fit(size.height, self.pad, self.cell_h),
+            cols,
+            rows: fit(size.height, self.pad, self.cell_h)
+                .min(u16::try_from(most).unwrap_or(u16::MAX)),
         }
     }
 
@@ -325,6 +336,8 @@ pub struct Terminal {
     title: String,
     asks: Vec<ClientRequest>,
     scratch: Vec<u8>,
+    /// Rang d'une aide à soi ([`Terminal::with_help`]).
+    help: Option<usize>,
 }
 
 impl Terminal {
@@ -372,6 +385,7 @@ impl Terminal {
             title: String::new(),
             asks: Vec::new(),
             scratch: Vec::new(),
+            help: None,
         })
     }
 
@@ -458,6 +472,14 @@ impl Terminal {
     /// Le terminal (essais).
     pub fn term(&self) -> &Term {
         &self.term
+    }
+
+    /// L'aide de cette fenêtre est au rang `rank` : elle n'a pas de
+    /// programme, donc pas de commandes.
+    #[must_use]
+    pub(crate) fn with_help(mut self, rank: usize) -> Self {
+        self.help = Some(rank);
+        self
     }
 
     /// Colonnes et lignes de la grille.
@@ -922,17 +944,29 @@ impl Terminal {
         }
         self.lit = self.blink();
         let lit = self.lit;
-        let snap = self.term.snapshot();
-        let rows = snap.lines.len();
+        // Ligne à ligne, sans copie de l'écran : [`Term::peak_bytes`] compte
+        // trois écrans, les deux du moteur et ce que `drawn` retient.
+        let rows = self.term.grid().lines().len();
         self.drawn.resize(rows, None);
         let selected = self.selected();
         let first = self.spot_row(0);
-        for (row, line) in snap.lines.iter().enumerate() {
-            let cursor = snap
-                .cursor
-                .filter(|c| lit && c.row == row)
-                .map(|c| (c.col, snap.cursor_shape, self.focused));
+        let under = self.term.cursor();
+        let under_row = if self.term.modes().alt_screen {
+            under.row
+        } else {
+            under.row.saturating_add(self.term.display_offset())
+        };
+        let shown = lit && self.term.modes().cursor_visible;
+        for row in 0..rows {
+            let cursor = (shown && under_row == row).then_some((
+                under.col,
+                self.term.cursor_shape(),
+                self.focused,
+            ));
             let at = first.saturating_add(row);
+            let Some(line) = self.text_line(at) else {
+                continue;
+            };
             let selected = selected.and_then(|((l0, c0), (l1, c1))| {
                 (l0..=l1).contains(&at).then(|| {
                     let from = if at == l0 { c0 } else { 0 };
@@ -944,18 +978,20 @@ impl Terminal {
                     (from, to)
                 })
             });
+            let same = |d: &Drawn| (d.cursor, d.selected) == (cursor, selected) && d.line == *line;
+            if self
+                .drawn
+                .get(row)
+                .and_then(Option::as_ref)
+                .is_some_and(same)
+            {
+                continue;
+            }
             let now = Drawn {
                 line: line.clone(),
                 cursor,
                 selected,
             };
-            if self
-                .drawn
-                .get(row)
-                .is_some_and(|d| d.as_ref() == Some(&now))
-            {
-                continue;
-            }
             let rect = self.draw_row(&mut canvas, &m, row, &now, &palette, accent, selection);
             damage = damage.union(&rect);
             if let Some(slot) = self.drawn.get_mut(row) {
@@ -1286,6 +1322,10 @@ impl Client for Terminal {
 
     fn shows_volume(&self) -> bool {
         self.session.shows_volume()
+    }
+
+    fn help(&self) -> Option<usize> {
+        self.help
     }
 }
 
@@ -1812,12 +1852,51 @@ mod tests {
             assert!(m.cell_w * 10 >= size * 6 - 5, "{size}");
             assert!(m.cell_h > size && m.baseline > 0, "{size}");
         }
-        // Le plus petit texte donne la plus grande grille : la borne de
-        // mémoire que `docs/interface-bureau.md` écrit pour un écran 4K à 100 %.
-        let g = Metrics::new(&w.t.regular, Scale::ONE, Options::SIZES.0)
-            .grid(Size::new(3840 - 58, 2160 - 37));
-        let peak = Term::peak_bytes(g.cols.into(), g.rows.into(), HISTORY_BYTES);
-        assert!(peak <= 40 << 20, "{g:?} : {peak}");
+        // Le plus petit texte sur un écran 4K à 100 % remplit la fenêtre ;
+        // sur plus grand, la borne de mémoire retient la grille.
+        let m = Metrics::new(&w.t.regular, Scale::ONE, Options::SIZES.0);
+        assert_eq!(
+            m.grid(Size::new(3840 - 58, 2160 - 37)),
+            GridSize {
+                cols: 626,
+                rows: 140
+            }
+        );
+        for size in [
+            Size::new(7680, 4320),
+            Size::new(1000, u32::MAX),
+            Size::new(u32::MAX, u32::MAX),
+        ] {
+            let g = m.grid(size);
+            let peak = Term::peak_bytes(g.cols.into(), g.rows.into(), HISTORY_BYTES)
+                + GLYPH_CACHE
+                + READ_PER_TURN;
+            assert!(peak <= WINDOW_BYTES, "{g:?} : {peak}");
+        }
+    }
+
+    /// De 11 à 12, la cellule garde sa largeur et grandit : une ligne pleine
+    /// ne perd pas son dernier caractère, et les lignes sous le curseur qui
+    /// ne tiennent plus vont à l'historique.
+    #[test]
+    fn a_size_of_the_same_width_loses_no_text() {
+        let mut w = Win::new(0);
+        w.resize(Size::new(MIN.width, 2 * PAD + 9 * cell(11).1));
+        w.set(|o| o.size = 11);
+        let before = w.t.grid();
+        let full = "x".repeat(before.cols.into());
+        w.says(&std::format!("\x1b[2J\x1b[H{full}"));
+        w.set(|o| o.size = 12);
+        let after = w.t.grid();
+        assert!(after.cols == before.cols && after.rows < before.rows);
+        w.says("y");
+        assert_eq!(w.t.term.text()[..2], [full.as_str(), "y"]);
+        w.set(|o| o.size = 11);
+        w.says("\x1b[2J\x1b[Ha\r\nb\r\nc\r\nd\x1b[9;1He\x1b[H");
+        let whole = w.t.term.text();
+        w.set(|o| o.size = 12);
+        w.set(|o| o.size = 11);
+        assert_eq!(w.t.term.text(), whole);
     }
 
     /// Le thème des réglages l'emporte sur celui du bureau.

@@ -59,6 +59,8 @@ struct Probe {
     ask: Option<ClientRequest>,
     /// La sonde refuse qu'on la ferme (« h » bascule).
     hold: bool,
+    /// Un secret se tape (« k » bascule).
+    secret: bool,
 }
 
 impl Client for Probe {
@@ -76,6 +78,10 @@ impl Client for Probe {
                     'u' => Some(ClientRequest::VolumeLocked(false)),
                     'h' => {
                         self.hold = !self.hold;
+                        None
+                    }
+                    'k' => {
+                        self.secret = !self.secret;
                         None
                     }
                     _ => c.to_digit(10).map(|d| ClientRequest::Launch(d as usize)),
@@ -110,6 +116,15 @@ impl Client for Probe {
     fn may_close(&mut self) -> bool {
         !self.hold
     }
+
+    fn typing_secret(&self) -> bool {
+        self.secret
+    }
+
+    /// Un caractère tapé, et la sonde montre autre chose : l'aide 8.
+    fn help(&self) -> Option<usize> {
+        (self.app == 4 && self.typed == 1).then_some(8)
+    }
 }
 
 struct Probes {
@@ -137,6 +152,7 @@ impl Shell for Probes {
                 typed: 0,
                 ask: None,
                 hold: false,
+                secret: false,
             }),
         })
     }
@@ -185,6 +201,17 @@ fn session_of<'e>(
     refuse: Option<usize>,
     single: Option<usize>,
 ) -> Session<'e, 'static> {
+    session_at(env, log, autostart, refuse, single, None)
+}
+
+fn session_at<'e>(
+    env: &'e Env,
+    log: &Log,
+    autostart: &'static [usize],
+    refuse: Option<usize>,
+    single: Option<usize>,
+    power: Option<usize>,
+) -> Session<'e, 'static> {
     Session::new(
         env.fonts(),
         env.atlas.clone(),
@@ -199,7 +226,7 @@ fn session_of<'e>(
             log: Rc::clone(log),
             refuse,
             single,
-            power: None,
+            power,
         }),
         &DesktopTexts::FR,
     )
@@ -1258,6 +1285,13 @@ fn the_question_mark_opens_the_help_of_the_application() {
         s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
     }
     assert!(trace().contains(&String::from("launch 9")));
+    // La fenêtre dit elle-même quelle aide lui convient.
+    s.launch(4).unwrap();
+    tap(&mut s, 0x04);
+    for (usage, pressed) in [(0xE3, true), (0x0B, true), (0x0B, false), (0xE3, false)] {
+        s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
+    }
+    assert!(trace().contains(&String::from("launch 8")));
     // Le « ? » est dessiné : sans lui, la barre de titre est unie.
     let mut other = session(&env, &log);
     other.launch(5).unwrap();
@@ -1269,6 +1303,48 @@ fn the_question_mark_opens_the_help_of_the_application() {
             .collect()
     };
     assert_ne!(strip(&plain), strip(&without));
+}
+
+/// Ni le « ? » ni Silex + H n'ouvrent rien pendant qu'un secret se tape, ni
+/// tant qu'une surface du système (l'écran de verrouillage) est là : le
+/// clavier reste où il est.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, the_help_button_is_only_there_when_asked (tests/seat.rs) parcourt le bouton et la touche"
+)]
+fn the_help_never_takes_the_keyboard_from_a_secret() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_at(&env, &log, &[], None, None, Some(2));
+    let id = s.launch(4).unwrap().unwrap();
+    let ask = |s: &mut Session<'_, '_>| {
+        let mark = s
+            .desktop()
+            .seat()
+            .stack()
+            .button_rect(id, FrameButton::Help);
+        let mark = mark.expect("un « ? »");
+        let focused = s.desktop().seat().stack().focused();
+        trace();
+        for (usage, pressed) in [(0xE3, true), (0x0B, true), (0x0B, false), (0xE3, false)] {
+            s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
+        }
+        click(s, Point::new(mark.x0() + 10, mark.y0() + 10));
+        let kept = s.desktop().seat().stack().focused() == focused;
+        (kept, trace().contains(&String::from("launch 9")))
+    };
+    tap(&mut s, 0x0E); // « k » : un secret se tape
+    assert_eq!(ask(&mut s), (true, false), "pendant un secret");
+    tap(&mut s, 0x0E);
+    // L'aide déjà ouverte ne revient pas devant non plus.
+    assert_eq!(ask(&mut s), (false, true), "le secret fini");
+    s.launch(4).unwrap();
+    s.launch(2).unwrap();
+    assert!(s.desktop().seat().guarded());
+    let windows = s.windows();
+    assert_eq!(ask(&mut s), (true, false), "sous une surface du système");
+    assert_eq!(s.windows(), windows);
 }
 
 /// Une application ordinaire ne peut pas faire surgir une surface du

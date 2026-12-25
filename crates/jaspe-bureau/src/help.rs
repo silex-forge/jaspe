@@ -32,6 +32,11 @@ pub(crate) const MIN: Size = Size::new(300, 200);
 /// Largeur de la colonne des touches et des gestes.
 const KEYS: i32 = 128;
 
+/// Rang de l'aide d'une fenêtre « Journal du système » : pas une application.
+pub(crate) const JOURNAL: usize = 14;
+/// Rang de l'aide d'une session d'écho, sans programme non plus.
+pub(crate) const ECHO: usize = 15;
+
 /// Un morceau d'aide.
 #[derive(Debug)]
 pub(crate) enum Part {
@@ -54,6 +59,8 @@ pub(crate) struct HelpTexts {
     settings: Guide,
     terminal: Guide,
     monitor: Guide,
+    journal: Guide,
+    echo: Guide,
     /// Au bas de chaque aide : comment en lire plus, ou moins.
     foot: Levels<&'static str>,
 }
@@ -71,6 +78,8 @@ impl HelpTexts {
             SETTINGS => &self.settings,
             TERMINAL => &self.terminal,
             MONITOR => &self.monitor,
+            JOURNAL => &self.journal,
+            ECHO => &self.echo,
             _ => return None,
         })
     }
@@ -108,7 +117,7 @@ impl HelpTexts {
                 ]),
                 Table("Bornes", &[
                     ("Lignes", "4 096 par document"),
-                    ("Mémoire", "texte effacé au verrouillage du volume"),
+                    ("Verrouillage", "enregistré : fermé, à rouvrir ; non enregistré : gardé en mémoire, caché"),
                 ]),
             ],
         },
@@ -177,9 +186,9 @@ impl HelpTexts {
         settings: Levels {
             novice: &[
                 Say("À quoi ça sert", "Réglages adapte Silex à vos habitudes : la taille du texte, les couleurs, la souris."),
-                Say("Changer quelque chose", "Choisissez un sujet à gauche, puis changez ce que vous voulez à droite. L'effet est immédiat et rien d'autre n'est à valider."),
+                Say("Changer quelque chose", "Choisissez un sujet à gauche, puis changez ce que vous voulez à droite. L'effet est immédiat. Seule l'échelle, qui agrandit tout, se confirme : cliquez sur « Garder » dans les dix secondes, sinon l'ancienne revient."),
                 Say("Trouver", "Tapez un mot dans « Rechercher », en haut à gauche, par exemple « souris »."),
-                Say("Revenir en arrière", "Les boutons « Rétablir », au bas des pages Clavier et souris et Terminal, remettent tout comme au premier jour."),
+                Say("Revenir en arrière", "Les boutons « Rétablir », au bas des pages Clavier et souris et Terminal, remettent la souris ou le Terminal comme au premier jour. Le reste ne change pas."),
             ],
             intermediate: &[
                 Table("Clavier", &[
@@ -272,6 +281,58 @@ impl HelpTexts {
                     ("Période", "1 s ; un réveil du bureau par seconde"),
                     ("Grandeurs", "processeur par cœur, mémoire par usage, réseau, disque, interruptions, appels IPC"),
                     ("Sans service", "source simulée, annoncée par un bandeau"),
+                ]),
+            ],
+        },
+        journal: Levels {
+            novice: &[
+                Say("À quoi ça sert", "Cette fenêtre montre ce que votre machine note de son travail, ligne après ligne. Elle se lit seulement : rien ne s'y écrit."),
+                Say("Relire", "Tournez la molette pour remonter dans ce qui est déjà passé, et dans l'autre sens pour revenir en bas."),
+                Say("Copier", "Glissez la souris sur le texte, puis Ctrl+Maj+C. C'est utile pour montrer un message à quelqu'un qui vous aide."),
+            ],
+            intermediate: &[
+                Say("Contenu", "Le journal du système, en lecture seule : aucun programme ne tourne ici, la frappe est ignorée."),
+                Table("Défiler et copier", &[
+                    ("Molette", "quelques lignes par cran"),
+                    ("Maj+Page", "une page"),
+                    ("Maj+Début, Fin", "début de l'historique, retour en bas"),
+                    ("Ctrl+Maj+C", "copier le texte choisi en glissant"),
+                ]),
+            ],
+            expert: &[
+                Table("Source", &[
+                    ("Service", "journal du système, lecture seule ; frappe ignorée"),
+                    ("Contrôles", "montrés (^[), jamais exécutés"),
+                    ("Historique", "2 000 lignes et 3 Mio au plus par fenêtre"),
+                ]),
+                Table("Clavier", &[
+                    ("Ctrl+Maj+C", "copier"),
+                    ("Maj+Page", "page moins une ligne"),
+                    ("Maj+Début, Fin", "haut de l'historique, écran vivant"),
+                ]),
+            ],
+        },
+        echo: Levels {
+            novice: &[
+                Say("À quoi ça sert", "Aucun programme ne tourne dans cette fenêtre : ce que vous tapez s'affiche, et c'est tout. Elle sert à essayer le clavier."),
+                Say("Copier", "Glissez la souris sur le texte, puis Ctrl+Maj+C pour le copier et Ctrl+Maj+V pour le coller."),
+                Say("Finir", "Fermez la fenêtre par la croix, en haut."),
+            ],
+            intermediate: &[
+                Say("Contenu", "Une session d'écho : aucun programme, aucune commande. Ce que vous tapez s'affiche."),
+                Table("Clavier", &[
+                    ("Ctrl+C", "abandonne la ligne"),
+                    ("Ctrl+D", "ligne vide : termine la session"),
+                    ("Ctrl+Maj+C, V", "copier, coller"),
+                ]),
+            ],
+            expert: &[
+                Table("Session", &[
+                    ("Programme", "aucun ; discipline de ligne interne"),
+                    ("Ligne", "4 096 octets au plus ; séquences des touches spéciales ignorées"),
+                    ("Ctrl+C", "abandonne la ligne"),
+                    ("Ctrl+D", "ligne vide : fin"),
+                    ("Ctrl+Maj+C, V", "copier, coller"),
                 ]),
             ],
         },
@@ -410,7 +471,9 @@ mod tests {
     use super::*;
     use crate::apps::ABOUT;
 
-    const HELPED: [usize; 6] = [NOTES, FILES, HARDWARE, SETTINGS, TERMINAL, MONITOR];
+    const HELPED: [usize; 8] = [
+        NOTES, FILES, HARDWARE, SETTINGS, TERMINAL, MONITOR, JOURNAL, ECHO,
+    ];
 
     /// Tout ce qu'une aide dit à un niveau, bout à bout.
     fn all(app: usize, level: Level) -> alloc::string::String {
@@ -453,6 +516,31 @@ mod tests {
             ] {
                 assert!(!texts[0].contains(word), "{app} : « {word} »");
             }
+        }
+    }
+
+    /// Ce que l'aide promet est ce que l'application fait : Notes garde ce qui
+    /// n'est pas enregistré, l'échelle se confirme, et « Rétablir » ne touche
+    /// ni au clavier ni au reste.
+    #[test]
+    fn the_help_promises_only_what_is_true() {
+        assert!(all(NOTES, Level::Expert).contains("non enregistré : gardé en mémoire"));
+        let settings = all(SETTINGS, Level::Novice);
+        assert!(settings.contains("dix secondes"));
+        assert!(!settings.contains("rien d'autre n'est à valider"));
+        assert!(!settings.contains("remettent tout"));
+    }
+
+    /// Une fenêtre sans programme n'a ni commandes ni session à terminer.
+    #[test]
+    fn a_window_without_a_program_promises_no_command() {
+        for level in Level::ALL {
+            for app in [JOURNAL, ECHO] {
+                let text = all(app, level);
+                assert!(!text.contains("help"), "{app} {level:?}");
+                assert!(text.contains("Ctrl+Maj+C"), "{app} {level:?}");
+            }
+            assert!(!all(JOURNAL, level).contains("Ctrl+D"), "{level:?}");
         }
     }
 

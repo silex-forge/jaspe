@@ -15,8 +15,8 @@ use crate::tabs::TabStops;
 
 impl Term {
     /// Nouvelle taille en cellules. Un changement de largeur redécoupe l'écran
-    /// principal et son historique (reflow) ; sinon les lignes sont seulement
-    /// complétées ou tronquées. Une vue remontée dans l'historique garde sa
+    /// principal et son historique (reflow) ; sinon les rangées en trop passent
+    /// dans l'historique, ou en reviennent. Une vue remontée dans l'historique garde sa
     /// première ligne ; une vue en bas y reste.
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let cols = cols.max(1);
@@ -42,14 +42,14 @@ impl Term {
             }
         } else {
             self.scrollback.resize_lines(cols, template);
-            if !self.modes.alt_screen && rows < old_rows {
+            if rows < old_rows {
                 let pushed = self.shrink_rows_into_history(rows, template);
                 if scrolled {
                     self.display_offset += pushed;
                 }
             }
             self.grid.resize(cols, rows, template);
-            if !self.modes.alt_screen && rows > old_rows {
+            if rows > old_rows {
                 let pulled = self.grow_rows_from_history(rows - old_rows, template);
                 self.display_offset = self.display_offset.saturating_sub(pulled);
             }
@@ -61,7 +61,7 @@ impl Term {
         self.cursor.clamp(cols, rows);
         self.saved_cursor.cursor.clamp(cols, rows);
         self.saved_cursor_alt.cursor.clamp(cols, rows);
-        // Après `clamp`, qui annule le retour à la ligne en attente.
+        // Après `clamp`, qui borne à l'ancienne position.
         if let Some(at) = reflowed_saved {
             place(&mut self.saved_cursor.cursor, at, cols);
         }
@@ -78,6 +78,15 @@ impl Term {
     #[must_use]
     pub const fn peak_bytes(cols: usize, rows: usize, history: usize) -> usize {
         2 * history + 3 * rows * Line::max_bytes(cols) + (1 << 20)
+    }
+
+    /// Le plus de rangées de `cols` cellules pour que [`Term::peak_bytes`]
+    /// reste dans `bytes` ; une au moins.
+    #[must_use]
+    pub const fn max_rows(cols: usize, history: usize, bytes: usize) -> usize {
+        let empty = Self::peak_bytes(cols, 0, history);
+        let rows = bytes.saturating_sub(empty) / (Self::peak_bytes(cols, 1, history) - empty);
+        if rows == 0 { 1 } else { rows }
     }
 
     /// Redécoupe l'historique et l'écran principal à `cols` colonnes et rend,
@@ -97,12 +106,7 @@ impl Term {
         let (max_lines, max_bytes) = (old.max_lines(), old.max_bytes());
         let history = old.len();
         let screen = self.grid.lines();
-        let used = screen
-            .iter()
-            .rposition(|l| !l.cells().iter().all(is_blank))
-            .map_or(0, |i| i + 1)
-            .max(cursors.first().map_or(0, |c| c.row + 1))
-            .min(screen.len());
+        let used = used_rows(screen, cursors.first().map_or(0, |c| c.row + 1));
         // De quoi remplir l'historique et l'écran, et la ligne d'avant, qui dit
         // si la première gardée est entière.
         let spare = rows.saturating_add(1);
@@ -153,20 +157,36 @@ impl Term {
             .collect()
     }
 
-    /// Avant de tronquer le bas de l'écran, pousse assez de lignes du haut dans
-    /// l'historique pour que la ligne du curseur reste visible ; rend leur
-    /// nombre.
+    /// Avant de tronquer le bas de l'écran principal, pousse assez de lignes
+    /// du haut dans l'historique pour que sa dernière ligne écrite et celle du
+    /// curseur restent : aucune n'est perdue. Rend leur nombre.
     fn shrink_rows_into_history(&mut self, rows: usize, template: Cell) -> usize {
-        if self.cursor.row < rows {
+        // Sous l'écran alternatif, le curseur du principal est le sauvegardé.
+        let cursor = if self.modes.alt_screen {
+            self.saved_cursor.cursor
+        } else {
+            self.cursor
+        };
+        let k = used_rows(self.grid.lines(), cursor.row + 1).saturating_sub(rows);
+        if k == 0 {
             return 0;
         }
-        let k = self.cursor.row + 1 - rows;
         let old_bottom = self.rows() - 1;
         let evicted = self.grid.scroll_up(0, old_bottom, k, template);
         self.scrollback.extend(evicted);
-        self.cursor.row -= k;
-        self.saved_cursor.cursor.row = self.saved_cursor.cursor.row.saturating_sub(k);
+        for cursor in self.primary_cursors() {
+            // Parti avec sa ligne, il reste en haut, sans retour en attente.
+            cursor.pending_wrap &= cursor.row >= k;
+            cursor.row = cursor.row.saturating_sub(k);
+        }
         k
+    }
+
+    /// Les curseurs de l'écran principal : le sauvegardé, et le vivant s'il
+    /// n'est pas dans l'écran alternatif.
+    fn primary_cursors(&mut self) -> impl Iterator<Item = &mut Cursor> {
+        let live = (!self.modes.alt_screen).then_some(&mut self.cursor);
+        live.into_iter().chain([&mut self.saved_cursor.cursor])
     }
 
     /// Après agrandissement, rapatrie depuis l'historique autant de lignes que
@@ -183,10 +203,22 @@ impl Term {
                 *self.grid.line_mut(row) = line;
             }
         }
-        self.cursor.row += k;
-        self.saved_cursor.cursor.row += k;
+        for cursor in self.primary_cursors() {
+            cursor.row += k;
+        }
         k
     }
+}
+
+/// Rangées de l'écran à garder : jusqu'à la dernière écrite, et `least` au
+/// moins.
+fn used_rows(screen: &[Line], least: usize) -> usize {
+    screen
+        .iter()
+        .rposition(|l| !l.cells().iter().all(is_blank))
+        .map_or(0, |i| i + 1)
+        .max(least)
+        .min(screen.len())
 }
 
 /// Pose un curseur reporté par le reflow ; une colonne égale à la largeur

@@ -11,6 +11,9 @@
 //! | Intermédiaire | tous les réglages courants | une ligne |
 //! | Expert | tout | clé, bornes, départ, coût ; pas de phrase |
 //!
+//! Une clé qui n'a plus sa valeur de départ paraît à tous les niveaux : rien
+//! n'agit sur la machine sans se voir dans « Réglages ».
+//!
 //! Un sujet est une clé du magasin, ou un nom à soi pour ce qui n'en a pas.
 
 use alloc::format;
@@ -111,25 +114,25 @@ const fn all(
     }
 }
 
-/// Un sujet courant, caché au novice.
+/// `topic`, caché sous le niveau `from` : ses textes d'en dessous ne servent
+/// que si la clé a été modifiée.
+const fn from(from: Level, topic: Topic) -> Topic {
+    Topic { from, ..topic }
+}
+
+/// Un sujet sans clé, courant, caché au novice.
 const fn usual(
     id: &'static str,
     name: &'static str,
     intermediate: &'static str,
     expert: &'static str,
 ) -> Topic {
-    Topic {
-        from: Level::Intermediate,
-        ..all(id, name, "", intermediate, expert)
-    }
+    from(Level::Intermediate, all(id, name, "", intermediate, expert))
 }
 
-/// Un sujet avancé, pour l'expert seul.
+/// Un sujet sans clé, avancé, pour l'expert seul.
 const fn advanced(id: &'static str, name: &'static str, expert: &'static str) -> Topic {
-    Topic {
-        from: Level::Expert,
-        ..all(id, name, "", "", expert)
-    }
+    from(Level::Expert, all(id, name, "", "", expert))
 }
 
 /// Tout ce que « Réglages » dit de chaque réglage. Le détail d'une clé
@@ -225,11 +228,15 @@ static TOPICS: &[Topic] = &[
         "L'heure de la machine, telle quelle.",
         "montrée : le bureau se réveille à chaque minute",
     ),
-    usual(
-        SUPER_KEY,
-        "",
-        "Le logo du panneau ouvre toujours le lanceur. Alt-Tab passe d'une fenêtre à l'autre.",
-        "touche seule ; les combinaisons Silex + touche restent",
+    from(
+        Level::Intermediate,
+        all(
+            SUPER_KEY,
+            "",
+            "Seule, la touche Silex montre toutes les applications.",
+            "Le logo du panneau ouvre toujours le lanceur. Alt-Tab passe d'une fenêtre à l'autre.",
+            "touche seule ; les combinaisons Silex + touche restent",
+        ),
     ),
     // Clavier et souris
     all(
@@ -246,23 +253,35 @@ static TOPICS: &[Topic] = &[
         "Souris et pavé tactile ; une tablette n'en dépend pas.",
         "% du déplacement brut ; périphériques relatifs seulement",
     ),
-    usual(
-        POINTER_ACCELERATION,
-        "",
-        "Un geste vif porte plus loin qu'un geste lent, jusqu'au double.",
-        "gain de 1 à 2 selon la vitesse du geste",
+    from(
+        Level::Intermediate,
+        all(
+            POINTER_ACCELERATION,
+            "",
+            "Un geste vif porte la flèche plus loin qu'un geste lent.",
+            "Un geste vif porte plus loin qu'un geste lent, jusqu'au double.",
+            "gain de 1 à 2 selon la vitesse du geste",
+        ),
     ),
-    usual(
-        SCROLL_DIRECTION,
-        "",
-        "Classique : la molette vers le bas descend dans la page. Naturel : le contenu suit le doigt.",
-        "naturel : signe des crans inversé",
+    from(
+        Level::Intermediate,
+        all(
+            SCROLL_DIRECTION,
+            "",
+            "Le sens dans lequel la page avance quand vous tournez la molette.",
+            "Classique : la molette vers le bas descend dans la page. Naturel : le contenu suit le doigt.",
+            "naturel : signe des crans inversé",
+        ),
     ),
-    usual(
-        SCROLL_LINES,
-        "",
-        "Dans toutes les fenêtres, Terminal compris.",
-        "lignes par cran, Terminal compris",
+    from(
+        Level::Intermediate,
+        all(
+            SCROLL_LINES,
+            "",
+            "De combien la page avance à chaque cran de la molette.",
+            "Dans toutes les fenêtres, Terminal compris.",
+            "lignes par cran, Terminal compris",
+        ),
     ),
     all(
         LEFT_HANDED,
@@ -271,18 +290,22 @@ static TOPICS: &[Topic] = &[
         "Échange le bouton principal et le bouton secondaire.",
         "échange fait avant toute fenêtre",
     ),
-    usual(
-        DOUBLE_CLICK,
-        "",
-        "Sans limite : un second clic sur l'élément choisi l'ouvre, quel que soit le temps passé.",
-        "long 800 ms, moyen 500 ms, court 300 ms",
+    from(
+        Level::Intermediate,
+        all(
+            DOUBLE_CLICK,
+            "",
+            "Le temps que vous avez pour cliquer deux fois et ouvrir quelque chose.",
+            "Sans limite : un second clic sur l'élément choisi l'ouvre, quel que soit le temps passé.",
+            "long 800 ms, moyen 500 ms, court 300 ms",
+        ),
     ),
     usual("double-clic", "Essai du double-clic", "", ""),
     all(
         "retablir-souris",
         "Rétablir la souris",
-        "Remet tous les réglages de la souris comme au premier jour. Utile si elle ne réagit plus comme vous l'attendez.",
-        "Remet ces réglages à leur valeur d'origine. Au clavier seul : Ctrl+F, « rétablir », Entrée, Entrée.",
+        "Remet tous les réglages de la souris comme au premier jour, mais pas le clavier. Utile si elle ne réagit plus comme vous l'attendez.",
+        "Remet la souris à ses valeurs d'origine. Au clavier seul : Ctrl+F, « rétablir », Entrée, Entrée.",
         "les six clés bureau.souris-*",
     ),
     // Terminal
@@ -297,8 +320,8 @@ static TOPICS: &[Topic] = &[
         TERMINAL_SIZE,
         "",
         "Agrandissez-le si vous avez du mal à lire. La fenêtre montrera alors un peu moins de lignes.",
-        "Plus grande, la même fenêtre montre moins de lignes et de colonnes.",
-        "unités (px à 100 %) ; mémoire par fenêtre : 26 Mio au plus à 320 × 160 cellules, 40 Mio en taille 10 sur 3 840 × 2 160",
+        "À taille de fenêtre égale, un texte plus grand laisse voir moins de lignes et de colonnes.",
+        "unités (px à 100 %) ; mémoire par fenêtre : 40 Mio au plus, image à part (4 octets par pixel) ; au-delà, moins de lignes",
     ),
     all(
         TERMINAL_COLORS,
@@ -307,33 +330,55 @@ static TOPICS: &[Topic] = &[
         "Clair ou sombre, ou le même thème que le reste du bureau.",
         "palettes de 16 couleurs du thème",
     ),
-    usual(
-        TERMINAL_CURSOR,
-        "",
-        "Un programme peut en demander une autre pendant qu'il tourne.",
-        "défaut de DECSCUSR (ESC [ 0 SP q)",
+    from(
+        Level::Intermediate,
+        all(
+            TERMINAL_CURSOR,
+            "",
+            "La forme du repère qui montre où vous écrivez.",
+            "Un programme peut en demander une autre pendant qu'il tourne.",
+            "défaut de DECSCUSR (ESC [ 0 SP q)",
+        ),
     ),
-    usual(
-        TERMINAL_BLINK,
-        "",
-        "Seulement dans la fenêtre qui reçoit la frappe.",
-        "600 ms allumé, 600 ms éteint ; un réveil du bureau par changement ; fenêtre active seulement",
+    from(
+        Level::Intermediate,
+        all(
+            TERMINAL_BLINK,
+            "",
+            "Le repère qui montre où vous écrivez s'allume et s'éteint.",
+            "Seulement dans la fenêtre qui reçoit la frappe.",
+            "600 ms allumé, 600 ms éteint ; un réveil du bureau par changement ; fenêtre active seulement",
+        ),
     ),
-    usual(
-        TERMINAL_HISTORY,
-        "",
-        "Ce qu'on peut relire en remontant. Un nombre plus petit efface tout de suite les lignes en trop.",
-        "lignes ; 3 Mio au plus par fenêtre (2 000 lignes de 80 colonnes : 2,6 Mio) ; raccourci : effacement immédiat",
+    from(
+        Level::Intermediate,
+        all(
+            TERMINAL_HISTORY,
+            "",
+            "Combien de lignes passées vous pouvez relire en remontant.",
+            "Ce qu'on peut relire en remontant. Un nombre plus petit efface tout de suite les lignes en trop.",
+            "lignes ; 3 Mio au plus par fenêtre (2 000 lignes de 80 colonnes : 2,6 Mio) ; raccourci : effacement immédiat",
+        ),
     ),
-    advanced(
-        TERMINAL_FOLLOW_OUTPUT,
-        "",
-        "non : la vue remontée ne bouge pas",
+    from(
+        Level::Expert,
+        all(
+            TERMINAL_FOLLOW_OUTPUT,
+            "",
+            "Dès qu'une réponse s'affiche, la fenêtre revient en bas, même si vous relisiez plus haut.",
+            "Une sortie ramène en bas la vue remontée dans l'historique.",
+            "non : la vue remontée ne bouge pas",
+        ),
     ),
-    advanced(
-        TERMINAL_FOLLOW_KEYS,
-        "",
-        "non : la vue remontée reste en place à la frappe",
+    from(
+        Level::Expert,
+        all(
+            TERMINAL_FOLLOW_KEYS,
+            "",
+            "Sur « Non », si vous relisez plus haut, ce que vous tapez part sans que vous le voyiez.",
+            "« Non » : la vue remontée ne bouge pas, et la frappe part sans se voir.",
+            "non : la vue remontée reste en place à la frappe, qui part sans se voir",
+        ),
     ),
     all(
         "retablir-terminal",
@@ -497,19 +542,29 @@ pub(crate) fn key(id: &str) -> Option<&'static KeyDef> {
     DESKTOP_SCHEMA.keys.iter().find(|d| d.id == id)
 }
 
-/// Le sujet `id` paraît-il à ce niveau ?
-pub(crate) fn visible(id: &str, level: Level) -> bool {
-    TOPICS.iter().any(|t| t.id == id && t.from <= level)
+/// Ce qu'une clé montrée sous son niveau ajoute à son explication.
+const CHANGED: &str = "Montré ici parce qu'il a été modifié.";
+
+/// Le sujet `id` paraît-il à ce niveau ? `changed` : sa clé n'a plus sa
+/// valeur de départ.
+pub(crate) fn visible(id: &str, level: Level, changed: bool) -> bool {
+    TOPICS
+        .iter()
+        .any(|t| t.id == id && (changed || t.from <= level))
 }
 
-/// Ce qu'il faut montrer du sujet `id` à ce niveau ; `None` : rien.
-pub(crate) fn explain(id: &str, level: Level) -> Option<Shown> {
-    let topic = TOPICS.iter().find(|t| t.id == id && t.from <= level)?;
+/// Ce qu'il faut montrer du sujet `id` à ce niveau ([`visible`]) ; `None` :
+/// rien.
+pub(crate) fn explain(id: &str, level: Level, changed: bool) -> Option<Shown> {
+    let topic = TOPICS
+        .iter()
+        .find(|t| t.id == id && (changed || t.from <= level))?;
     let def = key(id);
     let text = topic.text.at(level);
     let text = match def.filter(|_| level == Level::Expert) {
         Some(def) if text.is_empty() => technical(def),
         Some(def) => format!("{}\n{text}", technical(def)),
+        None if topic.from > level => format!("{text} {CHANGED}"),
         None => String::from(text),
     };
     let text = spaced(&text);
@@ -596,14 +651,25 @@ mod tests {
             seen.push(t.id);
             assert_eq!(t.name.is_empty(), key(t.id).is_some(), "{}", t.id);
             for level in Level::ALL {
-                assert_eq!(explain(t.id, level).is_some(), t.from <= level);
-                assert_eq!(visible(t.id, level), t.from <= level);
+                for changed in [false, true] {
+                    let shown = changed || t.from <= level;
+                    assert_eq!(explain(t.id, level, changed).is_some(), shown);
+                    assert_eq!(visible(t.id, level, changed), shown);
+                }
             }
-            if t.from == Level::Novice {
+            // Une clé peut paraître à tout niveau : elle y est expliquée.
+            if t.from == Level::Novice || key(t.id).is_some() {
                 assert!(t.text.novice.ends_with('.'), "{} : une phrase", t.id);
             }
+            if key(t.id).is_some() {
+                assert!(t.text.intermediate.ends_with('.'), "{}", t.id);
+            }
         }
-        assert_eq!(explain("inconnu", Level::Expert), None);
+        assert_eq!(explain("inconnu", Level::Expert, true), None);
+        let blink = |level, changed| explain(TERMINAL_BLINK, level, changed)?.text;
+        assert_eq!(blink(Level::Novice, false), None);
+        assert!(blink(Level::Novice, true).unwrap().ends_with(CHANGED));
+        assert!(!blink(Level::Expert, true).unwrap().contains(CHANGED));
     }
 
     /// Novice : une ou deux phrases, sans mot de métier. Intermédiaire :
@@ -642,7 +708,7 @@ mod tests {
     /// schéma lui-même.
     #[test]
     fn the_expert_text_comes_from_the_schema() {
-        let text = |id| explain(id, Level::Expert).unwrap().text.unwrap();
+        let text = |id| explain(id, Level::Expert, false).unwrap().text.unwrap();
         assert!(text(POINTER_SPEED).starts_with(&spaced(
             "bureau.souris-vitesse : 50 à 300, pas de 25 ; départ 100\n"
         )));

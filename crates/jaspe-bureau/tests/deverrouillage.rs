@@ -103,6 +103,63 @@ fn settle(session: &mut Session<'static, 'static>, bench: &mut Bench) {
     session.run(bench).unwrap();
 }
 
+/// Rang du dialogue « Sécurité », interne au bureau.
+const SECURITY: usize = jaspe_bureau::UNLOCK + 2;
+
+/// Toutes les places prises, la confirmation d'un changement de phrase n'a
+/// pas de fenêtre à elle : le dialogue qui a changé la phrase la montre, et
+/// ne se ferme pas. Une place libre, la fenêtre s'ouvre et lui se ferme.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "64 fenêtres, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::changing_the_phrase_checks_both_phrases_and_leaves_nothing_behind parcourt la même confirmation"
+)]
+fn a_changed_phrase_is_confirmed_even_with_every_window_taken() {
+    use jaspe_desktop::MAX_WINDOWS;
+    for others in [MAX_WINDOWS - 1, 1] {
+        let (mut session, mut bench, keys) = desk_with(
+            MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY),
+            Size::new(800, 600),
+            1,
+            Theme::Dark,
+        );
+        for _ in 0..others {
+            assert!(session.launch(jaspe_bureau::NOTES).unwrap().is_some());
+        }
+        let dialog = session.launch(SECURITY).unwrap().unwrap();
+        for text in [PHRASE, "une phrase neuve", "une phrase neuve"] {
+            bench.type_text(text);
+            bench.tap(ENTER);
+        }
+        for _ in 0..4 {
+            session.run(&mut bench).unwrap();
+        }
+        assert!(keys.borrow().phrase_is("une phrase neuve"));
+        assert_eq!(session.windows(), others + 1);
+        let front = session.desktop().seat().stack().focused();
+        assert_eq!(front == Some(dialog), others + 1 == MAX_WINDOWS);
+        // Entrée : « Terminer ». Un dialogue resté à la saisie ne se
+        // fermerait pas.
+        bench.tap(ENTER);
+        for _ in 0..3 {
+            session.run(&mut bench).unwrap();
+        }
+        assert_eq!(session.windows(), others, "l'issue était là");
+        // La demande est rendue : le dialogue suivant change la phrase.
+        let again = session.launch(SECURITY).unwrap();
+        assert!(again.is_some());
+        bench.tap(ENTER);
+        for _ in 0..3 {
+            session.run(&mut bench).unwrap();
+        }
+        assert_eq!(
+            session.windows(),
+            others + 1,
+            "un champ vide, pas une issue"
+        );
+    }
+}
+
 /// Ouvert par le bureau lui-même, devant, avec le clavier dans le champ.
 #[test]
 #[cfg_attr(

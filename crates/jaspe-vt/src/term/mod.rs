@@ -137,10 +137,6 @@ impl Term {
 
     /// Interprète des octets venus du PTY.
     pub fn input(&mut self, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            // Le programme reprend la main sur son curseur, là où il est.
-            self.parked[0] = None;
-        }
         let mut parser = self.parser.take().unwrap_or_default();
         parser.advance(self, bytes);
         self.parser = Some(parser);

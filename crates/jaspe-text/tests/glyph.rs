@@ -216,8 +216,13 @@ fn cache_serves_hits_and_evicts_the_least_recent() {
     let f = Font::parse(ATKINSON).unwrap();
     let g = |c| f.glyph_index(c).unwrap();
     let size = px(20);
+    // Le coût fixe d'une entrée : celui d'une espace, gardée sans masque.
+    let mut blank = GlyphCache::new(1 << 20);
+    assert_eq!(blank.glyph(1, &f, g(' '), size, 0).unwrap(), None);
+    let fixed = blank.used_bytes();
+    assert!(fixed >= 100, "{fixed} : deux places d'arbre à demi pleines");
     let one = (0..SUBPIXELS)
-        .map(|s| rasterize(&f, g('A'), size, s).unwrap().unwrap().bytes() + 48)
+        .map(|s| rasterize(&f, g('A'), size, s).unwrap().unwrap().bytes() + fixed)
         .max()
         .unwrap();
     // Quatre entrées : chacune tient dans le quart du budget.
@@ -243,20 +248,20 @@ fn cache_serves_hits_and_evicts_the_least_recent() {
     assert!(cache.contains(2, g('A'), size, 0));
     assert!(cache.contains(1, g('A'), size, 2));
     assert!(cache.used_bytes() <= 4 * one + 10);
-    // Espaces gardées sans masque, comptées à leur coût fixe (48 octets).
+    // Espaces gardées sans masque, comptées à leur coût fixe.
     let mut fresh = GlyphCache::new(4 * one + 10);
     assert_eq!(fresh.glyph(1, &f, g(' '), size, 0).unwrap(), None);
-    assert_eq!(fresh.used_bytes(), 48);
+    assert_eq!(fresh.used_bytes(), fixed);
     let img = fresh
         .glyph(1, &f, g('A'), size, 0)
         .unwrap()
         .unwrap()
         .bytes();
-    assert_eq!(fresh.used_bytes(), 96 + img);
+    assert_eq!(fresh.used_bytes(), 2 * fixed + img);
     let before = cache.used_bytes();
     assert_eq!(cache.glyph(1, &f, g(' '), size, 0).unwrap(), None);
     assert!(cache.contains(1, g(' '), size, 0));
-    assert!(cache.used_bytes() <= before + 48);
+    assert!(cache.used_bytes() <= before + fixed);
     // Erreur : gardée (cache négatif), resservie sans nouvel essai.
     let n = cache.rasterized();
     assert!(cache.glyph(1, &f, GlyphId(60_000), size, 0).is_err());

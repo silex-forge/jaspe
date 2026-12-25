@@ -2,6 +2,22 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.81.0 — 2026-12-26 · « Refuser plutôt que s'arrêter »
+
+Sujet sensible (verrouillage du volume, saisie d'un secret, issue d'un changement de clé, mémoire bornée). Suites de la relecture de 0.80.2 et demandes de l'assemblage.
+
+- **Une fenêtre trop grande pour la mémoire n'arrête plus le bureau** : elle ne s'ouvre pas, ou garde sa taille, et le panneau dit « Mémoire pleine » dix secondes. Restent des erreurs : l'image de l'écran, et les petites demandes des applications ; le tas se compte toujours au pire (42 Mio et une image par Terminal).
+- **« Verrouiller maintenant » vide les vues dans le même tour**, aussi quand le service des clés ne répond pas : la page dit alors que les fichiers sont peut-être encore ouverts. Les vues ne se rouvrent qu'une fois le verrouillage vu dans l'état des clés, ou la phrase acceptée.
+- **L'issue d'un changement de phrase ne se perd plus** : toutes les places prises, la mémoire pleine ou le volume verrouillé entre-temps, le dialogue la montre lui-même.
+- **Une rotation de clé peut durer plus d'une minute** : le service donne son délai (`Keys::deadline`), et l'on peut verrouiller pendant ce temps.
+- **Une échelle explicite se confirme toujours**, même si elle donne la même image que « Selon l'écran ».
+- **Aucune aide ne prend plus le clavier à un secret**, d'où que vienne la demande : une seule porte ouvre les fenêtres du lanceur, des applications et de l'hôte.
+- **Mémoire d'un Terminal : la borne de 42 Mio est démontrée**, chaque terme justifié et poussé à son maximum par un essai. Corrigé en chemin : une ligne pouvait garder plus que son compte, et le cache de glyphes dépassait son budget de 512 Kio (une entrée était comptée 48 octets).
+- **Corrigé, Terminal** : le curseur déplacé par un rétrécissement était oublié au moindre octet reçu ; rétrécir en largeur perdait les espaces colorés ou accentués ; des demandes d'état envoyées d'un trait restaient sans réponse ; le clic du milieu collait dans la zone vide. Les espaces colorés gardés prennent des lignes d'historique.
+- **Corrigé, Réglages** : un réglage redevenu lisible restait signalé en erreur ; il est relu chaque seconde.
+- **Rupture d'interface** : `TermSession::read(&mut self, out: &mut [u8]) -> usize` ; `Term::peak_bytes` et `Term::max_rows` reçoivent le nombre de lignes d'historique ; `DesktopTexts` gagne `no_memory`. Ajouts avec un corps par défaut : `Shell::is_help`, `Shell::may_lock`, `Keys::deadline`.
+- Images de référence : trois pages d'échelle à l'essai.
+
 ## 0.80.2 — 2026-12-25 · « Bornes tenues, secrets gardés »
 
 Sujet sensible (saisie d'un secret, mémoire bornée, lancement des aides). Suites de la relecture de 0.80.1 : cinq constats mal fermés et dix défauts, tous corrigés.

@@ -9,23 +9,39 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::cell::{Attrs, Cell};
-use crate::line::{Line, move_to_capacity};
+use crate::line::{Line, MAX_MARKS_BYTES, move_to_capacity};
 use crate::scrollback::Scrollback;
 
 /// Cellules d'une ligne logique tenues à la fois : au-delà, ses rangées
 /// pleines sont rendues sans attendre sa fin (ses blancs y restent alors).
-const LOGICAL_CELLS: usize = 8 << 10;
+const LOGICAL_CELLS: usize = 2 << 10;
+
+/// Octets de passage du redécoupage, au plus, entre des largeurs d'au plus
+/// `cols` : la ligne logique en cours, copie de lignes déjà lues.
+///
+/// Elle tient `n` entrées au plus : [`LOGICAL_CELLS`] ou deux rangées, et la
+/// ligne qui vient de s'y ajouter. Ses deux tables doublent : `2 n` places,
+/// et `n` de l'ancien tampon pendant la copie. Chaque combinant tient dans
+/// un texte à sa taille. [`split_rows`] en recopie une rangée. S'y ajoute la
+/// ligne en main, qui n'est plus dans ce qui se lit et pas encore dans ce
+/// qui s'écrit, ou que l'historique reçoit avant de chasser la plus vieille.
+pub(crate) const fn passage_bytes(cols: usize) -> usize {
+    let two = cols.saturating_mul(2);
+    let least = if two > LOGICAL_CELLS {
+        two
+    } else {
+        LOGICAL_CELLS
+    };
+    let n = least.saturating_add(cols);
+    let entry = size_of::<Cell>() + size_of::<(usize, String)>();
+    n.saturating_mul(3 * entry + MAX_MARKS_BYTES)
+        .saturating_add(cols.saturating_mul(entry))
+        .saturating_add(Line::max_bytes(cols))
+}
 
 /// Largeur en colonnes d'une entrée (jamais une seconde moitié de large).
 fn width_of(cell: &Cell) -> usize {
     if cell.is_wide() { 2 } else { 1 }
-}
-
-/// Une espace sans attribut est un blanc, quelles que soient ses couleurs : le
-/// fond d'une queue colorée est perdu au reflow plutôt que d'y fabriquer des
-/// lignes vides. Une seconde moitié de caractère large n'en est jamais un.
-pub(crate) fn is_blank(cell: &Cell) -> bool {
-    cell.c == ' ' && cell.style.attrs.is_empty()
 }
 
 /// Une ligne logique : ce que l'application a écrit entre deux retours à la
@@ -60,7 +76,7 @@ impl Logical {
 
     /// Une entrée est un blanc si sa cellule l'est et qu'aucun combinant n'y tient.
     fn is_blank_at(&self, k: usize) -> bool {
-        is_blank(&self.entries[k]) && self.zerowidth.last().is_none_or(|&(i, _)| i != k)
+        self.entries[k].is_blank() && self.zerowidth.last().is_none_or(|&(i, _)| i != k)
     }
 }
 
@@ -101,7 +117,7 @@ pub fn reflow_into(
         // Chemin rapide : une ligne isolée qui tient déjà est seulement mise à
         // la largeur (le cas de presque tout l'historique). Ses bandes d'image
         // restent toutes, même au-delà de la largeur : le rendu les rogne.
-        if current.is_none() && !line.wrapped && !on_cursor && used_width(&line) <= cols {
+        if current.is_none() && !line.wrapped && !on_cursor && line.used_width() <= cols {
             line.resize(cols, Cell::default());
             line.wrapped = false;
             out.push(line);
@@ -166,14 +182,6 @@ fn reflow(
     };
     let moved = reflow_into(lines.into_iter(), cursors, cols, &mut out);
     (out.kept.into_lines().collect(), moved)
-}
-
-/// Colonnes occupées : jusqu'à la dernière cellule qui n'est pas un blanc.
-fn used_width(line: &Line) -> usize {
-    line.cells()
-        .iter()
-        .rposition(|c| !is_blank(c))
-        .map_or(0, |i| i + 1)
 }
 
 fn append(logical: &mut Logical, line: &mut Line, row: usize, cursors: &[(usize, usize)]) {

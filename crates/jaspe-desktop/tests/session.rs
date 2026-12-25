@@ -180,6 +180,15 @@ impl Shell for Probes {
         self.power
     }
 
+    fn is_help(&self, app: usize) -> bool {
+        app == 9
+    }
+
+    /// L'application 5 peut dire que le volume se ferme.
+    fn may_lock(&self, from: Option<usize>) -> bool {
+        from.is_some_and(|f| f == 5 || self.system(f))
+    }
+
     /// L'application 4 a une aide, la 9, et une autre après un caractère, la
     /// 8 ; après trois, elle se trompe et nomme la surface du système. Les
     /// applications 5 et 6 n'en ont pas.
@@ -1402,6 +1411,58 @@ fn the_question_mark_of_another_window_waits_for_the_secret() {
     tap(&mut s, 0x0E);
     click(&mut s, at);
     assert!(trace().contains(&String::from("launch 9")));
+}
+
+/// Une aide demandée par un autre chemin que le « ? » (une application, le
+/// lanceur, l'hôte) attend elle aussi la fin du secret : ni neuve, ni déjà
+/// ouverte, elle ne prend le clavier.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, the_help_button_is_only_there_when_asked (tests/seat.rs) parcourt le bouton et la touche"
+)]
+fn no_way_to_a_help_window_takes_the_keyboard_from_a_secret() {
+    for open_before in [false, true] {
+        let env = Env::new();
+        let log = Log::default();
+        let mut s = session_at(&env, &log, &[], None, Some(9), Some(2));
+        if open_before {
+            s.launch(9).unwrap().unwrap();
+        }
+        let typing = s.launch(5).unwrap().unwrap();
+        let windows = s.windows();
+        let focused = |s: &Session<'_, '_>| s.desktop().seat().stack().focused();
+        tap(&mut s, 0x0E); // « k » : un secret se tape
+        trace();
+        assert_eq!(s.launch(9), Ok(None), "l'hôte, le lanceur");
+        tap(&mut s, 0x26); // « 9 » : une application la demande
+        assert_eq!((focused(&s), s.windows()), (Some(typing), windows));
+        assert!(trace().iter().all(|t| !t.starts_with("launch")));
+        // Une application ordinaire s'ouvre toujours.
+        assert!(s.launch(6).unwrap().is_some());
+        s.launch(5).unwrap();
+        s.launch(2).unwrap();
+        assert_eq!(s.launch(9), Ok(None), "ni devant le système");
+    }
+}
+
+/// Une application que le shell nomme peut dire que le volume se ferme,
+/// jamais qu'il s'ouvre.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn a_named_application_may_lock_but_never_unlock() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_at(&env, &log, &[], None, None, Some(2));
+    s.launch(5).unwrap();
+    locks();
+    tap(&mut s, 0x0F); // « l »
+    assert_eq!(locks(), [(5, true)]);
+    tap(&mut s, 0x18); // « u »
+    assert_eq!(locks(), []);
 }
 
 /// Une application ordinaire ne peut pas faire surgir une surface du

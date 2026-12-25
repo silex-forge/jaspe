@@ -22,6 +22,7 @@ jaspe-bureau = { path = "../../crates/jaspe-bureau" }
 jaspe-desktop = { path = "../../crates/jaspe-desktop" }
 jaspe-geom = { path = "../../crates/jaspe-geom" }
 jaspe-raster = { path = "../../crates/jaspe-raster" }
+jaspe-text = { path = "../../crates/jaspe-text" }
 jaspe-ui = { path = "../../crates/jaspe-ui" }
 jaspe-vt = { path = "../../crates/jaspe-vt" }
 

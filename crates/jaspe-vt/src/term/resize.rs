@@ -9,7 +9,8 @@ use crate::cursor::Cursor;
 use crate::grid::Grid;
 use crate::line::Line;
 use crate::links::LinkTable;
-use crate::reflow::{Sink, reflow_into};
+use crate::outbox::Outbox;
+use crate::reflow::{Sink, passage_bytes, reflow_into};
 use crate::region::ScrollRegion;
 use crate::scrollback::Scrollback;
 use crate::tabs::TabStops;
@@ -83,30 +84,63 @@ impl Term {
     }
 
     /// Octets qu'un terminal demande au tas, au plus, avec un historique de
-    /// `history` octets, tant que ses tailles tiennent toutes dans
-    /// `cols` × `rows` : deux historiques (l'ancien et le redécoupé), trois
-    /// écrans (le principal, le même redécoupé, l'alternatif) dont chaque
-    /// cellule porte tous ses combinants, la table des liens, et un mébioctet
-    /// pour le reste (analyseur, titre, événements, réponses, passages).
-    /// D'une forme à une autre, c'est la plus grande des deux bornes. Un
-    /// instantané que l'hôte garde n'y est pas. `usize::MAX` : pas de borne
-    /// qui se compte.
+    /// `lines` lignes et `history` octets, tant que ses tailles tiennent
+    /// toutes dans `cols` × `rows`. Le pire est un changement de largeur ; y
+    /// vivent à la fois :
+    ///
+    /// - deux historiques : l'ancien, qui se vide, et le nouveau, borné par
+    ///   `reflow_primary` à `history` et un écran ;
+    /// - trois écrans, chaque cellule portant tous ses combinants
+    ///   ([`Line::max_bytes`]) : le principal qui se lit, le même redécoupé
+    ///   (l'écran de plus ci-dessus), l'alternatif ;
+    /// - trois anneaux ([`Scrollback::ring_bytes`]) : l'ancien, et le nouveau
+    ///   qui grandit ; chacun a aussi les places d'un écran, qui y passe ;
+    /// - le passage de l'un à l'autre (`reflow::passage_bytes`) ;
+    /// - la table des liens, à sa borne ;
+    /// - les réponses en attente, trois fois leur borne : un tampon qui
+    ///   double tient un instant l'ancien et le nouveau ;
+    /// - [`Term::SMALL`] pour l'analyseur, le titre et les événements.
+    ///
+    /// Le reste du temps, il n'y a qu'un historique et deux écrans : ce qui
+    /// manque couvre une copie de l'écran que l'hôte garde pour dessiner, à
+    /// lâcher avant de redimensionner. D'une forme à une autre, c'est la plus
+    /// grande des deux bornes. `usize::MAX` : pas de borne qui se compte.
     #[must_use]
-    pub const fn peak_bytes(cols: usize, rows: usize, history: usize) -> usize {
-        let screens = rows.saturating_mul(Line::max_bytes(cols)).saturating_mul(3);
+    pub const fn peak_bytes(cols: usize, rows: usize, lines: usize, history: usize) -> usize {
+        let screens = rows.saturating_mul(Self::row_bytes(cols));
         history
             .saturating_mul(2)
             .saturating_add(screens)
+            .saturating_add(Scrollback::ring_bytes(lines).saturating_mul(3))
+            .saturating_add(passage_bytes(cols))
             .saturating_add(LinkTable::MAX_BYTES)
-            .saturating_add(1 << 20)
+            .saturating_add(3 * Outbox::MAX_RESPONSES)
+            .saturating_add(Self::SMALL)
+    }
+
+    /// Analyseur (une chaîne OSC de 4 Kio), titre, titre et presse-papiers en
+    /// attente (4 Kio chacun), taquets, tables d'un compactage des liens (3
+    /// octets pour chacun des 14 000 au plus).
+    const SMALL: usize = 64 << 10;
+
+    /// Ce qu'une rangée ajoute à [`Term::peak_bytes`].
+    const fn row_bytes(cols: usize) -> usize {
+        Line::max_bytes(cols)
+            .saturating_mul(3)
+            .saturating_add(3 * size_of::<Line>())
     }
 
     /// Le plus de rangées de `cols` cellules pour que [`Term::peak_bytes`]
     /// reste dans `bytes` ; `None` si pas même une n'y tient.
     #[must_use]
-    pub const fn max_rows(cols: usize, history: usize, bytes: usize) -> Option<usize> {
-        let empty = Self::peak_bytes(cols, 0, history);
-        let row = Line::max_bytes(cols).saturating_mul(3);
+    pub const fn max_rows(
+        cols: usize,
+        lines: usize,
+        history: usize,
+        bytes: usize,
+    ) -> Option<usize> {
+        let empty = Self::peak_bytes(cols, 0, lines, history);
+        let row = Self::row_bytes(cols);
         match bytes.checked_sub(empty) {
             Some(left) if left >= row => Some(left / row),
             _ => None,
@@ -145,16 +179,11 @@ impl Term {
         let screen = self.grid.lines();
         let used = used_rows(screen, cursors.first().map_or(0, |(c, _)| c.row + 1));
         // De quoi remplir l'historique et l'écran, et la ligne d'avant, qui dit
-        // si la première gardée est entière.
-        let spare = rows.saturating_add(1);
-        let mut kept = Scrollback::new(max_lines.saturating_add(spare));
-        let screen_bytes: usize = screen.iter().map(Line::bytes).sum();
-        let spare_bytes = Line::new(cols).bytes().saturating_mul(spare);
-        kept.limit_bytes(
-            max_bytes
-                .saturating_add(screen_bytes)
-                .saturating_add(spare_bytes),
-        );
+        // si la première gardée est entière. En octets, l'historique et un
+        // écran au plus lourd : la part que `peak_bytes` compte.
+        let mut kept = Scrollback::new(max_lines.saturating_add(rows).saturating_add(1));
+        let screen_bytes = rows.saturating_mul(Line::max_bytes(cols));
+        kept.limit_bytes(max_bytes.saturating_add(screen_bytes));
         let mut out = Sink { kept, count: 0 };
         // Où est chaque curseur dans ces lignes : à l'écran, ou là où il est
         // parti. Hors des rangées reprises ou de l'historique : nulle part.
@@ -187,7 +216,8 @@ impl Term {
         // Les `rows` dernières lignes à l'écran : aucun texte n'est perdu. Si
         // un curseur était plus haut, il reste en haut de l'écran (l'application
         // qui l'y a mis redessine à la réception du nouveau format).
-        let mut rest: Vec<Line> = (0..rows).map_while(|_| kept.pop_newest()).collect();
+        let mut rest = Vec::with_capacity(rows);
+        rest.extend((0..rows).map_while(|_| kept.pop_newest()));
         rest.reverse();
         let start = count - rest.len();
         self.display_offset = top.map_or(0, |(row, _)| start.saturating_sub(row));
@@ -275,7 +305,7 @@ impl Term {
 fn used_rows(screen: &[Line], least: usize) -> usize {
     screen
         .iter()
-        .rposition(|l| !l.is_untouched())
+        .rposition(|l| l.used_width() > 0)
         .map_or(0, |i| i + 1)
         .max(least)
         .min(screen.len())

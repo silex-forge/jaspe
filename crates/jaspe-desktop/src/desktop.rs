@@ -98,6 +98,41 @@ impl core::fmt::Display for DesktopError {
     }
 }
 
+/// Octets que l'image d'une fenêtre doit laisser au tas : ce que les
+/// applications demandent en vivant (un Terminal de 80 × 24 qui se redécoupe
+/// en prend 6 Mio au plus d'ordinaire). Une image qui ne les laisse pas est
+/// refusée : le tas plein arrêterait le bureau à la demande suivante, que
+/// rien ne sait refuser. Ce n'est pas le pire d'un Terminal
+/// (`WINDOW_BYTES` de `jaspe-bureau`) : le tas se compte pour lui.
+pub const SPARE_BYTES: usize = 8 << 20;
+
+const NO_MEMORY: DesktopError = DesktopError::Canvas(CanvasError::Memory);
+
+/// L'image d'une fenêtre, si elle laisse [`SPARE_BYTES`] au tas.
+fn window_image(size: Size, scale: Scale, fill: Color) -> Result<Surface, DesktopError> {
+    let image = Surface::scaled(size, scale, fill)?;
+    let mut spare: Vec<u8> = Vec::new();
+    spare
+        .try_reserve_exact(SPARE_BYTES)
+        .map_err(|_| NO_MEMORY)?;
+    Ok(image)
+}
+
+const fn halved(size: Size) -> Size {
+    Size::new(size.width / 2, size.height / 2)
+}
+
+/// L'image de `size`, ou la plus grande de ses moitiés qui tient ; vide au
+/// pire. Sans réserve : elle prend la place d'une autre.
+fn smaller_image(mut size: Size, scale: Scale, fill: Color) -> Result<Surface, DesktopError> {
+    loop {
+        match Surface::scaled(size, scale, fill) {
+            Err(CanvasError::Memory) => size = halved(size),
+            image => return Ok(image?),
+        }
+    }
+}
+
 /// Écran abstrait : il reçoit les zones recomposées du tampon arrière.
 /// Le compositeur de Silex l'implémente sur le tampon de balayage, les
 /// tests et l'exemple sur une [`Surface`].
@@ -213,6 +248,9 @@ pub struct DesktopTexts<'s> {
     pub no_keyboard: [&'s str; 2],
     /// Souris absente, en deux lignes courtes.
     pub no_pointer: [&'s str; 2],
+    /// Une fenêtre n'a pas pu s'ouvrir ou grandir, faute de mémoire, en
+    /// deux lignes courtes.
+    pub no_memory: [&'s str; 2],
     /// Nom accessible du bouton d'arrêt.
     pub power: &'s str,
     /// L'indicateur de confiance, sous le bouton-logo : qui reçoit le
@@ -241,6 +279,7 @@ impl DesktopTexts<'static> {
         switcher: SwitcherTexts::FR,
         no_keyboard: ["Sans", "clavier"],
         no_pointer: ["Sans", "souris"],
+        no_memory: ["Mémoire", "pleine"],
         power: "Arrêter",
         keyboard: KeyboardTexts {
             label: "Clavier",
@@ -438,6 +477,11 @@ pub struct Desktop<'f, 'a> {
     /// « Sans clavier », « sans souris » (cachés quand ils sont là).
     panel_no_keyboard: WidgetId,
     panel_no_pointer: WidgetId,
+    /// « Mémoire pleine » (caché d'ordinaire).
+    panel_no_memory: WidgetId,
+    /// Une fenêtre vient d'être refusée ou retenue faute de mémoire
+    /// ([`Desktop::take_short`]).
+    short: bool,
     /// Heures et minutes, sur deux lignes (cachées sans heure connue).
     panel_clock: WidgetId,
     power: WidgetId,
@@ -616,6 +660,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         };
         let panel_no_keyboard = state(&mut panel, &texts.no_keyboard, &mut work)?;
         let panel_no_pointer = state(&mut panel, &texts.no_pointer, &mut work)?;
+        let panel_no_memory = state(&mut panel, &texts.no_memory, &mut work)?;
         let panel_clock = PanelText::add(
             &mut panel,
             panel_foot,
@@ -659,6 +704,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
             panel_hidden: 0,
             panel_foot,
             panel_no_keyboard,
+            panel_no_memory,
+            short: false,
             panel_no_pointer,
             panel_clock,
             power,
@@ -817,6 +864,21 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.layout()
     }
 
+    /// Montre ou cache « mémoire pleine » dans le panneau.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`].
+    pub(crate) fn show_short(&mut self, shown: bool) -> Result<(), DesktopError> {
+        self.panel.set_hidden(self.panel_no_memory, !shown)?;
+        self.layout()
+    }
+
+    /// Une fenêtre a-t-elle été refusée, ou gardée à sa taille, faute de
+    /// mémoire depuis la dernière lecture ?
+    pub(crate) const fn take_short(&mut self) -> bool {
+        core::mem::replace(&mut self.short, false)
+    }
+
     /// Le poste : pile des fenêtres, mode, raccourcis (lecture).
     #[must_use]
     pub const fn seat(&self) -> &Seat {
@@ -880,8 +942,15 @@ impl<'f, 'a> Desktop<'f, 'a> {
     pub fn resize(&mut self, screen: Size) -> Result<(), DesktopError> {
         let scale = resolve(self.look, screen);
         self.palette = app_palette(self.look.scheme, self.look.theme);
-        self.back =
-            Surface::new(screen.width, screen.height, self.color(Token::Bureau))?.with_scale(scale);
+        let bureau = self.color(Token::Bureau);
+        if (self.back.width(), self.back.height()) != (screen.width, screen.height) {
+            // L'ancienne image rend sa place d'abord : deux écrans 4K ne
+            // tiennent pas toujours à la fois.
+            self.back.wipe();
+            self.back = Surface::new(0, 0, bureau)?;
+            self.back = Surface::new(screen.width, screen.height, bureau)?;
+        }
+        self.back.set_scale(scale);
         self.scale = scale;
         self.device = screen;
         let dir = self.look.dir;
@@ -892,6 +961,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             f.ui.set_direction(dir);
         }
         self.seat.set_screen(logical(screen, scale), dir);
+        self.paint_margin();
         self.damage_all();
         self.pump()
     }
@@ -1031,6 +1101,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 Ok(id)
             }
             Err(e) => {
+                self.short |= e == NO_MEMORY;
                 self.seat.close(id);
                 // Ce que la fenêtre mort-née a fait dire au poste est jeté.
                 self.seat.drain().for_each(drop);
@@ -1050,7 +1121,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             .client_rect(id)
             .ok_or(DesktopError::UnknownWindow)?
             .size();
-        let buffer = Surface::scaled(client, self.scale, self.color(Token::Surface))?;
+        let buffer = window_image(client, self.scale, self.color(Token::Surface))?;
         let mut ui = new_ui(self.fonts, &self.atlas, self.look.dir, column())?;
         // La barre se pose sur le fond à pans que le compositeur a peint.
         ui.set_opaque(false);
@@ -1155,8 +1226,14 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// L'application y dessine puis déclare ce qu'elle a changé
     /// ([`Desktop::damage_client`]).
     ///
+    /// Si l'image à la taille courante ne tient pas en mémoire en laissant
+    /// [`SPARE_BYTES`], la fenêtre garde sa taille d'avant (la moitié, et
+    /// ainsi de suite, si l'échelle a changé) : son cadre y revient, elle en
+    /// est prévenue, et le panneau dit « mémoire pleine ».
+    ///
     /// # Errors
-    /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Canvas`].
+    /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Canvas`] pour une
+    /// taille que nul tampon ne porte ; jamais faute de mémoire.
     pub fn buffer(&mut self, id: WindowId) -> Result<&mut Surface, DesktopError> {
         let size = self
             .seat
@@ -1168,11 +1245,32 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let scale = self.scale;
         let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
         if f.buffer.logical_size() != size || f.buffer.scale() != scale {
-            let fresh = Surface::scaled(size, scale, fill)?;
+            let before = (f.buffer.logical_size(), f.buffer.scale());
+            let mut fresh = window_image(size, scale, fill);
             // L'ancien tampon a pu porter un secret montré : effacé avant d'être lâché.
             f.buffer.wipe();
-            f.buffer = fresh;
+            if fresh == Err(NO_MEMORY) {
+                // Il rend sa place, et l'image est redemandée.
+                f.buffer = Surface::new(0, 0, fill)?;
+                fresh = window_image(size, scale, fill);
+            }
+            if fresh == Err(NO_MEMORY) {
+                let kept = if before.1 == scale {
+                    before.0
+                } else {
+                    halved(size)
+                };
+                let image = smaller_image(kept, scale, fill)?;
+                let kept = image.logical_size();
+                f.buffer = image;
+                self.short = true;
+                self.seat.shrink(id, kept);
+                self.pump()?;
+            } else {
+                f.buffer = fresh?;
+            }
         }
+        let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
         Ok(&mut f.buffer)
     }
 

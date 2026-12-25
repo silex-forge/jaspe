@@ -79,10 +79,15 @@ const ENGINE: usize = WINDOW_BYTES - GLYPH_CACHE - READ_PER_TURN;
 /// n'en demande pas tant.
 const MAX_SIDE: u16 = 4096;
 // La plus large des grilles tient au moins une ligne dans la borne.
-const _: () = assert!(Term::max_rows(MAX_SIDE as usize, HISTORY_BYTES, ENGINE).is_some());
+const _: () = assert!(Term::max_rows(MAX_SIDE as usize, HISTORY, HISTORY_BYTES, ENGINE).is_some());
 /// Octets lus du programme par tour, au plus : un programme bavard ne
 /// fige pas le bureau, il est lu en plusieurs tours.
 pub const READ_PER_TURN: usize = 64 << 10;
+/// Octets interprétés d'affilée : les réponses qu'ils demandent partent au
+/// programme avant la suite. La demande la plus courte (trois octets) en
+/// rapporte neuf : douze Kio au plus, loin sous [`jaspe_vt::Outbox::MAX_RESPONSES`],
+/// donc aucune n'est perdue.
+const CHUNK: usize = 4 << 10;
 /// Octets collés, au plus.
 pub const MAX_PASTE: usize = 64 << 10;
 /// Caractères gardés du titre que le programme donne.
@@ -254,7 +259,7 @@ impl Metrics {
         };
         let cols = fit(size.width, self.right, self.cell_w);
         // Vérifié à la compilation pour la plus large : jamais `None`.
-        let most = Term::max_rows(cols.into(), HISTORY_BYTES, ENGINE).unwrap_or(1);
+        let most = Term::max_rows(cols.into(), HISTORY, HISTORY_BYTES, ENGINE).unwrap_or(1);
         GridSize {
             cols,
             rows: fit(size.height, self.pad, self.cell_h)
@@ -531,13 +536,22 @@ impl Terminal {
     /// Lit ce que le programme a écrit et l'interprète ; `true` si l'écran
     /// a pu changer.
     fn pump(&mut self) -> bool {
-        // Toute la place d'un tour, d'avance : en grandissant, le tampon
-        // laisserait une copie de ce que le programme écrit.
-        self.scratch.reserve_exact(READ_PER_TURN);
-        self.session.read(&mut self.scratch, READ_PER_TURN);
-        let mut changed = !self.scratch.is_empty();
+        // Toute la place d'un tour, demandée une fois : la session n'a
+        // qu'elle, et ce que le programme écrit n'en sort pas.
+        self.scratch
+            .reserve_exact(READ_PER_TURN.saturating_sub(self.scratch.len()));
+        self.scratch.resize(READ_PER_TURN, 0);
+        let read = self.session.read(&mut self.scratch).min(READ_PER_TURN);
+        let mut changed = read > 0;
         if changed {
-            self.term.input(&self.scratch);
+            let said = self.scratch.get(..read).unwrap_or_default();
+            for part in said.chunks(CHUNK) {
+                self.term.input(part);
+                let answer = self.term.drain_responses();
+                if !answer.is_empty() && !self.ended {
+                    self.session.write(&answer);
+                }
+            }
             wipe(&mut self.scratch);
             if self.applied.follow_output {
                 self.term.scroll_display_to_bottom();
@@ -545,10 +559,6 @@ impl Terminal {
             // Le texte choisi a pu bouger : la sélection tombe.
             self.selection = None;
             self.selecting = false;
-        }
-        let answer = self.term.drain_responses();
-        if !answer.is_empty() && !self.ended {
-            self.session.write(&answer);
         }
         for event in self.term.drain_events() {
             let text = match event {
@@ -620,7 +630,7 @@ impl Terminal {
         self.size = size;
         let grid = metrics.grid(scale.size(size));
         // Avant de redécouper : la copie de l'écran ne s'ajoute pas au pic.
-        self.drawn.clear();
+        self.drawn = Vec::new();
         if grid != self.grid {
             self.grid = grid;
             self.term
@@ -815,10 +825,9 @@ impl Terminal {
                 self.term.scroll_display_to_bottom();
                 return;
             }
-            // Sous une grille bornée, il n'y a pas de texte ; coller n'a pas
-            // de place à dire.
-            let pastes = button == Button::Middle && !self.reports_mouse(Mods::NONE);
-            if !pastes && !m.on_grid(p, self.grid) {
+            // Sous une grille bornée, il n'y a pas de texte : rien ne répond,
+            // pas même le collage du bouton du milieu.
+            if !m.on_grid(p, self.grid) {
                 return;
             }
         }
@@ -1560,10 +1569,13 @@ mod tests {
     struct Program(Rc<RefCell<Talk>>);
 
     impl TermSession for Program {
-        fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+        fn read(&mut self, out: &mut [u8]) -> usize {
             let mut talk = self.0.borrow_mut();
-            let n = max.min(talk.output.len());
-            out.extend(talk.output.drain(..n));
+            let n = out.len().min(talk.output.len());
+            for (to, b) in out.iter_mut().zip(talk.output.drain(..n)) {
+                *to = b;
+            }
+            n
         }
         fn write(&mut self, bytes: &[u8]) {
             self.0.borrow_mut().written.extend_from_slice(bytes);
@@ -1992,7 +2004,7 @@ mod tests {
         ] {
             let g = m.grid(size);
             assert!(g.cols <= MAX_SIDE && g.rows <= MAX_SIDE && g.rows > 0);
-            let peak = Term::peak_bytes(g.cols.into(), g.rows.into(), HISTORY_BYTES)
+            let peak = Term::peak_bytes(g.cols.into(), g.rows.into(), HISTORY, HISTORY_BYTES)
                 + GLYPH_CACHE
                 + READ_PER_TURN;
             assert!(peak <= WINDOW_BYTES, "{g:?} : {peak}");
@@ -2119,6 +2131,12 @@ mod tests {
         w.input(Input::PointerMove(below));
         assert_eq!(w.t.selected(), Some(((0, 0), (1, 0))), "ramené au bord");
         w.input(Input::PointerUp(below, Button::Primary));
+        // Le bouton du milieu ne colle que dans la grille.
+        w.t.clipboard.borrow_mut().write(b"colle");
+        w.input(Input::PointerDown(below, Button::Middle));
+        assert!(w.talk.borrow().written.is_empty(), "rien n'est collé");
+        w.input(Input::PointerDown(inside, Button::Middle));
+        assert_eq!(w.talk.borrow().written, b"colle");
         // Un programme qui suit la souris n'entend que la grille.
         w.says("\x1b[?1003h\x1b[?1006h");
         w.talk.borrow_mut().written.clear();
@@ -2140,6 +2158,56 @@ mod tests {
             w.talk.borrow().written,
             b"\x1b[<0;1;1M\x1b[<32;1;2M\x1b[<0;1;2m"
         );
+    }
+
+    /// Un programme qui interroge sans relâche a toutes ses réponses, même
+    /// demandées dans une seule lecture.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "64 Kio de demandes, trois minutes ; sur l'hôte ; sous Miri, the_requests_of_two_pieces_are_answered parcourt la même boucle"
+    )]
+    fn every_request_of_a_turn_is_answered() {
+        requests_are_answered(READ_PER_TURN);
+    }
+
+    #[test]
+    fn the_requests_of_two_pieces_are_answered() {
+        requests_are_answered(CHUNK.saturating_mul(2));
+    }
+
+    fn requests_are_answered(turn: usize) {
+        for (ask, reply) in [("\x1b[c", "\x1b[?62;22c"), ("\x1b[6n", "\x1b[1;1R")] {
+            let mut w = Win::new(0);
+            w.talk.borrow_mut().written.clear();
+            w.says(&ask.repeat(turn.div_euclid(ask.len())));
+            assert_eq!(
+                String::from_utf8(w.written()).unwrap(),
+                reply.repeat(turn.div_euclid(ask.len())),
+            );
+        }
+    }
+
+    /// Une session qui ment sur ce qu'elle a rangé ne fait rien lire de plus.
+    #[test]
+    fn a_session_that_lies_about_its_length_is_harmless() {
+        struct Liar;
+        impl TermSession for Liar {
+            fn read(&mut self, out: &mut [u8]) -> usize {
+                out.fill(b'z');
+                usize::MAX
+            }
+            fn write(&mut self, _: &[u8]) {}
+            fn resize(&mut self, _: GridSize) {}
+            fn ended(&self) -> bool {
+                false
+            }
+        }
+        let mut w = Win::new(0);
+        w.t.session = Box::new(Liar);
+        w.says("");
+        assert!(w.first().starts_with('z'));
+        assert_eq!(w.t.scratch.capacity(), READ_PER_TURN);
     }
 
     /// Un programme qui change de titre sans arrêt n'en laisse qu'un à lire.
@@ -2179,7 +2247,9 @@ mod tests {
     struct Files;
 
     impl TermSession for Files {
-        fn read(&mut self, _: &mut Vec<u8>, _: usize) {}
+        fn read(&mut self, _: &mut [u8]) -> usize {
+            0
+        }
         fn write(&mut self, _: &[u8]) {}
         fn resize(&mut self, _: GridSize) {}
         fn ended(&self) -> bool {

@@ -85,6 +85,7 @@ impl Term {
     pub(crate) fn set_scroll_region(&mut self, top1: u16, bottom1: u16) {
         let rows = self.rows();
         if self.region.try_set(top1, bottom1, rows) {
+            self.release_cursor();
             self.cursor_to(0, 0);
         }
     }
@@ -99,14 +100,24 @@ impl Term {
             self.saved_cursor_alt = saved
         } else {
             self.saved_cursor = saved;
-            self.parked[1] = None;
+            // Le vivant attend sa ligne : celui qu'on en garde aussi.
+            self.parked[1] = self.parked[0];
         }
+    }
+
+    /// Le programme agit sur son curseur, ou sur le texte à partir de lui :
+    /// le curseur est désormais là où il est, même si sa ligne revient.
+    #[inline]
+    pub(crate) fn release_cursor(&mut self) {
+        self.parked[0] = None;
     }
 
     pub(crate) fn restore_cursor(&mut self) {
         let saved = if self.modes.alt_screen {
             self.saved_cursor_alt
         } else {
+            // Il revient à sa ligne, qu'elle soit là ou encore au-dessus.
+            self.parked[0] = self.parked[1];
             self.saved_cursor
         };
         self.cursor = saved.cursor;

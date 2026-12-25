@@ -1,5 +1,6 @@
 //! Tests du redimensionnement de `Term` (reflow, historique, curseurs).
 
+use crate::line::Line;
 use crate::term::test_support::{feed, term};
 
 #[test]
@@ -250,14 +251,16 @@ fn a_stale_saved_cursor_never_pushes_the_prompt_into_history() {
 }
 
 /// Un écran peint se voit : ses rangées partent dans l'historique avec
-/// l'invite, qui revient avec elles, curseur compris.
+/// l'invite, qui revient avec elles, curseur compris. Plus étroit, chaque
+/// rangée peinte en fait deux : rien de peint n'est perdu.
 #[test]
 fn painted_rows_below_the_cursor_are_kept() {
     let mut t = term(10, 4);
     feed(&mut t, "\x1b[41m\x1b[2J\x1b[H$");
     t.resize(8, 2);
-    assert_eq!(t.scrollback().len(), 2);
-    t.resize(8, 4);
+    assert_eq!(t.scrollback().len(), 6);
+    t.resize(10, 4);
+    assert!(t.grid().lines().iter().all(|l| l.used_width() == 10));
     assert_eq!(t.text()[0], "$");
     assert_eq!((t.cursor().row, t.cursor().col), (0, 1));
 }
@@ -414,29 +417,30 @@ fn fewer_rows_drop_the_blank_ones_first() {
 
 #[test]
 fn max_rows_is_the_most_that_fits() {
-    let (history, bytes) = (3 << 20, 39 << 20);
+    let (lines, history, bytes) = (2000, 3 << 20, 39 << 20);
     for cols in [1, 80, 626, 5000] {
-        let rows = crate::Term::max_rows(cols, history, bytes).unwrap();
+        let rows = crate::Term::max_rows(cols, lines, history, bytes).unwrap();
         assert!(
-            crate::Term::peak_bytes(cols, rows, history) <= bytes,
+            crate::Term::peak_bytes(cols, rows, lines, history) <= bytes,
             "{cols}"
         );
         assert!(
-            crate::Term::peak_bytes(cols, rows + 1, history) > bytes,
+            crate::Term::peak_bytes(cols, rows + 1, lines, history) > bytes,
             "{cols}"
         );
     }
+    let max = |cols, history, bytes| crate::Term::max_rows(cols, lines, history, bytes);
     // Budget trop petit ou nombres démesurés : `None`, ni panique ni une
     // rangée qui ne tient pas.
-    assert_eq!(crate::Term::max_rows(80, history, 0), None);
-    assert_eq!(crate::Term::max_rows(80, history, history), None);
-    let one = crate::Term::peak_bytes(80, 1, history);
-    assert_eq!(crate::Term::max_rows(80, history, one), Some(1));
-    assert_eq!(crate::Term::max_rows(80, history, one - 1), None);
+    assert_eq!(max(80, history, 0), None);
+    assert_eq!(max(80, history, history), None);
+    let one = crate::Term::peak_bytes(80, 1, lines, history);
+    assert_eq!(max(80, history, one), Some(1));
+    assert_eq!(max(80, history, one - 1), None);
     for (cols, history) in [(usize::MAX, 0), (80, usize::MAX), (usize::MAX, usize::MAX)] {
-        assert_eq!(crate::Term::max_rows(cols, history, 40 << 20), None);
+        assert_eq!(max(cols, history, 40 << 20), None);
         assert_eq!(
-            crate::Term::peak_bytes(cols, usize::MAX, history),
+            crate::Term::peak_bytes(cols, usize::MAX, lines, history),
             usize::MAX
         );
     }
@@ -508,14 +512,93 @@ fn what_the_program_writes_releases_the_live_cursor_only() {
 #[test]
 fn a_painted_or_accented_row_of_spaces_is_not_lost() {
     for row in ["\x1b[44m    \x1b[m", " \u{301}", "\x1b[7m  \x1b[m"] {
-        for cols in [4, 6] {
+        for (cols, rows) in [(4, 2), (6, 2), (2, 4), (2, 2), (1, 4), (3, 1)] {
             let mut t = term(4, 4);
             feed(&mut t, &format!("\x1b[3;1H{row}\x1b[H"));
             let line = t.grid().lines()[2].clone();
-            t.resize(cols, 2);
+            t.resize(cols, rows);
             t.resize(4, 4);
             let kept = t.scrollback().iter().chain(t.grid().lines());
-            assert!(kept.into_iter().any(|l| *l == line), "{row:?} à {cols}");
+            assert!(
+                kept.into_iter().any(|l| *l == line),
+                "{row:?} à {cols} × {rows}"
+            );
         }
+    }
+}
+
+/// Un accent sur une espace isolée en bout de ligne, sans attribut ni fond :
+/// il survit seul à un rétrécissement.
+#[test]
+fn an_accent_alone_at_the_end_of_a_row_survives_a_narrowing() {
+    let mut t = term(4, 4);
+    feed(&mut t, "\x1b[3;4H \u{301}\x1b[H");
+    t.resize(2, 4);
+    t.resize(4, 4);
+    let marks = |l: &Line| l.zerowidth(3).map(str::to_owned);
+    let kept = t.scrollback().iter().chain(t.grid().lines());
+    assert!(kept.into_iter().any(|l| marks(l).is_some()));
+}
+
+/// Ce qui ne touche ni au curseur ni au texte ne lui fait pas oublier sa
+/// ligne ; ce qui y touche, si.
+#[test]
+fn only_what_touches_the_cursor_or_the_text_releases_it() {
+    let after = |said: &str| {
+        let mut t = term(4, 4);
+        feed(&mut t, "a\r\nb\r\nc\r\nd\x1b[H");
+        t.resize(4, 2);
+        feed(&mut t, said);
+        t.resize(4, 4);
+        t.cursor().row
+    };
+    for quiet in [
+        "\x07",
+        "\x1b]2;titre\x07",
+        "\x1b]8;;h\x07",
+        "\x1b[31m",
+        "\x1b[c\x1b[>c\x1b[5n\x1b[6n",
+        "\x1b[?25l\x1b[?2004h\x1b[4h",
+        "\x1b[3 q",
+        "\x0e\x0f\x1b(B",
+        "\x1b7",
+        "\x1b[s",
+        // Rend le curseur sauvegardé, lui aussi en attente de sa ligne.
+        "\x1b8",
+        "\x1b",
+        "\x1b[?9999z",
+    ] {
+        assert_eq!(after(quiet), 0, "{quiet:?}");
+    }
+    for (moves, row) in [
+        ("x", 2),
+        ("\r", 2),
+        ("\n", 3),
+        ("\x1b[H", 2),
+        ("\x1b[A", 2),
+        ("\x1b[K", 2),
+        ("\x1b[L", 2),
+        ("\x1b[r", 2),
+        ("\x1b[?6h", 2),
+        ("\x1bM", 2),
+        ("\x1b#8", 2),
+        ("\u{301}", 2),
+    ] {
+        assert_eq!(after(moves), row, "{moves:?}");
+    }
+}
+
+/// Le curseur sauvegardé pendant que le vivant attend sa ligne l'attend
+/// aussi : DECSC ne le fige pas en haut de l'écran.
+#[test]
+fn a_cursor_saved_while_away_waits_for_its_line_too() {
+    for (save, back) in [("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
+        let mut t = term(4, 4);
+        feed(&mut t, "a\r\nb\r\nc\r\nd\x1b[2;2H");
+        t.resize(4, 1);
+        feed(&mut t, save);
+        t.resize(4, 4);
+        feed(&mut t, back);
+        assert_eq!((t.cursor().row, t.cursor().col), (1, 1), "{save:?}");
     }
 }

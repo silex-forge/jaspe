@@ -25,9 +25,11 @@ pub struct GridSize {
 /// écrit, séquences VT comprises), des octets qui y entrent (ce que
 /// l'utilisateur tape, les réponses du terminal), une taille, une fin.
 pub trait TermSession {
-    /// Ajoute à `out` ce que le programme a écrit depuis le dernier appel,
-    /// `max` octets au plus ; n'attend jamais.
-    fn read(&mut self, out: &mut Vec<u8>, max: usize);
+    /// Range au début de `out` ce que le programme a écrit depuis le dernier
+    /// appel, et rend le nombre d'octets rangés ; ce qui ne tient pas attend
+    /// l'appel suivant. N'attend jamais. `out` est la place du terminal : une
+    /// session n'en demande pas d'autre au tas pour lui.
+    fn read(&mut self, out: &mut [u8]) -> usize;
     /// Donne au programme ce que l'utilisateur tape (ou ce que le terminal
     /// répond à une requête).
     fn write(&mut self, bytes: &[u8]);
@@ -50,7 +52,9 @@ pub trait TermSession {
 pub(crate) struct Closed;
 
 impl TermSession for Closed {
-    fn read(&mut self, _: &mut Vec<u8>, _: usize) {}
+    fn read(&mut self, _: &mut [u8]) -> usize {
+        0
+    }
     fn write(&mut self, _: &[u8]) {}
     fn resize(&mut self, _: GridSize) {}
     fn ended(&self) -> bool {
@@ -178,9 +182,12 @@ impl EchoSession {
 }
 
 impl TermSession for EchoSession {
-    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
-        let n = max.min(self.pending.len());
-        out.extend(self.pending.drain(..n));
+    fn read(&mut self, out: &mut [u8]) -> usize {
+        let n = out.len().min(self.pending.len());
+        for (to, b) in out.iter_mut().zip(self.pending.drain(..n)) {
+            *to = b;
+        }
+        n
     }
 
     fn write(&mut self, bytes: &[u8]) {
@@ -254,6 +261,26 @@ const JOURNAL_BANNER: &[u8] =
     "\x1b[?25lJournal du système. Le shell n'est pas encore là : rien ne se saisit.\r\n\r\n"
         .as_bytes();
 
+/// Une tranche qui se remplit depuis le début, sans jamais déborder.
+struct Filled<'a> {
+    out: &'a mut [u8],
+    len: usize,
+}
+
+impl Filled<'_> {
+    fn room(&self) -> usize {
+        self.out.len().saturating_sub(self.len)
+    }
+
+    fn put(&mut self, bytes: &[u8]) {
+        let end = self.len.saturating_add(bytes.len());
+        if let Some(to) = self.out.get_mut(self.len..end) {
+            to.copy_from_slice(bytes);
+            self.len = end;
+        }
+    }
+}
+
 /// Session du journal du système : son texte défile, rien de ce qui est
 /// tapé n'est lu. Le texte est assaini : ses contrôles et ses séquences
 /// d'échappement (un service pourrait en écrire) deviennent visibles au
@@ -277,27 +304,27 @@ impl JournalSession {
 }
 
 impl TermSession for JournalSession {
-    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
-        let start = out.len();
-        let limit = start.saturating_add(max);
+    fn read(&mut self, out: &mut [u8]) -> usize {
+        let mut out = Filled { out, len: 0 };
         let rest = JOURNAL_BANNER.get(self.banner..).unwrap_or(&[]);
-        let n = max.min(rest.len());
-        out.extend_from_slice(rest.get(..n).unwrap_or(&[]));
+        let n = out.room().min(rest.len());
+        out.put(rest.get(..n).unwrap_or(&[]));
         self.banner = self.banner.saturating_add(n);
         // Chaque octet lu en donne deux au plus.
-        let room = limit.saturating_sub(out.len()) / 2;
+        let room = out.room() / 2;
         self.scratch.clear();
         self.journal.read(&mut self.scratch, room);
         for &b in &self.scratch {
             match b {
-                b'\n' => out.extend_from_slice(b"\r\n"),
-                b'\t' => out.push(b'\t'),
+                b'\n' => out.put(b"\r\n"),
+                b'\t' => out.put(b"\t"),
                 // Contrôles C0 et DEL : montrés, jamais exécutés.
-                0x00..=0x1F => out.extend_from_slice(&[b'^', b.wrapping_add(0x40)]),
-                0x7F => out.extend_from_slice(b"^?"),
-                _ => out.push(b),
+                0x00..=0x1F => out.put(&[b'^', b.wrapping_add(0x40)]),
+                0x7F => out.put(b"^?"),
+                _ => out.put(&[b]),
             }
         }
+        out.len
     }
 
     fn write(&mut self, _bytes: &[u8]) {}
@@ -322,8 +349,9 @@ mod tests {
     use std::string::String;
 
     fn drain(s: &mut dyn TermSession) -> String {
-        let mut out = Vec::new();
-        s.read(&mut out, usize::MAX);
+        let mut out = std::vec![0; 1 << 20];
+        let n = s.read(&mut out);
+        out.truncate(n);
         String::from_utf8(out).unwrap()
     }
 
@@ -375,14 +403,12 @@ mod tests {
             s.write(&[b'x'; 4096]);
             s.write(b"\r");
         }
-        let mut out = Vec::new();
-        s.read(&mut out, usize::MAX);
-        assert_eq!(out.len(), ECHO_PENDING, "plein, et pas plus");
-        // `max` est respecté.
+        assert_eq!(drain(&mut s).len(), ECHO_PENDING, "plein, et pas plus");
+        // Ce qui ne tient pas attend.
         s.write(b"abc");
-        out.clear();
-        s.read(&mut out, 2);
-        assert_eq!(out, b"ab");
+        let mut out = [0; 2];
+        assert_eq!((s.read(&mut out), &out), (2, b"ab"));
+        assert_eq!((s.read(&mut out), out[0]), (1, b'c'));
     }
 
     #[test]
@@ -409,19 +435,15 @@ mod tests {
             journal.push_line(&"x".repeat(200));
         }
         let mut s = JournalSession::new(Box::new(journal.clone()));
-        let mut out = Vec::new();
-        s.read(&mut out, 10);
-        assert!(out.len() <= 10);
-        out.clear();
+        assert_eq!(s.read(&mut [0; 10]), 10);
         let mut total = 0;
         loop {
-            out.clear();
-            s.read(&mut out, 4096);
-            assert!(out.len() <= 4096);
-            if out.is_empty() {
+            let n = s.read(&mut [0; 4096]);
+            assert!(n <= 4096);
+            if n == 0 {
                 break;
             }
-            total += out.len();
+            total += n;
         }
         assert!(total <= 2 * MEMORY_JOURNAL_BYTES);
     }

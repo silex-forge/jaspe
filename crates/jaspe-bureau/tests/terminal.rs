@@ -45,10 +45,13 @@ struct Seen {
 struct Script(Rc<RefCell<Seen>>);
 
 impl TermSession for Script {
-    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+    fn read(&mut self, out: &mut [u8]) -> usize {
         let mut seen = self.0.borrow_mut();
-        let n = max.min(seen.output.len());
-        out.extend(seen.output.drain(..n));
+        let n = out.len().min(seen.output.len());
+        for (to, b) in out.iter_mut().zip(seen.output.drain(..n)) {
+            *to = b;
+        }
+        n
     }
     fn write(&mut self, bytes: &[u8]) {
         self.0.borrow_mut().written.extend_from_slice(bytes);

@@ -23,7 +23,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use jaspe_desktop::{ClientRequest, Look, Preference, fit_scale, scale_for};
+use jaspe_desktop::{ClientRequest, Look, Preference, fit_scale};
 use jaspe_geom::{Fixed, Size};
 use jaspe_icons::Atlas;
 use jaspe_reglages::silex::{
@@ -43,7 +43,7 @@ use jaspe_widgets::{
 
 use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
 use crate::guide::{self, Level, State};
-use crate::keys::{KeyState, Keys};
+use crate::keys::{KeyState, Keys, KeysError};
 use crate::terminal;
 use crate::unlock::Screen;
 
@@ -448,6 +448,13 @@ pub(crate) struct Context {
 /// revient d'elle-même.
 const TRIAL_MS: u64 = 10_000;
 
+/// Une clé illisible est relue à cet intervalle (ms).
+const RETRY_MS: u64 = 1_000;
+
+/// « Verrouiller maintenant » est parti, sa réponse n'est pas venue.
+const LOCK_UNSURE: &str = "Le service des clés n'a pas répondu : vos fichiers sont peut-être encore \
+     ouverts. Par prudence, les fenêtres n'en montrent plus rien. Verrouillez de nouveau.";
+
 /// Une échelle à l'essai.
 struct Trial {
     /// Celle d'avant, toujours enregistrée, qui revient sans réponse.
@@ -490,7 +497,10 @@ pub(crate) struct SettingsApp {
     known: Vec<Known>,
     /// La révision du magasin déjà suivie.
     revision: u32,
-    ask: Option<ClientRequest>,
+    /// Prochaine lecture des clés illisibles ([`RETRY_MS`]).
+    retry_at: Option<u64>,
+    /// Demandes au bureau, dans l'ordre.
+    asks: Vec<ClientRequest>,
     net: NetView,
     trial: Option<Trial>,
     /// « Garder cette échelle ? » : la ligne, son texte, son bouton.
@@ -630,7 +640,8 @@ impl SettingsApp {
             controls: Vec::new(),
             known: Vec::new(),
             revision: context_revision,
-            ask: None,
+            retry_at: None,
+            asks: Vec::new(),
             net: NetView::default(),
             trial: None,
             question: (row, text, keep),
@@ -743,7 +754,7 @@ impl SettingsApp {
     fn follow_store(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
         let revision = self.context.revision.get();
         if revision == self.revision {
-            return false;
+            return self.read_again(ui);
         }
         self.revision = revision;
         if self.known.iter().any(|k| self.read(k.def.id) != k.held) {
@@ -752,6 +763,33 @@ impl SettingsApp {
             self.search_again(ui);
         }
         true
+    }
+
+    /// Une clé de la page ne se lisait pas : elle est relue chaque seconde,
+    /// sans que le magasin ait à changer, et la page se refait dès qu'elle
+    /// répond.
+    fn read_again(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        if self.known.iter().all(|k| k.held.is_some()) {
+            self.retry_at = None;
+            return false;
+        }
+        // Le bureau se réveille de lui-même.
+        self.context.wait.set(true);
+        if let Some(now) = self.context.clock.get() {
+            let due = self.retry_at.is_none_or(|at| now >= at);
+            if due {
+                self.retry_at = Some(now.saturating_add(RETRY_MS));
+            }
+            if !due {
+                return false;
+            }
+        }
+        let back = |k: &Known| k.held.is_none() && self.read(k.def.id).is_some();
+        let found = self.known.iter().any(back);
+        if found {
+            self.redo(ui);
+        }
+        found
     }
 
     /// Montre le panneau de `category`.
@@ -1064,14 +1102,27 @@ impl SettingsApp {
         };
         let locked = keys
             .try_borrow_mut()
-            .map_or(Err(crate::keys::KeysError::Unavailable), |mut k| k.lock());
+            .map_or(Err(KeysError::Busy), |mut k| k.lock());
+        // Fait, ou peut-être fait : les vues se vident dans ce tour, sans
+        // attendre que le bureau relève l'état des clés.
+        if matches!(
+            locked,
+            Ok(()) | Err(KeysError::Unavailable | KeysError::Lost)
+        ) {
+            self.asks.push(ClientRequest::VolumeLocked(true));
+        }
         match locked {
             Ok(()) => {
+                self.say_keeping(ui);
                 self.show(ui, Category::Security);
-                self.ask = Some(ClientRequest::Launch(UNLOCK));
+                self.asks.push(ClientRequest::Launch(UNLOCK));
             }
             Err(e) => {
-                set_label(ui, self.note, e.text());
+                let text = match e {
+                    KeysError::Unavailable | KeysError::Lost => LOCK_UNSURE,
+                    e => e.text(),
+                };
+                set_label(ui, self.note, text);
                 let _ = ui.set_hidden(self.note, false);
             }
         }
@@ -1506,21 +1557,11 @@ impl SettingsApp {
         })
     }
 
-    /// L'échelle que `value` donne sur cet écran.
-    fn applied(&self, value: &Value) -> u8 {
-        let screen = self.context.screen.get();
-        match value {
-            Value::Choice(id) => id.parse().map_or_else(
-                |_| scale_for(screen).factor(),
-                |wanted| fit_scale(wanted, screen).factor(),
-            ),
-            _ => 0,
-        }
-    }
-
     /// Montre l'échelle `now` sans l'enregistrer : elle est à l'essai jusqu'à
-    /// une réponse, ou jusqu'à [`TRIAL_MS`]. `false` si elle ne change rien à
-    /// l'écran : rien à confirmer. Refusée si celle d'avant ne se lit pas.
+    /// une réponse, ou jusqu'à [`TRIAL_MS`]. Une valeur explicite qui donne
+    /// la même image que « Selon l'écran » se confirme aussi : elle vaudra
+    /// sur un autre écran. `false` si c'est celle déjà enregistrée. Refusée
+    /// si celle d'avant ne se lit pas.
     fn try_scale(&mut self, ui: &mut Ui<'static, 'static>, now: &Value) -> Result<bool, Error> {
         self.end_trial();
         let _ = ui.set_hidden(self.question.0, true);
@@ -1528,7 +1569,7 @@ impl SettingsApp {
             .settings
             .try_borrow_mut()
             .map_or(Err(Error::Link), |mut s| s.get(SCALE))?;
-        if self.applied(&before) == self.applied(now) {
+        if before == *now {
             return Ok(false);
         }
         self.context.preview.set(crate::prefs::change(SCALE, now));
@@ -1857,12 +1898,12 @@ impl App for SettingsApp {
                     }
                     (Control::Reset(keys), ActionKind::Activated) => self.reset(ui, keys),
                     (Control::Launch(app), ActionKind::Activated) => {
-                        self.ask = Some(ClientRequest::Launch(app));
+                        self.asks.push(ClientRequest::Launch(app));
                     }
                     (Control::Secure(screen), ActionKind::Activated) => {
                         if let Some((_, ask)) = &self.context.security {
                             ask.set(screen);
-                            self.ask = Some(ClientRequest::Launch(SECURITY));
+                            self.asks.push(ClientRequest::Launch(SECURITY));
                         }
                     }
                     (Control::Lock, ActionKind::Activated) => self.lock_now(ui),
@@ -1899,7 +1940,7 @@ impl App for SettingsApp {
     }
 
     fn request(&mut self) -> Option<ClientRequest> {
-        self.ask.take()
+        (!self.asks.is_empty()).then(|| self.asks.remove(0))
     }
 
     fn tick(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
@@ -2412,7 +2453,9 @@ mod tests {
             },
         );
         assert!(!keys.borrow().is_unlocked());
+        assert_eq!(app.request(), Some(ClientRequest::VolumeLocked(true)));
         assert_eq!(app.request(), Some(ClientRequest::Launch(UNLOCK)));
+        assert_eq!(app.request(), None);
         let text = tree(&mut ui);
         assert!(text.contains("Vos fichiers sont verrouillés"), "{text}");
         assert!(app.controls.iter().any(|c| c.1 == Control::Launch(UNLOCK)));
@@ -2632,10 +2675,20 @@ mod tests {
         assert!(shows(&app, POINTER_ACCELERATION));
         assert!(tree(&mut ui).contains("n'a pas pu être lue"));
         assert!(!shows(&app, SCROLL_LINES));
-        // Lisible de nouveau : la page le suit.
+        // Lisible de nouveau : la page le suit d'elle-même, au plus une
+        // seconde plus tard, sans que le magasin ait changé.
+        app.context.clock.set(Some(5_000));
+        app.context.wait.set(false);
+        assert!(!app.tick(&mut ui), "toujours illisible");
+        assert!(app.context.wait.get(), "le bureau se réveillera");
         unread.borrow_mut().clear();
-        app.context.revision.set(1);
+        app.context.clock.set(Some(5_000 + RETRY_MS - 1));
+        assert!(!app.tick(&mut ui), "pas à chaque tour");
+        app.context.clock.set(Some(5_000 + RETRY_MS));
         assert!(app.tick(&mut ui));
+        app.context.wait.set(false);
+        assert!(!app.tick(&mut ui));
+        assert!(!app.context.wait.get(), "plus rien à relire");
         assert!(shows(&app, POINTER_ACCELERATION));
         assert!(!tree(&mut ui).contains("n'a pas pu être lue"));
         // Modifié ailleurs juste avant le clic, et pas encore montré : intact.
@@ -3046,9 +3099,66 @@ mod tests {
                 assert!(text.contains("au plus 100 %"), "{text}");
                 assert_eq!(ui.hidden(app.question.0), Some(true));
             }
+            // 100 % a déjà cette taille, mais vaudra sur un autre écran.
             choose_scale(&mut ui, &mut app, 1);
+            assert_eq!(ui.hidden(app.question.0), Some(false), "à confirmer");
+            assert_eq!((held(&app, SCALE), tried(&app)), (auto.clone(), Some(1)));
+            app.context.clock.set(Some(1_000));
+            app.tick(&mut ui);
+            app.context.clock.set(Some(1_000_000));
+            app.tick(&mut ui);
+            assert_eq!((held(&app, SCALE), tried(&app)), (auto, None));
+            choose_scale(&mut ui, &mut app, 1);
+            assert!(app.input(&mut ui, Input::KeyDown(Key::Enter, jaspe_ui::Mods::NONE)));
             assert_eq!(held(&app, SCALE), Value::Choice("1".into()));
-            assert_eq!(ui.hidden(app.question.0), Some(true), "même taille");
+            // Choisir ce qui est déjà gardé ne demande rien.
+            choose_scale(&mut ui, &mut app, 1);
+            assert_eq!(ui.hidden(app.question.0), Some(true));
+        }
+    }
+
+    /// « Verrouiller maintenant » sans réponse : les vues se vident quand
+    /// même, la page dit que ce n'est peut-être pas fait, et la phrase n'est
+    /// pas demandée. Un refus net ne vide rien.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, jaspe-desktop parcourt l'avis du bureau"
+    )]
+    fn a_lock_without_an_answer_empties_the_views_and_says_so() {
+        use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
+        for (answer, asked, words) in [
+            (
+                KeysError::Unavailable,
+                Some(ClientRequest::VolumeLocked(true)),
+                "peut-être encore ouverts",
+            ),
+            (
+                KeysError::Lost,
+                Some(ClientRequest::VolumeLocked(true)),
+                "peut-être encore ouverts",
+            ),
+            (KeysError::Denied, None, ""),
+        ] {
+            let (mut ui, mut app, _, keys) =
+                secure(MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY));
+            app.show(&mut ui, Category::Security);
+            keys.borrow_mut().refuse_lock(Some(answer));
+            act(&mut ui, &mut app, ActionKind::Activated, |c| {
+                *c == Control::Lock
+            });
+            assert_eq!(app.request(), asked, "{answer:?}");
+            assert_eq!(app.request(), None);
+            assert_eq!(ui.hidden(app.note), Some(false));
+            assert!(tree(&mut ui).contains(words), "{answer:?}");
+            // De nouveau, avec un service qui répond.
+            keys.borrow_mut().refuse_lock(None);
+            act(&mut ui, &mut app, ActionKind::Activated, |c| {
+                *c == Control::Lock
+            });
+            assert_eq!(app.request(), Some(ClientRequest::VolumeLocked(true)));
+            assert_eq!(app.request(), Some(ClientRequest::Launch(UNLOCK)));
+            assert!(!tree(&mut ui).contains("peut-être encore ouverts"));
         }
     }
 }

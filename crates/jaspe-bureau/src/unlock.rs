@@ -146,6 +146,9 @@ pub(crate) struct UnlockApp {
     /// La confirmation d'un changement de phrase a été demandée : la
     /// fenêtre ne se ferme qu'une fois qu'elle est ouverte.
     confirming: bool,
+    /// La demande portée par `secure` a ouvert cette fenêtre : elle est
+    /// rendue dès que la fenêtre existe.
+    claims: bool,
     reload: Rc<Cell<bool>>,
     /// Échecs de suite et échéance du prochain essai (au bureau).
     misses: Rc<Cell<u32>>,
@@ -155,6 +158,9 @@ pub(crate) struct UnlockApp {
     /// Où poser l'écran de la fenêtre suivante.
     secure: Rc<Cell<Screen>>,
     sent: Option<u64>,
+    /// Attente permise pour elle (ms) ; `None` : sans limite
+    /// ([`Keys::deadline`]).
+    limit: Option<u64>,
     /// Vrai tant qu'une demande attend : le bureau se réveille sans
     /// attendre un événement.
     busy: Flag,
@@ -276,7 +282,7 @@ const fn guesses(job: Job) -> bool {
 }
 
 /// Au bout de ce délai (ms) sans réponse du service des clés, la demande
-/// est tenue pour perdue. Argon2id sur 64 Mio prend de l'ordre de la
+/// est tenue pour perdue, sauf avis du service ([`Keys::deadline`]). Argon2id sur 64 Mio prend de l'ordre de la
 /// seconde sur une machine d'aujourd'hui (non mesuré sur Silex) : soixante
 /// secondes laissent une marge très large sans laisser la fenêtre prise
 /// sans fin.
@@ -389,6 +395,7 @@ impl UnlockApp {
             clock: wake.clock,
             abandoned: None,
             confirming: false,
+            claims: false,
             reload: wake.reload,
             misses: wake.misses,
             retry_at: wake.retry_at,
@@ -396,6 +403,7 @@ impl UnlockApp {
             attempted: false,
             secure: wake.secure,
             sent: None,
+            limit: None,
             status: None,
             understood: false,
             #[cfg(test)]
@@ -431,6 +439,7 @@ impl UnlockApp {
         // compte pas.
         app.asks.clear();
         app.screen = ask;
+        app.claims = true;
         app.rebuild(ui);
         Ok(Some(app))
     }
@@ -1042,25 +1051,25 @@ impl UnlockApp {
                 } else {
                     KeysCall::UnlockWithRecovery(&secret)
                 };
-                self.keys.borrow_mut().start(call)
+                self.send(call)
             }
             Job::Activate => {
                 let first = self.wiped(ui, Control::Secret);
                 let _second = self.wiped(ui, Control::Confirm);
-                self.keys.borrow_mut().start(KeysCall::Activate(&first))
+                self.send(KeysCall::Activate(&first))
             }
             Job::Change => {
                 let old = self.wiped(ui, Control::Secret);
                 let new = self.wiped(ui, Control::New);
                 let _confirm = self.wiped(ui, Control::Confirm);
-                self.keys.borrow_mut().start(KeysCall::ChangePassphrase {
+                self.send(KeysCall::ChangePassphrase {
                     old: &old,
                     new: &new,
                 })
             }
             Job::Renew => {
                 let phrase = self.wiped(ui, Control::Secret);
-                self.keys.borrow_mut().start(KeysCall::NewRecovery(&phrase))
+                self.send(KeysCall::NewRecovery(&phrase))
             }
         };
         match started {
@@ -1075,6 +1084,12 @@ impl UnlockApp {
         }
     }
 
+    fn send(&mut self, call: KeysCall<'_>) -> Started {
+        let mut keys = self.keys.borrow_mut();
+        self.limit = keys.deadline(&call);
+        keys.start(call)
+    }
+
     /// La réponse se fait trop attendre ? (L'heure de départ se prend au
     /// premier tour qui connaît l'heure.)
     fn late(&mut self) -> bool {
@@ -1082,7 +1097,8 @@ impl UnlockApp {
             return false;
         };
         let sent = *self.sent.get_or_insert(now);
-        now.saturating_sub(sent) >= REPLY_DEADLINE_MS
+        self.limit
+            .is_some_and(|limit| now.saturating_sub(sent) >= limit)
     }
 
     /// Le service n'a pas répondu : la demande est tenue pour perdue. Le
@@ -1102,13 +1118,12 @@ impl UnlockApp {
     }
 
     /// Une fenêtre de sécurité sur un volume qui vient de se fermer n'a plus
-    /// de sens : elle se ferme (sauf si une clé neuve attend d'être notée ou
-    /// si une demande est en vol, dont la réponse doit arriver).
+    /// de sens : elle se ferme, sauf si une clé neuve attend d'être notée, si
+    /// l'issue d'un changement de phrase attend d'être lue, ou si une demande
+    /// est en vol, dont la réponse doit arriver.
     fn volume_closed_under_us(&self) -> bool {
-        matches!(
-            self.screen,
-            Screen::Change | Screen::Renew | Screen::Changed(_)
-        ) && self.waiting.is_none()
+        matches!(self.screen, Screen::Change | Screen::Renew)
+            && self.waiting.is_none()
             && self.job.is_none()
             && self.abandoned.is_none()
             && !self.confirming
@@ -1338,6 +1353,12 @@ impl App for UnlockApp {
         }
     }
 
+    fn opened(&mut self) {
+        if core::mem::take(&mut self.claims) {
+            self.secure.set(Screen::Change);
+        }
+    }
+
     fn request(&mut self) -> Option<ClientRequest> {
         (!self.asks.is_empty()).then(|| self.asks.remove(0))
     }
@@ -1364,6 +1385,7 @@ impl App for UnlockApp {
             self.busy.set(false);
             if let asked @ Screen::Changed(_) = self.secure.get() {
                 // Le lancement a échoué : la confirmation s'affiche ici.
+                self.secure.set(Screen::Change);
                 self.screen = asked;
                 self.rebuild(ui);
             } else {
@@ -2237,6 +2259,62 @@ mod tests {
         );
     }
 
+    /// Verrouillé ailleurs pendant une rotation plus longue qu'une minute :
+    /// la fenêtre attend la réponse aussi longtemps que le service le
+    /// demande, et montre la clé neuve, seule valable désormais.
+    #[test]
+    fn a_long_rotation_outlives_the_minute_and_a_lock() {
+        let phrase = "pierre à feu";
+        for limit in [None, Some(600_000)] {
+            let mut b = security(
+                MemoryKeys::unlocked(phrase, SAMPLE_RECOVERY)
+                    .slow(6)
+                    .with_deadline(limit),
+                Screen::Renew,
+            );
+            b.wake.clock.set(Some(1_000));
+            b.type_text(phrase);
+            b.key(Key::Enter);
+            b.settle();
+            assert_eq!(b.keys.borrow().waits(), 1);
+            b.keys.borrow_mut().lock().unwrap();
+            b.wake.clock.set(Some(1_000 + 5 * REPLY_DEADLINE_MS));
+            assert!(!b.app.tick(&mut b.ui), "toujours en attente");
+            assert!(b.asked().is_empty(), "ni perdue, ni fermée");
+            for _ in 0..6 {
+                b.app.tick(&mut b.ui);
+            }
+            assert_eq!(b.app.screen(), Screen::Note(Outcome::Settled));
+            assert_eq!(b.app.key, b.keys.borrow().recovery_text());
+            b.app.tick(&mut b.ui);
+            assert!(b.asked().is_empty(), "la clé reste à noter");
+        }
+    }
+
+    /// Une phrase changée pendant que le volume se ferme : l'issue s'affiche
+    /// quand même, et y reste.
+    #[test]
+    fn a_change_answered_after_a_lock_is_still_confirmed() {
+        let mut b = security(
+            MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY).slow(4),
+            Screen::Change,
+        );
+        b.type_text("pierre à feu");
+        b.key(Key::Enter);
+        for _ in 0..2 {
+            b.type_text("une phrase neuve");
+            b.key(Key::Enter);
+        }
+        b.settle();
+        b.keys.borrow_mut().lock().unwrap();
+        for _ in 0..8 {
+            b.app.tick(&mut b.ui);
+        }
+        assert_eq!(b.app.screen(), Screen::Changed(Outcome::Settled));
+        assert_eq!(b.asked(), [ClientRequest::Launch(SECURITY)]);
+        assert_eq!(b.wake.secure.get(), Screen::Change, "rendue");
+    }
+
     /// Une phrase fausse, service lent : le refus arrive à son tour, les
     /// champs reviennent et on peut recommencer.
     #[test]
@@ -2362,7 +2440,10 @@ mod tests {
         // La confirmation est une fenêtre neuve à sa hauteur, la fenêtre de
         // saisie se ferme (sa taille ne se donne qu'à l'ouverture).
         assert_eq!(b.asked(), [ClientRequest::Launch(SECURITY)]);
-        assert_eq!(b.wake.secure.get(), Screen::Changed(Outcome::Settled));
+        // Aucun bureau ne l'a ouverte : elle s'affiche ici, et la demande est
+        // rendue.
+        assert_eq!(b.app.screen(), Screen::Changed(Outcome::Settled));
+        assert_eq!(b.wake.secure.get(), Screen::Change);
         // Rien de ce qui a été tapé ne reste : chaque tampon est à zéro.
         let seen = b.app.zeroed.borrow().clone();
         assert!(!seen.is_empty());

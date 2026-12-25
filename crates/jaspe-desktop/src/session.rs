@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use jaspe_geom::{Point, Rect, Scale, Size};
 use jaspe_gpu::{Card, Output, Switch};
 use jaspe_icons::{Atlas, IconId};
-use jaspe_raster::{Pixels, Surface};
+use jaspe_raster::{CanvasError, Pixels, Surface};
 use jaspe_theme::{Scheme, Theme};
 use jaspe_ui::Fonts;
 use jaspe_widgets::AppList;
@@ -248,6 +248,24 @@ pub trait Shell {
         None
     }
 
+    /// L'application de rang `app` est-elle une **aide** ? Une aide ne prend
+    /// pas le clavier pendant qu'un secret se tape ni devant une surface du
+    /// système, d'où que vienne la demande : bouton « ? », raccourci,
+    /// lanceur, [`ClientRequest::Launch`] ou [`Session::launch`]. Par
+    /// défaut : non (celle que [`Shell::help`] donne est gardée de toute
+    /// façon).
+    fn is_help(&self, _app: usize) -> bool {
+        false
+    }
+
+    /// L'application de rang `from` (`None` : inconnue) peut-elle dire que
+    /// le volume se **ferme** ([`ClientRequest::VolumeLocked`]`(true)`) ? Par
+    /// défaut, une surface du système seulement ; dire qu'il s'ouvre leur
+    /// reste réservé.
+    fn may_lock(&self, from: Option<usize>) -> bool {
+        from.is_some_and(|f| self.system(f))
+    }
+
     /// Un bouton du pointeur est pressé à l'instant `now` (horloge monotone,
     /// en millisecondes), dit avant que l'appui n'atteigne une fenêtre. Par
     /// défaut : rien.
@@ -419,7 +437,12 @@ pub struct Session<'f, 'a> {
     /// l'écran permet ; `None` : déduite de l'écran, ou choisie par la
     /// plateforme.
     wanted: Option<Scale>,
+    /// Le panneau dit « mémoire pleine » jusqu'à cette heure.
+    short_until: Option<u64>,
 }
+
+/// Durée (ms) de « mémoire pleine » dans le panneau.
+const SHORT_MS: u64 = 10_000;
 
 impl core::fmt::Debug for Session<'_, '_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -464,6 +487,7 @@ impl<'f, 'a> Session<'f, 'a> {
             closing: Vec::new(),
             clock_shown: true,
             wanted: None,
+            short_until: None,
         };
         session.shell.screen(session.desktop.device());
         // Les réglages d'abord : les fenêtres du démarrage naissent sous
@@ -478,7 +502,8 @@ impl<'f, 'a> Session<'f, 'a> {
     /// Lance l'application de rang `app` dans la liste du lanceur, comme
     /// si l'utilisateur l'y avait choisie : sa fenêtre passe devant, le
     /// lanceur ou le sélecteur ouvert se ferme. `None` : lancement refusé
-    /// par le [`Shell`] ou trop de fenêtres, rien ne s'ouvre.
+    /// par le [`Shell`], trop de fenêtres, plus assez de mémoire (le panneau
+    /// le dit) ou aide pendant la saisie d'un secret : rien ne s'ouvre.
     ///
     /// Une application à instance unique ([`Shell::single`]) déjà ouverte
     /// n'est pas relancée : sa fenêtre revient devant, reparaît si elle
@@ -486,26 +511,11 @@ impl<'f, 'a> Session<'f, 'a> {
     ///
     /// # Errors
     /// Celles de [`Session::open`], sauf
-    /// [`DesktopError::TooManyWindows`].
+    /// [`DesktopError::TooManyWindows`] et le manque de mémoire.
     pub fn launch(&mut self, app: usize) -> Result<Option<WindowId>, DesktopError> {
-        self.observe_volume(true)?;
-        if let Some(id) = self.running(app) {
-            self.desktop.close_overlay()?;
-            self.desktop.focus_window(id)?;
-            self.dispatch()?;
-            return Ok(Some(id));
-        }
-        let Some(launched) = self.shell.launch(app) else {
-            return Ok(None);
-        };
-        self.desktop.close_overlay()?;
-        let opened = self.open_quietly(launched, Some(app));
+        let opened = self.bring(app, false, true);
         self.dispatch()?;
-        match opened {
-            Ok(id) => Ok(Some(id)),
-            Err(DesktopError::TooManyWindows) => Ok(None),
-            Err(e) => Err(e),
-        }
+        opened
     }
 
     /// Fenêtre de l'application de rang `app` si elle est à instance
@@ -551,6 +561,11 @@ impl<'f, 'a> Session<'f, 'a> {
         }
         self.dispatch()?;
         let wake = self.shell.tick(time.now);
+        let short = self.follow_memory(time.now)?;
+        let wake = match (wake, short) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         self.observe_volume(false)?;
         // Ce tour a pu ouvrir ou fermer une fenêtre : pas de réveil pour une
         // touche qui ne répète plus.
@@ -571,6 +586,25 @@ impl<'f, 'a> Session<'f, 'a> {
         let left = u64::from(60_u32.saturating_sub(second)).saturating_mul(1000);
         let minute = time.now.saturating_add(left);
         Ok(Some(repeat.map_or(minute, |r| r.min(minute))))
+    }
+
+    /// « Mémoire pleine » paraît dans le panneau quand une fenêtre vient
+    /// d'être refusée ou retenue, et repart ; rend l'heure de ce départ.
+    fn follow_memory(&mut self, now: u64) -> Result<Option<u64>, DesktopError> {
+        if self.desktop.take_short() {
+            self.short_until = Some(now.saturating_add(SHORT_MS));
+            self.desktop.show_short(true)?;
+        } else if self.short_until.is_some_and(|until| now >= until) {
+            self.short_until = None;
+            self.desktop.show_short(false)?;
+        }
+        Ok(self.short_until)
+    }
+
+    /// Le panneau dit-il « mémoire pleine » ?
+    #[must_use]
+    pub const fn short_of_memory(&self) -> bool {
+        self.short_until.is_some()
     }
 
     /// Le bureau.
@@ -895,7 +929,14 @@ impl<'f, 'a> Session<'f, 'a> {
         };
         let look = self.desktop.look();
         let buffer = self.desktop.buffer(window)?;
-        let whole = Rect::from_origin_size(Point::ORIGIN, buffer.logical_size());
+        let size = buffer.logical_size();
+        let whole = Rect::from_origin_size(Point::ORIGIN, size);
+        // La taille du tampon, pas celle d'un ordre déjà dépassé, ou d'une
+        // image refusée faute de mémoire.
+        let event = event.map(|e| match e {
+            ClientEvent::Resized(_) => ClientEvent::Resized(size),
+            e => e,
+        });
         let drawn = match event {
             Some(event) => client.event(event, buffer, look),
             None => client.poll(buffer, look),
@@ -922,7 +963,11 @@ impl<'f, 'a> Session<'f, 'a> {
                     Ok(()) | Err(_) => jaspe_wipe::wipe(&mut title.into_bytes()),
                 },
                 ClientRequest::PowerOff if trusted => self.powering = true,
-                ClientRequest::VolumeLocked(locked) if trusted => self.locking = Some(locked),
+                ClientRequest::VolumeLocked(locked)
+                    if trusted || (locked && self.shell.may_lock(rank)) =>
+                {
+                    self.locking = Some(locked);
+                }
                 ClientRequest::Launch(_)
                 | ClientRequest::Close
                 | ClientRequest::PowerOff
@@ -985,18 +1030,12 @@ impl<'f, 'a> Session<'f, 'a> {
                     },
                     DesktopEvent::Launch(app) => self.start(app)?,
                     DesktopEvent::Help(window) => {
-                        // Le clavier ne quitte ni un secret qui se tape,
-                        // dans quelque fenêtre que ce soit, ni une surface
-                        // du système.
-                        if self.typing_secret() || self.desktop.seat().guarded() {
-                            continue;
-                        }
                         let client = self.clients.iter().find(|c| c.0 == window);
                         let help = client
                             .and_then(|c| self.shell.help(c.1?, c.2.help_variant()))
                             .filter(|help| !self.shell.system(*help));
                         if let Some(help) = help {
-                            self.start(help)?;
+                            self.bring(help, true, false)?;
                         }
                     }
                 }
@@ -1107,8 +1146,6 @@ impl<'f, 'a> Session<'f, 'a> {
         }
     }
 
-    /// Lance `app` au milieu d'un tour : sa fenêtre s'ouvre devant, ou
-    /// revient si elle est à instance unique.
     /// Toutes les fenêtres sont consultées, aucune n'est fermée ; la
     /// première qui refuse revient devant et retient l'arrêt.
     fn power_off(&mut self) -> Result<(), DesktopError> {
@@ -1132,24 +1169,55 @@ impl<'f, 'a> Session<'f, 'a> {
         Ok(())
     }
 
+    /// Lance `app` au milieu d'un tour.
     fn start(&mut self, app: usize) -> Result<(), DesktopError> {
+        self.bring(app, false, false).map(drop)
+    }
+
+    /// Le **seul chemin** par lequel le bureau ouvre une application par son
+    /// rang, ou ramène devant celle qui n'a qu'une fenêtre. `help` : la
+    /// demande vient d'une aide, quoi qu'en dise [`Shell::is_help`] ;
+    /// `uncover` : le lanceur ou le sélecteur ouvert se ferme.
+    fn bring(
+        &mut self,
+        app: usize,
+        help: bool,
+        uncover: bool,
+    ) -> Result<Option<WindowId>, DesktopError> {
         // L'état du volume d'abord : les vues sont vidées avant qu'aucune
         // fenêtre ne s'ouvre, même si ce lancement est perdu ensuite.
         self.observe_volume(true)?;
+        // Une aide ne prend le clavier ni à un secret qui se tape, dans
+        // quelque fenêtre que ce soit, ni à une surface du système.
+        if (help || self.shell.is_help(app))
+            && (self.typing_secret() || self.desktop.seat().guarded())
+        {
+            return Ok(None);
+        }
         if let Some(id) = self.running(app) {
             // Instance unique déjà ouverte : elle revient.
+            if uncover {
+                self.desktop.close_overlay()?;
+            }
             return match self.desktop.focus_window(id) {
-                Ok(()) | Err(DesktopError::UnknownWindow) => Ok(()),
+                Ok(()) => Ok(Some(id)),
+                Err(DesktopError::UnknownWindow) => Ok(None),
                 Err(e) => Err(e),
             };
         }
         let Some(launched) = self.shell.launch(app) else {
-            return Ok(());
+            return Ok(None);
         };
+        if uncover {
+            self.desktop.close_overlay()?;
+        }
         match self.open_quietly(launched, Some(app)) {
-            // Trop de fenêtres : le lancement est perdu, le bureau
-            // continue.
-            Ok(_) | Err(DesktopError::TooManyWindows) => Ok(()),
+            Ok(id) => Ok(Some(id)),
+            // Trop de fenêtres, ou plus de quoi tenir l'image : le lancement
+            // est perdu, le bureau continue (et dit le manque de mémoire).
+            Err(DesktopError::TooManyWindows | DesktopError::Canvas(CanvasError::Memory)) => {
+                Ok(None)
+            }
             Err(e) => Err(e),
         }
     }

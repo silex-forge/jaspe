@@ -64,6 +64,11 @@ impl Surface {
         self
     }
 
+    /// Change l'échelle de ses canevas, sans toucher aux pixels.
+    pub const fn set_scale(&mut self, scale: Scale) {
+        self.scale = scale;
+    }
+
     /// Surface de `size` unités de l'interface à l'échelle `scale`
     /// (`size × scale` pixels), remplie de `fill`.
     ///

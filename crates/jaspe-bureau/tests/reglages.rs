@@ -270,7 +270,11 @@ fn the_scale_changes_from_the_display_panel() {
     session.run(&mut bench).unwrap();
     let stored = || settings.borrow_mut().get(SCALE).unwrap();
     assert_eq!(factor(&session), 2);
-    assert_eq!(stored(), Value::Choice("1".into()), "à l'essai seulement");
+    assert_eq!(
+        stored(),
+        Value::Choice("auto".into()),
+        "à l'essai seulement"
+    );
     all_inside(&session);
     let soon = bench.deadline.expect("le bureau se réveille de lui-même");
     assert!(soon <= bench.time.now + 1000, "{soon}");
@@ -310,9 +314,10 @@ fn no_scale_pushes_the_window_out_of_a_small_screen() {
             bench.tap(key);
         }
         session.run(&mut bench).unwrap();
+        // 100 % est à l'essai, pas encore gardé ; 200 % est refusé.
         assert_eq!(
             settings.borrow_mut().get(SCALE),
-            Ok(Value::Choice("1".into())),
+            Ok(Value::Choice("auto".into())),
             "200 % refusé"
         );
         let (w, h) = (screen.width, screen.height);

@@ -378,6 +378,10 @@ pub struct MemoryKeys {
     delay: u32,
     /// La réponse en route : tours restants, réponse.
     pending: Option<(u32, Result<crate::keys::KeysReply, crate::keys::KeysError>)>,
+    /// Ce que `lock` répond au lieu de verrouiller.
+    lock_refusal: Option<crate::keys::KeysError>,
+    /// Attente demandée aux fenêtres ([`crate::keys::Keys::deadline`]).
+    deadline: Option<u64>,
     /// Appels de `start` qui ont attendu (essais).
     waits: u32,
     /// L'issue des prochains changements ; `None` : ils sont faits, mais
@@ -407,6 +411,8 @@ impl MemoryKeys {
             activations: 0,
             delay: 0,
             pending: None,
+            lock_refusal: None,
+            deadline: Some(crate::unlock::REPLY_DEADLINE_MS),
             waits: 0,
             outcome: Some(crate::keys::Outcome::Settled),
             terse: false,
@@ -615,6 +621,9 @@ impl crate::keys::Keys for MemoryKeys {
     }
 
     fn lock(&mut self) -> Result<(), crate::keys::KeysError> {
+        if let Some(e) = self.lock_refusal {
+            return Err(e);
+        }
         if !self.is_open() {
             return Err(crate::keys::KeysError::Denied);
         }
@@ -657,6 +666,10 @@ impl crate::keys::Keys for MemoryKeys {
         Started::Waiting
     }
 
+    fn deadline(&self, _call: &crate::keys::KeysCall<'_>) -> Option<u64> {
+        self.deadline
+    }
+
     fn poll(&mut self) -> Option<Result<crate::keys::KeysReply, crate::keys::KeysError>> {
         let (left, _) = self.pending.as_mut()?;
         if *left > 1 {
@@ -668,6 +681,20 @@ impl crate::keys::Keys for MemoryKeys {
 }
 
 impl MemoryKeys {
+    /// « Verrouiller » répond `error` et ne verrouille pas ; `None` : comme
+    /// d'ordinaire.
+    pub const fn refuse_lock(&mut self, error: Option<crate::keys::KeysError>) {
+        self.lock_refusal = error;
+    }
+
+    /// Le service demande `limit` millisecondes d'attente au plus
+    /// (`None` : sans limite).
+    #[must_use]
+    pub const fn with_deadline(mut self, limit: Option<u64>) -> Self {
+        self.deadline = limit;
+        self
+    }
+
     fn is_open(&self) -> bool {
         self.state == crate::keys::KeyState::Unlocked
     }

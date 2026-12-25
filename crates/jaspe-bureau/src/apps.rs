@@ -248,6 +248,9 @@ pub(crate) struct BuiltIn {
     wake: unlock::Wake,
     /// Le volume était verrouillé à la dernière observation de ses clés.
     seen_locked: bool,
+    /// Verrouillage annoncé, pas encore vu dans l'état des clés
+    /// ([`Shell::volume_notice`]).
+    held: bool,
     /// Heure (ms) du dernier relevé de l'état des clés.
     keys_polled_at: Option<u64>,
     /// Une infobulle attend son délai : le bureau se réveille bientôt.
@@ -287,6 +290,7 @@ impl BuiltIn {
             },
             watchers: Rc::new(Cell::new(0)),
             seen_locked: false,
+            held: false,
             keys_polled_at: None,
             tip_wait: Rc::default(),
             screen: Rc::new(Cell::new(Size::new(0, 0))),
@@ -561,11 +565,9 @@ impl BuiltIn {
             unlock::Screen::Renew => ("Clé de secours", "key"),
             _ => ("Sécurité", "file-lock"),
         };
-        // Demande servie : l'écran redevient celui par défaut. La fenêtre qui
-        // a demandé la confirmation d'un changement de phrase le voit et se
-        // ferme ; si le lancement échoue, la demande reste là et elle
-        // affiche la confirmation elle-même.
-        self.wake.secure.set(unlock::Screen::Change);
+        // La demande n'est servie qu'une fois la fenêtre ouverte
+        // ([`App::opened`]) : sinon elle reste là, et la fenêtre qui a changé
+        // la phrase affiche la confirmation elle-même.
         Some(Launched {
             app: String::from(name),
             title: String::new(),
@@ -718,6 +720,16 @@ impl Shell for BuiltIn {
         may_launch(from, app)
     }
 
+    /// Toute fenêtre d'aide, d'où que vienne sa demande.
+    fn is_help(&self, app: usize) -> bool {
+        app >= HELP
+    }
+
+    /// « Réglages » a le bouton « Verrouiller maintenant ».
+    fn may_lock(&self, from: Option<usize>) -> bool {
+        from.is_some_and(|f| f == SETTINGS || is_system(f))
+    }
+
     fn power_dialog(&self) -> Option<usize> {
         Some(POWER)
     }
@@ -801,14 +813,29 @@ impl Shell for BuiltIn {
         // comme verrouillé.
         let state = keys.try_borrow_mut().ok()?.state();
         self.keys_polled_at = Some(now);
-        let locked = state.map_or(true, |s| s == crate::keys::KeyState::Locked);
+        let locked = match state {
+            Ok(crate::keys::KeyState::Locked) => {
+                // Confirmé : l'ouverture qui suivra sera une vraie.
+                self.held = false;
+                true
+            }
+            Ok(_) => self.held,
+            Err(_) => true,
+        };
         (locked != core::mem::replace(&mut self.seen_locked, locked)).then_some(locked)
     }
 
     /// Verrouillé, ce qui a été copié depuis le volume (nom, ligne d'un
     /// document, texte d'un shell) est effacé du presse-papiers partagé ; ce
     /// qui vient d'ailleurs (le journal, un champ des réglages) reste.
+    ///
+    /// Un verrouillage annoncé avant d'être vu dans l'état des clés est
+    /// **retenu** : un service qui dit encore « ouvert » ne rouvre pas les
+    /// vues, il faut qu'il ait dit « verrouillé » d'abord, ou que la phrase
+    /// soit saisie.
     fn volume_notice(&mut self, locked: bool) {
+        self.held = locked && (self.held || !self.seen_locked);
+        self.seen_locked = locked;
         if locked && let Ok(mut clipboard) = self.clipboard.try_borrow_mut() {
             clipboard.forget_volume();
         }
@@ -852,6 +879,11 @@ pub(crate) trait App {
     fn shows_volume(&self) -> bool {
         false
     }
+
+    /// La fenêtre existe : dit à sa première taille, et à chaque nouvelle.
+    /// Une application lancée dont la fenêtre n'a pas pu s'ouvrir ne le voit
+    /// jamais. Par défaut : rien.
+    fn opened(&mut self) {}
 
     /// Ce que l'application demande au bureau, lu après chaque événement.
     fn request(&mut self) -> Option<ClientRequest> {
@@ -1038,6 +1070,9 @@ impl<A: App> Client for UiClient<A> {
         self.ui.set_direction(look.dir);
         if event == ClientEvent::CloseRequested {
             self.held = !self.app.close(&mut self.ui);
+        }
+        if matches!(event, ClientEvent::Resized(_)) {
+            self.app.opened();
         }
         if let ClientEvent::Input(input) = event
             && !self.app.input(&mut self.ui, input)
@@ -1381,6 +1416,40 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Un verrouillage annoncé tient les vues fermées tant que le service
+    /// n'a pas dit « verrouillé » lui-même : son vieux « ouvert » ne les
+    /// rouvre pas, même demandé deux fois. La phrase saisie les rouvre.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de unlock.rs parcourent le service des clés, et la retenue n'est que deux booléens"
+    )]
+    fn a_lock_said_before_it_is_seen_holds_until_the_service_confirms() {
+        use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
+        let keys = Rc::new(RefCell::new(MemoryKeys::unlocked("silex", SAMPLE_RECOVERY)));
+        let mut desk = built_in();
+        desk.services.keys = Some(keys.clone());
+        assert_eq!(desk.volume_locked(true), None, "ouvert");
+        for _ in 0..2 {
+            desk.volume_notice(true);
+            assert_eq!(desk.volume_locked(true), None, "vieil « ouvert »");
+        }
+        // Service muet, puis revenu, toujours ouvert.
+        keys.borrow_mut().set_dead(true);
+        assert_eq!(desk.volume_locked(true), None);
+        keys.borrow_mut().set_dead(false);
+        assert_eq!(desk.volume_locked(true), None);
+        // Verrouillé pour de bon, puis rouvert.
+        crate::keys::Keys::lock(&mut *keys.borrow_mut()).unwrap();
+        assert_eq!(desk.volume_locked(true), None, "déjà dit");
+        crate::keys::Keys::unlock(&mut *keys.borrow_mut(), b"silex").unwrap();
+        assert_eq!(desk.volume_locked(true), Some(false));
+        // Retenu, puis la phrase : le bureau l'annonce lui-même.
+        desk.volume_notice(true);
+        desk.volume_notice(false);
+        assert_eq!(desk.volume_locked(true), None);
     }
 
     fn built_in() -> BuiltIn {

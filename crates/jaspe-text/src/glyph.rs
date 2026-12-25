@@ -21,8 +21,15 @@ pub const MAX_PX_PER_EM: i32 = 512;
 /// Budget par défaut d'un cache de glyphes (un par fil) : 1 Mio.
 pub const DEFAULT_GLYPH_CACHE_BYTES: usize = 1 << 20;
 
-/// Coût fixe compté par entrée du cache, en plus des octets du masque.
-const ENTRY_OVERHEAD: usize = 48;
+/// Coût fixe compté par entrée du cache, en plus des octets du masque : sa
+/// place dans les deux arbres. Un `BTreeMap` à demi plein (cinq entrées par
+/// nœud de onze places, son en-tête, les pointeurs des nœuds internes) tient
+/// dans trois fois la taille de ses entrées : le budget est ce que le cache
+/// demande vraiment au tas, même rempli de petits glyphes.
+const ENTRY_OVERHEAD: usize = 3 * (size_of::<(Key, Entry)>() + size_of::<(u64, Key)>());
+
+/// Tour du dernier emploi, et l'image ou l'erreur gardée.
+type Entry = (u64, Result<Option<GlyphImage>, FontError>);
 
 /// Glyphe rendu : masque et position de son coin haut gauche par rapport
 /// à l'origine du glyphe (sur la ligne de base, y vers le bas).
@@ -276,7 +283,7 @@ pub struct GlyphCache {
     used: usize,
     tick: u64,
     rasterized: u64,
-    entries: BTreeMap<Key, (u64, Result<Option<GlyphImage>, FontError>)>,
+    entries: BTreeMap<Key, Entry>,
     oversize: Option<(Key, GlyphImage)>,
     order: BTreeMap<u64, Key>,
 }

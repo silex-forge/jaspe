@@ -33,6 +33,21 @@ static LEAKED: AtomicUsize = AtomicUsize::new(0);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+std::thread_local! {
+    /// Octets pris moins rendus par ce fil, et leur plus haut : le lanceur
+    /// d'essais alloue sur le sien, une ligne d'un essai fini suffirait à
+    /// fausser une mesure à l'octet.
+    static MINE: std::cell::Cell<(isize, isize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Compte `bytes` au fil courant (rien si ce fil s'achève).
+fn count(bytes: isize) {
+    let _ = MINE.try_with(|m| {
+        let (live, peak) = m.get();
+        m.set((live + bytes, peak.max(live + bytes)));
+    });
+}
+
 /// Blocs vivants demandés depuis que le témoin est armé : adresse et taille,
 /// table ouverte (0 : jamais pris, 1 : libéré).
 const SLOTS: usize = 1 << 16;
@@ -73,6 +88,7 @@ unsafe impl GlobalAlloc for Witness {
         let ptr = unsafe { System.alloc_zeroed(layout) };
         let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
         PEAK.fetch_max(live, Ordering::Relaxed);
+        count(layout.size() as isize);
         if ARMED.load(Ordering::Relaxed) && !ptr.is_null() {
             for i in slots(ptr as usize) {
                 let free = ADDRESS[i].load(Ordering::Relaxed);
@@ -107,6 +123,7 @@ unsafe impl GlobalAlloc for Witness {
             }
         }
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        count(-(layout.size() as isize));
         // SAFETY: `ptr` vient de `System` avec ce `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -144,10 +161,11 @@ fn alive() -> usize {
 struct Says(&'static [u8]);
 
 impl TermSession for Says {
-    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
-        let (now, later) = self.0.split_at(max.min(self.0.len()));
-        out.extend_from_slice(now);
+    fn read(&mut self, out: &mut [u8]) -> usize {
+        let (now, later) = self.0.split_at(out.len().min(self.0.len()));
+        out[..now.len()].copy_from_slice(now);
         self.0 = later;
+        now.len()
     }
     fn write(&mut self, _: &[u8]) {}
     fn resize(&mut self, _: GridSize) {}
@@ -364,11 +382,213 @@ fn a_change_of_width_has_a_bounded_peak() {
         }
         term.resize(to, then);
         let peak = PEAK.load(Ordering::Relaxed) - start;
-        let bound = jaspe_vt::Term::peak_bytes(from, rows, HISTORY)
-            .max(jaspe_vt::Term::peak_bytes(to, then, HISTORY));
+        let bound = jaspe_vt::Term::peak_bytes(from, rows, 2000, HISTORY)
+            .max(jaspe_vt::Term::peak_bytes(to, then, 2000, HISTORY));
         println!("{name} : pic {peak} o gardés sous {bound}");
         assert!(term.scrollback().bytes() <= HISTORY);
         assert!(peak <= bound, "{name} : pic {peak} o, borne {bound}");
+    }
+}
+
+/// Octets demandés au tas pendant `f` : au plus haut, et ce qui en reste.
+fn heap_of<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+    let start = MINE.get().0;
+    MINE.set((start, start));
+    let out = f();
+    let (live, peak) = MINE.get();
+    let since = |at: isize| usize::try_from(at - start).unwrap_or(0);
+    (out, since(peak), since(live))
+}
+
+/// Ce qu'une ligne dit peser ([`jaspe_vt::Line::bytes`]) couvre ce qu'elle
+/// tient du tas, table des combinants comprise, à tout remplissage : posés
+/// dans l'ordre, à rebours, en désordre, puis à moitié retirés.
+#[test]
+fn a_line_weighs_no_more_than_it_says() {
+    use jaspe_vt::{Cell, Line};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let orders: [fn(usize, usize) -> usize; 3] =
+        [|i, _| i, |i, n| n - 1 - i, |i, n| (i * 7919) % n];
+    let mut worst = 0;
+    for cols in [1, 2, 11, 12, 13, 80, 626, 4096] {
+        for order in orders {
+            for (keep, name) in [(1, "pleine"), (2, "une sur deux"), (7, "une sur sept")] {
+                let (line, _, held) = heap_of(|| {
+                    let mut l = Line::new(cols);
+                    for i in 0..cols {
+                        for _ in 0..8 {
+                            l.push_zerowidth(order(i, cols), '\u{301}');
+                        }
+                    }
+                    for col in (0..cols).filter(|c| c % keep != 0) {
+                        l.set(col, Cell::default());
+                    }
+                    l
+                });
+                let said = line.bytes() - size_of::<Line>();
+                worst = worst.max(held * 100 / said);
+                assert!(held <= said, "{cols}, {name} : {held} o, {said} dits");
+                let (copy, _, held) = heap_of(|| line.clone());
+                assert!(held <= copy.bytes() - size_of::<Line>(), "{cols}, copie");
+            }
+        }
+    }
+    println!("ligne : pic {worst} % de ce qu'elle dit, au pire");
+}
+
+/// Le cache de glyphes tient son budget dans le tas, même rempli des plus
+/// petits glyphes : ce sont ses arbres qui pèsent, pas ses images.
+#[test]
+fn the_glyph_cache_holds_its_budget() {
+    use jaspe_geom::Fixed;
+    use jaspe_text::{Font, GlyphCache, GlyphId};
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    const MONO: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono[wght].ttf");
+    const BUDGET: usize = 512 << 10;
+    let font = Font::parse(MONO).unwrap();
+    for size in [4, 9, 24] {
+        let (cache, _, held) = heap_of(|| {
+            let mut cache = GlyphCache::new(BUDGET);
+            for i in 0..12_000 {
+                let g = GlyphId((i % font.glyph_count()) as u16);
+                let _ = cache.glyph(i as u32 % 2, &font, g, Fixed::from_int(size), 0);
+            }
+            cache
+        });
+        println!(
+            "glyphes de {size} : pic {held} o tenus, {} entrées",
+            cache.len()
+        );
+        assert!(cache.used_bytes() > BUDGET * 9 / 10, "rempli");
+        assert!(held <= BUDGET, "{size} : {held} o");
+    }
+}
+
+/// Chaque terme de [`jaspe_vt::Term::peak_bytes`] poussé à son maximum, les
+/// autres petits : aucun ne se cache dans la place d'un autre.
+#[test]
+fn each_term_of_the_bound_holds_alone() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let marks = "\u{301}".repeat(8);
+    let dense = |n: usize| format!("e{marks}").repeat(n);
+    let (small, lines) = (16 << 10, 50);
+    let rows = |n: usize| "\r\n".repeat(n);
+    for (name, said, lines, history, (from, r0), shapes) in [
+        // Trois écrans, sans historique.
+        (
+            "écrans",
+            format!("{0}\x1b[?1049h{0}\x1b[?1049l", dense(200 * 100)),
+            0,
+            0,
+            (200, 100),
+            [(199, 100), (101, 100), (200, 100)],
+        ),
+        // L'historique, dans une petite fenêtre.
+        (
+            "historique",
+            dense(80 * 700),
+            2000,
+            3 << 20,
+            (80, 2),
+            [(79, 2), (41, 2), (80, 2)],
+        ),
+        // L'anneau : des lignes si étroites que leurs places comptent.
+        (
+            "anneau",
+            rows(9000),
+            4000,
+            300 << 10,
+            (1, 1),
+            [(2, 1), (1, 1), (2, 1)],
+        ),
+        (
+            "rangées",
+            rows(9000),
+            0,
+            0,
+            (1, 4096),
+            [(2, 4096), (1, 4096), (2, 4095)],
+        ),
+        // Une ligne logique sans fin : le passage, et rien d'autre.
+        (
+            "passage étroit",
+            dense(5000),
+            lines,
+            small,
+            (40, 2),
+            [(39, 2), (40, 2), (7, 2)],
+        ),
+        (
+            "passage large",
+            dense(4 * 4096),
+            4,
+            2 << 20,
+            (4096, 1),
+            [(4095, 1), (1000, 1), (4096, 1)],
+        ),
+        // Les réponses que personne ne lit.
+        (
+            "réponses",
+            "\x1b[c".repeat(30_000),
+            lines,
+            small,
+            (10, 2),
+            [(9, 2), (10, 2), (9, 2)],
+        ),
+        // Les liens, courts puis longs.
+        (
+            "liens courts",
+            (0..20_000).map(|i| format!("\x1b]8;;{i}\x07x")).collect(),
+            lines,
+            small,
+            (10, 2),
+            [(9, 2), (10, 2), (9, 2)],
+        ),
+        (
+            "liens longs",
+            (0..3000)
+                .map(|i| format!("\x1b]8;id={i};{}\x07x", "u".repeat(2000)))
+                .collect(),
+            lines,
+            small,
+            (10, 2),
+            [(9, 2), (10, 2), (9, 2)],
+        ),
+        // Titre, presse-papiers, chaînes trop longues.
+        (
+            "petites choses",
+            format!(
+                "\x1b]0;{}\x07\x1b]52;c;{}\x07",
+                "t".repeat(9000),
+                "QUJD".repeat(2000)
+            )
+            .repeat(20),
+            lines,
+            small,
+            (10, 2),
+            [(9, 2), (10, 2), (9, 2)],
+        ),
+    ] {
+        let bound = shapes
+            .iter()
+            .chain([&(from, r0)])
+            .map(|&(c, r)| jaspe_vt::Term::peak_bytes(c, r, lines, history))
+            .max()
+            .unwrap();
+        // Ce que ce cas ne touche pas : la table des liens, les réponses.
+        let unused = usize::from(!name.starts_with("liens")) * jaspe_vt::LinkTable::MAX_BYTES
+            + usize::from(name != "réponses") * 3 * jaspe_vt::Outbox::MAX_RESPONSES;
+        let (_, peak, _) = heap_of(|| {
+            let mut t = jaspe_vt::Term::new(from, r0, lines);
+            t.limit_scrollback_bytes(history);
+            t.input(said.as_bytes());
+            for (c, r) in shapes {
+                t.resize(c, r);
+            }
+            t
+        });
+        println!("{name} : pic {peak} o sous {}", bound - unused);
+        assert!(peak <= bound - unused, "{name} : {peak} o");
     }
 }
 

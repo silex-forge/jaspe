@@ -34,7 +34,7 @@ mod stack;
 pub use chrome::{MAX_TITLE_BYTES, PANEL_BUTTON, PanelApp, PanelPower, PanelText, TitleBar};
 pub use desktop::{
     Desktop, DesktopError, DesktopEvent, DesktopTexts, KeyboardTexts, Look, MAX_SCALE, MIN_SCREEN,
-    RenderStats, SCALE_STEP, Screen, WindowSpec, fit_scale, scale_for,
+    RenderStats, SCALE_STEP, SPARE_BYTES, Screen, WindowSpec, fit_scale, scale_for,
 };
 pub use input::{
     Device, DeviceEvent, Devices, Inputs, Layout, Mouse, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS,

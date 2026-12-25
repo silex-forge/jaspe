@@ -524,6 +524,31 @@ impl Stack {
         true
     }
 
+    /// La fenêtre prend la zone cliente `client`, sans agrandissement ; si
+    /// c'est la taille d'avant l'agrandissement, elle y revient aussi en
+    /// place. Rien ne bouge si elle est déjà plus petite.
+    pub(crate) fn shrink(&mut self, id: WindowId, client: Size) {
+        let outer = |s: Size| {
+            let bar = u32::try_from(TITLE_BAR).unwrap_or(0).saturating_add(1);
+            Size::new(s.width.saturating_add(2), s.height.saturating_add(bar))
+        };
+        let Some(s) = self.get(id).copied() else {
+            return;
+        };
+        let to = outer(client);
+        if to.width >= s.rect.width() && to.height >= s.rect.height() {
+            return;
+        }
+        let rect = match s.restore.map(|r| self.reach(r)) {
+            Some(r) if r.size() == to => r,
+            _ => Rect::from_origin_size(s.rect.origin(), to),
+        };
+        if let Some(s) = self.get_mut(id) {
+            s.restore = None;
+        }
+        self.set_rect(id, rect);
+    }
+
     /// Déplace la fenêtre : son coin haut gauche va en `origin`, ramené à
     /// portée (la barre de titre reste dans la zone des fenêtres, sur
     /// [`KEEP`] px au moins) ; une surface du système reste tout entière dans

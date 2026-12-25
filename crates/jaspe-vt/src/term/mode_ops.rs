@@ -22,6 +22,9 @@ impl Term {
             self.save_cursor();
         }
         self.modes.alt_screen = true;
+        // Le curseur vivant est maintenant celui de cet écran, sans
+        // historique : il n'attend aucune ligne.
+        self.release_cursor();
         if clear {
             let template = self.erase_template();
             self.alt_grid.clear(template);
@@ -45,6 +48,7 @@ impl Term {
             1 => self.modes.app_cursor_keys = on,
             6 => {
                 self.modes.origin = on;
+                self.release_cursor();
                 self.cursor_to(0, 0);
             }
             7 => self.modes.autowrap = on,

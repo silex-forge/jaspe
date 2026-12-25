@@ -214,10 +214,16 @@ pub trait Keys {
 
     /// Verrouille tout de suite : la clé du volume est oubliée, `state`
     /// rend `Locked`, les fichiers répondent « verrouillé ». Par défaut :
-    /// le service ne le fait pas.
+    /// le service ne le fait pas. Permis **pendant une demande en vol**
+    /// ([`Keys::start`]), dont la réponse viendra quand même par
+    /// [`Keys::poll`].
     ///
     /// # Errors
-    /// [`KeysError::Denied`] (par défaut) ou tout autre refus du service.
+    /// [`KeysError::Unavailable`] ou [`KeysError::Lost`] : le verrouillage a
+    /// peut-être eu lieu, les vues se vident comme après une réussite, et ne
+    /// se rouvrent qu'une fois `state` passé par `Locked`.
+    /// [`KeysError::Denied`] (par défaut) ou tout autre refus : rien n'a
+    /// changé.
     fn lock(&mut self) -> Result<(), KeysError> {
         Err(KeysError::Denied)
     }
@@ -243,6 +249,17 @@ pub trait Keys {
                 .map(|(key, outcome)| KeysReply::Renewed(key, outcome)),
             KeysCall::Lock => self.lock().map(|()| KeysReply::Done),
         })
+    }
+
+    /// Combien de temps attendre la réponse de `call`, en millisecondes,
+    /// lu juste avant [`Keys::start`] ; `None` : sans limite, le service
+    /// s'engage à répondre un jour, même par une erreur (la fenêtre ne se
+    /// ferme pas avant). Passé ce délai, la demande est dite perdue ; une
+    /// réponse tardive reste honorée tant que la fenêtre est là. Par défaut :
+    /// soixante secondes.
+    fn deadline(&self, call: &KeysCall<'_>) -> Option<u64> {
+        let _ = call;
+        Some(crate::unlock::REPLY_DEADLINE_MS)
     }
 
     /// La réponse de la demande lancée par [`Keys::start`] (`Waiting`) :

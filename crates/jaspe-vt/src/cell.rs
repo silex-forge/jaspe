@@ -131,6 +131,17 @@ impl Cell {
         )
     }
 
+    /// Une espace qui ne montre rien : ni attribut, ni fond, ni lien. (Une
+    /// couleur de texte seule ne se voit pas ; une seconde moitié de
+    /// caractère large a un attribut.) Le seul juge de ce qu'un
+    /// redimensionnement peut laisser tomber.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.c == ' '
+            && self.style.attrs.is_empty()
+            && self.style.bg == Color::Default
+            && self.link.is_none()
+    }
+
     /// Première moitié d'un caractère large ?
     pub const fn is_wide(&self) -> bool {
         self.style.attrs.contains(Attrs::WIDE)

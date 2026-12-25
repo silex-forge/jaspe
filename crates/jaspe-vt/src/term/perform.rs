@@ -10,10 +10,14 @@ use crate::params::{arg_or, args, raw};
 
 impl Perform for Term {
     fn print(&mut self, c: char) {
+        self.release_cursor();
         self.print_char(c);
     }
 
     fn execute(&mut self, byte: u8) {
+        if matches!(byte, 0x08..=0x0D) {
+            self.release_cursor();
+        }
         match byte {
             0x07 => self.outbox.event(TermEvent::Bell),
             0x08 => self.backspace(),
@@ -29,6 +33,15 @@ impl Perform for Term {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, action: char) {
         let p = args(params);
         let n = |i: usize| usize::from(arg_or(&p, i, 1));
+        // Ce qui déplace le curseur ou change le texte à partir de lui ; le
+        // reste (couleurs, questions, modes, taquets) ne le concerne pas.
+        let touches = matches!(
+            action,
+            'A'..='H' | 'J'..='M' | 'P' | 'S' | 'T' | 'X' | '@' | '`' | 'a' | 'd'..='f'
+        );
+        if intermediates.is_empty() && touches {
+            self.release_cursor();
+        }
         match (intermediates, action) {
             ([], 'A') => self.cursor_up(n(0)),
             ([], 'B' | 'e') => self.cursor_down(n(0)),
@@ -96,6 +109,12 @@ impl Perform for Term {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, byte: u8) {
+        if matches!(
+            (intermediates, byte),
+            ([], b'D' | b'E' | b'M') | ([b'#'], b'8')
+        ) {
+            self.release_cursor();
+        }
         match (intermediates, byte) {
             ([], b'7') => self.save_cursor(),
             ([], b'8') => self.restore_cursor(),

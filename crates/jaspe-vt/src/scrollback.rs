@@ -57,6 +57,14 @@ impl Scrollback {
         }
     }
 
+    /// Octets des places d'un anneau de `max_lines` lignes, au plus ; le
+    /// double pendant qu'il grandit (l'ancien tampon et le nouveau).
+    pub(crate) const fn ring_bytes(max_lines: usize) -> usize {
+        max_lines
+            .saturating_add(1)
+            .saturating_mul(size_of::<Line>())
+    }
+
     /// Rang, depuis le début, de la première rangée de l'écran.
     pub(crate) fn above(&self) -> usize {
         self.above
@@ -84,6 +92,14 @@ impl Scrollback {
             return;
         }
         self.bytes = self.bytes.saturating_add(line.bytes());
+        if self.lines.len() == self.lines.capacity() {
+            // L'anneau double, sans jamais plus de places que de lignes
+            // permises, et celle qui entre avant que la plus vieille parte.
+            let most = self.max_lines.saturating_add(1);
+            let room = most.saturating_sub(self.lines.len());
+            self.lines
+                .reserve_exact(self.lines.len().max(16).min(room.max(1)));
+        }
         self.lines.push_back(line);
         self.trim();
     }

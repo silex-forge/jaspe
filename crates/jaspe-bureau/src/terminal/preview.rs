@@ -4,7 +4,6 @@
 
 use alloc::boxed::Box;
 use alloc::rc::Rc;
-use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
 use jaspe_desktop::{Client, ClientEvent, Look};
@@ -33,9 +32,13 @@ const HEIGHT: i32 = 128;
 struct Sample(bool);
 
 impl TermSession for Sample {
-    fn read(&mut self, out: &mut Vec<u8>, _max: usize) {
-        if !core::mem::replace(&mut self.0, true) {
-            out.extend_from_slice(SAMPLE);
+    fn read(&mut self, out: &mut [u8]) -> usize {
+        match out.get_mut(..SAMPLE.len()) {
+            Some(to) if !core::mem::replace(&mut self.0, true) => {
+                to.copy_from_slice(SAMPLE);
+                SAMPLE.len()
+            }
+            _ => 0,
         }
     }
     fn write(&mut self, _: &[u8]) {}

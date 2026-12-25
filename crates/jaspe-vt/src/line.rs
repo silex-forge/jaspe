@@ -15,8 +15,12 @@ use crate::cell::Cell;
 pub const MAX_MARKS_BYTES: usize = 16;
 
 /// Ce qu'une cellule à combinants coûte dans la table, texte non compris, et
-/// ce que la table coûte dès la première : un nœud a onze places, à moitié
-/// prises au pire.
+/// ce que la table coûte dès la première. Un `BTreeMap` range onze entrées
+/// par nœud, cinq au moins hors de la racine : une feuille prend onze entrées
+/// et seize octets, un nœud interne douze pointeurs de plus, et porte six
+/// feuilles au moins. Au pire, cinq entrées par nœud, cela fait 77 octets par
+/// entrée de 32 : trois entrées (96) les couvrent, et douze (384) ce qu'une
+/// racine presque vide prend de plus. `essais/memoire-bureau` le mesure.
 const MARK_BYTES: usize = 3 * size_of::<(usize, Marks)>();
 const MARKS_BYTES: usize = 12 * size_of::<(usize, Marks)>();
 
@@ -116,24 +120,26 @@ impl Line {
         size_of::<Self>() + self.cells.capacity() * size_of::<Cell>() + marks
     }
 
-    /// Ce que [`Line::bytes`] rend au plus pour `cols` cellules.
+    /// Ce que [`Line::bytes`] rend au plus pour `cols` cellules : la ligne
+    /// elle-même, ses cellules (le tampon n'a jamais plus de places que la
+    /// ligne de cellules : [`Line::resize`]), et sur chacune
+    /// [`MAX_MARKS_BYTES`] de combinants, dans un texte dont la capacité est
+    /// une puissance de deux, donc jamais plus grande.
     pub(crate) const fn max_bytes(cols: usize) -> usize {
         let cell = size_of::<Cell>() + MAX_MARKS_BYTES + MARK_BYTES;
         (size_of::<Self>() + MARKS_BYTES).saturating_add(cols.saturating_mul(cell))
     }
 
-    /// Rien d'écrit ni de peint : que des espaces au fond par défaut, sans
-    /// attribut, lien ni combinant. (Une couleur de texte seule ne se voit
-    /// pas.)
-    pub(crate) fn is_untouched(&self) -> bool {
-        let blank = Cell::default();
-        self.zerowidth.is_empty()
-            && self.cells.iter().all(|c| {
-                c.c == blank.c
-                    && c.style.attrs == blank.style.attrs
-                    && c.style.bg == blank.style.bg
-                    && c.link.is_none()
-            })
+    /// Colonnes occupées : jusqu'à la dernière cellule qui montre quelque
+    /// chose ([`Cell::is_blank`]) ou qui porte un combinant. Zéro : rien
+    /// d'écrit ni de peint.
+    pub(crate) fn used_width(&self) -> usize {
+        let marked = self
+            .zerowidth
+            .last_key_value()
+            .map_or(0, |(col, _)| col + 1);
+        let written = self.cells.iter().rposition(|c| !c.is_blank());
+        written.map_or(0, |col| col + 1).max(marked)
     }
 
     /// Aucune cellule ?
@@ -254,11 +260,9 @@ impl Line {
             jaspe_wipe::overwrite(cut);
             self.cells.truncate(cols);
         }
-        // Plus large que le tampon, ou deux fois plus étroit : l'historique
-        // d'une fenêtre rétrécie ne garde pas la place de la grande.
-        if cols > self.cells.capacity() || cols < self.cells.capacity() / 2 {
-            move_to_capacity(&mut self.cells, cols);
-        }
+        // Toujours un tampon à la mesure : une ligne rétrécie ne garde pas la
+        // place de la grande, et `max_bytes` compte sans capacité cachée.
+        move_to_capacity(&mut self.cells, cols);
         self.cells.resize(cols, template);
         self.zerowidth.retain(|c, _| *c < cols);
     }
@@ -292,6 +296,40 @@ mod tests {
                 ..Style::default()
             },
         )
+    }
+
+    /// Ce que [`Line::bytes`] dit ne dépasse jamais [`Line::max_bytes`],
+    /// d'où que vienne la ligne : chaque cellule pleine de combinants, puis
+    /// toutes les largeurs plus étroites et plus larges, copie comprise.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "deux largeurs de 80 cellules vers toutes les autres, plus de dix minutes ; sur l'hôte ; sous Miri, a_short_line_never_outweighs_its_bound"
+    )]
+    fn a_line_never_outweighs_its_bound() {
+        weigh(&[80, 81]);
+    }
+
+    #[test]
+    fn a_short_line_never_outweighs_its_bound() {
+        weigh(&[1, 2, 3, 6]);
+    }
+
+    fn weigh(widths: &[usize]) {
+        for &from in widths {
+            for to in 1..=2 * from {
+                let mut l = Line::new(from);
+                for col in 0..from {
+                    for _ in 0..MAX_MARKS_BYTES {
+                        l.push_zerowidth(col, '\u{301}');
+                    }
+                }
+                assert!(l.bytes() <= Line::max_bytes(from), "{from}");
+                l.resize(to, Cell::default());
+                assert!(l.bytes() <= Line::max_bytes(to), "{from} → {to}");
+                assert!(l.clone().bytes() <= Line::max_bytes(to));
+            }
+        }
     }
 
     #[test]

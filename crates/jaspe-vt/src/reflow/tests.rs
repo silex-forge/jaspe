@@ -122,23 +122,24 @@ fn empty_input_is_empty() {
 }
 
 #[test]
-fn colored_blank_tails_do_not_multiply() {
+fn painted_tails_are_kept_and_not_multiplied() {
     let mut red = Cell::default();
     red.style.bg = Color::Indexed(1);
     let l = Line::filled(20, red);
     let (out, _) = reflow(vec![l.clone()], &[], 10);
     assert_eq!(
-        out.len(),
-        1,
-        "le fond coloré de la queue est perdu, pas multiplié"
+        texts(&out),
+        ["", ""],
+        "le fond coloré se voit : il est gardé"
     );
+    assert!(out.iter().all(|l| l.cells().iter().all(|c| *c == red)));
     let mut wrapped = l;
     wrapped.wrapped = true;
     let (out, _) = reflow(vec![wrapped, line("x", 20, false)], &[], 10);
     assert_eq!(
         texts(&out),
         ["", "", "x"],
-        "chemin lent : la queue colorée est retirée aussi"
+        "chemin lent : le même nombre de rangées, aucune de plus"
     );
 }
 

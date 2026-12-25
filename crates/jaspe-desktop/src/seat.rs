@@ -395,6 +395,15 @@ impl Seat {
         done
     }
 
+    /// La zone cliente de la fenêtre ne peut pas dépasser `client`
+    /// ([`Stack::shrink`]) ; elle en est prévenue.
+    pub(crate) fn shrink(&mut self, id: WindowId, client: Size) {
+        let sizes = self.client_sizes();
+        self.stack.shrink(id, client);
+        self.tell_resized(&sizes);
+        self.settle();
+    }
+
     /// État de la décoration de la fenêtre.
     #[must_use]
     pub fn chrome(&self, id: WindowId) -> Option<Chrome> {

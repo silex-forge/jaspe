@@ -413,6 +413,7 @@ impl BuiltIn {
             screen: Rc::clone(&self.screen),
             clock: Rc::clone(&self.clock),
             wait: Rc::clone(&self.tip_wait),
+            preview: Rc::clone(&self.follower.preview),
         };
         let app = SettingsApp::open(
             &mut ui,
@@ -471,7 +472,8 @@ impl BuiltIn {
             (None, Some(journal)) => Box::new(JournalSession::new(journal())),
             (None, None) => Box::new(EchoSession::new()),
         };
-        let client = Terminal::new(session, Rc::clone(&self.clipboard))?;
+        let client = Terminal::new(session, Rc::clone(&self.clipboard))?
+            .with_wheel(Rc::clone(&self.follower.lines));
         Some(Launched {
             app: String::from(name),
             title: String::new(),
@@ -735,8 +737,8 @@ impl Shell for BuiltIn {
     }
 
     /// Verrouillé, ce qui a été copié depuis le volume (nom, ligne d'un
-    /// document) est effacé du presse-papiers partagé ; ce qui vient d'ailleurs
-    /// (le terminal, un champ des réglages) reste.
+    /// document, texte d'un shell) est effacé du presse-papiers partagé ; ce
+    /// qui vient d'ailleurs (le journal, un champ des réglages) reste.
     fn volume_notice(&mut self, locked: bool) {
         if locked && let Ok(mut clipboard) = self.clipboard.try_borrow_mut() {
             clipboard.forget_volume();

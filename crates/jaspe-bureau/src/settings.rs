@@ -23,7 +23,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use jaspe_desktop::{ClientRequest, fit_scale, scale_for};
+use jaspe_desktop::{ClientRequest, Preference, fit_scale, scale_for};
 use jaspe_geom::{Fixed, Size};
 use jaspe_icons::Atlas;
 use jaspe_reglages::silex::{
@@ -358,6 +358,8 @@ pub(crate) struct Context {
     pub(crate) clock: crate::monitor::Clock,
     /// Levé tant que la fenêtre attend une heure : le bureau se réveille.
     pub(crate) wait: Rc<Cell<bool>>,
+    /// L'échelle à l'essai, que le bureau applique sans l'enregistrer.
+    pub(crate) preview: Rc<Cell<Option<Preference>>>,
 }
 
 /// Temps laissé pour garder une échelle neuve (ms) ; ensuite, l'ancienne
@@ -366,8 +368,10 @@ const TRIAL_MS: u64 = 10_000;
 
 /// Une échelle à l'essai.
 struct Trial {
-    /// Celle d'avant, qui revient sans réponse.
+    /// Celle d'avant, toujours enregistrée, qui revient sans réponse.
     before: Value,
+    /// Celle à l'essai, enregistrée une fois acceptée.
+    now: Value,
     /// Heure du retour ; `None` : pas encore datée.
     until: Option<u64>,
     /// Secondes restantes, telles que montrées.
@@ -629,11 +633,10 @@ impl SettingsApp {
     ) -> Result<(), UiError> {
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
         Label::add(ui, group, def.label.fr, font::CORPS_FORT, Token::Texte)?;
-        let value = self
-            .settings
-            .try_borrow_mut()
-            .ok()
-            .and_then(|mut s| s.get(def.id).ok())
+        let tried = self.trial.as_ref().filter(|_| def.id == SCALE);
+        let value = tried
+            .map(|t| t.now.clone())
+            .or_else(|| self.settings.try_borrow_mut().ok()?.get(def.id).ok())
             .unwrap_or_else(|| Value::from(def.initial));
         let choices = def.choices();
         let control = match (def.kind, &value) {
@@ -1397,34 +1400,31 @@ impl SettingsApp {
             .unwrap_or_default()
     }
 
-    /// Écrit `value` dans `def` ; un refus est dit, le panneau revient à
-    /// ce que le magasin garde.
+    /// Écrit `value` dans `def` ; une échelle passe d'abord par un essai.
     fn write(&mut self, ui: &mut Ui<'static, 'static>, def: &'static KeyDef, value: Value) {
-        let before = if def.id == SCALE {
+        if def.id == SCALE {
             if let Some(why) = self.too_big(def, &value) {
                 set_label(ui, self.note, &why);
                 let _ = ui.set_hidden(self.note, false);
                 self.rebuild(ui, def);
                 return;
             }
-            self.settings
-                .try_borrow_mut()
-                .ok()
-                .and_then(|mut s| s.get(SCALE).ok())
-        } else {
-            None
-        };
+            if self.try_scale(ui, &value) {
+                return;
+            }
+        }
+        self.store(ui, def, &value);
+    }
+
+    /// Enregistre `value` ; un refus est dit, le panneau revient à ce que le
+    /// magasin garde.
+    fn store(&mut self, ui: &mut Ui<'static, 'static>, def: &'static KeyDef, value: &Value) {
         let done = self
             .settings
             .try_borrow_mut()
-            .map_or(Err(Error::Link), |mut s| s.set(def.id, &value));
+            .map_or(Err(Error::Link), |mut s| s.set(def.id, value));
         match done {
-            Ok(()) => {
-                self.say_keeping(ui);
-                if let Some(before) = before {
-                    self.try_scale(ui, before, &value);
-                }
-            }
+            Ok(()) => self.say_keeping(ui),
             Err(e) => {
                 set_label(ui, self.note, &refusal(e));
                 let _ = ui.set_hidden(self.note, false);
@@ -1465,24 +1465,37 @@ impl SettingsApp {
         }
     }
 
-    /// L'échelle vient de passer de `before` à `now` : elle est à l'essai
-    /// jusqu'à une réponse, ou jusqu'à [`TRIAL_MS`]. La référence est la
-    /// dernière échelle gardée, quel que soit le nombre d'essais.
-    fn try_scale(&mut self, ui: &mut Ui<'static, 'static>, before: Value, now: &Value) {
-        let before = self.trial.take().map_or(before, |t| t.before);
-        // Rien ne change à l'écran : rien à confirmer.
-        if self.applied(&before) == self.applied(now) {
-            let _ = ui.set_hidden(self.question.0, true);
-            return;
-        }
+    /// Montre l'échelle `now` sans l'enregistrer : elle est à l'essai jusqu'à
+    /// une réponse, ou jusqu'à [`TRIAL_MS`]. `false` si elle ne change rien à
+    /// l'écran, ou si le magasin ne répond pas : rien à confirmer.
+    fn try_scale(&mut self, ui: &mut Ui<'static, 'static>, now: &Value) -> bool {
+        self.end_trial();
+        let stored = self.settings.try_borrow_mut().map(|mut s| s.get(SCALE));
+        let before = match stored {
+            Ok(Ok(before)) if self.applied(&before) != self.applied(now) => before,
+            _ => {
+                let _ = ui.set_hidden(self.question.0, true);
+                return false;
+            }
+        };
+        self.context.preview.set(crate::prefs::change(SCALE, now));
+        self.say_keeping(ui);
         self.trial = Some(Trial {
             before,
+            now: now.clone(),
             until: None,
             left: TRIAL_MS / 1000,
         });
         self.context.wait.set(true);
         self.ask_trial(ui);
         let _ = ui.set_hidden(self.question.0, false);
+        true
+    }
+
+    /// L'essai finit : le bureau revient à l'échelle enregistrée.
+    fn end_trial(&mut self) -> Option<Trial> {
+        self.context.preview.set(None);
+        self.trial.take()
     }
 
     fn ask_trial(&self, ui: &mut Ui<'static, 'static>) {
@@ -1496,9 +1509,13 @@ impl SettingsApp {
         }
     }
 
-    /// L'échelle à l'essai est gardée.
+    /// L'échelle à l'essai est gardée : enregistrée, enfin.
     fn keep_scale(&mut self, ui: &mut Ui<'static, 'static>) {
-        self.trial = None;
+        if let Some(trial) = self.end_trial()
+            && let Some(def) = Self::key(SCALE)
+        {
+            self.store(ui, def, &trial.now);
+        }
         // Le bouton qui avait le clavier disparaît : la liste le reprend.
         if ui.focused() == Some(self.question.2) && !self.focus_key(ui, SCALE) {
             focus(ui, self.list);
@@ -1508,18 +1525,10 @@ impl SettingsApp {
 
     /// L'échelle d'avant l'essai revient.
     fn revert_scale(&mut self, ui: &mut Ui<'static, 'static>) {
-        let Some(trial) = self.trial.take() else {
+        if self.end_trial().is_none() {
             return;
-        };
-        let done = self
-            .settings
-            .try_borrow_mut()
-            .map_or(Err(Error::Link), |mut s| s.set(SCALE, &trial.before));
-        let _ = ui.set_hidden(self.question.0, true);
-        if let Err(e) = done {
-            set_label(ui, self.note, &refusal(e));
-            let _ = ui.set_hidden(self.note, false);
         }
+        let _ = ui.set_hidden(self.question.0, true);
         if self.current == Category::Display
             && let Some(def) = Self::key(SCALE)
         {
@@ -1664,6 +1673,13 @@ fn targets(query: &str) -> Vec<Target> {
         }
     }
     out
+}
+
+/// Fenêtre disparue sans être fermée : l'essai finit avec elle.
+impl Drop for SettingsApp {
+    fn drop(&mut self) {
+        self.end_trial();
+    }
 }
 
 impl App for SettingsApp {
@@ -1918,6 +1934,7 @@ const fn net_refusal(e: NetError) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use jaspe_desktop::Scale;
     extern crate std;
 
     use super::*;
@@ -2389,7 +2406,10 @@ mod tests {
     /// les six réglages de la souris, et eux seuls, à leur départ, et garde
     /// le clavier.
     #[test]
-    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle"
+    )]
     fn the_mouse_settings_are_written_and_restored() {
         let (mut ui, mut app) = open(Context::default());
         app.show(&mut ui, Category::Input);
@@ -2441,19 +2461,31 @@ mod tests {
         );
     }
 
+    /// L'échelle à l'essai, telle que le bureau la reçoit.
+    fn tried(app: &SettingsApp) -> Option<u8> {
+        match app.context.preview.get()? {
+            Preference::Scale(s) => s.map(Scale::factor),
+            other => panic!("{other:?}"),
+        }
+    }
+
     const ESCAPE: Input = Input::KeyDown(Key::Escape, jaspe_ui::Mods::NONE);
 
     /// Une échelle neuve est à l'essai dix secondes ; sans réponse, la
     /// dernière gardée revient, même après plusieurs essais.
     #[test]
-    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle"
+    )]
     fn an_unanswered_scale_goes_back() {
         let (mut ui, mut app) = on_screen(Size::new(3840, 2400));
         let auto = held(&app, SCALE);
         assert_eq!(ui.hidden(app.question.0), Some(true));
         choose_scale(&mut ui, &mut app, 2);
         choose_scale(&mut ui, &mut app, 1);
-        assert_eq!(held(&app, SCALE), Value::Choice("1".into()), "appliquée");
+        assert_eq!(tried(&app), Some(1), "montrée");
+        assert_eq!(held(&app, SCALE), auto, "pas encore enregistrée");
         assert!(app.context.wait.get(), "le bureau se réveillera");
         app.context.clock.set(Some(50_000));
         app.tick(&mut ui);
@@ -2464,17 +2496,20 @@ mod tests {
         assert!(app.tick(&mut ui), "le décompte avance");
         assert!(app.context.wait.get());
         assert!(tree(&mut ui).contains("dans 7\u{A0}s"));
-        assert_eq!(held(&app, SCALE), Value::Choice("1".into()));
+        assert_eq!(tried(&app), Some(1));
         app.context.clock.set(Some(60_000));
         assert!(app.tick(&mut ui));
-        assert_eq!(held(&app, SCALE), auto);
+        assert_eq!((tried(&app), held(&app, SCALE)), (None, auto));
         assert_eq!(ui.hidden(app.question.0), Some(true));
     }
 
     /// Échap et la fermeture rendent l'échelle d'avant tout de suite ;
     /// « Garder » et Entrée la gardent.
     #[test]
-    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle"
+    )]
     fn a_scale_is_kept_only_when_told_so() {
         let two = Value::Choice("2".into());
         let late = |ui: &mut Ui<'static, 'static>, app: &mut SettingsApp| {
@@ -2482,18 +2517,32 @@ mod tests {
             app.tick(ui);
             app.context.clock.set(Some(2_000_000));
             app.tick(ui);
+            assert_eq!(tried(app), None, "plus à l'essai");
             held(app, SCALE)
         };
         let big = Size::new(3840, 2400);
         let (mut ui, mut app) = on_screen(big);
         let auto = held(&app, SCALE);
         choose_scale(&mut ui, &mut app, 2);
+        assert_eq!((tried(&app), held(&app, SCALE)), (Some(2), auto.clone()));
+        // Le panneau refait montre celle qui est à l'essai.
+        app.show(&mut ui, Category::Display);
+        assert_eq!(tried(&app), Some(2));
         assert!(app.input(&mut ui, ESCAPE));
-        assert_eq!(held(&app, SCALE), auto);
+        assert_eq!((tried(&app), held(&app, SCALE)), (None, auto.clone()));
         assert!(!app.input(&mut ui, ESCAPE), "plus rien à rendre");
         choose_scale(&mut ui, &mut app, 2);
         assert!(app.close(&mut ui));
-        assert_eq!(held(&app, SCALE), auto);
+        assert_eq!((tried(&app), held(&app, SCALE)), (None, auto.clone()));
+        // La fenêtre disparue sans être fermée (session interrompue).
+        {
+            let (mut ui, mut app) = on_screen(big);
+            choose_scale(&mut ui, &mut app, 2);
+            let preview = Rc::clone(&app.context.preview);
+            assert!(preview.get().is_some());
+            drop(app);
+            assert_eq!(preview.get(), None);
+        }
         // Le bouton.
         choose_scale(&mut ui, &mut app, 2);
         let id = app.question.2;
@@ -2514,7 +2563,10 @@ mod tests {
     /// Une échelle où cette fenêtre ne tiendrait plus est refusée, et dit
     /// laquelle convient.
     #[test]
-    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle"
+    )]
     fn a_scale_too_big_for_the_screen_is_refused() {
         for screen in [Size::new(800, 600), Size::new(1024, 768)] {
             let (mut ui, mut app) = on_screen(screen);

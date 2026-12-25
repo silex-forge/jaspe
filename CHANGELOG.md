@@ -2,6 +2,19 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.78.1 — 2026-12-25 · « Rien après le verrou »
+
+Sujet sensible (contenu gardé en mémoire, chemin de confiance). Suites de la relecture de 0.76.1 à 0.78.0.
+
+- **Verrouillage du Terminal** : ce que le programme avait encore à dire est jeté, et rien n'est lu, affiché ni envoyé jusqu'à l'ouverture du volume ; la fenêtre le dit. Un texte copié dans un shell quitte le presse-papiers au verrouillage ; celui du journal reste.
+- **Effacement complété** : images des glyphes et leur ordre d'emploi (`GlyphCache::forget`), copies de passage des titres, de la sélection, du collage et du presse-papiers demandé par un programme.
+- **`ESC c` efface l'historique** à lui seul, comme `ESC [ 3 J`.
+- **Changer la largeur du Terminal** tient au plus 6,5 Mio (5,2 Mo mesurés au pire, 10,8 avant) : lignes redécoupées au fil de l'eau dans un historique déjà borné, ligne sans fin par morceaux de 8 192 cellules (ses blancs de fin y restent alors).
+- **Molette** : un programme qui suit la souris reçoit un rapport par cran, quel que soit le nombre de lignes réglé.
+- **Une invite du système ne sort plus de l'écran** quand on la déplace, au pointeur comme au clavier.
+- **Une échelle n'est enregistrée qu'une fois gardée** : une interruption pendant l'essai ne la garde jamais.
+- Plafond du profil de démarrage justifié par la mesure : la correction de la mise en page de 0.78.0 coûte 464 o à elle seule (512 en UEFI). Marges : 128 o nu, 512 o en UEFI.
+
 ## 0.78.0 — 2026-12-25 · « À votre main »
 
 Demandes de l'utilisateur après un essai sur machine réelle : « il faut pouvoir régler la souris dans les paramètres » et « que la mise à l'échelle soit toujours en plein écran ».

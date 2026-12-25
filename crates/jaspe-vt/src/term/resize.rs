@@ -8,8 +8,9 @@ use crate::cell::Cell;
 use crate::cursor::Cursor;
 use crate::grid::Grid;
 use crate::line::Line;
-use crate::reflow::{is_blank, reflow};
+use crate::reflow::{Sink, is_blank, reflow_into};
 use crate::region::ScrollRegion;
+use crate::scrollback::Scrollback;
 use crate::tabs::TabStops;
 
 impl Term {
@@ -82,8 +83,9 @@ impl Term {
         cursors: &[Cursor],
         top: Option<usize>,
     ) -> Vec<Option<(usize, usize)>> {
-        let mut lines = self.scrollback.drain_all();
-        let history = lines.len();
+        let old = core::mem::replace(&mut self.scrollback, Scrollback::new(0));
+        let (max_lines, max_bytes) = (old.max_lines(), old.max_bytes());
+        let history = old.len();
         let screen = self.grid.lines();
         let used = screen
             .iter()
@@ -91,14 +93,27 @@ impl Term {
             .map_or(0, |i| i + 1)
             .max(cursors.first().map_or(0, |c| c.row + 1))
             .min(screen.len());
-        lines.extend(screen[..used].iter().cloned());
+        // De quoi remplir l'historique et l'écran, et la ligne d'avant, qui dit
+        // si la première gardée est entière.
+        let spare = rows.saturating_add(1);
+        let mut kept = Scrollback::new(max_lines.saturating_add(spare));
+        let screen_bytes: usize = screen.iter().map(Line::bytes).sum();
+        let spare_bytes = Line::new(cols).bytes().saturating_mul(spare);
+        kept.limit_bytes(
+            max_bytes
+                .saturating_add(screen_bytes)
+                .saturating_add(spare_bytes),
+        );
+        let mut out = Sink { kept, count: 0 };
         let positions: Vec<(usize, usize)> = cursors
             .iter()
             .filter(|c| c.row < used)
             .map(|c| (history + c.row, c.col + usize::from(c.pending_wrap)))
             .chain(top.map(|row| (row, 0)))
             .collect();
-        let (mut lines, mut moved) = reflow(lines, &positions, cols);
+        let lines = old.into_lines().chain(screen[..used].iter().cloned());
+        let mut moved = reflow_into(lines, &positions, cols, &mut out);
+        let Sink { mut kept, count } = out;
         let top = top.and_then(|_| moved.pop().flatten());
         // Les curseurs hors des rangées reprises n'ont pas de position.
         let mut moved_iter = moved.into_iter();
@@ -115,12 +130,12 @@ impl Term {
         // Les `rows` dernières lignes à l'écran : aucun texte n'est perdu. Si
         // un curseur était plus haut, il reste en haut de l'écran (l'application
         // qui l'y a mis redessine à la réception du nouveau format).
-        let start = lines.len().saturating_sub(rows);
+        let mut rest: Vec<Line> = (0..rows).map_while(|_| kept.pop_newest()).collect();
+        rest.reverse();
+        let start = count - rest.len();
         self.display_offset = top.map_or(0, |(row, _)| start.saturating_sub(row));
-        let kept = whole_lines_start(&lines[..start], self.scrollback.max_lines());
-        let mut rest = lines.split_off(start);
-        self.scrollback.extend(lines.split_off(kept));
-        rest.truncate(rows);
+        kept.shrink_whole(max_lines, max_bytes);
+        self.scrollback = kept;
         self.grid = Grid::from_lines(cols, rows, rest);
         moved
             .into_iter()
@@ -170,15 +185,4 @@ fn place(cursor: &mut Cursor, (row, col): (usize, usize), cols: usize) {
     cursor.row = row;
     cursor.col = col.min(cols - 1);
     cursor.pending_wrap = col >= cols;
-}
-
-/// Premier indice de `history` à garder dans un historique de `max` lignes :
-/// on retire en tête jusqu'au début d'une ligne logique, pour qu'aucune ligne
-/// gardée ne soit la suite d'une ligne enroulée perdue.
-fn whole_lines_start(history: &[Line], max: usize) -> usize {
-    let mut first = history.len().saturating_sub(max);
-    while first > 0 && first < history.len() && history[first - 1].wrapped {
-        first += 1;
-    }
-    first
 }

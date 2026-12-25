@@ -108,10 +108,31 @@ impl Scrollback {
         self.lines.clear();
     }
 
-    /// Vide l'historique et rend ses lignes, de la plus ancienne à la plus récente.
-    pub fn drain_all(&mut self) -> Vec<Line> {
-        self.bytes = 0;
-        self.lines.drain(..).collect()
+    /// Les lignes, de la plus ancienne à la plus récente ; chacune part dès
+    /// qu'elle est lue.
+    pub(crate) fn into_lines(self) -> impl Iterator<Item = Line> {
+        self.lines.into_iter()
+    }
+
+    /// Octets gardés au plus.
+    pub(crate) fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    /// Prend de nouvelles bornes en retirant les plus anciennes lignes
+    /// jusqu'au début d'une ligne logique, pour qu'aucune ligne gardée ne
+    /// soit la suite d'une ligne enroulée perdue.
+    pub(crate) fn shrink_whole(&mut self, max_lines: usize, max_bytes: usize) {
+        let mut cut = false;
+        while cut || self.lines.len() > max_lines {
+            let Some(old) = self.lines.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.bytes());
+            cut = old.wrapped;
+        }
+        self.max_lines = max_lines;
+        self.limit_bytes(max_bytes);
     }
 
     /// Retire et rend la ligne la plus récente (celle juste au-dessus de l'écran).
@@ -217,7 +238,5 @@ mod tests {
         sb.extend(vec![line('g'), line('h')]);
         sb.limit_bytes(one);
         assert_eq!((sb.len(), sb.get(0).unwrap().text().as_str()), (1, "h "));
-        sb.drain_all();
-        assert_eq!(sb.bytes(), 0);
     }
 }

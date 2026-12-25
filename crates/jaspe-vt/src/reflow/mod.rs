@@ -10,6 +10,11 @@ use alloc::vec::Vec;
 
 use crate::cell::{Attrs, Cell};
 use crate::line::{Line, move_to_capacity};
+use crate::scrollback::Scrollback;
+
+/// Cellules d'une ligne logique tenues à la fois : au-delà, ses rangées
+/// pleines sont rendues sans attendre sa fin (ses blancs y restent alors).
+const LOGICAL_CELLS: usize = 8 << 10;
 
 /// Largeur en colonnes d'une entrée (jamais une seconde moitié de large).
 fn width_of(cell: &Cell) -> usize {
@@ -59,21 +64,39 @@ impl Logical {
     }
 }
 
+/// Où vont les lignes redécoupées : une file bornée, qui perd les plus
+/// anciennes, et le compte de toutes celles qui y sont passées.
+pub struct Sink {
+    /// Les dernières lignes.
+    pub kept: Scrollback,
+    /// Toutes les lignes reçues.
+    pub count: usize,
+}
+
+impl Sink {
+    fn push(&mut self, line: Line) {
+        self.count += 1;
+        self.kept.push(line);
+    }
+}
+
 /// Redécoupe `lines` (de la plus ancienne à la plus récente) à `cols`
-/// colonnes. Seul le premier curseur retient les blancs de fin. Chaque curseur est (ligne, colonne) dans `lines` ; le résultat
-/// donne, dans le même ordre, sa position dans les nouvelles lignes, la
-/// colonne pouvant valoir `cols` quand il suit le dernier caractère d'une
-/// ligne pleine, ou `None` s'il ne désignait aucune ligne.
-pub fn reflow(
-    lines: Vec<Line>,
+/// colonnes dans `out`, au fil de l'eau : chaque ligne lue est rendue
+/// aussitôt. Seul le premier curseur retient les blancs de fin. Chaque
+/// curseur est (ligne, colonne) dans `lines` ; le résultat donne, dans le
+/// même ordre, sa position parmi toutes les nouvelles lignes, la colonne
+/// pouvant valoir `cols` quand il suit le dernier caractère d'une ligne
+/// pleine, ou `None` s'il ne désignait aucune ligne.
+pub fn reflow_into(
+    lines: impl Iterator<Item = Line>,
     cursors: &[(usize, usize)],
     cols: usize,
-) -> (Vec<Line>, Vec<Option<(usize, usize)>>) {
+    out: &mut Sink,
+) -> Vec<Option<(usize, usize)>> {
     let cols = cols.max(1);
-    let mut out = Vec::with_capacity(lines.len());
     let mut moved = vec![None; cursors.len()];
     let mut current: Option<Logical> = None;
-    for (row, mut line) in lines.into_iter().enumerate() {
+    for (row, mut line) in lines.enumerate() {
         let on_cursor = cursors.iter().any(|&(r, _)| r == row);
         // Chemin rapide : une ligne isolée qui tient déjà est seulement mise à
         // la largeur (le cas de presque tout l'historique). Ses bandes d'image
@@ -89,13 +112,60 @@ pub fn reflow(
         if !line.wrapped
             && let Some(done) = current.take()
         {
-            layout(trimmed(done), cols, &mut out, &mut moved);
+            layout(trimmed(done), cols, out, &mut moved, false);
+        } else if let Some(logical) = &mut current
+            && logical.entries.len() >= LOGICAL_CELLS.max(2 * cols)
+        {
+            layout(split_rows(logical, cols), cols, out, &mut moved, true);
         }
     }
     if let Some(done) = current {
-        layout(trimmed(done), cols, &mut out, &mut moved);
+        layout(trimmed(done), cols, out, &mut moved, false);
     }
-    (out, moved)
+    moved
+}
+
+/// Retire de `logical`, qui continue, les entrées de toutes ses rangées sauf
+/// la dernière, et les rend.
+fn split_rows(logical: &mut Logical, cols: usize) -> Logical {
+    let (mut cut, mut col) = (0, 0);
+    for (k, cell) in logical.entries.iter().enumerate() {
+        let width = width_of(cell).min(cols);
+        if col + width > cols {
+            (cut, col) = (k, 0);
+        }
+        col += width;
+    }
+    let mut rest = Logical::new(logical.cursors.len());
+    rest.entries.extend_from_slice(&logical.entries[cut..]);
+    jaspe_wipe::overwrite(&mut logical.entries[cut..]);
+    logical.entries.truncate(cut);
+    let at = logical.zerowidth.partition_point(|(k, _)| *k < cut);
+    rest.zerowidth = logical.zerowidth.split_off(at);
+    for (k, _) in &mut rest.zerowidth {
+        *k -= cut;
+    }
+    for (head, tail) in logical.cursors.iter_mut().zip(&mut rest.cursors) {
+        if head.is_some_and(|k| k >= cut) {
+            *tail = head.take().map(|k| k - cut);
+        }
+    }
+    core::mem::replace(logical, rest)
+}
+
+/// [`reflow_into`] sans borne, pour les essais.
+#[cfg(test)]
+fn reflow(
+    lines: Vec<Line>,
+    cursors: &[(usize, usize)],
+    cols: usize,
+) -> (Vec<Line>, Vec<Option<(usize, usize)>>) {
+    let mut out = Sink {
+        kept: Scrollback::new(usize::MAX),
+        count: 0,
+    };
+    let moved = reflow_into(lines.into_iter(), cursors, cols, &mut out);
+    (out.kept.into_lines().collect(), moved)
 }
 
 /// Colonnes occupées : jusqu'à la dernière cellule qui n'est pas un blanc.
@@ -158,14 +228,16 @@ fn trimmed(mut logical: Logical) -> Logical {
     logical
 }
 
+/// Pose `logical` en rangées ; `more` : la ligne logique continue après.
 fn layout(
     logical: Logical,
     cols: usize,
-    out: &mut Vec<Line>,
+    out: &mut Sink,
     moved: &mut [Option<(usize, usize)>],
+    more: bool,
 ) {
     if logical.zerowidth.is_empty() && !has_wide(&logical.entries) {
-        return layout_narrow(logical, cols, out, moved);
+        return layout_narrow(logical, cols, out, moved, more);
     }
     let mut line = Line::new(cols);
     // Les bandes vont à la première ligne produite, colonne inchangée.
@@ -182,7 +254,7 @@ fn layout(
         }
         for (target, cursor) in moved.iter_mut().zip(&logical.cursors) {
             if *cursor == Some(k) {
-                *target = Some((out.len(), col));
+                *target = Some((out.count, col));
             }
         }
         if width == 1 {
@@ -206,9 +278,10 @@ fn layout(
     }
     for (target, cursor) in moved.iter_mut().zip(&logical.cursors) {
         if cursor.is_some_and(|c| c >= count) {
-            *target = Some((out.len(), col));
+            *target = Some((out.count, col));
         }
     }
+    line.wrapped = more;
     out.push(line);
 }
 
@@ -218,10 +291,11 @@ fn layout(
 fn layout_narrow(
     logical: Logical,
     cols: usize,
-    out: &mut Vec<Line>,
+    out: &mut Sink,
     moved: &mut [Option<(usize, usize)>],
+    more: bool,
 ) {
-    let first = out.len();
+    let first = out.count;
     let count = logical.entries.len();
     let mut chunks = logical.entries.chunks(cols).peekable();
     if chunks.peek().is_none() {
@@ -232,11 +306,11 @@ fn layout_narrow(
         cells.extend_from_slice(chunk);
         cells.resize(cols, Cell::default());
         let mut line = Line::from_cells(cells);
-        line.wrapped = chunks.peek().is_some();
+        line.wrapped = more || chunks.peek().is_some();
         out.push(line);
     }
     // Les bandes vont à la première ligne produite, colonne inchangée.
-    let last = out.len() - 1;
+    let last = out.count - 1;
     let end_col = count - (last - first) * cols;
     for (target, cursor) in moved.iter_mut().zip(&logical.cursors) {
         if let Some(k) = *cursor {

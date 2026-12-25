@@ -1,7 +1,6 @@
 //! Operating System Commands : titre de fenêtre et presse-papiers.
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use alloc::sync::Arc;
 
@@ -11,11 +10,21 @@ use crate::outbox::TermEvent;
 impl Term {
     /// OSC 0/2 : l'analyseur découpe sur `;`, on recolle tout ce qui suit le code.
     pub(crate) fn set_title_from_params(&mut self, params: &[&[u8]]) {
-        let title = params
-            .iter()
-            .map(|p| String::from_utf8_lossy(p))
-            .collect::<Vec<_>>()
-            .join(";");
+        // Toute la place d'avance (U+FFFD : trois octets pour un) : aucune
+        // copie de passage ne reste dans le tas.
+        let len: usize = params.iter().map(|p| 3 * p.len() + 1).sum();
+        let mut title = String::with_capacity(len);
+        for (i, param) in params.iter().enumerate() {
+            if i > 0 {
+                title.push(';');
+            }
+            for chunk in param.utf8_chunks() {
+                title.push_str(chunk.valid());
+                if !chunk.invalid().is_empty() {
+                    title.push(char::REPLACEMENT_CHARACTER);
+                }
+            }
+        }
         self.set_title(title);
     }
 
@@ -73,10 +82,11 @@ impl Term {
         if data == b"?" {
             return;
         }
-        let Some(bytes) = crate::base64::decode(data) else {
+        let Some(mut bytes) = crate::base64::decode(data) else {
             return;
         };
         let text = String::from_utf8_lossy(&bytes).into_owned();
+        jaspe_wipe::wipe(&mut bytes);
         self.outbox.event(TermEvent::SetClipboard(text));
     }
 }
@@ -216,19 +226,6 @@ mod tests {
     }
 
     #[test]
-    fn ris_keeps_the_links_of_the_history() {
-        // L'historique survit à RIS : ses liens doivent encore désigner la
-        // bonne URI après qu'un nouveau lien a pris l'identifiant 1.
-        let mut t = Term::new(4, 1, 10);
-        t.input(b"\x1b]8;;https://old\x1b\\abcd\x1b]8;;\x1b\\\r\n");
-        t.input(b"\x1bc\x1b]8;;https://new\x1b\\x");
-        let snap = t.snapshot();
-        let old = t.scrollback().get(0).unwrap().cells()[0].link.unwrap();
-        assert_eq!(snap.link_uri(old), Some("https://old"));
-        assert_eq!(t.links().len(), 2);
-    }
-
-    #[test]
     fn a_wide_character_carries_its_link_on_both_cells() {
         let mut t = term(20, 4);
         t.input("\x1b]8;;https://x\x1b\\\u{1f517}a".as_bytes());
@@ -255,7 +252,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_keeps_the_links_of_the_history et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
+        ignore = "table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
     )]
     fn a_saturated_table_is_not_rescanned_for_every_refused_link() {
         // Tous les liens vivants : le compactage ne libère rien, un nouveau
@@ -297,7 +294,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_keeps_the_links_of_the_history et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
+        ignore = "table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
     )]
     fn a_full_table_is_compacted_before_refusing() {
         let mut t = Term::new(4, 2, 0);

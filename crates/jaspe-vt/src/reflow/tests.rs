@@ -192,3 +192,77 @@ fn combining_marks_follow_their_cell_through_reflow() {
     );
     assert_eq!(out[0].zerowidth(3), None);
 }
+
+/// Une ligne logique plus longue que ce qui en est tenu à la fois est rendue
+/// par morceaux : même découpe, mêmes combinants, mêmes curseurs qu'entière.
+#[test]
+fn an_endless_line_is_laid_out_in_pieces() {
+    endless(false);
+}
+
+/// De même quand ses cellules portent des accents combinants.
+#[test]
+fn an_endless_line_keeps_its_accents() {
+    endless(true);
+}
+
+fn endless(accents: bool) {
+    let rows = LOGICAL_CELLS / 40 + 60;
+    let expected = |c: usize| char::from(b'a' + u8::try_from(c % 23).unwrap());
+    let input: Vec<Line> = (0..rows)
+        .map(|r| {
+            let mut l = Line::new(40);
+            for c in 0..40 {
+                l.set(c, Cell::new(expected(r * 40 + c), Default::default()));
+            }
+            if accents {
+                l.push_zerowidth(5, '\u{301}');
+            }
+            l.wrapped = r + 1 < rows;
+            l
+        })
+        .collect();
+    let cells = rows * 40;
+    let at = [(rows - 1, 39), (0, 3), (rows / 2, 7), (rows - 40, 0)];
+    let (out, moved) = reflow(input, &at, 37);
+    assert_eq!(out.len(), cells.div_ceil(37));
+    for (i, l) in out.iter().enumerate() {
+        assert_eq!(l.wrapped, i + 1 < out.len());
+        for c in 0..37.min(cells - i * 37) {
+            let k = i * 37 + c;
+            assert_eq!(l.get(c).c, expected(k));
+            assert_eq!(l.zerowidth(c).is_some(), accents && k % 40 == 5);
+        }
+    }
+    for (&(r, c), to) in at.iter().zip(moved) {
+        let k = r * 40 + c;
+        assert_eq!(to, Some((k / 37, k % 37)));
+    }
+}
+
+/// Un caractère large à cheval sur deux morceaux ne se perd ni ne se coupe.
+#[test]
+fn an_endless_line_of_wide_characters_keeps_them_all() {
+    let rows = LOGICAL_CELLS / 10 + 30;
+    let input: Vec<Line> = (0..rows)
+        .map(|r| {
+            let mut l = Line::new(20);
+            for c in (0..20).step_by(2) {
+                let mut cell = Cell::new('漢', Default::default());
+                cell.style.attrs.insert(Attrs::WIDE);
+                l.set(c, cell);
+                cell.style.attrs.remove(Attrs::WIDE);
+                cell.style.attrs.insert(Attrs::WIDE_CONTINUATION);
+                l.set(c + 1, cell);
+            }
+            l.wrapped = r + 1 < rows;
+            l
+        })
+        .collect();
+    let (out, _) = reflow(input, &[], 7);
+    let (last, full) = out.split_last().unwrap();
+    assert!(full.iter().all(|l| l.wrapped && l.text() == "漢漢漢 "));
+    assert!(!last.wrapped);
+    let count: usize = out.iter().map(|l| l.text().matches('漢').count()).sum();
+    assert_eq!(count, rows * 10);
+}

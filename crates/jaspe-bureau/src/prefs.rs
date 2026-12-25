@@ -8,7 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use jaspe_desktop::{Layout, Preference, Scale, Setup};
+use jaspe_desktop::{Layout, Mouse, Preference, Scale, Setup};
 use jaspe_reglages::silex::{
     CLOCK, DESKTOP, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, POINTER_ACCELERATION,
     POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SETTINGS_APP, SUPER_KEY,
@@ -124,6 +124,12 @@ pub(crate) struct Follower {
     subscription: Option<u32>,
     /// Le délai de double-clic, partagé avec les fenêtres.
     pub(crate) double_click: Rc<Cell<Option<u64>>>,
+    /// Une échelle à l'essai dans « Réglages » : appliquée, pas enregistrée.
+    pub(crate) preview: Rc<Cell<Option<Preference>>>,
+    /// L'essai déjà appliqué.
+    previewed: Option<Preference>,
+    /// Lignes par cran de molette, partagées avec les terminaux.
+    pub(crate) lines: Rc<Cell<u8>>,
 }
 
 impl Follower {
@@ -132,6 +138,9 @@ impl Follower {
             settings,
             subscription: None,
             double_click: Rc::default(),
+            preview: Rc::default(),
+            previewed: None,
+            lines: Rc::new(Cell::new(Mouse::default().lines)),
         }
     }
 
@@ -166,6 +175,25 @@ impl Follower {
             }
         }
         out.extend(changed.iter().filter_map(|(k, v)| change(k, v)));
+        for p in &*out {
+            if let Preference::ScrollLines(lines) = p {
+                self.lines.set(*lines);
+            }
+        }
+        // L'essai passe après l'enregistrée, qui revient quand il finit.
+        let preview = self.preview.get();
+        if preview.is_some() {
+            let scale = |p: &Preference| matches!(p, Preference::Scale(_));
+            if preview != self.previewed || out.iter().any(scale) {
+                out.extend(preview);
+            }
+        } else if self.previewed.is_some() {
+            let Ok(stored) = settings.get(SCALE) else {
+                return;
+            };
+            out.extend(change(SCALE, &stored));
+        }
+        self.previewed = preview;
     }
 }
 
@@ -282,6 +310,40 @@ mod tests {
             };
             assert_eq!(def.kind, Kind::Int { min, max });
         }
+    }
+
+    /// Une échelle à l'essai l'emporte sur l'enregistrée, qui revient dès
+    /// que l'essai finit ; le magasin n'en sait rien.
+    #[test]
+    fn a_previewed_scale_is_applied_and_never_stored() {
+        let settings = fresh();
+        let mut follower = Follower::new(Rc::clone(&settings));
+        let turn = |follower: &mut Follower| {
+            let mut out = Vec::new();
+            follower.changes(&mut out);
+            out.retain(|p| matches!(p, Preference::Scale(_)));
+            out
+        };
+        let scale = |n| Preference::Scale(Scale::new(n));
+        assert_eq!(turn(&mut follower), [Preference::Scale(None)]);
+        follower.preview.set(Some(scale(2)));
+        assert_eq!(turn(&mut follower), [scale(2)]);
+        assert_eq!(turn(&mut follower), []);
+        let set = |id: &str| {
+            let value = Value::Choice(id.into());
+            settings.borrow_mut().set(SCALE, &value).unwrap();
+        };
+        set("3");
+        assert_eq!(turn(&mut follower).last(), Some(&scale(2)));
+        follower.preview.set(None);
+        assert_eq!(turn(&mut follower), [scale(3)]);
+        assert_eq!(turn(&mut follower), []);
+        // Gardée : enregistrée, puis l'essai finit.
+        follower.preview.set(Some(scale(1)));
+        turn(&mut follower);
+        set("1");
+        follower.preview.set(None);
+        assert_eq!(turn(&mut follower).last(), Some(&scale(1)));
     }
 
     /// Le délai de double-clic va aux fenêtres, dès le tour suivant.

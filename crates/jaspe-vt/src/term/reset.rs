@@ -1,5 +1,5 @@
-//! Remise à l'état initial (RIS) : refonte de tout l'état, taille et
-//! historique conservés.
+//! Remise à l'état initial (RIS) : refonte de tout l'état, taille
+//! conservée ; l'historique part aussi, effacé de la mémoire.
 
 use alloc::string::String;
 
@@ -12,7 +12,7 @@ use crate::region::ScrollRegion;
 use crate::tabs::TabStops;
 
 impl Term {
-    /// RIS : état initial, taille et historique conservés.
+    /// RIS : état initial, historique vidé, taille conservée.
     pub(crate) fn reset(&mut self) {
         let (cols, rows) = (self.cols(), self.rows());
         let before = self.modes;
@@ -27,7 +27,7 @@ impl Term {
         self.tabs = TabStops::new(cols);
         self.charsets = Charsets::default();
         self.display_offset = 0;
-        // L'historique survit : ses liens aussi, renumérotés.
+        self.scrollback.clear();
         self.current_link = None;
         self.compact_links();
         self.link_refusals = 0;
@@ -40,8 +40,6 @@ impl Term {
     /// attente. Il en sort comme neuf, à sa taille et avec ses bornes.
     pub fn forget(&mut self) {
         self.outbox.forget();
-        // Avant `reset`, qui réduit la table des liens à ceux qui restent.
-        self.scrollback.clear();
         self.parser = None;
         self.reset();
     }
@@ -54,7 +52,7 @@ mod tests {
     use crate::term::test_support::{feed, term};
 
     #[test]
-    fn ris_resets_everything_but_keeps_size_and_history() {
+    fn ris_resets_everything_but_the_size() {
         let mut t = term(5, 2);
         feed(
             &mut t,
@@ -66,11 +64,7 @@ mod tests {
         assert_eq!((t.region.top, t.region.bottom), (0, 1));
         assert_eq!(t.title(), "");
         assert_eq!((t.grid().cols(), t.grid().rows()), (5, 2));
-        assert_eq!(
-            t.scrollback().len(),
-            1,
-            "l'historique survit à RIS, CSI 3 J existe pour lui"
-        );
+        assert!(t.scrollback().is_empty(), "l'historique part aussi");
     }
 
     #[test]

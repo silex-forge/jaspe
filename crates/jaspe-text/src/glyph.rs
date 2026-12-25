@@ -257,7 +257,7 @@ impl OutlineSink for Record {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Key {
     font: u32,
     /// Rang de la police dans la pile d'un paragraphe (0 hors paragraphe).
@@ -307,6 +307,27 @@ impl GlyphCache {
     #[must_use]
     pub const fn rasterized(&self) -> u64 {
         self.rasterized
+    }
+
+    /// Vide le cache ; images et ordre d'emploi sont mis à zéro. Reste, dans
+    /// le tas rendu, ce que les arbres du cache ont déplacé : des numéros de
+    /// glyphes, jamais un texte.
+    pub fn forget(&mut self) {
+        let images = self.entries.values_mut().map(|(tick, img)| {
+            jaspe_wipe::overwrite(core::slice::from_mut(tick));
+            img.as_mut().ok().and_then(Option::as_mut)
+        });
+        let aside = self.oversize.as_mut().map(|(_, img)| Some(img));
+        for img in images.chain(aside).flatten() {
+            jaspe_wipe::zero(img.mask.data_mut());
+        }
+        for key in self.order.values_mut() {
+            jaspe_wipe::overwrite(core::slice::from_mut(key));
+        }
+        self.entries.clear();
+        self.oversize = None;
+        self.order.clear();
+        self.used = 0;
     }
 
     /// Nombre d'entrées.

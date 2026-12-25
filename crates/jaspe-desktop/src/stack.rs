@@ -502,7 +502,8 @@ impl Stack {
 
     /// Déplace la fenêtre : son coin haut gauche va en `origin`, ramené à
     /// portée (la barre de titre reste dans la zone des fenêtres, sur
-    /// [`KEEP`] px au moins). Sans effet sur une fenêtre agrandie.
+    /// [`KEEP`] px au moins) ; une surface du système reste tout entière dans
+    /// la zone. Sans effet sur une fenêtre agrandie.
     pub fn move_to(&mut self, id: WindowId, origin: Point) -> bool {
         let Some(s) = self.get(id).copied() else {
             return false;
@@ -510,7 +511,13 @@ impl Stack {
         if s.restore.is_some() {
             return true;
         }
-        self.set_rect(id, self.reach_at(origin, s.rect.size()));
+        let size = s.rect.size();
+        let to = if s.fixed {
+            self.fit_at(origin, size)
+        } else {
+            self.reach_at(origin, size)
+        };
+        self.set_rect(id, to);
         true
     }
 
@@ -695,17 +702,23 @@ impl Stack {
         }
     }
 
-    /// `rect` tout entier dans la zone, au plus près de sa place : rétréci
-    /// s'il est plus grand qu'elle (jamais sous [`MIN_SIZE`]).
+    /// Ramène `rect` tout entier dans la zone ([`Stack::fit_at`]).
     fn fit(&self, rect: Rect) -> Rect {
+        self.fit_at(rect.origin(), rect.size())
+    }
+
+    /// Rectangle de taille `size` tout entier dans la zone, au plus près de
+    /// `origin` : rétréci s'il est plus grand qu'elle (jamais sous
+    /// [`MIN_SIZE`]).
+    fn fit_at(&self, origin: Point, size: Size) -> Rect {
         let a = self.area;
         let size = Size::new(
-            rect.width().min(a.width().max(MIN_SIZE.0)),
-            rect.height().min(a.height().max(MIN_SIZE.1)),
+            size.width.min(a.width().max(MIN_SIZE.0)),
+            size.height.min(a.height().max(MIN_SIZE.1)),
         );
         let last = |end: i32, side: u32, start: i32| end.saturating_sub(px(side)).max(start);
-        let x = rect.x0().clamp(a.x0(), last(a.x1(), size.width, a.x0()));
-        let y = rect.y0().clamp(a.y0(), last(a.y1(), size.height, a.y0()));
+        let x = origin.x.clamp(a.x0(), last(a.x1(), size.width, a.x0()));
+        let y = origin.y.clamp(a.y0(), last(a.y1(), size.height, a.y0()));
         Rect::from_origin_size(Point::new(x, y), size)
     }
 

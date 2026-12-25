@@ -263,11 +263,9 @@ fn the_scale_changes_from_the_display_panel() {
         bench.tap(key);
     }
     session.run(&mut bench).unwrap();
-    assert_eq!(
-        settings.borrow_mut().get(SCALE),
-        Ok(Value::Choice("2".into()))
-    );
+    let stored = || settings.borrow_mut().get(SCALE).unwrap();
     assert_eq!(factor(&session), 2);
+    assert_eq!(stored(), Value::Choice("1".into()), "à l'essai seulement");
     all_inside(&session);
     let soon = bench.deadline.expect("le bureau se réveille de lui-même");
     assert!(soon <= bench.time.now + 1000, "{soon}");
@@ -276,6 +274,7 @@ fn the_scale_changes_from_the_display_panel() {
     bench.time.now += 60_000;
     session.run(&mut bench).unwrap();
     assert_eq!(factor(&session), 2, "gardée");
+    assert_eq!(stored(), Value::Choice("2".into()));
     // 300 %, sans réponse.
     bench.tap(DOWN);
     session.run(&mut bench).unwrap();
@@ -287,6 +286,7 @@ fn the_scale_changes_from_the_display_panel() {
     }
     session.run(&mut bench).unwrap();
     assert_eq!(factor(&session), 2, "la dernière gardée");
+    assert_eq!(stored(), Value::Choice("2".into()));
     all_inside(&session);
 }
 

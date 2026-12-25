@@ -889,7 +889,7 @@ impl<'f, 'a> Session<'f, 'a> {
                 }
                 ClientRequest::Title(title) => match self.desktop.set_title(window, &title) {
                     // Titre refusé (budget de texte) : l'ancien reste.
-                    Ok(()) | Err(_) => {}
+                    Ok(()) | Err(_) => jaspe_wipe::wipe(&mut title.into_bytes()),
                 },
                 ClientRequest::PowerOff if trusted => self.powering = true,
                 ClientRequest::VolumeLocked(locked) if trusted => self.locking = Some(locked),
@@ -1129,12 +1129,12 @@ impl<'f, 'a> Session<'f, 'a> {
             .stack()
             .client_rect(id)
             .map_or(launched.size, |r| r.size());
-        self.deliver(id, ClientEvent::Resized(size))?;
         if self.locked {
-            // Une fenêtre ouverte sur un volume fermé le sait tout de suite
-            // (et relira ses fichiers à l'ouverture du volume).
+            // Une fenêtre ouverte sur un volume fermé le sait avant tout le
+            // reste (et relira ses fichiers à l'ouverture du volume).
             self.tell_volume(id, true)?;
         }
+        self.deliver(id, ClientEvent::Resized(size))?;
         Ok(id)
     }
 }

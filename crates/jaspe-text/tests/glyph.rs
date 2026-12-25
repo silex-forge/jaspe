@@ -577,3 +577,25 @@ fn ink_equals_the_outline_bounds() {
     assert_eq!(f.ink(GlyphId(0)), Ok(None));
     assert_eq!(f.ink(GlyphId(9)), Err(FontError::NoGlyph));
 }
+
+/// Oublié, le cache a mis à zéro chaque image et l'ordre d'emploi, qui dit
+/// quels caractères ont été montrés en dernier ; il resert ensuite.
+#[test]
+fn a_forgotten_cache_leaves_no_image() {
+    let font = Font::parse(MONO).unwrap();
+    let mut cache = GlyphCache::new(1 << 20);
+    let size = Fixed::from_int(13);
+    let glyphs = ['s', 'W', '7'].map(|c| font.glyph_index(c).unwrap());
+    let masks = glyphs.map(|g| {
+        let img = cache.glyph(0, &font, g, size, 0).unwrap().unwrap();
+        img.mask().data().to_vec()
+    });
+    jaspe_wipe::witness::reset();
+    cache.forget();
+    assert!(cache.is_empty() && cache.used_bytes() == 0);
+    for mask in &masks {
+        assert_eq!(jaspe_wipe::witness::count(mask), 1);
+    }
+    let again = cache.glyph(0, &font, glyphs[0], size, 0).unwrap().unwrap();
+    assert_eq!(again.mask().data(), masks[0]);
+}

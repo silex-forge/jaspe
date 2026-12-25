@@ -334,9 +334,9 @@ jaspe-bureau --test=terminal the_grid_is_drawn_to_the_pixel_on_both_screens
 jaspe-bureau --test=terminal the_wheel_scrolls_back_into_history
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les essais de terminal::session parcourent l'écho et le journal
 jaspe-bureau --test=terminal the_end_of_the_program_is_said_and_the_journal_can_be_read
-# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_keeps_the_links_of_the_history et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
+# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
 jaspe-vt --lib term::osc::tests::a_saturated_table_is_not_rescanned_for_every_refused_link
-# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_keeps_the_links_of_the_history et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
+# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
 jaspe-vt --lib term::osc::tests::a_full_table_is_compacted_before_refusing
 # Ignoré sous Miri seulement — 65 535 liens insérés : trop long sous Miri ; sur l'hôte ; sous Miri, retain_remapped_keeps_only_used_links_and_renumbers parcourt la table
 jaspe-vt --lib links::tests::the_table_is_bounded
@@ -521,6 +521,7 @@ jaspe-bureau --lib monitor::view::tests::what_the_source_does_not_measure_is_sai
 jaspe-bureau --lib apps::tests::no_text_of_any_application_overlaps_or_is_cut_at_any_screen_size
 # Ignoré sous Miri seulement — police entière ; sur l'hôte
 jaspe-bureau --lib apps::tests::without_a_program_the_terminal_window_is_named_after_the_journal
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle
 jaspe-bureau --lib settings::tests::the_mouse_settings_are_written_and_restored
 jaspe-bureau --lib settings::tests::an_unanswered_scale_goes_back
 jaspe-bureau --lib settings::tests::a_scale_is_kept_only_when_told_so

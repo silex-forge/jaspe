@@ -8,7 +8,7 @@
 //! | Ctrl+Maj+C | copier la sélection |
 //! | Ctrl+Maj+V, clic du milieu | coller (encadré si le programme l'a demandé) |
 //! | Maj+Page précédente / suivante | remonter ou redescendre l'historique d'une page moins une ligne |
-//! | Molette, barre de défilement (clic, glisser) | de même ; trois lignes par cran |
+//! | Molette, barre de défilement (clic, glisser) | de même ; trois lignes par cran, ou le nombre réglé |
 //! | Maj+Début / Fin | haut de l'historique / écran vivant |
 //! | Glisser, bouton principal | choisir du texte (Maj : même si le programme suit la souris) |
 //!
@@ -30,9 +30,9 @@ use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{self, RefCell};
 
-use jaspe_desktop::{Client, ClientEvent, ClientRequest, Look, WHEEL_NOTCH};
+use jaspe_desktop::{Client, ClientEvent, ClientRequest, Look, Mouse, WHEEL_LINE};
 use jaspe_geom::{Fixed, PanRect, Point, Rect, Scale, Size};
 use jaspe_raster::{Canvas, Color, Surface};
 use jaspe_text::{Font, GlyphCache};
@@ -56,7 +56,8 @@ pub const ROWS: u32 = 24;
 pub const HISTORY: usize = 2000;
 /// Octets d'historique gardés, au plus : les 2 000 lignes d'une fenêtre de
 /// 80 colonnes en prennent 2,6 Mio (16 octets par cellule) ; dans une fenêtre
-/// plus large que 95 colonnes, cette borne vient la première.
+/// plus large que 95 colonnes, cette borne vient la première. Un changement
+/// de largeur en tient deux un instant : 6,5 Mio au plus, écran compris.
 pub const HISTORY_BYTES: usize = 3 << 20;
 /// Octets lus du programme par tour, au plus : un programme bavard ne
 /// fige pas le bureau, il est lu en plusieurs tours.
@@ -67,6 +68,13 @@ pub const MAX_PASTE: usize = 64 << 10;
 const MAX_TITLE: usize = 120;
 /// Ce que la fenêtre dit quand le programme a fini.
 const ENDED: &[u8] = "\r\n\x1b[0;2m[Programme terminé]\x1b[m\x1b[?25l".as_bytes();
+
+/// Ce que la fenêtre dit à la place de ce que le verrouillage a effacé.
+const LOCKED: &[u8] =
+    "\x1b[0;2m[Fichiers verrouillés : le contenu de cette fenêtre est effacé]\x1b[m".as_bytes();
+/// Lectures jetées d'un coup au verrouillage, au plus : un programme qui ne
+/// cesse d'écrire est lu, et jeté, aux tours suivants.
+const PURGE_TURNS: usize = 64;
 
 /// Marge autour de la grille (unités), sauf à droite.
 const PAD: u32 = space::S;
@@ -260,7 +268,12 @@ pub struct Terminal {
     held: Option<MouseButton>,
     /// Molette accumulée (pixels), une ligne par interligne.
     wheel: i32,
+    /// Lignes par cran des réglages : de quoi retrouver les crans.
+    lines: Rc<cell::Cell<u8>>,
     ended: bool,
+    /// Volume verrouillé : le programme est lu et jeté, rien ne lui est
+    /// écrit, jusqu'à l'ouverture.
+    muted: bool,
     title: String,
     asks: Vec<ClientRequest>,
     scratch: Vec<u8>,
@@ -299,11 +312,20 @@ impl Terminal {
             selecting: false,
             held: None,
             wheel: 0,
+            lines: Rc::new(cell::Cell::new(Mouse::default().lines)),
             ended: false,
+            muted: false,
             title: String::new(),
             asks: Vec::new(),
             scratch: Vec::new(),
         })
+    }
+
+    /// La molette suit `lines`, les lignes par cran des réglages.
+    #[must_use]
+    pub fn with_wheel(mut self, lines: Rc<cell::Cell<u8>>) -> Self {
+        self.lines = lines;
+        self
     }
 
     /// Le terminal (essais).
@@ -323,6 +345,9 @@ impl Terminal {
         // laisserait une copie de ce que le programme écrit.
         self.scratch.reserve_exact(READ_PER_TURN);
         self.session.read(&mut self.scratch, READ_PER_TURN);
+        if self.muted {
+            wipe(&mut self.scratch);
+        }
         let mut changed = !self.scratch.is_empty();
         if changed {
             self.term.input(&self.scratch);
@@ -336,17 +361,23 @@ impl Terminal {
             self.session.write(&answer);
         }
         for event in self.term.drain_events() {
-            if let TermEvent::Title(title) = event {
-                let clean: String = title
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(MAX_TITLE)
-                    .collect();
-                if clean != self.title {
-                    self.title.clone_from(&clean);
-                    self.asks.push(ClientRequest::Title(clean));
+            let text = match event {
+                TermEvent::Title(title) => {
+                    // Chaque copie est à sa taille d'emblée, et effacée.
+                    let mut clean = String::with_capacity(title.len());
+                    let kept = title.chars().filter(|c| !c.is_control());
+                    clean.extend(kept.take(MAX_TITLE));
+                    if clean != self.title {
+                        self.asks.push(ClientRequest::Title(clean.clone()));
+                        core::mem::swap(&mut self.title, &mut clean);
+                    }
+                    wipe(&mut clean.into_bytes());
+                    title
                 }
-            }
+                TermEvent::SetClipboard(text) => text,
+                _ => continue,
+            };
+            wipe(&mut text.into_bytes());
         }
         if !self.ended && self.session.ended() {
             self.ended = true;
@@ -358,7 +389,7 @@ impl Terminal {
 
     /// Donne `bytes` au programme et ramène la vue à l'écran vivant.
     fn send(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() || self.ended {
+        if bytes.is_empty() || self.ended || self.muted {
             return;
         }
         self.session.write(bytes);
@@ -417,7 +448,18 @@ impl Terminal {
     /// espaces de fin retirés.
     pub fn selection_text(&self) -> Option<String> {
         let ((l0, c0), (l1, c1)) = self.selected()?;
-        let mut out = String::new();
+        // Toute la place d'avance : en grandissant, le texte laisserait des
+        // copies de lui-même.
+        let mut len = 0usize;
+        for line in (l0..=l1).map_while(|at| self.text_line(at)) {
+            for col in 0..line.len() {
+                len = len
+                    .saturating_add(line.get(col).c.len_utf8())
+                    .saturating_add(line.zerowidth(col).map_or(0, str::len));
+            }
+            len = len.saturating_add(1);
+        }
+        let mut out = String::with_capacity(len);
         for at in l0..=l1 {
             let Some(line) = self.text_line(at) else {
                 break;
@@ -428,21 +470,20 @@ impl Terminal {
             } else {
                 line.len().saturating_sub(1)
             };
-            let mut piece = String::new();
+            let start = out.len();
             for col in from..=to.min(line.len().saturating_sub(1)) {
                 let cell = line.get(col);
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                piece.push(cell.c);
+                out.push(cell.c);
                 if let Some(zw) = line.zerowidth(col) {
-                    piece.push_str(zw);
+                    out.push_str(zw);
                 }
             }
-            if at != l1 && line.wrapped {
-                out.push_str(&piece);
-            } else {
-                out.push_str(piece.trim_end());
+            if at == l1 || !line.wrapped {
+                let end = out.get(start..).map_or(0, |piece| piece.trim_end().len());
+                out.truncate(start.saturating_add(end));
                 if at != l1 {
                     out.push('\n');
                 }
@@ -452,11 +493,18 @@ impl Terminal {
     }
 
     fn copy(&mut self) {
-        if let Some(text) = self.selection_text()
-            && let Ok(mut clipboard) = self.clipboard.try_borrow_mut()
-        {
-            clipboard.write(text.as_bytes());
+        let Some(text) = self.selection_text() else {
+            return;
+        };
+        let mut text = text.into_bytes();
+        if let Ok(mut clipboard) = self.clipboard.try_borrow_mut() {
+            if self.session.shows_volume() {
+                clipboard.write_from_volume(&text);
+            } else {
+                clipboard.write(&text);
+            }
         }
+        wipe(&mut text);
     }
 
     fn paste(&mut self) {
@@ -465,12 +513,14 @@ impl Terminal {
             Ok(mut clipboard) => clipboard.read(&mut text, MAX_PASTE).is_ok(),
             Err(_) => false,
         };
-        if !read {
-            return;
+        if read {
+            // Le cadre du collage tient dans seize octets.
+            let mut bytes = Vec::with_capacity(text.len().saturating_add(16));
+            keys::paste(&mut bytes, &text, self.term.modes().bracketed_paste);
+            self.send(&bytes);
+            wipe(&mut bytes);
         }
-        let mut bytes = Vec::new();
-        keys::paste(&mut bytes, &text, self.term.modes().bracketed_paste);
-        self.send(&bytes);
+        wipe(&mut text);
     }
 
     /// Fait défiler la vue de `lines` (positif : vers l'historique).
@@ -587,13 +637,14 @@ impl Terminal {
         }
     }
 
-    /// Molette : au programme qui suit la souris (un rapport par cran) ;
+    /// Molette : au programme qui suit la souris (un rapport par cran, quel
+    /// que soit le nombre de lignes réglé) ;
     /// dans l'écran alternatif (vim, less), en flèches ; sinon, dans
     /// l'historique.
     fn wheel(&mut self, at: Point, dy: i32) {
         let reported = self.reports_mouse(Mods::NONE);
         let step = if reported {
-            WHEEL_NOTCH
+            i32::from(self.lines.get().max(1)).saturating_mul(WHEEL_LINE)
         } else {
             int(font::CODE.line_height)
         };
@@ -699,15 +750,32 @@ impl Terminal {
     }
 
     /// Efface de la mémoire ce que la fenêtre a montré : écran, historique,
-    /// titre, octets lus du programme.
+    /// titre, octets lus du programme, glyphes.
     fn forget(&mut self) {
         self.term.forget();
+        self.glyphs.forget();
         wipe(&mut self.scratch);
         wipe(&mut core::mem::take(&mut self.title).into_bytes());
-        self.asks.clear();
+        for ask in self.asks.drain(..) {
+            if let ClientRequest::Title(title) = ask {
+                wipe(&mut title.into_bytes());
+            }
+        }
         self.selection = None;
         self.selecting = false;
         self.drawn.clear();
+    }
+
+    /// Jette ce que le programme avait encore à dire.
+    fn purge(&mut self) {
+        for _ in 0..PURGE_TURNS {
+            self.scratch.reserve_exact(READ_PER_TURN);
+            self.session.read(&mut self.scratch, READ_PER_TURN);
+            if self.scratch.is_empty() {
+                break;
+            }
+            wipe(&mut self.scratch);
+        }
     }
 
     /// Dessine ce qui a changé (tout si `whole`) ; rend la zone dessinée,
@@ -1062,10 +1130,21 @@ impl Client for Terminal {
     }
 
     fn volume_locked(&mut self, locked: bool, buffer: &mut Surface, look: Look) -> Rect {
-        if !locked || !self.shows_volume() {
+        // Jamais dessinée : elle s'ouvre sur un volume déjà fermé, son
+        // programme n'a rien pu y lire.
+        let fresh = self.metrics.is_none();
+        if fresh || locked == self.muted || !self.shows_volume() {
             return Rect::EMPTY;
         }
+        self.purge();
+        self.muted = locked;
+        if !locked {
+            // La suite s'écrit sous la phrase, pas à son bout.
+            self.term.input(b"\r\n");
+            return self.draw(buffer, look, false);
+        }
         self.forget();
+        self.term.input(LOCKED);
         self.draw(buffer, look, true)
     }
 
@@ -1401,6 +1480,82 @@ mod tests {
         assert!(w.written().is_empty());
     }
 
+    /// Un cran reste un cran pour le programme, quel que soit le nombre de
+    /// lignes réglé ; seule la vue de l'historique suit le réglage.
+    #[test]
+    fn the_lines_per_notch_do_not_change_what_a_program_counts() {
+        for lines in [1u8, 3, 10] {
+            let mut w = Win::new(30);
+            w.t = w.t.with_wheel(Rc::new(cell::Cell::new(lines)));
+            let notch = i32::from(lines) * jaspe_desktop::WHEEL_LINE;
+            w.wheel(-notch);
+            assert_eq!(w.first(), std::format!("l{}", 27 - lines));
+            w.shift(Key::End);
+            w.says("\x1b[?1000h\x1b[?1006h");
+            for _ in 0..2 {
+                w.wheel(-notch);
+                assert_eq!(w.written(), b"\x1b[<64;2;1M", "{lines} lignes");
+            }
+        }
+    }
+
+    /// Après le verrouillage, rien de ce que le programme avait encore à dire
+    /// ne paraît, ni avant ni après l'ouverture ; rien ne lui est écrit.
+    #[test]
+    fn a_locked_window_reads_and_shows_nothing_more() {
+        let mut w = Win::new(3);
+        let say = |w: &Win, text: &str| {
+            w.talk
+                .borrow_mut()
+                .output
+                .extend_from_slice(text.as_bytes());
+        };
+        let secret = |w: &Win| w.t.term.text().concat().contains("secret");
+        // Plus que ce qui se lit en un tour.
+        say(&w, &"secret\r\n".repeat(READ_PER_TURN / 4));
+        w.t.volume_locked(true, &mut w.buffer, Look::default());
+        assert!(w.talk.borrow().output.is_empty(), "tout est jeté");
+        w.says("secret\r\n\x1b]0;secret\x07");
+        assert!(!secret(&w) && w.t.request().is_none());
+        w.input(Input::Text('x'));
+        assert!(w.written().is_empty());
+        say(&w, "secret");
+        w.t.volume_locked(false, &mut w.buffer, Look::default());
+        w.says("");
+        assert!(!secret(&w));
+        w.says("neuf");
+        assert!(w.t.term.text().concat().contains("neuf"), "il reprend");
+        // Ouverte sur un volume déjà fermé : elle n'en a rien pu lire.
+        let talk = Rc::new(RefCell::new(Talk::default()));
+        let (mut t, _) = terminal(Box::new(Program(Rc::clone(&talk))));
+        t.volume_locked(true, &mut w.buffer, Look::default());
+        talk.borrow_mut().output.extend_from_slice(b"neuf");
+        t.event(ClientEvent::Resized(w.size), &mut w.buffer, Look::default());
+        assert!(t.term.text().concat().contains("neuf"));
+    }
+
+    /// Une copie faite dans un shell vient du volume : le verrouillage
+    /// l'efface ; une copie du journal reste.
+    #[test]
+    fn a_copy_is_marked_when_the_session_shows_the_volume() {
+        let journal = MemoryJournal::new();
+        journal.push_line("basalte");
+        let talk = Rc::new(RefCell::new(Talk::default()));
+        talk.borrow_mut().output.extend_from_slice(b"secret");
+        let journal: Box<dyn TermSession> = Box::new(JournalSession::new(Box::new(journal)));
+        for (session, volume) in [(Box::new(Program(talk)) as _, true), (journal, false)] {
+            let (mut t, clipboard) = terminal(session);
+            let mut buffer = Surface::new(MIN.width, MIN.height, Color::rgb(0, 0, 0)).unwrap();
+            t.event(ClientEvent::Resized(MIN), &mut buffer, Look::default());
+            t.selection = Some(((0, 0), (0, 5)));
+            t.copy();
+            let mut clipboard = clipboard.borrow_mut();
+            assert!(!clipboard.text.is_empty());
+            clipboard.forget_volume();
+            assert_eq!(clipboard.text.is_empty(), volume);
+        }
+    }
+
     #[test]
     fn a_resize_keeps_the_view() {
         let mut w = Win::new(30);
@@ -1422,10 +1577,11 @@ mod tests {
         let drawn = w.t.volume_locked(true, &mut w.buffer, Look::default());
         assert_eq!(drawn.size(), w.size, "toute la fenêtre est redessinée");
         assert!(w.t.term.scrollback().is_empty());
-        assert!(w.t.term.text().iter().all(String::is_empty));
+        assert!(w.t.term.text().concat().contains("verrouillés"));
         assert!(w.t.title.is_empty() && w.t.scratch.is_empty());
         // Le même titre, redit après, est bien redemandé au bureau.
         while w.t.request().is_some() {}
+        w.t.volume_locked(false, &mut w.buffer, Look::default());
         w.says("\x1b]0;secret.txt\x07");
         assert_eq!(
             w.t.request(),

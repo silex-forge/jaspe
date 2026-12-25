@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use jaspe_bureau::Look;
 use jaspe_bureau::terminal::{GridSize, TermSession, Terminal};
 use jaspe_desktop::{Client, ClientEvent};
-use jaspe_geom::Size;
+use jaspe_geom::{Point, Size};
 use jaspe_raster::{Color, Surface};
-use jaspe_ui::{Input, Key, MemoryClipboard, Mods};
+use jaspe_ui::{Button, Clipboard, Input, Key, MemoryClipboard, Mods};
 
 /// Le caractère cherché (usage privé : rien d'autre ne l'emploie), tel
 /// qu'une cellule le range, puis tel que le programme l'écrit.
@@ -28,6 +28,10 @@ const IN_TEXT: [u8; 4] = [0xF4, 0x8F, 0x82, 0xAB];
 static ARMED: AtomicBool = AtomicBool::new(false);
 /// Blocs rendus avec le caractère dedans.
 static LEAKED: AtomicUsize = AtomicUsize::new(0);
+
+/// Octets vivants, et leur plus haut depuis la dernière remise.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
 
 /// Blocs vivants demandés depuis que le témoin est armé : adresse et taille,
 /// table ouverte (0 : jamais pris, 1 : libéré).
@@ -67,6 +71,8 @@ unsafe impl GlobalAlloc for Witness {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: même contrat que l'appelant.
         let ptr = unsafe { System.alloc_zeroed(layout) };
+        let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+        PEAK.fetch_max(live, Ordering::Relaxed);
         if ARMED.load(Ordering::Relaxed) && !ptr.is_null() {
             for i in slots(ptr as usize) {
                 let free = ADDRESS[i].load(Ordering::Relaxed);
@@ -100,6 +106,7 @@ unsafe impl GlobalAlloc for Witness {
                 }
             }
         }
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
         // SAFETY: `ptr` vient de `System` avec ce `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -162,7 +169,12 @@ fn output() -> &'static [u8] {
             _ => out.push_str(&format!("漢{MARK}字 \x1b[31m{MARK}\x1b[m\r\n")),
         }
     }
-    out.push_str(&format!("\x1b[?1049h{MARK} plein écran\x1b[2;5H{MARK}\x1b[?1049l"));
+    out.push_str(&format!(
+        "\x1b[?1049h{MARK} plein écran\x1b[2;5H{MARK}\x1b[?1049l"
+    ));
+    // Titre de la fenêtre, puis presse-papiers demandé par le programme
+    // (OSC 52, ignoré) : base64 de « 4 octets du caractère ».
+    out.push_str(&format!("\x1b]0;titre {MARK}\x07\x1b]52;c;9I+Cqw==\x07"));
     out.push_str(&format!("{MARK}\x1b[4D\x1b[2@\x1b[P{MARK}"));
     String::leak(out).as_bytes()
 }
@@ -170,14 +182,16 @@ fn output() -> &'static [u8] {
 struct Window {
     terminal: Terminal,
     buffer: Surface,
+    clipboard: Rc<RefCell<MemoryClipboard>>,
 }
 
 impl Window {
     fn open(size: Size) -> Self {
         let clipboard = Rc::new(RefCell::new(MemoryClipboard::default()));
         let mut w = Self {
-            terminal: Terminal::new(Box::new(Says(SAID.with(|s| *s))), clipboard).unwrap(),
+            terminal: Terminal::new(Box::new(Says(SAID.with(|s| *s))), clipboard.clone()).unwrap(),
             buffer: Surface::new(size.width, size.height, Color::from_argb(0)).unwrap(),
+            clipboard,
         };
         w.resize(size);
         w
@@ -208,6 +222,19 @@ impl Window {
         self.event(ClientEvent::Input(Input::KeyDown(Key::Home, mods)));
         self.resize(Size::new(664, 496));
         self.event(ClientEvent::Input(Input::KeyDown(Key::End, mods)));
+        // Choisir tout l'écran et le copier.
+        let button = Button::Primary;
+        for input in [
+            Input::PointerDown(Point::new(10, 10), button),
+            Input::PointerMove(Point::new(600, 480)),
+            Input::PointerUp(Point::new(600, 480), button),
+            Input::KeyDown(Key::Char('c'), Mods { ctrl: true, ..mods }),
+        ] {
+            self.event(ClientEvent::Input(input));
+        }
+        assert!(!self.clipboard.borrow().text.is_empty());
+        // Ce que fait le poste au verrouillage.
+        self.clipboard.borrow_mut().forget_volume();
     }
 }
 
@@ -248,18 +275,52 @@ fn locking_leaves_nothing_of_the_history_of_an_open_window() {
     assert!(w.terminal.term().scrollback().is_empty());
 }
 
-/// Ce que l'assemblage envoie déjà au verrouillage (`ESC c`, `ESC [ 3 J`)
-/// efface aussi, et non plus seulement oublie.
+/// Chaque séquence efface à elle seule ce qu'elle retire : `ESC c` tout,
+/// `ESC [ 3 J` l'historique.
 #[test]
-fn the_erase_sequence_wipes_the_history() {
+fn each_erase_sequence_wipes_the_history() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let marked = String::leak(format!("{MARK}\r\n").repeat(500)).as_bytes();
-    let (term, leaked) = watched(|| {
-        let mut term = jaspe_vt::Term::new(80, 24, 2000);
-        term.input(marked);
-        term.input(b"\x1bc\x1b[3J");
-        term
-    });
-    assert_eq!((leaked, alive()), (0, 0));
-    drop(term);
+    for erase in [&b"\x1bc"[..], b"\x1b[2J\x1b[3J"] {
+        let (term, leaked) = watched(|| {
+            let mut term = jaspe_vt::Term::new(80, 24, 2000);
+            term.input(marked);
+            term.input(erase);
+            term
+        });
+        assert!(term.scrollback().is_empty());
+        assert_eq!((leaked, alive()), (0, 0), "{erase:?}");
+        drop(term);
+    }
+}
+
+/// Changer de largeur ne coûte jamais plus que l'historique d'avant, celui
+/// d'après et un demi-mébioctet (écran, file, ligne logique en cours) : lignes
+/// courtes qu'on élargit, ligne interminable, lignes pleines qu'on rétrécit.
+#[test]
+fn a_change_of_width_has_a_bounded_peak() {
+    const HISTORY: usize = jaspe_bureau::terminal::HISTORY_BYTES;
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let short = "court\r\n".repeat(3000);
+    let endless = "x".repeat(400_000);
+    let accents = "e\u{301}漢".repeat(100_000);
+    for (name, said, from, to) in [
+        ("courtes, élargies", &short, 80, 320),
+        ("interminable, élargie", &endless, 80, 320),
+        ("interminable, rétrécie", &endless, 320, 80),
+        ("accents et larges", &accents, 80, 200),
+        ("courtes, rétrécies", &short, 320, 20),
+    ] {
+        let mut term = jaspe_vt::Term::new(from, 24, 2000);
+        term.limit_scrollback_bytes(HISTORY);
+        term.input(said.as_bytes());
+        let before = term.scrollback().bytes();
+        let start = LIVE.load(Ordering::Relaxed);
+        PEAK.store(start, Ordering::Relaxed);
+        term.resize(to, 24);
+        let peak = PEAK.load(Ordering::Relaxed) - start + before;
+        println!("{name} : {before} o gardés, pic {peak} o");
+        assert!(term.scrollback().bytes() <= HISTORY);
+        assert!(peak <= 2 * HISTORY + (512 << 10), "{name} : pic {peak} o");
+    }
 }

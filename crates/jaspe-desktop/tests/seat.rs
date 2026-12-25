@@ -1085,3 +1085,25 @@ fn a_system_surface_drops_the_window_being_dragged() {
         assert_eq!(s.stack().focused(), Some(prompt));
     }
 }
+
+/// Une surface du système reste tout entière à l'écran, au pointeur comme au
+/// clavier : son champ et ses boutons ne se glissent pas dehors.
+#[test]
+fn a_system_surface_is_never_dragged_out_of_the_screen() {
+    let mut s = seat();
+    let id = s
+        .open_fixed(Size::new(400, 300), Size::new(300, 200))
+        .unwrap();
+    let area = s.stack().area();
+    for to in [(5000, 5000), (-5000, -5000), (5000, -5000), (-5000, 5000)] {
+        let r = s.stack().rect(id).unwrap();
+        let title = Point::new(r.x0() + 40, r.y0() + 10);
+        s.handle(RawInput::PointerDown(title, Button::Primary));
+        s.handle(RawInput::PointerMove(Point::new(to.0, to.1)));
+        s.handle(RawInput::PointerUp(Point::new(to.0, to.1), Button::Primary));
+        let moved = s.stack().rect(id).unwrap();
+        assert_ne!(moved, r, "elle se déplace encore");
+        assert_eq!(moved.size(), r.size());
+        assert_eq!(area.union(&moved), area, "{moved:?} hors de {area:?}");
+    }
+}

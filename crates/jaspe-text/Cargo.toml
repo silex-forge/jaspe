@@ -14,6 +14,7 @@ jaspe-geom = { path = "../jaspe-geom" }
 jaspe-raster = { path = "../jaspe-raster" }
 
 [dev-dependencies]
+jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
 jaspe-testkit = { path = "../jaspe-testkit" }
 jaspe-theme = { path = "../jaspe-theme" }
 

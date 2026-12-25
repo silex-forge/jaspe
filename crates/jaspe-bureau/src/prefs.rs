@@ -17,6 +17,7 @@ use jaspe_reglages::silex::{
 use jaspe_reglages::{Access, Client, Local, Service, Settings, Store, Value};
 use jaspe_theme::{Scheme, Theme};
 
+use crate::guide::Level;
 use crate::terminal::Options;
 
 /// Le changement que `value` porte pour `key` ; `None` pour une clé que
@@ -137,6 +138,8 @@ pub(crate) struct Follower {
     pub(crate) lines: Rc<Cell<u8>>,
     /// Les réglages du Terminal, partagés avec ses fenêtres.
     pub(crate) terminal: Rc<Cell<Options>>,
+    /// Le niveau de maîtrise, partagé avec Réglages et les aides.
+    pub(crate) level: Rc<Cell<Level>>,
 }
 
 impl Follower {
@@ -150,6 +153,7 @@ impl Follower {
             scale: None,
             lines: Rc::new(Cell::new(Mouse::default().lines)),
             terminal: Rc::default(),
+            level: Rc::default(),
         }
     }
 
@@ -195,6 +199,9 @@ impl Follower {
         let mut terminal = self.terminal.get();
         for (k, v) in &changed {
             terminal.set(k, v);
+            if let Some(level) = Level::of(k, v) {
+                self.level.set(level);
+            }
             if let Some(within) = double_click(k, v) {
                 self.double_click.set(within);
             }
@@ -233,15 +240,16 @@ mod tests {
     use jaspe_desktop::Look;
     use jaspe_geom::Size;
     use jaspe_reglages::Kind;
-    use jaspe_reglages::silex::{TERMINAL, TERMINAL_BLINK, TERMINAL_SIZE};
+    use jaspe_reglages::silex::{LEVEL, TERMINAL, TERMINAL_BLINK, TERMINAL_SIZE};
 
     /// Chaque choix du schéma du bureau a son sens pour le bureau : un
     /// thème, un schéma, une échelle, une disposition de Jaspe.
     #[test]
     fn every_choice_of_the_desktop_schema_means_something_to_the_desktop() {
-        // Celles du Terminal ont leur essai (`terminal/options.rs`).
+        // Celles du Terminal et le niveau ont leur essai (`terminal/options.rs`,
+        // `guide.rs`).
         let keys = DESKTOP_SCHEMA.keys.iter();
-        for def in keys.filter(|d| !TERMINAL.contains(&d.id)) {
+        for def in keys.filter(|d| d.id != LEVEL && !TERMINAL.contains(&d.id)) {
             match def.kind {
                 Kind::Choice(choices) => {
                     for c in choices {
@@ -266,7 +274,8 @@ mod tests {
             }
         }
         assert_eq!(Theme::ALL.len(), 2);
-        assert_eq!(Scheme::ALL.len(), DESKTOP_SCHEMA.keys[1].choices().len());
+        let schemes = crate::guide::key(SCHEME).unwrap().choices();
+        assert_eq!(Scheme::ALL.len(), schemes.len());
         assert_eq!(change(THEME, &Value::Choice("rose".into())), None);
         assert_eq!(change("bureau.inconnue", &Value::Bool(true)), None);
     }
@@ -409,6 +418,23 @@ mod tests {
         let mut out = Vec::new();
         follower.changes(&mut out);
         assert_eq!((shared.get().size, shared.get().blink), (18, true));
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    /// Le niveau va aux fenêtres, novice au départ.
+    #[test]
+    fn the_level_reaches_the_windows() {
+        let settings = fresh();
+        let mut follower = Follower::new(Rc::clone(&settings));
+        let shared = Rc::clone(&follower.level);
+        let mut out = Vec::new();
+        follower.changes(&mut out);
+        assert_eq!(shared.get(), Level::Novice);
+        out.clear();
+        let expert = Value::Choice("expert".into());
+        settings.borrow_mut().set(LEVEL, &expert).unwrap();
+        follower.changes(&mut out);
+        assert_eq!(shared.get(), Level::Expert);
         assert!(out.is_empty(), "{out:?}");
     }
 

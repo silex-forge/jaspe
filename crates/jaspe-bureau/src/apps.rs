@@ -23,6 +23,7 @@ use jaspe_widgets::{AppList, Label, List, ListModel, Tips};
 use crate::Assets;
 use crate::explorer::{self, ClipSlot, Explorer};
 use crate::files::Files;
+use crate::help::{self, HelpApp};
 use crate::inventory::{self, Inventory};
 use crate::keys::Keys;
 use crate::monitor::{self, Monitor};
@@ -68,6 +69,10 @@ pub(crate) const POWER: usize = 8;
 /// Rang du dialogue « Sécurité » (changer la phrase, clé de secours neuve) :
 /// hors du lanceur, ouvert par « Réglages › Sécurité », surface du système.
 pub(crate) const SECURITY: usize = 9;
+
+/// Rang de l'aide de l'application 0 : celle de l'application `app` est à
+/// `HELP + app`. Hors du lanceur, ouverte par le « ? » de sa barre de titre.
+const HELP: usize = 16;
 
 /// Zone cliente qu'« À propos » demande.
 const ABOUT_SIZE: Size = Size::new(400, 200);
@@ -432,6 +437,7 @@ impl BuiltIn {
             clock: Rc::clone(&self.clock),
             wait: Rc::clone(&self.tip_wait),
             preview: Rc::clone(&self.follower.preview),
+            level: Rc::clone(&self.follower.level),
             terminal: Rc::clone(&self.follower.terminal),
             blinker: self.blinker.clone(),
         };
@@ -578,6 +584,23 @@ impl BuiltIn {
         })
     }
 
+    /// L'aide de l'application de rang `app`.
+    fn help_window(&self, app: usize) -> Option<Launched> {
+        let mut ui = self
+            .ui_with(Space::L, Space::M, Align::Stretch, false)
+            .ok()?;
+        let client = HelpApp::open(&mut ui, app, Rc::clone(&self.follower.level)).ok()??;
+        let catalog = Catalog::new(&self.assets.atlas);
+        Some(Launched {
+            app: String::from("Aide"),
+            title: String::from(catalog.name(app)),
+            icon: catalog.icon(app),
+            size: help::SIZE,
+            min: help::MIN,
+            client: Box::new(UiClient::new(ui, client).with_tips(self.tips())),
+        })
+    }
+
     /// « Moniteur » : les mesures de la plateforme, ou simulées.
     fn monitor(&mut self) -> Option<Launched> {
         let source = match self.services.metrics.as_mut() {
@@ -629,7 +652,12 @@ impl BuiltIn {
 
 /// Les applications à instance unique.
 const fn is_single(app: usize) -> bool {
-    app == ABOUT || app == HARDWARE || app == SETTINGS || app == UNLOCK || app == POWER
+    app == ABOUT
+        || app == HARDWARE
+        || app == SETTINGS
+        || app == UNLOCK
+        || app == POWER
+        || app >= HELP
 }
 
 /// Les rangs des surfaces du système.
@@ -662,7 +690,7 @@ impl Shell for BuiltIn {
             UNLOCK => self.unlock(),
             POWER => self.power(),
             SECURITY => self.security(),
-            _ => None,
+            _ => self.help_window(app.checked_sub(HELP)?),
         }
     }
 
@@ -680,6 +708,10 @@ impl Shell for BuiltIn {
 
     fn power_dialog(&self) -> Option<usize> {
         Some(POWER)
+    }
+
+    fn help(&self, app: usize) -> Option<usize> {
+        help::exists(app).then(|| HELP.saturating_add(app))
     }
 
     /// « À propos », « Matériel » et « Réglages » n'ont rien à montrer
@@ -1229,6 +1261,74 @@ pub(crate) mod tests {
             failures.len(),
             failures.iter().take(40).collect::<Vec<_>>()
         );
+    }
+
+    /// Chaque aide, aux trois niveaux, à toute taille d'écran et à la plus
+    /// petite fenêtre : aucun texte n'en recouvre un autre ni n'est coupé.
+    /// Elle suit le niveau, et Échap la ferme.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "des centaines de fenêtres entières ; sur l'hôte ; sous Miri, les essais de help.rs parcourent tous les textes"
+    )]
+    #[allow(clippy::arithmetic_side_effects)]
+    fn every_help_window_fits_and_follows_the_level() {
+        use jaspe_geom::Scale;
+        use jaspe_raster::Color;
+        let mut built_in = built_in();
+        let mut failures = std::collections::BTreeSet::new();
+        let look = Look::default();
+        for app in 0..=SECURITY {
+            let expected = app <= MONITOR && app != ABOUT;
+            assert_eq!(built_in.help(app).is_some(), expected, "{app}");
+            let Some(rank) = built_in.help(app) else {
+                assert!(built_in.launch(HELP + app).is_none());
+                continue;
+            };
+            assert!(built_in.help(rank).is_none() && built_in.single(rank));
+            assert!(!built_in.system(rank));
+            for (sw, sh, k) in [
+                (640, 480, 1),
+                (1280, 800, 2),
+                (1280, 720, 1),
+                (3840, 2400, 2),
+            ] {
+                built_in.follower.level.set(crate::guide::Level::Novice);
+                let mut launched = built_in.launch(rank).unwrap();
+                let max = Size::new(sw / k - 56, sh / k - 32);
+                let def = Size::new(
+                    launched.size.width.min(max.width),
+                    launched.size.height.min(max.height),
+                );
+                for size in [def, max, launched.min] {
+                    let scale = Scale::new(u8::try_from(k).unwrap()).unwrap();
+                    let mut buffer = Surface::scaled(size, scale, Color::rgb(0, 0, 0)).unwrap();
+                    let resized = ClientEvent::Resized(size);
+                    launched.client.event(resized, &mut buffer, look);
+                    let mut texts = Vec::new();
+                    for level in [
+                        crate::guide::Level::Intermediate,
+                        crate::guide::Level::Expert,
+                        crate::guide::Level::Novice,
+                    ] {
+                        built_in.follower.level.set(level);
+                        assert!(!launched.client.poll(&mut buffer, look).is_empty());
+                        let boxes = SEEN.take();
+                        let at = std::format!("{app} {} {size:?} x{k}", level.name());
+                        defects(&at, &boxes, &mut failures);
+                        texts.push(boxes.len());
+                    }
+                    assert!(texts.iter().all(|n| *n > 3), "{texts:?}");
+                }
+                let mut buffer = Surface::new(def.width, def.height, Color::rgb(0, 0, 0)).unwrap();
+                let escape = Input::KeyDown(jaspe_ui::Key::Escape, jaspe_ui::Mods::NONE);
+                launched
+                    .client
+                    .event(ClientEvent::Input(escape), &mut buffer, look);
+                assert_eq!(launched.client.request(), Some(ClientRequest::Close));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// Sans programme à faire tourner, la fenêtre dit ce qu'elle est : le

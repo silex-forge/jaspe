@@ -82,6 +82,8 @@ fn line(ui: &mut Ui<'_, '_>, s: &str, ty: font::Type, work: &mut Work) -> Result
 pub struct TitleBar {
     name: TextId,
     title: TextId,
+    /// Le « ? » du bouton d'aide.
+    question: TextId,
     has_title: bool,
     icon: Option<IconId>,
     chrome: Chrome,
@@ -110,6 +112,14 @@ impl TitleBar {
                 return Err(e);
             }
         };
+        let question = match line(ui, "?", font::CORPS_FORT, work) {
+            Ok(t) => t,
+            Err(e) => {
+                ui.texts_mut().remove(name);
+                ui.texts_mut().remove(text);
+                return Err(e);
+            }
+        };
         let h = Fixed::from_int(px(height::BARRE_TITRE));
         let style = Style {
             width: Dim::Fill(1),
@@ -122,13 +132,15 @@ impl TitleBar {
         let bar = Self {
             name,
             title: text,
+            question,
             has_title: !title.is_empty(),
             icon,
             chrome: Chrome::default(),
         };
         ui.add(parent, style, bar).inspect_err(|_| {
-            ui.texts_mut().remove(name);
-            ui.texts_mut().remove(text);
+            for t in [name, text, question] {
+                ui.texts_mut().remove(t);
+            }
         })
     }
 
@@ -168,13 +180,14 @@ impl TitleBar {
         self.chrome = chrome;
     }
 
-    fn button(
+    /// Le fond du bouton `button`, s'il réagit : son rectangle et l'encre
+    /// de ce qu'il porte.
+    fn plate(
         &self,
         cx: &PaintCx<'_, '_, '_>,
         out: &mut DisplayList,
         button: FrameButton,
-        name: &str,
-    ) {
+    ) -> (Rect, Token) {
         let r = button_slot(cx.rect(), cx.dir(), button);
         let c = self.chrome;
         let lit = c.hover == Some(button) || c.pressed == Some(button);
@@ -194,6 +207,26 @@ impl TitleBar {
         } else {
             Token::TexteDoux
         };
+        (r, ink)
+    }
+
+    /// Le « ? » : un caractère, l'atlas n'a pas d'icône d'aide.
+    fn help(&self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
+        let (r, ink) = self.plate(cx, out, FrameButton::Help);
+        let w = cx.texts().natural(self.question).map_or(0, |n| n.0.ceil());
+        let x0 = r.x0().saturating_add(px(r.width()).saturating_sub(w) / 2);
+        let at = Rect::from_ltrb(x0, r.y0(), x0.saturating_add(w), r.y1());
+        look::line_text(cx, out, self.question, at, false, ink);
+    }
+
+    fn button(
+        &self,
+        cx: &PaintCx<'_, '_, '_>,
+        out: &mut DisplayList,
+        button: FrameButton,
+        name: &str,
+    ) {
+        let (r, ink) = self.plate(cx, out, button);
         if let Some(icon) = cx.icon(name) {
             out.push(Item::Icon {
                 origin: Point::new(
@@ -228,6 +261,9 @@ impl Widget for TitleBar {
             ),
             color: Token::Bordure,
         });
+        if self.chrome.help {
+            self.help(cx, out);
+        }
         if !self.chrome.fixed {
             self.button(cx, out, FrameButton::Minimize, "minus");
             self.button(cx, out, FrameButton::Maximize, "full-screen");
@@ -239,6 +275,8 @@ impl Widget for TitleBar {
             cx.dir(),
             if self.chrome.fixed {
                 FrameButton::Close
+            } else if self.chrome.help {
+                FrameButton::Help
             } else {
                 FrameButton::Minimize
             },
@@ -327,6 +365,7 @@ impl Widget for TitleBar {
     fn texts(&self, out: &mut Vec<TextId>) {
         out.push(self.name);
         out.push(self.title);
+        out.push(self.question);
     }
 }
 

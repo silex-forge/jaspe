@@ -281,6 +281,8 @@ pub enum DesktopEvent {
     /// Le bouton d'arrêt du panneau a été actionné : à qui héberge le
     /// bureau d'arrêter la machine (ou de demander confirmation).
     PowerOff,
+    /// L'aide de l'application de cette fenêtre est demandée.
+    Help(WindowId),
 }
 
 /// Bilan d'un rendu.
@@ -1114,6 +1116,19 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.pump()
     }
 
+    /// Donne ou retire à la fenêtre le bouton « ? » de sa barre de titre ;
+    /// une surface du système n'en porte jamais.
+    ///
+    /// # Errors
+    /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Ui`].
+    pub fn set_help(&mut self, id: WindowId, help: bool) -> Result<(), DesktopError> {
+        if !self.seat.stack().contains(id) {
+            return Err(DesktopError::UnknownWindow);
+        }
+        self.seat.set_help(id, help);
+        self.pump()
+    }
+
     /// Remplace le titre du document d'une fenêtre.
     ///
     /// # Errors
@@ -1227,6 +1242,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
                     },
                     Event::Global(action) => self.global(action)?,
                     Event::PowerOff => self.push(DesktopEvent::PowerOff),
+                    Event::Help(window) => self.push(DesktopEvent::Help(window)),
                 }
             }
             let acted = self.actions();

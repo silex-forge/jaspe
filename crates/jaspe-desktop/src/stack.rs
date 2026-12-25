@@ -64,6 +64,8 @@ impl WindowId {
 pub enum FrameButton {
     /// Réduire.
     Minimize,
+    /// L'aide de l'application (« ? »), si elle en a une.
+    Help,
     /// Agrandir, ou rendre sa taille.
     Maximize,
     /// Fermer.
@@ -71,8 +73,8 @@ pub enum FrameButton {
 }
 
 impl FrameButton {
-    /// Les trois boutons, dans l'ordre de lecture.
-    pub const ALL: [Self; 3] = [Self::Minimize, Self::Maximize, Self::Close];
+    /// Les boutons, dans l'ordre de lecture.
+    pub const ALL: [Self; 4] = [Self::Help, Self::Minimize, Self::Maximize, Self::Close];
 }
 
 /// Bords saisis pour redimensionner : −1 (début physique : gauche, haut),
@@ -110,6 +112,8 @@ struct Slot {
     /// Surface du système : au centre, sans réduire ni agrandir, sans
     /// poignées.
     fixed: bool,
+    /// L'application a une aide : le bouton « ? » est là.
+    help: bool,
 }
 
 /// La pile des fenêtres.
@@ -284,6 +288,21 @@ impl Stack {
         self.get(id).is_some_and(|s| s.fixed)
     }
 
+    /// La fenêtre porte-t-elle le bouton « ? » ? Jamais une surface du
+    /// système.
+    #[must_use]
+    pub fn has_help(&self, id: WindowId) -> bool {
+        self.get(id).is_some_and(|s| s.help && !s.fixed)
+    }
+
+    /// Donne ou retire son aide à la fenêtre (le bouton « ? »).
+    pub fn set_help(&mut self, id: WindowId, help: bool) {
+        if let Some(s) = self.get_mut(id) {
+            s.help = help;
+        }
+        self.touch(id);
+    }
+
     /// Une surface du système est-elle ouverte ? (Elle est alors devant :
     /// `keep_system_above`.)
     #[must_use]
@@ -316,11 +335,15 @@ impl Stack {
     }
 
     /// Rectangle du bouton `button` de la barre de titre : 32 × 28 px,
-    /// côté fin, dans l'ordre réduire, agrandir, fermer. Une surface du
-    /// système n'a que le bouton de fermeture.
+    /// côté fin, dans l'ordre aide (si l'application en a une), réduire,
+    /// agrandir, fermer. Une surface du système n'a que le bouton de
+    /// fermeture.
     #[must_use]
     pub fn button_rect(&self, id: WindowId, button: FrameButton) -> Option<Rect> {
         if button != FrameButton::Close && self.is_fixed(id) {
+            return None;
+        }
+        if button == FrameButton::Help && !self.has_help(id) {
             return None;
         }
         Some(button_slot(self.rect(id)?, self.dir, button))
@@ -373,6 +396,7 @@ impl Stack {
             minimized: false,
             min,
             fixed: false,
+            help: false,
         };
         let index = match self.slots.iter().position(|s| !s.live) {
             Some(i) => {
@@ -758,6 +782,7 @@ pub(crate) fn button_slot(frame: Rect, dir: Dir, button: FrameButton) -> Rect {
         FrameButton::Close => 0,
         FrameButton::Maximize => 1,
         FrameButton::Minimize => 2,
+        FrameButton::Help => 3,
     };
     let (w, h) = FRAME_BUTTON;
     let off = BUTTON_END

@@ -246,6 +246,7 @@ fn the_three_buttons_minimize_maximize_and_ask_to_close() {
             active: true,
             maximized: false,
             fixed: false,
+            help: false,
             hover: Some(FrameButton::Close),
             pressed: None
         }
@@ -709,6 +710,7 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
                     assert!(managing, "{input:?} demande l'arrêt");
                     powers += 1;
                 }
+                Event::Help(w) => panic!("{w:?} n'a pas d'aide"),
                 Event::Client { window, event } => {
                     assert!(s.stack().contains(window), "livré à une fenêtre morte");
                     if event == ClientEvent::CloseRequested
@@ -777,6 +779,36 @@ fn with_silex(k: Key, shift: bool) -> RawInput {
             ..Mods::NONE
         },
     })
+}
+
+/// Le « ? » n'existe que pour une fenêtre qui a une aide, à gauche de
+/// « réduire », et jamais sur une surface du système ; le bouton et Silex + H
+/// demandent la même chose, sans rien livrer à l'application.
+#[test]
+fn the_help_button_is_only_there_when_asked() {
+    let mut s = seat();
+    let a = open(&mut s, 200, 100, 400, 300);
+    let rect = |s: &Seat, b| s.stack().button_rect(a, b);
+    assert_eq!(rect(&s, FrameButton::Help), None);
+    s.handle(key(RawKey::Silex, None, true));
+    s.handle(with_silex(Key::Char('h'), false));
+    s.handle(key(RawKey::Silex, None, false));
+    assert_eq!(events(&mut s), [], "sans aide, rien");
+
+    s.set_help(a, true);
+    assert!(s.chrome(a).unwrap().help);
+    let mark = rect(&s, FrameButton::Help).unwrap();
+    assert_eq!(mark.x1(), rect(&s, FrameButton::Minimize).unwrap().x0());
+    s.handle(key(RawKey::Silex, None, true));
+    s.handle(with_silex(Key::Char('h'), false));
+    s.handle(key(RawKey::Silex, None, false));
+    assert_eq!(events(&mut s), [Event::Help(a)]);
+    click(&mut s, Point::new(mark.x0() + 16, mark.y0() + 14));
+    assert!(events(&mut s).contains(&Event::Help(a)));
+
+    let system = s.open_fixed(Size::new(300, 200), Size::new(0, 0)).unwrap();
+    s.set_help(system, true);
+    assert_eq!(s.stack().button_rect(system, FrameButton::Help), None);
 }
 
 /// Tout le bureau sans souris : la touche Silex tenue, les flèches

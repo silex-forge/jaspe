@@ -221,6 +221,13 @@ pub trait Shell {
         None
     }
 
+    /// Rang de l'application qui montre **l'aide** de celle de rang `app` :
+    /// ses fenêtres portent alors un « ? » dans leur barre de titre, qui la
+    /// lance (comme Silex + H). Par défaut : pas d'aide.
+    fn help(&self, _app: usize) -> Option<usize> {
+        None
+    }
+
     /// Un bouton du pointeur est pressé à l'instant `now` (horloge monotone,
     /// en millisecondes), dit avant que l'appui n'atteigne une fenêtre. Par
     /// défaut : rien.
@@ -954,6 +961,12 @@ impl<'f, 'a> Session<'f, 'a> {
                         None => self.power_off()?,
                     },
                     DesktopEvent::Launch(app) => self.start(app)?,
+                    DesktopEvent::Help(window) => {
+                        let app = self.clients.iter().find(|c| c.0 == window);
+                        if let Some(help) = app.and_then(|c| c.1).and_then(|a| self.shell.help(a)) {
+                            self.start(help)?;
+                        }
+                    }
                 }
             }
             // Ce que les applications ont demandé pendant ce tour ; les
@@ -1122,6 +1135,9 @@ impl<'f, 'a> Session<'f, 'a> {
         } else {
             self.desktop.open_window(&spec)?
         };
+        if app.is_some_and(|a| self.shell.help(a).is_some()) {
+            self.desktop.set_help(id, true)?;
+        }
         self.clients.push((id, app, launched.client));
         let size = self
             .desktop

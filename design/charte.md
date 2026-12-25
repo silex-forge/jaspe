@@ -541,7 +541,7 @@ Dans Jaspe : `jaspe-desktop` (0.47.0), widget système `TitleBar` et composition
   - au début, l'icône de 24 px et le nom vérifié de l'application en `corps_fort` ;
   - un filet, puis le titre du document en `texte_doux` ;
   - les puces de capacité (6.13) ;
-  - à la fin, réduire, agrandir et fermer, en boutons de 32 × 28 (pas de mode plein écran à l'étape 6).
+  - à la fin, « ? » (0.80.0, si l'application a une aide ; un caractère en `corps_fort`, l'atlas n'a pas d'icône d'aide), réduire, agrandir et fermer, en boutons de 32 × 28 (pas de mode plein écran à l'étape 6).
 - Active : arête de 2 px `encre` sur toute la largeur du haut, nom en `texte`.
 - Inactive : pas d'arête, nom en `texte_doux`.
 - Demande en cours : arête et contour 2 px en `cadre_systeme`, et puce « demande » reliée à la demande par un filet (7.2).

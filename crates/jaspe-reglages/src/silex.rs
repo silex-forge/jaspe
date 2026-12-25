@@ -45,6 +45,10 @@ pub const MOUSE: [&str; 6] = [
     DOUBLE_CLICK,
 ];
 
+/// Niveau de maîtrise : `novice`, `intermediaire`, `expert`. Il décide de ce
+/// que Réglages montre et du ton des aides, jamais de ce qui est appliqué.
+pub const LEVEL: &str = "bureau.niveau";
+
 /// Taille du texte du Terminal, en unités de l'interface (10 à 24).
 pub const TERMINAL_SIZE: &str = "bureau.terminal-taille";
 /// Couleurs du Terminal : `bureau` (le thème du bureau), `sombre`, `clair`.
@@ -83,6 +87,15 @@ const fn choice(id: &'static str, key: &'static str, fr: &'static str) -> Choice
     }
 }
 
+const LEVELS: &[Choice] = &[
+    choice("novice", "reglages-niveau-novice", "Novice"),
+    choice(
+        "intermediaire",
+        "reglages-niveau-intermediaire",
+        "Intermédiaire",
+    ),
+    choice("expert", "reglages-niveau-expert", "Expert"),
+];
 const THEMES: &[Choice] = &[
     choice("sombre", "reglages-theme-sombre", "Sombre"),
     choice("clair", "reglages-theme-clair", "Clair"),
@@ -145,6 +158,13 @@ const HISTORIES: &[Choice] = &[
 pub static DESKTOP_SCHEMA: Schema = Schema {
     owner: DESKTOP,
     keys: &[
+        KeyDef {
+            id: LEVEL,
+            kind: Kind::Choice(LEVELS),
+            initial: Initial::Choice("novice"),
+            label: label("reglages-niveau", "Niveau de maîtrise"),
+            keywords: &["débutant", "avancé", "aide", "options", "simple"],
+        },
         KeyDef {
             id: THEME,
             kind: Kind::Choice(THEMES),

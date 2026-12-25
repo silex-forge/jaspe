@@ -1,6 +1,6 @@
 # Réglages : le magasin et le service `reglagesd`
 
-État : 0.79.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
+État : 0.80.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
 
 Le modèle est celui de GSettings et de dconf, en plus simple : les réglages sont des **clés typées décrites par un schéma**, gardées par un **service** séparé de l'interface. L'application Réglages n'est qu'un client parmi d'autres ; le bureau en est un autre, abonné à ses propres clés, et c'est lui qui applique un changement.
 
@@ -42,6 +42,8 @@ Celles du Terminal (0.79.0), dont les valeurs de départ sont le comportement d'
 | `bureau.terminal-historique` | `0`, `500`, `1000`, `2000` lignes | `2000` |
 | `bureau.terminal-suit-sortie` | oui, non : ce que le programme écrit ramène la vue en bas | non |
 | `bureau.terminal-suit-frappe` | oui, non : ce qui est tapé ramène la vue en bas | oui |
+
+Le niveau de maîtrise (0.80.0) : `bureau.niveau`, `novice`, `intermediaire` ou `expert`, `novice` au départ. Il décide de ce que Réglages montre et du ton des aides ; un réglage caché garde sa valeur et son effet.
 
 Une valeur du disque est vérifiée deux fois : par le magasin (la ligne fautive est perdue seule), puis par le terminal (`terminal::Options`), qui garde le réglage d'avant devant une valeur inconnue ou hors bornes.
 
@@ -99,7 +101,8 @@ Dans `jaspe-bureau`, le shell est abonné au préfixe `bureau` du magasin. Au pr
 
 Rang `jaspe_bureau::SETTINGS`, à instance unique, icône `setting-two`. Une fenêtre : à gauche la barre latérale (248 px), avec le champ de recherche puis la liste des catégories ; à droite le titre, une ligne d'état et le panneau, qui défile s'il est plus haut que la fenêtre.
 
-- **Quinze catégories**, dans cet ordre : Réseau, Affichage, Apparence, Bureau et lanceur, Clavier et souris, Terminal, Applications, Confidentialité, Utilisateurs, Sécurité, Langue et région, Date et heure, Stockage, Mises à jour, À propos (0.64.0 n'avait qu'Apparence, Bureau et lanceur et À propos).
+- **Niveau de maîtrise** (0.80.0), dans « Général ». Novice : l'essentiel, chaque réglage expliqué en une ou deux phrases. Intermédiaire : tous les réglages courants, une ligne d'aide. Expert : tout, avec la clé, ses bornes, sa valeur de départ et son coût. Une page qui cache des réglages dit combien, au bas ; la recherche dit à quel niveau se trouve ce qu'elle ne peut pas montrer. Un seul endroit en décide, la table de `crates/jaspe-bureau/src/guide.rs` (`explain`) : un réglage neuf y ajoute son article, un essai le vérifie.
+- **Seize catégories**, dans cet ordre : Général, Réseau, Affichage, Apparence, Bureau et lanceur, Clavier et souris, Terminal, Applications, Confidentialité, Utilisateurs, Sécurité, Langue et région, Date et heure, Stockage, Mises à jour, À propos (0.64.0 n'avait qu'Apparence, Bureau et lanceur et À propos).
 - **Réglages qui agissent** : Affichage porte l'échelle de l'interface (Selon l'écran, 100 %, 200 %, 300 %) et Clavier et souris la disposition du clavier (Français AZERTY, anglais américain QWERTY), appliquées tout de suite comme le thème.
 - **Une échelle se confirme** (0.78.0) : « Garder cette échelle ? » pendant 10 s ; sans réponse, sur Échap ou à la fermeture de la fenêtre, l'échelle d'avant revient. Elle n'est enregistrée qu'une fois gardée (0.78.1) : une coupure pendant l'essai redémarre à l'ancienne. Si l'ancienne ne se lit pas, la neuve est refusée (0.78.2). Une échelle qui ne laisserait pas un bureau de 640 × 400 unités est refusée, et la fenêtre dit la plus grande possible. Une échelle qui ne change rien à l'écran ne demande rien.
 - **Souris** (0.78.0), dans Clavier et souris : vitesse et lignes par cran (curseurs, appliqués pendant le glissement), accélération, sens du défilement, main gauche, délai du double-clic avec une liste d'essai, et « Rétablir la souris », que la recherche trouve aussi (« rétablir ») : on y arrive au clavier seul. L'accélération porte un geste vif jusqu'au double, un geste lent est inchangé. Une tablette, qui donne une position, n'est touchée ni par la vitesse ni par l'accélération.

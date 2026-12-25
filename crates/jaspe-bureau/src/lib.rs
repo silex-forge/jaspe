@@ -35,6 +35,8 @@ mod apps;
 mod explorer;
 pub mod fake;
 mod files;
+mod guide;
+mod help;
 mod inventory;
 mod keys;
 mod monitor;

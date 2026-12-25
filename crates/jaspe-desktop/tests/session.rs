@@ -13,9 +13,9 @@ use std::rc::Rc;
 
 use common::{Env, SCREEN, look, screen, stones};
 use jaspe_desktop::{
-    Client, ClientEvent, ClientRequest, DesktopTexts, Device, DeviceEvent, Launched, Layout, Look,
-    Mode, Platform, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, Request, Screen, Session, Setup, Shell,
-    Time,
+    Client, ClientEvent, ClientRequest, DesktopTexts, Device, DeviceEvent, FrameButton, Launched,
+    Layout, Look, Mode, Platform, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, Request, Screen, Session,
+    Setup, Shell, Time,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_gpu::Card;
@@ -162,6 +162,11 @@ impl Shell for Probes {
 
     fn power_dialog(&self) -> Option<usize> {
         self.power
+    }
+
+    /// L'application 4 a une aide : la 9.
+    fn help(&self, app: usize) -> Option<usize> {
+        (app == 4).then_some(9)
     }
 }
 
@@ -1220,6 +1225,50 @@ fn the_power_button_asks_first_and_only_the_system_surface_can_confirm() {
     let mut s = make(None);
     click(&mut s, POWER);
     assert_eq!(s.take_requests().collect::<Vec<_>>(), [Request::PowerOff]);
+}
+
+/// Le « ? » de la barre de titre ouvre l'aide de l'application, comme
+/// Silex + H ; une application sans aide n'a pas de bouton, une surface du
+/// système non plus.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, the_help_button_is_only_there_when_asked (tests/seat.rs) parcourt le bouton et la touche"
+)]
+fn the_question_mark_opens_the_help_of_the_application() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let helped = |s: &Session<'_, '_>| {
+        let stack = s.desktop().seat().stack();
+        stack.button_rect(stack.focused().unwrap(), FrameButton::Help)
+    };
+    trace();
+    s.launch(4).unwrap();
+    let mark = helped(&s).expect("un « ? »");
+    let plain = full(&mut s);
+    click(&mut s, Point::new(mark.x0() + 10, mark.y0() + 10));
+    assert!(trace().contains(&String::from("launch 9")));
+    assert_eq!(s.windows(), 2);
+    assert_eq!(helped(&s), None, "l'aide n'a pas d'aide");
+    // Au clavier, depuis la fenêtre 4 revenue devant.
+    s.launch(4).unwrap();
+    trace();
+    for (usage, pressed) in [(0xE3, true), (0x0B, true), (0x0B, false), (0xE3, false)] {
+        s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
+    }
+    assert!(trace().contains(&String::from("launch 9")));
+    // Le « ? » est dessiné : sans lui, la barre de titre est unie.
+    let mut other = session(&env, &log);
+    other.launch(5).unwrap();
+    assert_eq!(helped(&other), None);
+    let without = full(&mut other);
+    let strip = |b: &Surface| -> Vec<_> {
+        (mark.x0()..mark.x1())
+            .map(|x| b.pixel(x, mark.y0() + 14))
+            .collect()
+    };
+    assert_ne!(strip(&plain), strip(&without));
 }
 
 /// Une application ordinaire ne peut pas faire surgir une surface du

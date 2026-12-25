@@ -12,7 +12,7 @@ use common::{Bench, pnm, setup_for};
 use jaspe_bureau::{HARDWARE, Keeping, SETTINGS, Services, Settings, TERMINAL};
 use jaspe_geom::Size;
 use jaspe_reglages::silex::{
-    CLOCK, DESKTOP, POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SETTINGS_APP, TERMINAL_BLINK,
+    CLOCK, DESKTOP, LEVEL, POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SETTINGS_APP, TERMINAL_BLINK,
     TERMINAL_COLORS, TERMINAL_CURSOR, TERMINAL_SIZE, THEME,
 };
 use jaspe_reglages::{Access, Client, Local, Service, Store, Value};
@@ -25,6 +25,9 @@ const ENTER: u8 = 0x28;
 const SPACE: u8 = 0x2C;
 const DOWN: u8 = 0x51;
 const RIGHT: u8 = 0x4F;
+const FIRST: u8 = 0x4A;
+const H: u8 = 0x0B;
+const SILEX: u8 = 0xE3;
 const ESCAPE: u8 = 0x29;
 const CTRL: u8 = 0xE0;
 const F: u8 = 0x09;
@@ -261,7 +264,7 @@ fn the_scale_changes_from_the_display_panel() {
     let (mut bench, mut session, settings) = on_screen(Size::new(1920, 1200));
     let factor = |s: &jaspe_bureau::Session<'_, '_>| s.desktop().scale().factor();
     assert_eq!(factor(&session), 1);
-    for key in [0x4A, DOWN, ENTER, DOWN, DOWN] {
+    for key in [FIRST, DOWN, DOWN, ENTER, DOWN, DOWN] {
         bench.tap(key);
     }
     session.run(&mut bench).unwrap();
@@ -303,7 +306,7 @@ fn the_scale_changes_from_the_display_panel() {
 fn no_scale_pushes_the_window_out_of_a_small_screen() {
     for screen in [Size::new(800, 600), Size::new(1024, 768)] {
         let (mut bench, mut session, settings) = on_screen(screen);
-        for key in [0x4A, DOWN, ENTER, DOWN, DOWN] {
+        for key in [FIRST, DOWN, DOWN, ENTER, DOWN, DOWN] {
             bench.tap(key);
         }
         session.run(&mut bench).unwrap();
@@ -336,8 +339,8 @@ fn no_scale_pushes_the_window_out_of_a_small_screen() {
 fn the_mouse_page_shows_its_settings() {
     for screen in [SCREEN, Size::new(800, 600)] {
         let (mut bench, mut session, _settings) = on_screen(screen);
-        bench.tap(0x4A);
-        for _ in 0..4 {
+        bench.tap(FIRST);
+        for _ in 0..5 {
             bench.tap(DOWN);
         }
         bench.tap(ENTER);
@@ -414,7 +417,8 @@ fn wifi_asks_a_passphrase_refuses_a_wrong_one_and_connects() {
     let mut bench = Bench::sized(SCREEN);
     session.run(&mut bench).unwrap();
     // Réseau, premier de la barre ; Entrée : la liste ; Entrée : Maison.
-    bench.tap(0x4A);
+    bench.tap(FIRST);
+    bench.tap(DOWN);
     bench.tap(ENTER);
     bench.tap(ENTER);
     session.run(&mut bench).unwrap();
@@ -451,7 +455,8 @@ fn without_a_network_service_the_panel_says_so() {
     let mut session = settings_session(Theme::Light, Services::default());
     let mut bench = Bench::sized(SCREEN);
     session.run(&mut bench).unwrap();
-    bench.tap(0x4A);
+    bench.tap(FIRST);
+    bench.tap(DOWN);
     session.run(&mut bench).unwrap();
     assert_digest("reglages_reseau_absent_clair", &pnm(&bench.display));
 }
@@ -526,4 +531,46 @@ fn an_open_terminal_follows_the_settings() {
         seen.insert(bench.display.data() == lit);
     }
     assert_eq!(seen.len(), 2, "le curseur s'éteint et se rallume");
+}
+
+/// Novice au départ. Au clavier seul, dans « Général », chaque niveau change
+/// la page aussitôt et le clavier reste sur la liste ; l'aide ouverte par
+/// Silex + H, à côté, suit le même niveau.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte ; sous Miri, prefs.rs, guide.rs et help.rs parcourent chaque niveau et chaque texte"
+)]
+fn the_level_changes_the_pages_and_the_open_help() {
+    let (mut bench, mut session, settings) = on_screen(SCREEN);
+    bench.tap(FIRST);
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    let level = || settings.borrow_mut().get(LEVEL).unwrap();
+    assert_eq!(level(), Value::Choice("novice".into()));
+    assert_digest("reglages_general_novice", &pnm(&bench.display));
+    for id in ["intermediaire", "expert"] {
+        bench.tap(DOWN);
+        session.run(&mut bench).unwrap();
+        // Le tour suivant applique ce que le magasin vient de garder.
+        session.run(&mut bench).unwrap();
+        assert_eq!(level(), Value::Choice(id.into()));
+        assert_digest(&format!("reglages_general_{id}"), &pnm(&bench.display));
+    }
+    // L'aide de Réglages, une seule fois.
+    for _ in 0..2 {
+        session.launch(SETTINGS).unwrap();
+        bench.chord(&[SILEX], H);
+        session.run(&mut bench).unwrap();
+        assert_eq!(session.windows(), 2);
+    }
+    for id in ["expert", "intermediaire", "novice"] {
+        let value = Value::Choice(id.into());
+        settings.borrow_mut().set(LEVEL, &value).unwrap();
+        session.run(&mut bench).unwrap();
+        assert_digest(&format!("aide_reglages_{id}"), &pnm(&bench.display));
+    }
+    bench.tap(ESCAPE);
+    session.run(&mut bench).unwrap();
+    assert_eq!(session.windows(), 1, "Échap ferme l'aide seule");
 }

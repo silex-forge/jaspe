@@ -101,6 +101,9 @@ pub enum Event {
     Global(GlobalAction),
     /// L'arrêt de la machine est demandé au clavier (Silex + Maj + Q).
     PowerOff,
+    /// L'aide de l'application de cette fenêtre est demandée (bouton « ? »,
+    /// ou Silex + H).
+    Help(WindowId),
 }
 
 /// Ce qui est ouvert par-dessus le bureau.
@@ -124,6 +127,8 @@ pub struct Chrome {
     pub maximized: bool,
     /// Surface du système : seul le bouton de fermeture existe.
     pub fixed: bool,
+    /// L'application a une aide : le bouton « ? » est là.
+    pub help: bool,
     /// Bouton survolé.
     pub hover: Option<FrameButton>,
     /// Bouton enfoncé (pointeur dessus).
@@ -350,6 +355,11 @@ impl Seat {
         done
     }
 
+    /// Donne ou retire son aide à une fenêtre ([`Stack::set_help`]).
+    pub fn set_help(&mut self, id: WindowId, help: bool) {
+        self.stack.set_help(id, help);
+    }
+
     /// Réduit une fenêtre ([`Stack::minimize`]).
     pub fn minimize(&mut self, id: WindowId) -> bool {
         let done = self.stack.minimize(id);
@@ -394,6 +404,7 @@ impl Seat {
             active: self.told == Some(id),
             maximized: self.stack.is_maximized(id),
             fixed: self.stack.is_fixed(id),
+            help: self.stack.has_help(id),
             // Pendant un appui, seul le bouton enfoncé réagit.
             hover: if self.grab.is_some() { None } else { over },
             pressed: held.filter(|b| over == Some(*b)),
@@ -505,7 +516,8 @@ impl Seat {
     /// Manœuvre au clavier, la touche Silex tenue (jamais livrée à une
     /// application) : les flèches déplacent la fenêtre qui a le clavier de
     /// [`KEY_STEP`] px, Maj + flèches déplacent son coin bas droit, Entrée
-    /// l'agrandit ou la restaure, R la réduit, Q demande sa fermeture ;
+    /// l'agrandit ou la restaure, R la réduit, Q demande sa fermeture, H
+    /// ouvre son aide si elle en a une ;
     /// Maj + Q demande l'arrêt de la machine.
     fn manage(&mut self, key: Key, shift: bool) {
         if (key, shift) == (Key::Char('q'), true) {
@@ -538,6 +550,9 @@ impl Seat {
             (Key::Enter, _, _) => self.press(id, FrameButton::Maximize),
             (Key::Char('r'), _, false) => self.press(id, FrameButton::Minimize),
             (Key::Char('q'), _, false) => self.press(id, FrameButton::Close),
+            (Key::Char('h'), _, false) if self.stack.has_help(id) => {
+                self.press(id, FrameButton::Help);
+            }
             _ => {}
         }
     }
@@ -744,6 +759,7 @@ impl Seat {
                 self.maximize(id);
             }
             FrameButton::Close => self.client(id, ClientEvent::CloseRequested),
+            FrameButton::Help => self.push(Event::Help(id)),
         }
     }
 

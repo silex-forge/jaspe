@@ -27,10 +27,8 @@ use jaspe_desktop::{ClientRequest, Look, Preference, fit_scale, scale_for};
 use jaspe_geom::{Fixed, Size};
 use jaspe_icons::Atlas;
 use jaspe_reglages::silex::{
-    CLOCK, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, MOUSE, POINTER_ACCELERATION,
-    POINTER_SPEED, SCALE, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SUPER_KEY, TERMINAL,
-    TERMINAL_BLINK, TERMINAL_COLORS, TERMINAL_CURSOR, TERMINAL_FOLLOW_KEYS, TERMINAL_FOLLOW_OUTPUT,
-    TERMINAL_HISTORY, TERMINAL_SIZE, THEME,
+    CLOCK, DESKTOP_SCHEMA, LAYOUT, LEVEL, MOUSE, SCALE, SCHEME, SCROLL_LINES, SUPER_KEY, TERMINAL,
+    TERMINAL_SIZE, THEME,
 };
 use jaspe_reglages::{Error, Keeping, KeyDef, Kind, Settings, Value, contains_folded, matches};
 use jaspe_reseau::{Error as NetError, Failure, Network, Phase, Prompt, Status, Strength, Visible};
@@ -44,6 +42,7 @@ use jaspe_widgets::{
 };
 
 use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
+use crate::guide::{self, Level};
 use crate::keys::{KeyState, Keys};
 use crate::terminal;
 use crate::unlock::Screen;
@@ -58,6 +57,7 @@ const SIDEBAR: i32 = 248;
 /// Une catégorie de la barre latérale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Category {
+    General,
     Network,
     Display,
     Appearance,
@@ -77,7 +77,8 @@ pub(crate) enum Category {
 
 impl Category {
     /// Les catégories, dans l'ordre de la barre.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
+        Self::General,
         Self::Network,
         Self::Display,
         Self::Appearance,
@@ -97,6 +98,7 @@ impl Category {
 
     pub(crate) const fn name(self) -> &'static str {
         match self {
+            Self::General => "Général",
             Self::Network => "Réseau",
             Self::Display => "Affichage",
             Self::Appearance => "Apparence",
@@ -117,6 +119,7 @@ impl Category {
 
     const fn icon(self) -> &'static str {
         match self {
+            Self::General => "setting-two",
             Self::Network => "router",
             Self::Display => "computer",
             Self::Appearance => "picture",
@@ -138,6 +141,7 @@ impl Category {
     /// Mots qui font trouver la catégorie, en plus de son nom.
     const fn keywords(self) -> &'static [&'static str] {
         match self {
+            Self::General => &["débutant", "facile", "avancé", "mode d'emploi"],
             Self::Network => &[
                 "wi-fi",
                 "wifi",
@@ -200,6 +204,7 @@ impl Category {
     /// Catégorie d'une clé du magasin.
     fn of(key: &str) -> Option<Self> {
         match key {
+            LEVEL => Some(Self::General),
             THEME | SCHEME => Some(Self::Appearance),
             CLOCK | SUPER_KEY => Some(Self::Desktop),
             SCALE => Some(Self::Display),
@@ -212,59 +217,104 @@ impl Category {
 }
 
 /// Réglage trouvable qui n'est pas une clé du magasin (un panneau qui
-/// explique, un réglage grisé) : sa catégorie, son libellé, ses mots.
-const ITEMS: &[(Category, &str, &[&str])] = &[
+/// explique, un réglage grisé) : sa catégorie, son libellé, ses mots, et le
+/// sujet de [`guide`] qui dit à quel niveau il paraît.
+const ITEMS: &[(Category, &str, &[&str], &str)] = &[
     (
         Category::Appearance,
         "Fond d'écran",
         &["image", "papier peint"],
+        "fond",
     ),
     (
         Category::Appearance,
         "Transparence",
         &["effets", "verre", "givré"],
+        "transparence",
     ),
-    (Category::Appearance, "Flou", &["effets", "arrière-plan"]),
-    (Category::Network, "Wi-Fi", &["sans fil", "tourmaline"]),
-    (Category::Network, "Ethernet", &["câble", "filaire"]),
+    (
+        Category::Appearance,
+        "Flou",
+        &["effets", "arrière-plan"],
+        "transparence",
+    ),
+    (
+        Category::Network,
+        "Wi-Fi",
+        &["sans fil", "tourmaline"],
+        "reseau-wifi",
+    ),
+    (
+        Category::Network,
+        "Ethernet",
+        &["câble", "filaire"],
+        "reseau-etat",
+    ),
     (
         Category::Display,
         "Résolution",
         &["mode", "pixels", "galet"],
+        "resolution",
     ),
     (
         Category::Display,
         "Orientation",
         &["rotation", "portrait", "paysage"],
+        "orientation",
     ),
     (
         Category::Input,
         "Rétablir la souris",
         &["défaut", "origine", "réinitialiser"],
+        "retablir-souris",
     ),
     (
         Category::Terminal,
         "Rétablir le Terminal",
         &["défaut", "origine", "réinitialiser"],
+        "retablir-terminal",
     ),
-    (Category::Privacy, "Caméra", &["webcam", "vidéo"]),
-    (Category::Privacy, "Micro", &["microphone", "son"]),
-    (Category::Users, "Mot de passe", &["compte", "connexion"]),
+    (
+        Category::Privacy,
+        "Caméra",
+        &["webcam", "vidéo"],
+        "capteurs",
+    ),
+    (
+        Category::Privacy,
+        "Micro",
+        &["microphone", "son"],
+        "capteurs",
+    ),
+    (
+        Category::Users,
+        "Mot de passe",
+        &["compte", "connexion"],
+        "session",
+    ),
     (
         Category::Security,
         "Phrase secrète",
         &["chiffrement", "clé de secours", "verrouiller"],
+        "chiffrement-ouvert",
     ),
-    (Category::Time, "Fuseau horaire", &["heure", "région"]),
+    (
+        Category::Time,
+        "Fuseau horaire",
+        &["heure", "région"],
+        "heure",
+    ),
     (
         Category::About,
         "Version de Silex",
         &["briques", "jaspe", "basalte"],
+        "version",
     ),
     (
         Category::About,
         "Matériel",
         &["processeur", "mémoire", "inventaire"],
+        "materiel",
     ),
 ];
 
@@ -310,6 +360,16 @@ enum Control {
     Lock,
     /// Un contrôle du panneau Réseau.
     Net(Net),
+}
+
+impl Control {
+    /// La clé du magasin que ce contrôle change.
+    const fn key(&self) -> Option<&'static str> {
+        match self {
+            Self::Switch(d) | Self::Choices(d) | Self::Slider(d, _) => Some(d.id),
+            _ => None,
+        }
+    }
 }
 
 /// Les contrôles du panneau Réseau.
@@ -374,6 +434,8 @@ pub(crate) struct Context {
     pub(crate) wait: Rc<Cell<bool>>,
     /// L'échelle à l'essai, que le bureau applique sans l'enregistrer.
     pub(crate) preview: Rc<Cell<Option<Preference>>>,
+    /// Le niveau de maîtrise que le bureau applique.
+    pub(crate) level: Rc<Cell<Level>>,
     /// Les réglages du Terminal que le bureau applique, pour l'aperçu.
     pub(crate) terminal: Rc<Cell<terminal::Options>>,
     /// De quoi faire clignoter le curseur de l'aperçu.
@@ -420,15 +482,10 @@ pub(crate) struct SettingsApp {
     question: (WidgetId, WidgetId, WidgetId),
     /// L'aperçu du Terminal, sur sa page.
     sample: Option<terminal::Preview>,
-}
-
-/// Pas d'une clé entière, pour son curseur.
-const fn step(range: (i64, i64)) -> i64 {
-    if range.1.saturating_sub(range.0) > 100 {
-        25
-    } else {
-        1
-    }
+    /// Le niveau montré.
+    level: Level,
+    /// Sujets de la page que ce niveau cache.
+    hidden: usize,
 }
 
 /// La valeur d'une clé entière, comme elle se lit.
@@ -541,6 +598,7 @@ impl SettingsApp {
         style.gap = Space::L;
         style.height = Dim::Fill(1);
         ui.set_style(panel, style)?;
+        let level = context.level.get();
         let mut app = Self {
             settings,
             context,
@@ -559,6 +617,8 @@ impl SettingsApp {
             trial: None,
             question: (row, text, keep),
             sample: None,
+            level,
+            hidden: 0,
         };
         app.refill(ui, "");
         app.show(ui, Category::Appearance);
@@ -580,7 +640,7 @@ impl SettingsApp {
 
     /// Remplit la barre : les catégories, ou ce que la recherche trouve.
     fn refill(&mut self, ui: &mut Ui<'static, 'static>, query: &str) {
-        self.rows = targets(query);
+        self.rows = targets(query, self.level);
         let rows = self
             .rows
             .iter()
@@ -613,7 +673,15 @@ impl SettingsApp {
             (Reply::REPAINT, ())
         });
         if self.rows.is_empty() {
-            set_label(ui, self.title, &format!("Aucun réglage pour « {query} »"));
+            // Caché à ce niveau : dire où le trouver, pas qu'il n'existe pas.
+            let higher = Level::ALL
+                .into_iter()
+                .find(|l| !targets(query, *l).is_empty());
+            let title = match higher {
+                Some(l) => format!("« {query} » : au niveau {}, dans Général", l.name()),
+                None => format!("Aucun réglage pour « {query} »"),
+            };
+            set_label(ui, self.title, &title);
         }
     }
 
@@ -627,9 +695,11 @@ impl SettingsApp {
         }
         self.controls.clear();
         self.sample = None;
+        self.hidden = 0;
         // Un panneau qui manque de budget reste à moitié bâti, la fenêtre
         // avec : rien n'est perdu de ce qui est écrit au magasin.
         let _ = match category {
+            Category::General => self.general(ui),
             Category::Network => self.network(ui),
             Category::Display => self.display(ui),
             Category::Appearance => self.appearance(ui),
@@ -638,25 +708,31 @@ impl SettingsApp {
             Category::Terminal => self.terminal(ui),
             Category::Applications => self.applications(ui),
             Category::Privacy => self.privacy(ui),
-            Category::Users => self.users(ui),
+            Category::Users => self.topic(ui, "session").map(drop),
             Category::Security => self.security(ui),
-            Category::Language => self.language(ui),
-            Category::Time => self.time(ui),
+            Category::Language => self
+                .topic(ui, "langue")
+                .and_then(|_| self.topic(ui, "formats"))
+                .map(drop),
+            Category::Time => self.topic(ui, "heure").map(drop),
             Category::Storage => self.storage(ui),
-            Category::Updates => self.updates(ui),
+            Category::Updates => self.topic(ui, "nouveautes").map(drop),
             Category::About => self.about(ui),
         };
+        if let Some(line) = guide::more(self.hidden, self.level) {
+            let _ = Label::add(ui, self.panel, &line, font::CORPS, Token::TexteDoux);
+        }
     }
 
-    /// Un réglage : son libellé, son contrôle, une phrase d'aide.
-    fn setting(
-        &mut self,
-        ui: &mut Ui<'static, 'static>,
-        def: &'static KeyDef,
-        help: Option<&str>,
-    ) -> Result<(), UiError> {
+    /// Le réglage de la clé `key`, s'il paraît à ce niveau : son libellé, son
+    /// contrôle, ce que [`guide`] en dit.
+    fn setting(&mut self, ui: &mut Ui<'static, 'static>, key: &str) -> Result<(), UiError> {
+        let (Some(def), Some(shown)) = (guide::key(key), guide::explain(key, self.level)) else {
+            self.hidden = self.hidden.saturating_add(1);
+            return Ok(());
+        };
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(ui, group, def.label.fr, font::CORPS_FORT, Token::Texte)?;
+        Label::add(ui, group, shown.name, font::CORPS_FORT, Token::Texte)?;
         let tried = self.trial.as_ref().filter(|_| def.id == SCALE);
         let value = tried
             .map(|t| t.now.clone())
@@ -706,151 +782,84 @@ impl SettingsApp {
                 row.align = Align::Center;
                 let row = ui.add(group, row, Group::default())?;
                 let range = (min, max);
-                let id = Slider::add(ui, row, def.label.fr, range, step(range), *v)?;
+                let id = Slider::add(ui, row, def.label.fr, range, guide::step(range), *v)?;
                 let text = Label::add(ui, row, &amount(def, *v), font::CORPS, Token::Texte)?;
                 (id, Control::Slider(def, text))
             }
             _ => return Ok(()),
         };
         self.controls.push(control);
-        if let Some(help) = help {
-            Label::add(ui, group, help, font::CORPS, Token::TexteDoux)?;
+        if let Some(text) = shown.text {
+            Label::add(ui, group, &text, font::CORPS, Token::TexteDoux)?;
         }
         Ok(())
     }
 
-    /// Un réglage sans service : son nom, ce qui manque, son contrôle
-    /// grisé s'il en a un.
-    fn absent(
-        &mut self,
-        ui: &mut Ui<'static, 'static>,
-        name: &str,
-        why: &str,
-        switch: bool,
-    ) -> Result<(), UiError> {
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(ui, group, name, font::CORPS_FORT, Token::Texte)?;
-        if switch {
+    /// « Général » : le niveau de maîtrise, et où trouver de l'aide.
+    fn general(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        self.setting(ui, LEVEL)?;
+        self.topic(ui, "aide")?;
+        Ok(())
+    }
+
+    fn appearance(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        self.setting(ui, THEME)?;
+        self.setting(ui, SCHEME)?;
+        self.topic(ui, "fond")?;
+        if let Some(group) = self.topic(ui, "transparence")? {
             let mut work = ui.default_work();
             let id = Switch::add(ui, group, "Non", "Oui", false, &mut work)?;
             ui.set_disabled(id, true)?;
         }
-        Label::add(ui, group, why, font::CORPS, Token::TexteDoux)?;
         Ok(())
-    }
-
-    fn key(id: &str) -> Option<&'static KeyDef> {
-        DESKTOP_SCHEMA.keys.iter().find(|d| d.id == id)
-    }
-
-    fn appearance(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        if let Some(def) = Self::key(THEME) {
-            self.setting(ui, def, None)?;
-        }
-        if let Some(def) = Self::key(SCHEME) {
-            self.setting(
-                ui,
-                def,
-                Some("L'accent des boutons choisis, du focus et des icônes."),
-            )?;
-        }
-        self.absent(
-            ui,
-            "Fond d'écran",
-            "Le bureau n'a pas encore d'image de fond : sa couleur suit le thème.",
-            false,
-        )?;
-        self.absent(
-            ui,
-            "Transparence et flou",
-            "Nécessite le rendu par carte graphique : le rendu sur le processeur reste opaque.",
-            true,
-        )
     }
 
     fn desktop(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        if let Some(def) = Self::key(CLOCK) {
-            self.setting(ui, def, None)?;
-        }
-        if let Some(def) = Self::key(SUPER_KEY) {
-            self.setting(
-                ui,
-                def,
-                Some("Le logo du panneau ouvre toujours le lanceur. Alt-Tab passe d'une fenêtre à l'autre."),
-            )?;
-        }
-        Ok(())
+        self.setting(ui, CLOCK)?;
+        self.setting(ui, SUPER_KEY)
     }
 
     fn about(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(
-            ui,
-            group,
-            "Version de Silex",
-            font::CORPS_FORT,
-            Token::Texte,
-        )?;
-        // La plateforme qui nomme Jaspe donne l'ordre des briques ; sinon
-        // Jaspe se présente elle-même, en tête.
-        if !self.context.about.iter().any(|(name, _)| name == "Jaspe") {
-            let jaspe = format!("Jaspe {} — l'interface", env!("CARGO_PKG_VERSION"));
-            Label::add(ui, group, &jaspe, font::CORPS, Token::Texte)?;
+        if let Some(group) = self.topic(ui, "version")? {
+            // La plateforme qui nomme Jaspe donne l'ordre des briques ; sinon
+            // Jaspe se présente elle-même, en tête.
+            if !self.context.about.iter().any(|(name, _)| name == "Jaspe") {
+                let jaspe = format!("Jaspe {} — l'interface", env!("CARGO_PKG_VERSION"));
+                Label::add(ui, group, &jaspe, font::CORPS, Token::Texte)?;
+            }
+            for (name, value) in &self.context.about {
+                let line = format!("{name} {value}");
+                Label::add(ui, group, &line, font::CORPS, Token::Texte)?;
+            }
         }
-        if self.context.about.is_empty() {
-            Label::add(
-                ui,
-                group,
-                "Les versions des autres briques ne sont pas connues de cette plateforme.",
-                font::CORPS,
-                Token::TexteDoux,
-            )?;
+        if let Some(group) = self.topic(ui, "materiel")? {
+            if !self.context.hardware {
+                let none = "Cette machine ne donne pas d'inventaire : Matériel le dira.";
+                Label::add(ui, group, none, font::CORPS, Token::TexteDoux)?;
+            }
+            let open = Button::add(ui, group, "Ouvrir Matériel", ButtonKind::Normal, false)?;
+            self.controls.push((open, Control::Launch(HARDWARE)));
         }
-        let lines: Vec<String> = self
-            .context
-            .about
-            .iter()
-            .map(|(name, value)| format!("{name} {value}"))
-            .collect();
-        for line in &lines {
-            Label::add(ui, group, line, font::CORPS, Token::Texte)?;
-        }
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(ui, group, "Matériel", font::CORPS_FORT, Token::Texte)?;
-        Label::add(
-            ui,
-            group,
-            "Processeur, mémoire, écran, périphériques : l'inventaire lu chez les pilotes.",
-            font::CORPS,
-            Token::TexteDoux,
-        )?;
-        if !self.context.hardware {
-            Label::add(
-                ui,
-                group,
-                "Cette plateforme ne donne pas d'inventaire : Matériel le dira.",
-                font::CORPS,
-                Token::TexteDoux,
-            )?;
-        }
-        let open = Button::add(ui, group, "Ouvrir Matériel", ButtonKind::Normal, false)?;
-        self.controls.push((open, Control::Launch(HARDWARE)));
         Ok(())
     }
 
-    /// Un paragraphe du panneau : un titre et ses phrases.
-    fn section(
+    /// Un sujet de la page : son titre et ce que [`guide`] en dit à ce
+    /// niveau. `None` : il n'y paraît pas (et la page le compte).
+    fn topic(
         &mut self,
         ui: &mut Ui<'static, 'static>,
-        name: &str,
-        lines: &[&str],
-    ) -> Result<WidgetId, UiError> {
+        id: &str,
+    ) -> Result<Option<WidgetId>, UiError> {
+        let Some(shown) = guide::explain(id, self.level) else {
+            self.hidden = self.hidden.saturating_add(1);
+            return Ok(None);
+        };
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(ui, group, name, font::CORPS_FORT, Token::Texte)?;
-        for line in lines {
-            Label::add(ui, group, line, font::CORPS, Token::TexteDoux)?;
+        Label::add(ui, group, shown.name, font::CORPS_FORT, Token::Texte)?;
+        if let Some(text) = shown.text {
+            Label::add(ui, group, &text, font::CORPS, Token::TexteDoux)?;
         }
-        Ok(group)
+        Ok(Some(group))
     }
 
     fn network(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
@@ -858,21 +867,17 @@ impl SettingsApp {
         self.net.remember = None;
         self.net.shown = None;
         let Some(network) = self.context.network.clone() else {
-            self.section(
-                ui,
-                "Wi-Fi et Ethernet",
-                &[
-                    "Le bureau n'est relié à aucun service réseau : il ne peut ni montrer ni choisir une connexion.",
-                    "Ce panneau montre les réseaux et l'adresse quand la plateforme branche le service réseau de Silex (Tourmaline).",
-                ],
-            )?;
+            self.topic(ui, "reseau-absent")?;
             return Ok(());
         };
         let status = network.try_borrow_mut().ok().map(|mut n| n.status());
         let status = match status {
             Some(Ok(s)) => s,
             _ => {
-                self.section(ui, "État", &["Le service réseau ne répond pas."])?;
+                if let Some(group) = self.topic(ui, "reseau-etat")? {
+                    let mute = "Le service réseau ne répond pas.";
+                    Label::add(ui, group, mute, font::CORPS, Token::Texte)?;
+                }
                 return Ok(());
             }
         };
@@ -881,8 +886,9 @@ impl SettingsApp {
             let _ = n.networks(&mut rows);
         }
         let line = status_line(&status);
-        let group = self.section(ui, "État", &[])?;
-        self.net.status = Some(Label::add(ui, group, &line, font::CORPS, Token::Texte)?);
+        if let Some(group) = self.topic(ui, "reseau-etat")? {
+            self.net.status = Some(Label::add(ui, group, &line, font::CORPS, Token::Texte)?);
+        }
         self.net.line = line;
         self.net.shown = Some((status.phase, status.prompt));
         if status.phase == Phase::AwaitingPassphrase {
@@ -904,8 +910,9 @@ impl SettingsApp {
             let submit = Button::add(ui, group, "Valider", ButtonKind::Primary, false)?;
             self.controls.push((submit, Control::Net(Net::Submit)));
         }
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(ui, group, "Réseaux Wi-Fi", font::CORPS_FORT, Token::Texte)?;
+        let Some(group) = self.topic(ui, "reseau-wifi")? else {
+            return Ok(());
+        };
         if rows.is_empty() {
             Label::add(
                 ui,
@@ -1008,6 +1015,30 @@ impl SettingsApp {
         true
     }
 
+    /// Le niveau de maîtrise a changé (ici ou ailleurs) : la barre et la page
+    /// se refont, le clavier reste sur le réglage qui l'avait.
+    fn follow_level(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        let level = self.context.level.get();
+        if level == self.level {
+            return false;
+        }
+        self.level = level;
+        let focused = ui.focused();
+        let on_page = focused != Some(self.list) && focused != Some(self.search);
+        let key = self
+            .controls
+            .iter()
+            .find(|(id, _)| Some(*id) == focused)
+            .and_then(|(_, c)| c.key());
+        let query = self.query(ui);
+        self.show(ui, self.current);
+        self.refill(ui, &query);
+        if on_page && !key.is_some_and(|k| self.focus_key(ui, k)) {
+            focus(ui, self.list);
+        }
+        true
+    }
+
     /// Une demande au service réseau ; un refus est dit.
     fn ask_network(
         &mut self,
@@ -1101,217 +1132,90 @@ impl SettingsApp {
     }
 
     fn display(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        if let Some(def) = Self::key(SCALE) {
-            self.setting(
-                ui,
-                def,
-                Some("La taille du texte et des contrôles. « Selon l'écran » la déduit de sa hauteur. Une échelle qui ne laisserait plus la place à cette fenêtre n'est pas appliquée."),
-            )?;
-        }
-        self.section(
-            ui,
-            "Résolution",
-            &["Choisie au démarrage, dans le menu du chargeur (Galet) : elle ne change pas tant que Silex tourne."],
-        )?;
-        self.section(
-            ui,
-            "Orientation",
-            &["Paysage seulement : le compositeur ne tourne pas encore l'image. Un seul écran à la fois."],
-        )?;
+        self.setting(ui, SCALE)?;
+        self.topic(ui, "resolution")?;
+        self.topic(ui, "orientation")?;
         Ok(())
     }
 
     fn input_panel(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        if let Some(def) = Self::key(LAYOUT) {
-            self.setting(
-                ui,
-                def,
-                Some("Appliquée tout de suite aux claviers PS/2 et USB."),
-            )?;
+        self.setting(ui, LAYOUT)?;
+        for key in MOUSE {
+            self.setting(ui, key)?;
         }
-        for (key, help) in [
-            (
-                POINTER_SPEED,
-                "Souris et pavé tactile. Une tablette, qui donne une position et non un déplacement, n'en dépend pas.",
-            ),
-            (
-                POINTER_ACCELERATION,
-                "Un geste vif porte plus loin qu'un geste lent, jusqu'au double.",
-            ),
-            (
-                SCROLL_DIRECTION,
-                "Classique : la molette vers le bas descend dans la page. Naturel : le contenu suit le doigt.",
-            ),
-            (SCROLL_LINES, "Dans toutes les fenêtres, Terminal compris."),
-            (
-                LEFT_HANDED,
-                "Échange le bouton principal et le bouton secondaire.",
-            ),
-            (
-                DOUBLE_CLICK,
-                "Sans limite : un second clic sur l'élément choisi l'ouvre, quel que soit le temps passé.",
-            ),
-        ] {
-            if let Some(def) = Self::key(key) {
-                self.setting(ui, def, Some(help))?;
-            }
+        if let Some(group) = self.topic(ui, "double-clic")? {
+            let rows = Vec::from([(String::from("Double-cliquez ici"), None)]);
+            let list = List::add(ui, group, Box::new(Rows { rows, icons: false }), true)?;
+            let mut style = ui.style(list)?;
+            style.height = Dim::Px(Fixed::from_int(
+                i32::try_from(height::LIGNE_DENSE).unwrap_or(28),
+            ));
+            style.max_width = Fixed::from_int(320);
+            ui.set_style(list, style)?;
+            let seen = Label::add(ui, group, TRY_NONE, font::CORPS, Token::TexteDoux)?;
+            self.controls.push((list, Control::Try(seen)));
         }
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(
-            ui,
-            group,
-            "Essai du double-clic",
-            font::CORPS_FORT,
-            Token::Texte,
-        )?;
-        let rows = Vec::from([(String::from("Double-cliquez ici"), None)]);
-        let list = List::add(ui, group, Box::new(Rows { rows, icons: false }), true)?;
-        let mut style = ui.style(list)?;
-        style.height = Dim::Px(Fixed::from_int(
-            i32::try_from(height::LIGNE_DENSE).unwrap_or(28),
-        ));
-        style.max_width = Fixed::from_int(320);
-        ui.set_style(list, style)?;
-        let seen = Label::add(ui, group, TRY_NONE, font::CORPS, Token::TexteDoux)?;
-        self.controls.push((list, Control::Try(seen)));
-        self.reset_button(
-            ui,
-            "Rétablir la souris",
-            &MOUSE,
-            "Remet ces réglages à leur valeur d'origine. Au clavier seul : Ctrl+F, « rétablir », Entrée, Entrée.",
-        )
+        self.reset_button(ui, "retablir-souris", &MOUSE)
     }
 
-    /// Le bouton qui remet `keys` à leur valeur de départ.
+    /// Le bouton qui remet `keys` à leur valeur de départ, au nom du sujet
+    /// `id`.
     fn reset_button(
         &mut self,
         ui: &mut Ui<'static, 'static>,
-        name: &str,
+        id: &str,
         keys: &'static [&'static str],
-        help: &str,
     ) -> Result<(), UiError> {
+        let Some(shown) = guide::explain(id, self.level) else {
+            self.hidden = self.hidden.saturating_add(1);
+            return Ok(());
+        };
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        let reset = Button::add(ui, group, name, ButtonKind::Normal, false)?;
+        let reset = Button::add(ui, group, shown.name, ButtonKind::Normal, false)?;
         self.controls.push((reset, Control::Reset(keys)));
-        Label::add(ui, group, help, font::CORPS, Token::TexteDoux)?;
+        if let Some(text) = shown.text {
+            Label::add(ui, group, &text, font::CORPS, Token::TexteDoux)?;
+        }
         Ok(())
     }
 
     /// « Terminal » : l'aperçu en tête, puis chaque réglage, que les
     /// fenêtres ouvertes prennent aussitôt.
     fn terminal(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        let group = self.section(ui, "Aperçu", &[])?;
-        self.sample = terminal::Preview::add(
-            ui,
-            group,
-            Rc::clone(&self.context.terminal),
-            self.context.blinker.clone(),
-        )?;
-        for (key, help) in [
-            (
-                TERMINAL_SIZE,
-                "Plus grande, la même fenêtre montre moins de lignes et de colonnes.",
-            ),
-            (
-                TERMINAL_COLORS,
-                "Clair ou sombre, ou le même thème que le reste du bureau.",
-            ),
-            (
-                TERMINAL_CURSOR,
-                "Un programme peut en demander une autre pendant qu'il tourne.",
-            ),
-            (
-                TERMINAL_BLINK,
-                "Seulement dans la fenêtre qui reçoit la frappe.",
-            ),
-            (
-                TERMINAL_HISTORY,
-                "Ce qu'on peut relire en remontant : 3 Mio au plus par fenêtre. Un nombre plus petit efface tout de suite les lignes en trop.",
-            ),
-            (
-                TERMINAL_FOLLOW_OUTPUT,
-                "Sinon, une vue remontée dans l'historique ne bouge pas.",
-            ),
-            (
-                TERMINAL_FOLLOW_KEYS,
-                "Sinon, la vue remontée reste où elle est pendant que vous tapez.",
-            ),
-        ] {
-            if let Some(def) = Self::key(key) {
-                self.setting(ui, def, Some(help))?;
-            }
+        if let Some(group) = self.topic(ui, "apercu")? {
+            self.sample = terminal::Preview::add(
+                ui,
+                group,
+                Rc::clone(&self.context.terminal),
+                self.context.blinker.clone(),
+            )?;
         }
-        self.reset_button(
-            ui,
-            "Rétablir le Terminal",
-            &TERMINAL,
-            "Remet ces réglages à leur valeur d'origine.",
-        )
+        for key in TERMINAL {
+            self.setting(ui, key)?;
+        }
+        self.reset_button(ui, "retablir-terminal", &TERMINAL)
     }
 
     fn applications(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        let lines: Vec<String> = self
-            .context
-            .apps
-            .iter()
-            .map(|(name, role, _)| format!("{name} — {role}"))
-            .collect();
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(ui, group, "Installées", font::CORPS_FORT, Token::Texte)?;
-        for line in &lines {
-            Label::add(ui, group, line, font::CORPS, Token::Texte)?;
+        if let Some(group) = self.topic(ui, "installees")? {
+            for (name, role, _) in &self.context.apps {
+                let line = format!("{name} — {role}");
+                Label::add(ui, group, &line, font::CORPS, Token::Texte)?;
+            }
         }
-        self.section(
-            ui,
-            "Installer, retirer",
-            &["Ces applications font partie du bureau. Installer et retirer d'autres applications viendra avec Géode."],
-        )?;
+        self.topic(ui, "installer")?;
         Ok(())
     }
 
     fn privacy(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        let lines: Vec<(String, &'static str)> = self
-            .context
-            .apps
-            .iter()
-            .map(|(name, _, reach)| (name.clone(), *reach))
-            .collect();
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(
-            ui,
-            group,
-            "Ce que chaque application atteint",
-            font::CORPS_FORT,
-            Token::Texte,
-        )?;
-        for (name, reach) in &lines {
-            Label::add(
-                ui,
-                group,
-                &format!("{name} : {reach}"),
-                font::CORPS,
-                Token::Texte,
-            )?;
+        if let Some(group) = self.topic(ui, "atteint")? {
+            for (name, _, reach) in &self.context.apps {
+                let line = format!("{name} : {reach}");
+                Label::add(ui, group, &line, font::CORPS, Token::Texte)?;
+            }
         }
-        self.section(
-            ui,
-            "Réseau, caméra, micro",
-            &["Aucune application n'y a accès : le bureau n'a ni réseau, ni caméra, ni micro."],
-        )?;
-        self.section(
-            ui,
-            "Révoquer une autorisation",
-            &["Pas encore possible : ces applications vivent dans le processus du bureau et en partagent les droits. Les autorisations par application, accordées et retirées ici, viendront quand chacune aura son processus."],
-        )?;
-        Ok(())
-    }
-
-    fn users(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        self.section(
-            ui,
-            "Une seule session",
-            &["Silex démarre sur une session sans compte ni mot de passe. Les utilisateurs et l'écran de connexion ne sont pas encore écrits."],
-        )?;
+        self.topic(ui, "capteurs")?;
+        self.topic(ui, "revoquer")?;
         Ok(())
     }
 
@@ -1321,159 +1225,90 @@ impl SettingsApp {
     /// a reçu et ne touche pas au presse-papiers.
     fn security(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
         let Some((keys, _)) = self.context.security.clone() else {
-            self.section(
-                ui,
-                "Chiffrement des fichiers",
-                &["Aucun service des clés : rien n'est chiffré ni verrouillé par ce bureau."],
-            )?;
+            self.topic(ui, "chiffrement-absent")?;
             return Ok(());
         };
         let state = keys.borrow_mut().state();
         self.shown_state = Some(state);
+        // L'état d'abord, puis ce qu'il faut en savoir.
+        let (id, line) = match state {
+            Ok(KeyState::Unlocked) => (
+                "chiffrement-ouvert",
+                "Vos fichiers sont protégés par une phrase secrète, et ouverts.",
+            ),
+            Ok(KeyState::Locked) => (
+                "chiffrement-ferme",
+                "Vos fichiers sont verrouillés : la phrase secrète les ouvre.",
+            ),
+            Ok(KeyState::Clear) => (
+                "chiffrement-clair",
+                "Vos fichiers ne sont pas protégés. Les protéger efface le volume actuel.",
+            ),
+            Err(e) => ("chiffrement-muet", e.text()),
+        };
+        let Some(shown) = guide::explain(id, self.level) else {
+            return Ok(());
+        };
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(
-            ui,
-            group,
-            "Chiffrement des fichiers",
-            font::CORPS_FORT,
-            Token::Texte,
-        )?;
-        match state {
-            Ok(KeyState::Unlocked) => {
-                Label::add(
-                    ui,
-                    group,
-                    "Vos fichiers sont protégés par une phrase secrète, et ouverts.",
-                    font::CORPS,
-                    Token::Texte,
-                )?;
-                let row = stack(ui, group, Axis::Horizontal, Space::S)?;
-                let change = Button::add(ui, row, "Changer la phrase…", ButtonKind::Normal, false)?;
-                self.controls
-                    .push((change, Control::Secure(Screen::Change)));
-                let renew = Button::add(
-                    ui,
-                    row,
+        Label::add(ui, group, shown.name, font::CORPS_FORT, Token::Texte)?;
+        Label::add(ui, group, line, font::CORPS, Token::Texte)?;
+        let (normal, primary) = (ButtonKind::Normal, ButtonKind::Primary);
+        let buttons: &[(&str, ButtonKind, Control)] = match state {
+            Ok(KeyState::Unlocked) => &[
+                (
+                    "Changer la phrase…",
+                    normal,
+                    Control::Secure(Screen::Change),
+                ),
+                (
                     "Nouvelle clé de secours…",
-                    ButtonKind::Normal,
-                    false,
-                )?;
-                self.controls.push((renew, Control::Secure(Screen::Renew)));
-                let lock =
-                    Button::add(ui, row, "Verrouiller maintenant", ButtonKind::Normal, false)?;
-                self.controls.push((lock, Control::Lock));
-                Label::add(
-                    ui,
-                    group,
-                    "Changer la phrase garde la même clé de secours. Une clé neuve rend l'ancienne inutile.",
-                    font::CORPS,
-                    Token::TexteDoux,
-                )?;
-            }
-            Ok(KeyState::Locked) => {
-                Label::add(
-                    ui,
-                    group,
-                    "Vos fichiers sont verrouillés : la phrase secrète les ouvre.",
-                    font::CORPS,
-                    Token::Texte,
-                )?;
-                let open = Button::add(ui, group, "Déverrouiller…", ButtonKind::Primary, false)?;
-                self.controls.push((open, Control::Launch(UNLOCK)));
-            }
-            Ok(KeyState::Clear) => {
-                Label::add(
-                    ui,
-                    group,
-                    "Vos fichiers ne sont pas protégés. Les protéger efface le volume actuel.",
-                    font::CORPS,
-                    Token::Texte,
-                )?;
-                let open = Button::add(
-                    ui,
-                    group,
-                    "Protéger mes fichiers…",
-                    ButtonKind::Normal,
-                    false,
-                )?;
-                self.controls.push((open, Control::Launch(UNLOCK)));
-            }
-            Err(e) => {
-                Label::add(ui, group, e.text(), font::CORPS, Token::TexteDoux)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn language(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        self.section(
-            ui,
-            "Langue",
-            &["Français, la seule langue de l'interface pour l'instant : les textes n'ont pas encore de catalogue de traduction."],
-        )?;
-        self.section(
-            ui,
-            "Formats",
-            &["Heures sur 24 heures, nombres et tailles à la française. La disposition du clavier est dans Clavier et souris."],
-        )?;
-        Ok(())
-    }
-
-    fn time(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        self.section(
-            ui,
-            "Date et heure",
-            &[
-                "L'heure vient de l'horloge de la machine, telle quelle : pas de fuseau horaire, pas de mise à l'heure par le réseau.",
-                "On ne la règle pas encore ici. L'heure du panneau se montre ou se cache dans Bureau et lanceur.",
+                    normal,
+                    Control::Secure(Screen::Renew),
+                ),
+                ("Verrouiller maintenant", normal, Control::Lock),
             ],
-        )?;
+            Ok(KeyState::Locked) => &[("Déverrouiller…", primary, Control::Launch(UNLOCK))],
+            Ok(KeyState::Clear) => &[("Protéger mes fichiers…", normal, Control::Launch(UNLOCK))],
+            Err(_) => &[],
+        };
+        let row = stack(ui, group, Axis::Horizontal, Space::S)?;
+        for (label, kind, control) in buttons {
+            let id = Button::add(ui, row, label, *kind, false)?;
+            self.controls.push((id, *control));
+        }
+        if let Some(text) = shown.text {
+            Label::add(ui, group, &text, font::CORPS, Token::TexteDoux)?;
+        }
         Ok(())
     }
 
     fn storage(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        let volume = self.context.storage.clone();
-        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        Label::add(ui, group, "Fichiers", font::CORPS_FORT, Token::Texte)?;
-        match &volume {
-            Some(note) => {
-                Label::add(ui, group, note, font::CORPS, Token::Texte)?;
-                let open = Button::add(ui, group, "Ouvrir Fichiers", ButtonKind::Normal, false)?;
-                self.controls.push((open, Control::Launch(FILES)));
-            }
-            None => {
-                Label::add(
-                    ui,
-                    group,
-                    "Aucun service de fichiers : rien n'est gardé.",
-                    font::CORPS,
-                    Token::TexteDoux,
-                )?;
+        if let Some(group) = self.topic(ui, "fichiers")? {
+            match &self.context.storage {
+                Some(note) => {
+                    Label::add(ui, group, note, font::CORPS, Token::Texte)?;
+                    let open =
+                        Button::add(ui, group, "Ouvrir Fichiers", ButtonKind::Normal, false)?;
+                    self.controls.push((open, Control::Launch(FILES)));
+                }
+                None => {
+                    let none = "Aucun service de fichiers : rien n'est gardé.";
+                    Label::add(ui, group, none, font::CORPS, Token::TexteDoux)?;
+                }
             }
         }
-        let keeping = self
-            .settings
-            .try_borrow_mut()
-            .map_or(Err(Error::Link), |mut s| s.keeping());
-        let line = match keeping {
-            Ok(Keeping::Disk) => "Gardés sur le disque, avec les fichiers.",
-            other => keeping_note(other),
-        };
-        self.section(ui, "Réglages", &[line])?;
-        self.section(
-            ui,
-            "Place libre",
-            &["Le service de fichiers ne dit pas encore la place occupée et libre."],
-        )?;
-        Ok(())
-    }
-
-    fn updates(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        self.section(
-            ui,
-            "Mises à jour",
-            &["Silex ne se met pas encore à jour tout seul : une nouvelle version s'installe en remplaçant l'image de démarrage. Géode, qui cherchera et appliquera les mises à jour, n'est pas encore là."],
-        )?;
+        if let Some(group) = self.topic(ui, "garde")? {
+            let keeping = self
+                .settings
+                .try_borrow_mut()
+                .map_or(Err(Error::Link), |mut s| s.keeping());
+            let line = match keeping {
+                Ok(Keeping::Disk) => "Gardés sur le disque, avec les fichiers.",
+                other => keeping_note(other),
+            };
+            Label::add(ui, group, line, font::CORPS, Token::TexteDoux)?;
+        }
+        self.topic(ui, "place")?;
         Ok(())
     }
 
@@ -1590,7 +1425,7 @@ impl SettingsApp {
     }
 
     fn ask_trial(&self, ui: &mut Ui<'static, 'static>) {
-        if let (Some(t), Some(def)) = (&self.trial, Self::key(SCALE)) {
+        if let (Some(t), Some(def)) = (&self.trial, guide::key(SCALE)) {
             let text = format!(
                 "Garder cette échelle ? Sinon, retour à « {} » dans {}\u{A0}s (Échap\u{A0}: tout de suite).",
                 choice_name(def, &t.before),
@@ -1603,7 +1438,7 @@ impl SettingsApp {
     /// L'échelle à l'essai est gardée : enregistrée, enfin.
     fn keep_scale(&mut self, ui: &mut Ui<'static, 'static>) {
         if let Some(trial) = self.end_trial()
-            && let Some(def) = Self::key(SCALE)
+            && let Some(def) = guide::key(SCALE)
         {
             self.store(ui, def, &trial.now);
         }
@@ -1621,7 +1456,7 @@ impl SettingsApp {
         }
         let _ = ui.set_hidden(self.question.0, true);
         if self.current == Category::Display
-            && let Some(def) = Self::key(SCALE)
+            && let Some(def) = guide::key(SCALE)
         {
             self.rebuild(ui, def);
         } else if ui.focused() == Some(self.question.2) {
@@ -1687,10 +1522,7 @@ impl SettingsApp {
     }
 
     fn focus_key(&self, ui: &mut Ui<'static, 'static>, key: &str) -> bool {
-        let found = self.controls.iter().find(|(_, c)| match c {
-            Control::Switch(d) | Control::Choices(d) | Control::Slider(d, _) => d.id == key,
-            _ => false,
-        });
+        let found = self.controls.iter().find(|(_, c)| c.key() == Some(key));
         if let Some((id, _)) = found {
             focus(ui, *id);
         }
@@ -1737,8 +1569,9 @@ fn refusal(e: Error) -> String {
 }
 
 /// Les rangées de la barre pour `query` : les catégories quand elle est
-/// vide ; sinon les catégories, clés et réglages sans clé qui répondent.
-fn targets(query: &str) -> Vec<Target> {
+/// vide ; sinon les catégories, clés et réglages sans clé qui répondent et
+/// qui paraissent à ce niveau.
+fn targets(query: &str, level: Level) -> Vec<Target> {
     let query = query.trim();
     if query.is_empty() {
         return Category::ALL.iter().map(|c| Target::Category(*c)).collect();
@@ -1754,12 +1587,14 @@ fn targets(query: &str) -> Vec<Target> {
     for def in DESKTOP_SCHEMA.keys {
         if let Some(c) = Category::of(def.id)
             && matches(def, query)
+            && guide::visible(def.id, level)
         {
             out.push(Target::Key(c, def.id));
         }
     }
-    for (i, (c, name, words)) in ITEMS.iter().enumerate() {
-        if contains_folded(name, query) || words.iter().any(|w| contains_folded(w, query)) {
+    for (i, (c, name, words, topic)) in ITEMS.iter().enumerate() {
+        let found = contains_folded(name, query) || words.iter().any(|w| contains_folded(w, query));
+        if found && guide::visible(topic, level) {
             out.push(Target::Item(*c, i));
         }
     }
@@ -1941,7 +1776,8 @@ impl App for SettingsApp {
         let network = self.follow_network(ui, false);
         let trial = self.follow_trial(ui);
         let sample = self.sample.as_mut().is_some_and(|s| s.follow(ui));
-        network | trial | sample | self.follow_volume(ui)
+        let level = self.follow_level(ui);
+        network | trial | sample | level | self.follow_volume(ui)
     }
 
     fn images(&mut self, look: Look) -> Option<&mut dyn Images> {
@@ -2035,6 +1871,9 @@ mod tests {
 
     use super::*;
     use crate::apps::REACHES;
+    use jaspe_reglages::silex::{
+        DOUBLE_CLICK, LEFT_HANDED, POINTER_ACCELERATION, POINTER_SPEED, SCROLL_DIRECTION,
+    };
     use jaspe_text::Font;
     use jaspe_ui::Fonts;
     use std::vec;
@@ -2056,6 +1895,13 @@ mod tests {
         (ui, app)
     }
 
+    /// Un contexte vide au niveau `level`.
+    fn at(level: Level) -> Context {
+        let context = Context::default();
+        context.level.set(level);
+        context
+    }
+
     fn tree(ui: &mut Ui<'static, 'static>) -> String {
         let mut work = ui.default_work();
         ui.frame(SIZE, &mut work).unwrap();
@@ -2064,7 +1910,7 @@ mod tests {
         out
     }
 
-    /// Chacun des panneaux, pleinement fourni, à toute taille
+    /// Chacun des panneaux, pleinement fourni, aux trois niveaux, à toute taille
     /// d'écran (échelles 1 et 2) : aucun texte n'en recouvre un autre ni
     /// n'est coupé sur les côtés.
     #[test]
@@ -2118,7 +1964,12 @@ mod tests {
             (3840, 2400),
         ];
         let mut shown = 0;
-        for category in Category::ALL {
+        for (level, category) in Level::ALL
+            .into_iter()
+            .flat_map(|l| Category::ALL.map(|c| (l, c)))
+        {
+            app.context.level.set(level);
+            app.follow_level(&mut ui);
             app.show(&mut ui, category);
             for (sw, sh) in screens {
                 for wanted in [1u8, 2] {
@@ -2132,8 +1983,13 @@ mod tests {
                         ui.frame(size, &mut work).unwrap();
                         let boxes = ui.text_boxes();
                         shown += boxes.len();
-                        let at =
-                            std::format!("{} {}x{}x{k}", category.name(), size.width, size.height);
+                        let at = std::format!(
+                            "{} {} {}x{}x{k}",
+                            level.name(),
+                            category.name(),
+                            size.width,
+                            size.height
+                        );
                         crate::apps::tests::defects(&at, &boxes, &mut failures);
                     }
                 }
@@ -2178,11 +2034,12 @@ mod tests {
         miri,
         ignore = "lit l'atlas d'icônes entier ; sur l'hôte ; sous Miri, jaspe-icons parcourt l'atlas"
     )]
-    fn fifteen_categories_in_order_each_with_its_icon() {
+    fn sixteen_categories_in_order_each_with_its_icon() {
         let names: Vec<&str> = Category::ALL.iter().map(|c| c.name()).collect();
         assert_eq!(
             names,
             [
+                "Général",
                 "Réseau",
                 "Affichage",
                 "Apparence",
@@ -2234,23 +2091,24 @@ mod tests {
             ],
             storage: Some(String::from("Volume de la partition d'essai.")),
             hardware: true,
-            ..Context::default()
+            ..at(Level::Intermediate)
         };
         let (mut ui, mut app) = open(context);
-        let expected: [(Category, &[&str], usize); 14] = [
-            (Category::Network, &["Tourmaline"], 0),
+        let expected: [(Category, &[&str], usize); 15] = [
+            (Category::General, &["Niveau de maîtrise", "Silex + H"], 1),
+            (Category::Network, &["aucun service réseau"], 0),
             (
                 Category::Display,
-                &["Échelle de l'interface", "Galet", "Paysage"],
+                &["Échelle de l'interface", "Galet", "Un réglage de plus"],
                 1,
             ),
-            (Category::Appearance, &["Thème", "carte graphique"], 2),
+            (Category::Appearance, &["Thème", "image de fond"], 2),
             (Category::Desktop, &["Heure dans le panneau"], 2),
             (
                 Category::Input,
                 &[
                     "Disposition du clavier",
-                    "PS/2 et USB",
+                    "tous les claviers",
                     "Vitesse du pointeur",
                     "100 %",
                     "3 lignes par cran",
@@ -2458,6 +2316,68 @@ mod tests {
         }
     }
 
+    /// Le niveau change la page aussitôt, sans perdre le clavier : le novice
+    /// n'a que l'essentiel et sait qu'il y a plus ; l'expert a tout, chaque
+    /// clé une fois, avec son nom.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière, tous les panneaux ; sur l'hôte ; sous Miri, les essais de guide.rs parcourent chaque sujet à chaque niveau"
+    )]
+    fn the_level_decides_what_every_page_shows() {
+        let (mut ui, mut app) = open(at(Level::Novice));
+        app.show(&mut ui, Category::Input);
+        assert!(app.focus_key(&mut ui, POINTER_SPEED));
+        let novice = tree(&mut ui);
+        assert!(novice.contains("Augmentez-la si la flèche"), "{novice}");
+        assert!(novice.contains("5 réglages de plus"), "{novice}");
+        assert!(!novice.contains("Accélération"), "{novice}");
+        assert!(!app.follow_level(&mut ui), "rien n'a changé");
+        app.context.level.set(Level::Expert);
+        assert!(app.follow_level(&mut ui));
+        let expert = tree(&mut ui);
+        assert!(expert.contains("50 à 300, pas de 25"), "{expert}");
+        assert!(!expert.contains("Augmentez-la"), "{expert}");
+        let focused = app.controls.iter().find(|c| Some(c.0) == ui.focused());
+        assert_eq!(focused.and_then(|c| c.1.key()), Some(POINTER_SPEED));
+
+        let mut keys: Vec<&str> = Vec::new();
+        for level in Level::ALL {
+            app.context.level.set(level);
+            app.follow_level(&mut ui);
+            keys.clear();
+            for category in Category::ALL {
+                app.show(&mut ui, category);
+                keys.extend(app.controls.iter().filter_map(|c| c.1.key()));
+                assert_eq!(app.hidden > 0, tree(&mut ui).contains("de plus au niveau"));
+                if level == Level::Expert {
+                    assert_eq!(app.hidden, 0, "{}", category.name());
+                }
+                let shown = ui.children(app.panel).count();
+                assert!(shown > 0, "{} vide", category.name());
+            }
+        }
+        let mut all: Vec<&str> = DESKTOP_SCHEMA.keys.iter().map(|d| d.id).collect();
+        keys.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(keys, all, "chaque clé, une fois, à l'expert");
+    }
+
+    /// Un réglage caché à ce niveau n'est pas dit inexistant.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn the_search_says_at_which_level_a_setting_is() {
+        let (mut ui, mut app) = open(at(Level::Novice));
+        let mut title = |query: &str| {
+            app.refill(&mut ui, query);
+            assert!(app.rows.is_empty(), "{query}");
+            tree(&mut ui)
+        };
+        assert!(title("clignotant").contains("au niveau Intermédiaire, dans Général"));
+        assert!(title("rotation").contains("au niveau Expert, dans Général"));
+        assert!(title("zzz").contains("Aucun réglage pour « zzz »"));
+    }
+
     /// La recherche trouve les nouveaux panneaux par leurs mots.
     #[test]
     fn search_reaches_every_new_panel() {
@@ -2482,7 +2402,9 @@ mod tests {
             ("echelle", Category::Display),
         ] {
             assert!(
-                targets(query).iter().any(|t| t.category() == category),
+                targets(query, Level::Expert)
+                    .iter()
+                    .any(|t| t.category() == category),
                 "« {query} »"
             );
         }
@@ -2512,7 +2434,7 @@ mod tests {
         ignore = "police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle"
     )]
     fn the_mouse_settings_are_written_and_restored() {
-        let (mut ui, mut app) = open(Context::default());
+        let (mut ui, mut app) = open(at(Level::Expert));
         app.show(&mut ui, Category::Input);
         let initial: Vec<Value> = MOUSE.iter().map(|k| held(&app, k)).collect();
         let is = |key: &'static str| move |c: &Control| matches!(c, Control::Slider(d, _) | Control::Switch(d) | Control::Choices(d) if d.id == key);
@@ -2553,7 +2475,7 @@ mod tests {
         ignore = "polices entières ; sur l'hôte ; sous Miri, prefs.rs et terminal/options.rs parcourent le chemin du magasin aux fenêtres"
     )]
     fn the_terminal_settings_are_written_and_restored() {
-        let (mut ui, mut app) = open(Context::default());
+        let (mut ui, mut app) = open(at(Level::Expert));
         app.show(&mut ui, Category::Terminal);
         assert!(app.sample.is_some(), "l'aperçu est là");
         let initial: Vec<Value> = TERMINAL.iter().map(|k| held(&app, k)).collect();
@@ -2740,7 +2662,7 @@ mod tests {
         let (mut ui, mut app) = on_screen(Size::new(1920, 1200));
         let written = Rc::new(Cell::new(false));
         app.settings = Rc::new(RefCell::new(Blind(Rc::clone(&written))));
-        let def = SettingsApp::key(SCALE).unwrap();
+        let def = guide::key(SCALE).unwrap();
         app.write(&mut ui, def, Value::Choice("2".into()));
         assert!(!written.get());
         assert_eq!(tried(&app), None);

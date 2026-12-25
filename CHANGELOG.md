@@ -2,6 +2,22 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.80.0 — 2026-12-25 · « Novice, intermédiaire, expert »
+
+Demande de l'utilisateur : « il faut que tout soit autodocumenté dans l'interface avec plusieurs niveaux de maîtrise paramétrables ».
+
+- **Niveau de maîtrise**, dans une page « Général » neuve, en tête de Réglages : Novice (au départ), Intermédiaire, Expert. Il s'applique aussitôt à toutes les pages.
+  - Novice : l'essentiel, chaque réglage expliqué en une ou deux phrases, sans jargon.
+  - Intermédiaire : tous les réglages courants, une ligne d'aide.
+  - Expert : tout, avec la clé, ses bornes, sa valeur de départ et son coût en mémoire.
+- **Rien ne se perd** : une page dit combien de réglages elle cache, la recherche dit à quel niveau les trouver ; un réglage caché garde son effet.
+- **« ? » dans la barre de titre** de Notes, Fichiers, Matériel, Réglages, Terminal et Moniteur (ou Silex + H) : une aide propre à l'application, aux trois niveaux. Celle du Terminal dit comment lister les commandes, défiler et copier.
+- Une seule table décide des textes et de ce qui paraît (`guide.rs`) ; les aides ont la leur (`help.rs`). Des essais vérifient que chaque clé a ses trois textes, que rien n'est coupé ni recouvert à aucune taille et à aucun niveau.
+- **Change au premier démarrage** : au niveau novice, des réglages montrés jusqu'ici demandent de passer à « Intermédiaire ».
+- `jaspe-desktop` : `Shell::help`, `Desktop::set_help`, `DesktopEvent::Help`, `Event::Help`, `FrameButton::Help`, `Chrome::help`. Un `match` exhaustif sur ces types est à compléter.
+- Limites : le « ? » n'a pas d'infobulle ; « À propos », les demandes du système et le lanceur n'ont pas d'aide.
+- Images de référence : toutes celles qui montrent une de ces six applications régénérées (le « ? »), six nouvelles.
+
 ## 0.79.0 — 2026-12-25 · « Le Terminal à votre goût »
 
 Demande de l'utilisateur : « il faut pouvoir paramétrer le terminal dans les réglages ».

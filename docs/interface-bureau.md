@@ -1,6 +1,6 @@
 # Interface du bureau : ce que les pilotes et le noyau branchent
 
-État : 0.79.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
+État : 0.80.0. Le bureau de Silex est la crate `jaspe-bureau` (`no_std` + `alloc`, sans `unsafe`, sans dépendance tierce, construite pour `x86_64-unknown-none` à chaque vérification). Elle ne connaît ni Basalte ni Quartz : tout ce qu'elle attend du système tient dans **un trait, `Platform`**, et dans ce que le processus hôte doit fournir autour (point d'entrée, allocateur).
 
 Les types sont ceux de `jaspe-desktop`, réexportés par `jaspe-bureau`.
 
@@ -133,6 +133,10 @@ Sans l'un ni l'autre, le terminal ouvre une **session d'écho** (une petite disc
 - **Historique** : aucun, 500, 1 000 ou 2 000 lignes, jamais plus : la borne de 3 Mio par fenêtre ne change pas. Le raccourcir efface tout de suite les lignes en trop.
 - **Mémoire** : un texte plus petit met plus de cellules dans la même fenêtre. La borne `Term::peak_bytes` à la taille 10 est de 40 Mio pour une fenêtre plein écran sur un écran de 3 840 × 2 160 à 100 % (26 Mio pour 320 × 160 cellules, ci-dessus) ; à la taille de départ, rien ne change.
 - **Aperçu** : la page montre un vrai terminal (`terminal::Preview`), dessiné par le même code que les fenêtres.
+
+**Depuis 0.80.0 : chaque application s'explique.** Notes, Fichiers, Matériel, Réglages, Terminal et Moniteur portent un « ? » dans leur barre de titre, à gauche de « réduire ». Il ouvre leur aide, comme Silex + H : une fenêtre ordinaire, à instance unique par application, qu'Échap ferme. Ses textes sont dans une table (`help.rs`), écrits pour les trois niveaux de Réglages (`docs/reglages.md`, § 8) ; une aide ouverte suit le niveau. Une surface du système n'a jamais de « ? ».
+
+Côté `jaspe-desktop`, un shell déclare l'aide par `Shell::help(app) -> Option<usize>` (par défaut `None`) : le rang de l'application qui la montre. S'ajoutent `Desktop::set_help`, `DesktopEvent::Help`, `Event::Help`, `FrameButton::Help` et `Chrome::help`.
 
 **`TermSession`** ([`crates/jaspe-bureau/src/terminal/session.rs`](../crates/jaspe-bureau/src/terminal/session.rs)) — quatre appels, jamais bloquants :
 

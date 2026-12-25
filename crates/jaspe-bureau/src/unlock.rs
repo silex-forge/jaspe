@@ -1140,6 +1140,31 @@ impl UnlockApp {
         }
     }
 
+    /// Ce que `reply` dit de la demande `job`. Un changement de phrase ou de
+    /// clé de secours dont la réponse ne porte pas d'issue n'est pas
+    /// confirmé : jamais une réussite supposée. Une réponse à autre chose
+    /// vaut une réponse perdue ; la clé qu'elle porterait est effacée.
+    fn answer(job: Job, reply: KeysReply) -> Result<KeysReply, KeysError> {
+        match (job, reply) {
+            (Job::Change, KeysReply::Done) => Ok(KeysReply::Changed(Outcome::Unconfirmed)),
+            (Job::Renew, KeysReply::Recovery(key)) => {
+                Ok(KeysReply::Renewed(key, Outcome::Unconfirmed))
+            }
+            // L'activation n'a pas d'ancien secret : sa réponse est la clé.
+            (Job::Activate, KeysReply::Recovery(key)) => {
+                Ok(KeysReply::Renewed(key, Outcome::Settled))
+            }
+            (Job::Change, reply @ KeysReply::Changed(_))
+            | (Job::Renew | Job::Activate, reply @ KeysReply::Renewed(..))
+            | (Job::Phrase | Job::Recovery, reply @ KeysReply::Done) => Ok(reply),
+            (_, KeysReply::Recovery(mut key) | KeysReply::Renewed(mut key, _)) => {
+                wipe(&mut key);
+                Err(KeysError::Lost)
+            }
+            _ => Err(KeysError::Lost),
+        }
+    }
+
     /// La réponse du service est là, tout de suite ou plus tard.
     fn settle(
         &mut self,
@@ -1154,12 +1179,7 @@ impl UnlockApp {
         if let Some(id) = self.status {
             set_label(ui, id, " ");
         }
-        // Un service qui ne dit rien de l'issue dit « fait ».
-        let result = result.map(|reply| match reply {
-            KeysReply::Done if job == Job::Change => KeysReply::Changed(Outcome::Settled),
-            KeysReply::Recovery(key) => KeysReply::Renewed(key, Outcome::Settled),
-            other => other,
-        });
+        let result = result.and_then(|reply| Self::answer(job, reply));
         match result {
             Ok(KeysReply::Changed(outcome)) => {
                 // La confirmation est une fenêtre à sa propre hauteur : la
@@ -2570,6 +2590,68 @@ mod tests {
         let b = change(None);
         assert_eq!(b.app.screen(), Screen::Change);
         assert!(said(&b).contains("peut-être changé"), "{}", said(&b));
+    }
+
+    /// Un service qui répond « fait » sans dire l'issue n'a rien confirmé :
+    /// aucun mot de réussite, et la clé neuve est montrée quand même.
+    #[test]
+    fn a_change_without_an_outcome_is_never_a_success() {
+        for polls in [0, 2] {
+            let keys = || {
+                MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY)
+                    .without_outcome()
+                    .slow(polls)
+            };
+            let mut b = security(keys(), Screen::Renew);
+            b.type_text("pierre à feu");
+            b.key(Key::Enter);
+            for _ in 0..4 {
+                b.app.tick(&mut b.ui);
+            }
+            assert_eq!(b.app.screen(), Screen::Note(Outcome::Unconfirmed));
+            assert!(!b.app.key.is_empty(), "montrée quoi qu'il arrive");
+            assert!(words(&b).contains("Clé neuve non confirmée"));
+            let mut b = security(keys(), Screen::Change);
+            for text in ["pierre à feu", "une phrase neuve", "une phrase neuve"] {
+                b.type_text(text);
+                b.key(Key::Enter);
+            }
+            for _ in 0..5 {
+                b.app.tick(&mut b.ui);
+            }
+            assert_eq!(b.app.screen(), Screen::Changed(Outcome::Unconfirmed));
+            assert!(words(&b).contains("Changement non confirmé"));
+        }
+    }
+
+    /// Une réponse qui n'est pas celle de la demande n'est pas une réussite
+    /// non plus : la fenêtre reste, et dit que l'issue n'est pas connue.
+    #[test]
+    fn a_reply_to_another_request_is_a_lost_one() {
+        let key = || SAMPLE_RECOVERY.as_bytes().to_vec();
+        for (screen, job, reply) in [
+            (Screen::Renew, Job::Renew, KeysReply::Done),
+            (
+                Screen::Renew,
+                Job::Renew,
+                KeysReply::Changed(Outcome::Settled),
+            ),
+            (Screen::Change, Job::Change, KeysReply::Recovery(key())),
+            (
+                Screen::Change,
+                Job::Change,
+                KeysReply::Renewed(key(), Outcome::Settled),
+            ),
+        ] {
+            let mut b = security(
+                MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY),
+                screen,
+            );
+            b.app.settle(&mut b.ui, job, Ok(reply));
+            assert_eq!(b.app.screen(), screen);
+            assert!(b.app.key.is_empty() && b.app.asks.is_empty(), "{job:?}");
+            assert!(said(&b).contains("peut-être changé"), "{}", said(&b));
+        }
     }
 
     #[test]

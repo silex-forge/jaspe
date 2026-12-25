@@ -1513,11 +1513,16 @@ fn a_closed_switcher_keeps_no_title_of_its_last_opening() {
 
 /// Session où l'application 2 est une surface du système.
 fn session_with_prompt<'e>(env: &'e Env, log: &Log) -> Session<'e, 'static> {
+    session_with_prompt_on(env, log, SCREEN)
+}
+
+/// [`session_with_prompt`] sur un écran de taille `screen`.
+fn session_with_prompt_on<'e>(env: &'e Env, log: &Log, screen: Size) -> Session<'e, 'static> {
     Session::new(
         env.fonts(),
         env.atlas.clone(),
         Setup {
-            screen: SCREEN,
+            screen,
             look: look(Theme::Light, Dir::Ltr),
             layout: Layout::Fr,
             autostart: &[],
@@ -1608,4 +1613,41 @@ fn a_key_held_in_a_prompt_never_reaches_the_next_application() {
             .collect();
         assert_eq!(texts, [Input::Text('e'), Input::Text('d')]);
     }
+}
+
+/// Une petite session entière, de l'événement du pilote à l'application :
+/// l'invite prend le clavier et le pointeur à l'application, le bureau ne
+/// montre rien par-dessus elle, et une touche tenue ne la quitte pas.
+/// Assez léger pour Miri : aucun rendu, un écran minuscule.
+#[test]
+fn a_small_session_hands_everything_to_a_prompt_and_back() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_with_prompt_on(&env, &log, Size::new(300, 200));
+    s.launch(0).unwrap();
+    tap(&mut s, 0x05);
+    assert!(keys_of(&log, 0).contains(&Input::Text('b')));
+    press(&mut s, 0x05, true);
+    let prompt = s.launch(2).unwrap().unwrap();
+    let _ = keys_of(&log, 2);
+    // Répétée par le clavier, puis la touche Silex : rien ne passe.
+    press(&mut s, 0x05, true);
+    tap(&mut s, 0xE3);
+    assert_eq!(s.desktop().seat().mode(), Mode::Normal);
+    assert_eq!(keys_of(&log, 2), []);
+    // Ce qui se tape est à l'invite, et à elle seule.
+    press(&mut s, 0x07, true);
+    let all: Vec<usize> = log
+        .borrow()
+        .iter()
+        .filter(|(_, e)| matches!(e, ClientEvent::Input(Input::Text('d'))))
+        .map(|(app, _)| *app)
+        .collect();
+    assert_eq!(all, [2]);
+    s.desktop_mut().close_window(prompt).unwrap();
+    log.borrow_mut().clear();
+    press(&mut s, 0x07, true);
+    assert_eq!(keys_of(&log, 0), [], "la touche tenue ne suit pas");
+    tap(&mut s, 0x08);
+    assert!(keys_of(&log, 0).contains(&Input::Text('e')));
 }

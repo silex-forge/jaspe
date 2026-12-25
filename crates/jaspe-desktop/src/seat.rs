@@ -315,9 +315,13 @@ impl Seat {
     }
 
     /// Ouvre une surface du système ([`Stack::open_fixed`]) ; le lanceur ou
-    /// le sélecteur ouvert se ferme, sans rien choisir.
+    /// le sélecteur ouvert se ferme, sans rien choisir, et la saisie en
+    /// cours (une fenêtre qu'on déplace) est lâchée.
     pub fn open_fixed(&mut self, size: Size, min: Size) -> Option<WindowId> {
         let id = self.stack.open_fixed(size, min)?;
+        // En mode normal, `set_mode` ne fait rien : lâcher la saisie ici.
+        self.grab = None;
+        self.leave();
         self.set_mode(Mode::Normal);
         self.settle();
         Some(id)

@@ -2,6 +2,16 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.76.1 — 2026-12-25 · « Sans issue, pas de réussite »
+
+Sujet sensible (changement de secret, chemin de confiance). Suites de la relecture de la 0.76.0.
+
+- **Une réponse sans issue n'est plus une réussite** : un service des clés qui répond « fait » à un changement de phrase, ou la clé seule à une clé de secours neuve, sans dire ce que le disque en a fait (`Outcome`), donne « Changement non confirmé » ou « Clé neuve non confirmée ». Il était cru sur parole.
+- Une réponse qui n'est pas celle de la demande vaut une réponse perdue ; une clé de secours arrivée ainsi est effacée de la mémoire.
+- `Outcome` n'a plus de valeur par défaut : c'était « acquis ».
+- **Une fenêtre qu'on déplace ou qu'on étire est lâchée** quand une surface du système s'ouvre : elle continuait de suivre le pointeur, bouton tenu.
+- Un essai d'une petite session entière avec une invite, assez léger pour Miri.
+
 ## 0.76.0 — 2026-12-25 · « Couche par couche »
 
 Sujet sensible (chemin de confiance, saisie des secrets). **Rupture d'API** pour l'assemblage : `Keys::change_passphrase` et `Keys::new_recovery` rendent une issue ; `DesktopTexts` gagne `keyboard`.

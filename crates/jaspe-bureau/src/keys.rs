@@ -63,10 +63,9 @@ impl KeysError {
 
 /// Ce que le disque a fait d'un secret changé (phrase ou clé de secours).
 /// Une réponse perdue n'en est pas une : [`KeysError::Lost`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// Acquis : le neuf vaut, l'ancien ne vaut plus.
-    #[default]
     Settled,
     /// Acquis, mais l'ancien secret est resté sur le disque.
     OldLeft,
@@ -116,9 +115,12 @@ impl core::fmt::Debug for KeysCall<'_> {
 /// La réponse d'une demande qui a réussi.
 #[derive(Clone, PartialEq, Eq)]
 pub enum KeysReply {
-    /// Fait.
+    /// Fait. En réponse à un changement de phrase, l'issue manque : le
+    /// dialogue le tient pour non confirmé.
     Done,
-    /// Fait, avec le texte d'une clé de secours à montrer une fois.
+    /// Fait, avec le texte d'une clé de secours à montrer une fois : la
+    /// réponse à [`KeysCall::Activate`]. En réponse à
+    /// [`KeysCall::NewRecovery`], l'issue manque : non confirmée.
     Recovery(Vec<u8>),
     /// La réponse à [`KeysCall::ChangePassphrase`].
     Changed(Outcome),

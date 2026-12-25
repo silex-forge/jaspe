@@ -1054,3 +1054,34 @@ fn a_system_surface_closes_what_was_open_over_the_desktop() {
         assert!(!events(&mut s).iter().any(|e| matches!(e, Event::Global(_))));
     }
 }
+
+/// Une fenêtre qu'on déplace ou qu'on étire, bouton tenu, ne suit plus le
+/// pointeur dès qu'une surface du système s'ouvre ; le bouton relâché n'agit
+/// sur rien.
+#[test]
+fn a_system_surface_drops_the_window_being_dragged() {
+    for resize in [false, true] {
+        let mut s = seat();
+        let a = open(&mut s, 100, 100, 400, 300);
+        let from = if resize {
+            Point::new(498, 250)
+        } else {
+            Point::new(200, 110)
+        };
+        s.handle(RawInput::PointerDown(from, Button::Primary));
+        s.handle(RawInput::PointerMove(Point::new(from.x + 20, from.y)));
+        let held = s.stack().rect(a).unwrap();
+        assert_ne!(held, Rect::from_ltrb(100, 100, 500, 400), "saisie");
+        assert_eq!(s.mode(), Mode::Normal);
+        let prompt = s
+            .open_fixed(Size::new(400, 300), Size::new(300, 200))
+            .unwrap();
+        s.handle(RawInput::PointerMove(Point::new(from.x + 200, from.y)));
+        s.handle(RawInput::PointerUp(
+            Point::new(from.x + 200, from.y),
+            Button::Primary,
+        ));
+        assert_eq!(s.stack().rect(a), Some(held), "lâchée");
+        assert_eq!(s.stack().focused(), Some(prompt));
+    }
+}

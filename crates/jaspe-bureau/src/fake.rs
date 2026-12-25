@@ -383,6 +383,8 @@ pub struct MemoryKeys {
     /// L'issue des prochains changements ; `None` : ils sont faits, mais
     /// leur réponse se perd.
     outcome: Option<crate::keys::Outcome>,
+    /// Les changements réussissent sans dire leur issue (service ancien).
+    terse: bool,
     /// Le service est mort : `state` échoue ([`crate::KeysError::Unavailable`]).
     dead: bool,
 }
@@ -407,6 +409,7 @@ impl MemoryKeys {
             pending: None,
             waits: 0,
             outcome: Some(crate::keys::Outcome::Settled),
+            terse: false,
             dead: false,
         }
     }
@@ -440,6 +443,14 @@ impl MemoryKeys {
     #[must_use]
     pub const fn ending(mut self, outcome: Option<crate::keys::Outcome>) -> Self {
         self.outcome = outcome;
+        self
+    }
+
+    /// Un service d'avant les issues : il répond « fait » à un changement de
+    /// phrase, et la clé seule à une clé de secours neuve.
+    #[must_use]
+    pub const fn without_outcome(mut self) -> Self {
+        self.terse = true;
         self
     }
 
@@ -632,6 +643,11 @@ impl crate::keys::Keys for MemoryKeys {
                 .new_recovery(p)
                 .map(|(key, outcome)| KeysReply::Renewed(key, outcome)),
             KeysCall::Lock => self.lock().map(|()| KeysReply::Done),
+        };
+        let reply = match reply {
+            Ok(KeysReply::Changed(_)) if self.terse => Ok(KeysReply::Done),
+            Ok(KeysReply::Renewed(key, _)) if self.terse => Ok(KeysReply::Recovery(key)),
+            other => other,
         };
         if self.delay == 0 {
             return Started::Done(reply);

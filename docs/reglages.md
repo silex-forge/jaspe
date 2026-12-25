@@ -1,6 +1,6 @@
 # Réglages : le magasin et le service `reglagesd`
 
-État : 0.78.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
+État : 0.79.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
 
 Le modèle est celui de GSettings et de dconf, en plus simple : les réglages sont des **clés typées décrites par un schéma**, gardées par un **service** séparé de l'interface. L'application Réglages n'est qu'un client parmi d'autres ; le bureau en est un autre, abonné à ses propres clés, et c'est lui qui applique un changement.
 
@@ -30,6 +30,20 @@ Celles de la souris (0.78.0), dont les valeurs de départ sont le comportement d
 | `bureau.souris-lignes` | 1 à 10 lignes par cran | 3 |
 | `bureau.souris-gaucher` | oui, non | non |
 | `bureau.souris-double-clic` | `libre` (aucun délai), `long` (800 ms), `moyen` (500 ms), `court` (300 ms) | `libre` |
+
+Celles du Terminal (0.79.0), dont les valeurs de départ sont le comportement d'avant :
+
+| Clé | Valeurs | Départ |
+|---|---|---|
+| `bureau.terminal-taille` | 10 à 24 (unités de l'interface) ; hors de là, refusée | 13 |
+| `bureau.terminal-couleurs` | `bureau` (le thème du bureau), `sombre`, `clair` | `bureau` |
+| `bureau.terminal-curseur` | `pave`, `barre`, `trait` | `pave` |
+| `bureau.terminal-clignotement` | oui, non | non |
+| `bureau.terminal-historique` | `0`, `500`, `1000`, `2000` lignes | `2000` |
+| `bureau.terminal-suit-sortie` | oui, non : ce que le programme écrit ramène la vue en bas | non |
+| `bureau.terminal-suit-frappe` | oui, non : ce qui est tapé ramène la vue en bas | oui |
+
+Une valeur du disque est vérifiée deux fois : par le magasin (la ligne fautive est perdue seule), puis par le terminal (`terminal::Options`), qui garde le réglage d'avant devant une valeur inconnue ou hors bornes.
 
 ## 2. Droits
 
@@ -85,10 +99,11 @@ Dans `jaspe-bureau`, le shell est abonné au préfixe `bureau` du magasin. Au pr
 
 Rang `jaspe_bureau::SETTINGS`, à instance unique, icône `setting-two`. Une fenêtre : à gauche la barre latérale (248 px), avec le champ de recherche puis la liste des catégories ; à droite le titre, une ligne d'état et le panneau, qui défile s'il est plus haut que la fenêtre.
 
-- **Treize catégories depuis 0.65.0**, dans cet ordre : Réseau, Affichage, Apparence, Bureau et lanceur, Clavier et souris, Applications, Confidentialité, Utilisateurs, Langue et région, Date et heure, Stockage, Mises à jour, À propos (0.64.0 n'avait qu'Apparence, Bureau et lanceur et À propos).
+- **Quinze catégories**, dans cet ordre : Réseau, Affichage, Apparence, Bureau et lanceur, Clavier et souris, Terminal, Applications, Confidentialité, Utilisateurs, Sécurité, Langue et région, Date et heure, Stockage, Mises à jour, À propos (0.64.0 n'avait qu'Apparence, Bureau et lanceur et À propos).
 - **Réglages qui agissent** : Affichage porte l'échelle de l'interface (Selon l'écran, 100 %, 200 %, 300 %) et Clavier et souris la disposition du clavier (Français AZERTY, anglais américain QWERTY), appliquées tout de suite comme le thème.
 - **Une échelle se confirme** (0.78.0) : « Garder cette échelle ? » pendant 10 s ; sans réponse, sur Échap ou à la fermeture de la fenêtre, l'échelle d'avant revient. Elle n'est enregistrée qu'une fois gardée (0.78.1) : une coupure pendant l'essai redémarre à l'ancienne. Si l'ancienne ne se lit pas, la neuve est refusée (0.78.2). Une échelle qui ne laisserait pas un bureau de 640 × 400 unités est refusée, et la fenêtre dit la plus grande possible. Une échelle qui ne change rien à l'écran ne demande rien.
 - **Souris** (0.78.0), dans Clavier et souris : vitesse et lignes par cran (curseurs, appliqués pendant le glissement), accélération, sens du défilement, main gauche, délai du double-clic avec une liste d'essai, et « Rétablir la souris », que la recherche trouve aussi (« rétablir ») : on y arrive au clavier seul. L'accélération porte un geste vif jusqu'au double, un geste lent est inchangé. Une tablette, qui donne une position, n'est touchée ni par la vitesse ni par l'accélération.
+- **Terminal** (0.79.0), après Clavier et souris : un aperçu qui change avec les réglages, puis taille du texte, couleurs, forme et clignotement du curseur, historique, retour en bas à la sortie et à la frappe, « Rétablir le Terminal ». Les fenêtres ouvertes suivent aussitôt.
 - **Réseau** (§ 9) : l'état, les réseaux Wi-Fi visibles, se connecter, la phrase secrète dans un champ masqué, se déconnecter, oublier, quand la plateforme branche `Services::network` ; sans lui, le panneau dit qu'il manque.
 - **Panneaux qui disent ce qui manque**, sans contrôle qui ne ferait rien : Affichage (résolution choisie au démarrage dans Galet, paysage seulement), Applications (les cinq applications du bureau ; installer et retirer viendra avec Géode), Confidentialité (ce que chaque application atteint ; réseau, caméra et micro inaccessibles ; révocation impossible tant que les applications partagent le processus du bureau), Utilisateurs (une session sans compte), Langue et région (français seul, formats à la française), Date et heure (horloge de la machine sans fuseau ni réseau), Stockage (ce que la plateforme dit du volume, bouton « Ouvrir Fichiers », où sont gardés les réglages ; place libre non dite), Mises à jour (pas de mise à jour automatique, Géode absent).
 - **Apparence** : thème (Sombre, Clair), schéma de couleurs (Galet, Ardoise, Géode, Quartz, Pyrite, Onyx : l'accent des boutons choisis, du focus et des icônes). Le fond d'écran est absent : le bureau n'a pas d'image de fond, et le panneau le dit. Transparence et flou sont montrés grisés, avec « Nécessite le rendu par carte graphique » (`docs/design/effets.md`).

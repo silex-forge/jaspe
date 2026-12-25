@@ -43,7 +43,10 @@ pub struct Term {
     pub(crate) saved_cursor: SavedCursor,
     pub(crate) saved_cursor_alt: SavedCursor,
     pub(crate) modes: Modes,
-    pub(crate) cursor_shape: CursorShape,
+    /// Forme demandée par le programme ; `None` : celle par défaut.
+    pub(crate) cursor_shape: Option<CursorShape>,
+    /// Forme du curseur tant que le programme n'en demande pas.
+    pub(crate) default_shape: CursorShape,
     pub(crate) region: ScrollRegion,
     pub(crate) tabs: TabStops,
     pub(crate) charsets: Charsets,
@@ -80,7 +83,8 @@ impl Term {
             saved_cursor: SavedCursor::default(),
             saved_cursor_alt: SavedCursor::default(),
             modes: Modes::default(),
-            cursor_shape: CursorShape::default(),
+            cursor_shape: None,
+            default_shape: CursorShape::default(),
             region: ScrollRegion::full(rows),
             tabs: TabStops::new(cols),
             charsets: Charsets::default(),
@@ -102,6 +106,21 @@ impl Term {
         self.display_offset = self.display_offset.min(self.scrollback.len());
     }
 
+    /// Borne l'historique à `max` lignes : les plus anciennes partent tout de
+    /// suite, effacées, avec le reste de leur ligne logique ; une vue plus
+    /// haute redescend.
+    pub fn limit_scrollback_lines(&mut self, max: usize) {
+        let bytes = self.scrollback.max_bytes();
+        self.scrollback.shrink_whole(max, bytes);
+        self.display_offset = self.display_offset.min(self.scrollback.len());
+    }
+
+    /// Forme du curseur tant que le programme n'en demande pas (DECSCUSR 0
+    /// et RIS y reviennent).
+    pub fn set_default_cursor_shape(&mut self, shape: CursorShape) {
+        self.default_shape = shape;
+    }
+
     /// Interprète des octets venus du PTY.
     pub fn input(&mut self, bytes: &[u8]) {
         let mut parser = self.parser.take().unwrap_or_default();
@@ -121,7 +140,7 @@ impl Term {
 
     /// Forme du curseur.
     pub fn cursor_shape(&self) -> CursorShape {
-        self.cursor_shape
+        self.cursor_shape.unwrap_or(self.default_shape)
     }
 
     /// Les modes.

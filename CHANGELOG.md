@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.79.0 — 2026-12-25 · « Le Terminal à votre goût »
+
+Demande de l'utilisateur : « il faut pouvoir paramétrer le terminal dans les réglages ».
+
+- **Page « Terminal » dans Réglages** : taille du texte (10 à 24), couleurs (comme le bureau, sombre, clair), forme du curseur, clignotement, longueur de l'historique (aucun à 2 000 lignes), retour en bas quand le programme écrit ou à la frappe. Les fenêtres ouvertes changent aussitôt. Sans rien toucher, rien ne change.
+- **Aperçu en direct** en tête de la page : un vrai terminal, dessiné par le même code que les fenêtres.
+- **« Rétablir le Terminal »** remet les valeurs de départ.
+- **Valeurs du disque vérifiées deux fois** : par le magasin, puis par le terminal ; une valeur inconnue ou hors bornes laisse le réglage d'avant.
+- **Mémoire** : l'historique reste borné à 2 000 lignes et 3 Mio par fenêtre. Un texte plus petit met plus de cellules à l'écran : à la taille 10, sur un écran de 3 840 × 2 160 à 100 %, la borne d'une fenêtre passe de 26 à 40 Mio.
+- **Corrigé : le curseur se voyait mal sur fond clair** ; il prend l'accent des traits (`accent_bord`). Rien ne change en sombre.
+- `jaspe-vt` : `Term::limit_scrollback_lines`, `Term::set_default_cursor_shape`. Sept clés de plus dans `jaspe_reglages::silex`.
+- Limites : pas d'historique plus long que 2 000 lignes ; le clignotement réveille le bureau toutes les 600 ms, il est donc arrêté au départ.
+- Images de référence : celles de Réglages régénérées (une catégorie de plus dans la barre), celle du Terminal en clair (curseur), trois nouvelles.
+
 ## 0.78.2 — 2026-12-25 · « Shell neuf après le verrou »
 
 Sujet sensible (contenu gardé en mémoire, chemin de confiance). Suites de la relecture de 0.78.1.

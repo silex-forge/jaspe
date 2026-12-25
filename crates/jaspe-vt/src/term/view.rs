@@ -66,7 +66,7 @@ impl Term {
             rows,
             lines,
             cursor,
-            cursor_shape: self.cursor_shape,
+            cursor_shape: self.cursor_shape(),
             display_offset: offset,
             scrollback_len: self.scrollback.len(),
             title: self.title.clone(),
@@ -154,5 +154,23 @@ mod tests {
         t.scroll_display(1);
         feed(&mut t, "\x1bc");
         assert_eq!(t.display_offset(), 0);
+    }
+
+    /// Un historique raccourci perd ses lignes les plus anciennes, et la vue
+    /// redescend ; rallongé, il se remplit de nouveau.
+    #[test]
+    fn a_shorter_history_drops_the_oldest_lines_at_once() {
+        let mut t = Term::new(3, 1, 10);
+        feed(&mut t, "a\r\nb\r\nc\r\nd\r\ne");
+        t.scroll_display(4);
+        t.limit_scrollback_lines(2);
+        assert_eq!((t.scrollback().len(), t.display_offset()), (2, 2));
+        assert_eq!(visible(&t), vec!["c"]);
+        t.limit_scrollback_lines(0);
+        feed(&mut t, "\r\nf");
+        assert!(t.scrollback().is_empty());
+        t.limit_scrollback_lines(5);
+        feed(&mut t, "\r\ng\r\nh");
+        assert_eq!(t.scrollback().len(), 2);
     }
 }

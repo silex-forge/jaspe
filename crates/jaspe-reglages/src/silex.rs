@@ -45,6 +45,33 @@ pub const MOUSE: [&str; 6] = [
     DOUBLE_CLICK,
 ];
 
+/// Taille du texte du Terminal, en unités de l'interface (10 à 24).
+pub const TERMINAL_SIZE: &str = "bureau.terminal-taille";
+/// Couleurs du Terminal : `bureau` (le thème du bureau), `sombre`, `clair`.
+pub const TERMINAL_COLORS: &str = "bureau.terminal-couleurs";
+/// Forme du curseur du Terminal : `pave`, `barre`, `trait`.
+pub const TERMINAL_CURSOR: &str = "bureau.terminal-curseur";
+/// Le curseur du Terminal clignote.
+pub const TERMINAL_BLINK: &str = "bureau.terminal-clignotement";
+/// Lignes d'historique d'une fenêtre de Terminal, au plus.
+pub const TERMINAL_HISTORY: &str = "bureau.terminal-historique";
+/// Ce que le programme écrit ramène la vue en bas.
+pub const TERMINAL_FOLLOW_OUTPUT: &str = "bureau.terminal-suit-sortie";
+/// Ce qui est tapé ramène la vue en bas.
+pub const TERMINAL_FOLLOW_KEYS: &str = "bureau.terminal-suit-frappe";
+
+/// Les réglages du Terminal, que « Rétablir » remet ensemble à leur valeur
+/// de départ.
+pub const TERMINAL: [&str; 7] = [
+    TERMINAL_SIZE,
+    TERMINAL_COLORS,
+    TERMINAL_CURSOR,
+    TERMINAL_BLINK,
+    TERMINAL_HISTORY,
+    TERMINAL_FOLLOW_OUTPUT,
+    TERMINAL_FOLLOW_KEYS,
+];
+
 const fn label(key: &'static str, fr: &'static str) -> Label {
     Label { key, fr }
 }
@@ -92,6 +119,26 @@ const DOUBLE_CLICKS: &[Choice] = &[
     choice("long", "reglages-double-clic-long", "Long (0,8 s)"),
     choice("moyen", "reglages-double-clic-moyen", "Moyen (0,5 s)"),
     choice("court", "reglages-double-clic-court", "Court (0,3 s)"),
+];
+
+const TERMINAL_THEMES: &[Choice] = &[
+    choice("bureau", "reglages-terminal-bureau", "Comme le bureau"),
+    choice("sombre", "reglages-terminal-sombre", "Sombre"),
+    choice("clair", "reglages-terminal-clair", "Clair"),
+];
+
+const CURSORS: &[Choice] = &[
+    choice("pave", "reglages-curseur-pave", "Pavé"),
+    choice("barre", "reglages-curseur-barre", "Barre verticale"),
+    choice("trait", "reglages-curseur-trait", "Trait sous le caractère"),
+];
+
+/// 2 000 au plus : la mémoire d'une fenêtre est bornée pour ce nombre.
+const HISTORIES: &[Choice] = &[
+    choice("0", "reglages-historique-0", "Aucun"),
+    choice("500", "reglages-historique-500", "500 lignes"),
+    choice("1000", "reglages-historique-1000", "1 000 lignes"),
+    choice("2000", "reglages-historique-2000", "2 000 lignes"),
 ];
 
 /// Les clés du bureau.
@@ -182,6 +229,61 @@ pub static DESKTOP_SCHEMA: Schema = Schema {
             label: label("reglages-souris-double-clic", "Délai du double-clic"),
             keywords: &["souris", "ouvrir", "clic", "temps"],
         },
+        KeyDef {
+            id: TERMINAL_SIZE,
+            kind: Kind::Int { min: 10, max: 24 },
+            initial: Initial::Int(13),
+            label: label("reglages-terminal-taille", "Taille du texte du Terminal"),
+            keywords: &["police", "caractères", "zoom", "agrandir", "console"],
+        },
+        KeyDef {
+            id: TERMINAL_COLORS,
+            kind: Kind::Choice(TERMINAL_THEMES),
+            initial: Initial::Choice("bureau"),
+            label: label("reglages-terminal-couleurs", "Couleurs du Terminal"),
+            keywords: &["thème", "fond", "contraste", "console"],
+        },
+        KeyDef {
+            id: TERMINAL_CURSOR,
+            kind: Kind::Choice(CURSORS),
+            initial: Initial::Choice("pave"),
+            label: label("reglages-terminal-curseur", "Forme du curseur"),
+            keywords: &["terminal", "console", "pavé", "barre", "souligné"],
+        },
+        KeyDef {
+            id: TERMINAL_BLINK,
+            kind: Kind::Bool,
+            initial: Initial::Bool(false),
+            label: label("reglages-terminal-clignotement", "Curseur clignotant"),
+            keywords: &["terminal", "console", "clignoter", "clignotement"],
+        },
+        KeyDef {
+            id: TERMINAL_HISTORY,
+            kind: Kind::Choice(HISTORIES),
+            initial: Initial::Choice("2000"),
+            label: label("reglages-terminal-historique", "Historique du Terminal"),
+            keywords: &["défilement", "lignes", "mémoire", "console"],
+        },
+        KeyDef {
+            id: TERMINAL_FOLLOW_OUTPUT,
+            kind: Kind::Bool,
+            initial: Initial::Bool(false),
+            label: label(
+                "reglages-terminal-suit-sortie",
+                "Revenir en bas quand le programme écrit",
+            ),
+            keywords: &["terminal", "défilement", "sortie", "console"],
+        },
+        KeyDef {
+            id: TERMINAL_FOLLOW_KEYS,
+            kind: Kind::Bool,
+            initial: Initial::Bool(true),
+            label: label(
+                "reglages-terminal-suit-frappe",
+                "Revenir en bas à la frappe",
+            ),
+            keywords: &["terminal", "défilement", "clavier", "console"],
+        },
     ],
 };
 
@@ -198,7 +300,7 @@ mod tests {
         let mut store = Store::new(&SCHEMAS).unwrap();
         store.grant(SETTINGS_APP, DESKTOP, Access::Write).unwrap();
         let keys = [THEME, SCHEME, SCALE, LAYOUT, CLOCK, SUPER_KEY];
-        for key in keys.into_iter().chain(MOUSE) {
+        for key in keys.into_iter().chain(MOUSE).chain(TERMINAL) {
             let value = store.get(SETTINGS_APP, key).unwrap();
             assert_eq!(store.set(SETTINGS_APP, key, value), Ok(false), "{key}");
         }
@@ -215,6 +317,7 @@ mod tests {
         for (key, values) in [
             (POINTER_SPEED, [i64::MIN, 0, 49, 301]),
             (SCROLL_LINES, [-3, 0, 11, i64::MAX]),
+            (TERMINAL_SIZE, [i64::MIN, 0, 9, 25]),
         ] {
             let before = store.get(DESKTOP, key).unwrap();
             for v in values {

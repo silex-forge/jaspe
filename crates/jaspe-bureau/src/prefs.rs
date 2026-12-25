@@ -17,6 +17,8 @@ use jaspe_reglages::silex::{
 use jaspe_reglages::{Access, Client, Local, Service, Settings, Store, Value};
 use jaspe_theme::{Scheme, Theme};
 
+use crate::terminal::Options;
+
 /// Le changement que `value` porte pour `key` ; `None` pour une clé que
 /// le bureau n'applique pas ou une valeur qu'il ne connaît pas.
 pub(crate) fn change(key: &str, value: &Value) -> Option<Preference> {
@@ -133,6 +135,8 @@ pub(crate) struct Follower {
     scale: Option<Preference>,
     /// Lignes par cran de molette, partagées avec les terminaux.
     pub(crate) lines: Rc<Cell<u8>>,
+    /// Les réglages du Terminal, partagés avec ses fenêtres.
+    pub(crate) terminal: Rc<Cell<Options>>,
 }
 
 impl Follower {
@@ -145,6 +149,7 @@ impl Follower {
             previewed: None,
             scale: None,
             lines: Rc::new(Cell::new(Mouse::default().lines)),
+            terminal: Rc::default(),
         }
     }
 
@@ -187,11 +192,14 @@ impl Follower {
                 }
             }
         }
+        let mut terminal = self.terminal.get();
         for (k, v) in &changed {
+            terminal.set(k, v);
             if let Some(within) = double_click(k, v) {
                 self.double_click.set(within);
             }
         }
+        self.terminal.set(terminal);
         out.extend(changed.iter().filter_map(|(k, v)| change(k, v)));
         for p in &*out {
             if let Preference::ScrollLines(lines) = p {
@@ -225,12 +233,15 @@ mod tests {
     use jaspe_desktop::Look;
     use jaspe_geom::Size;
     use jaspe_reglages::Kind;
+    use jaspe_reglages::silex::{TERMINAL, TERMINAL_BLINK, TERMINAL_SIZE};
 
     /// Chaque choix du schéma du bureau a son sens pour le bureau : un
     /// thème, un schéma, une échelle, une disposition de Jaspe.
     #[test]
     fn every_choice_of_the_desktop_schema_means_something_to_the_desktop() {
-        for def in DESKTOP_SCHEMA.keys {
+        // Celles du Terminal ont leur essai (`terminal/options.rs`).
+        let keys = DESKTOP_SCHEMA.keys.iter();
+        for def in keys.filter(|d| !TERMINAL.contains(&d.id)) {
             match def.kind {
                 Kind::Choice(choices) => {
                     for c in choices {
@@ -381,6 +392,24 @@ mod tests {
             .unwrap();
         follower.changes(&mut Vec::new());
         assert_eq!(shared.get(), Some(300));
+    }
+
+    /// Les réglages du Terminal vont à ses fenêtres dès le tour suivant ;
+    /// le bureau n'en applique aucun lui-même.
+    #[test]
+    fn the_terminal_settings_reach_its_windows() {
+        let settings = fresh();
+        let mut follower = Follower::new(Rc::clone(&settings));
+        let shared = Rc::clone(&follower.terminal);
+        follower.changes(&mut Vec::new());
+        assert_eq!(shared.get(), Options::default());
+        let set = |key: &str, value| settings.borrow_mut().set(key, &value).unwrap();
+        set(TERMINAL_SIZE, Value::Int(18));
+        set(TERMINAL_BLINK, Value::Bool(true));
+        let mut out = Vec::new();
+        follower.changes(&mut out);
+        assert_eq!((shared.get().size, shared.get().blink), (18, true));
+        assert!(out.is_empty(), "{out:?}");
     }
 
     /// Ce que Réglages écrit, le bureau l'apprend au tour suivant.

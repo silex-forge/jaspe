@@ -309,7 +309,7 @@ jaspe-bureau --test=reglages wifi_asks_a_passphrase_refuses_a_wrong_one_and_conn
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte
 jaspe-bureau --test=reglages without_a_network_service_the_panel_says_so
 # Ignoré sous Miri seulement — lit l'atlas d'icônes entier ; sur l'hôte ; sous Miri, jaspe-icons parcourt l'atlas
-jaspe-bureau --lib settings::tests::fourteen_categories_in_order_each_with_its_icon
+jaspe-bureau --lib settings::tests::fifteen_categories_in_order_each_with_its_icon
 # Ignoré sous Miri seulement — police entière, quatorze panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin
 jaspe-bureau --lib settings::tests::every_panel_says_what_it_has_and_what_is_missing
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la conduite de la carte et tests/curseur.rs Desktop::pointer
@@ -523,6 +523,7 @@ jaspe-bureau --lib apps::tests::no_text_of_any_application_overlaps_or_is_cut_at
 jaspe-bureau --lib apps::tests::without_a_program_the_terminal_window_is_named_after_the_journal
 # Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle
 jaspe-bureau --lib settings::tests::the_mouse_settings_are_written_and_restored
+jaspe-bureau --lib settings::tests::the_terminal_settings_are_written_and_restored
 jaspe-bureau --lib settings::tests::an_unanswered_scale_goes_back
 jaspe-bureau --lib settings::tests::a_scale_is_kept_only_when_told_so
 jaspe-bureau --lib settings::tests::a_scale_too_big_for_the_screen_is_refused
@@ -553,6 +554,9 @@ jaspe-bureau --test=reglages no_scale_pushes_the_window_out_of_a_small_screen
 jaspe-bureau --test=reglages the_mouse_page_shows_its_settings
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, prefs.rs et tests/input.rs de jaspe-desktop parcourent chaque réglage
 jaspe-bureau --test=reglages the_mouse_is_set_and_restored_from_the_keyboard
+# Ignoré sous Miri seulement — bureau complet, comparé à des images ; sur l'hôte ; sous Miri, terminal/options.rs et les essais de terminal/mod.rs parcourent chaque réglage
+jaspe-bureau --test=reglages the_terminal_page_shows_a_live_preview
+jaspe-bureau --test=reglages an_open_terminal_follows_the_settings
 # Ignoré sous Miri seulement — session complète sur des écrans jusqu'à 1920 × 1200 ; sur l'hôte ; sous Miri, no_window_leaves_a_smaller_area (tests/stack.rs) parcourt le calcul
 jaspe-desktop --test=preferences no_window_leaves_the_screen_at_any_scale
 jaspe-desktop --test=preferences a_scale_too_big_for_a_screen_comes_back_on_a_larger_one

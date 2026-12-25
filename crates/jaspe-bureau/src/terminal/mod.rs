@@ -13,17 +13,19 @@
 //! | Glisser, bouton principal | choisir du texte (Maj : même si le programme suit la souris) |
 //!
 //! Dans l'historique, une sortie du programme ne déplace pas la vue ; ce qui
-//! est tapé pour lui la ramène en bas. L'historique est borné ([`HISTORY`],
+//! est tapé pour lui la ramène en bas (deux réglages). L'historique est borné ([`HISTORY`],
 //! [`HISTORY_BYTES`]) et effacé de la mémoire quand la fenêtre se ferme ou
 //! quand le volume se verrouille ([`TermSession::shows_volume`]).
 //!
 //! La fenêtre suit sa taille : chaque changement donne au programme son
 //! nouveau nombre de colonnes et de lignes. Quand le programme finit, la
-//! fenêtre le dit et reste ouverte. Le rendu est opaque, sans animation :
-//! le curseur ne clignote pas (pas d'effet sans carte graphique).
+//! fenêtre le dit et reste ouverte. Le rendu est opaque, sans animation ;
+//! le curseur ne clignote que si les réglages le demandent ([`Options`]).
 
 mod boxes;
 pub mod keys;
+mod options;
+mod preview;
 pub mod session;
 
 use alloc::boxed::Box;
@@ -42,7 +44,10 @@ use jaspe_vt::{Attrs, Cell, CursorShape, Line, Term, TermEvent};
 use jaspe_widgets::scroll::{Extent, ScrollBar, WIDTH as BAR, bar_rect};
 use jaspe_widgets::wipe;
 
+use crate::monitor::Clock;
 use keys::{MouseAction, MouseButton};
+pub use options::Options;
+pub(crate) use preview::Preview;
 use session::Closed;
 pub use session::{
     EchoSession, GridSize, Journal, JournalSession, MEMORY_JOURNAL_BYTES, MemoryJournal,
@@ -53,7 +58,7 @@ pub use session::{
 pub const COLS: u32 = 80;
 /// Lignes à l'ouverture.
 pub const ROWS: u32 = 24;
-/// Lignes d'historique gardées, au plus.
+/// Lignes d'historique gardées, au plus, et sans autre réglage.
 pub const HISTORY: usize = 2000;
 /// Octets d'historique gardés, au plus : les 2 000 lignes d'une fenêtre de
 /// 80 colonnes en prennent 2,6 Mio (16 octets par cellule) ; dans une fenêtre
@@ -88,9 +93,43 @@ const BOLD_ID: u32 = 1;
 /// Octets du cache de glyphes d'une fenêtre.
 const GLYPH_CACHE: usize = 512 << 10;
 
-/// Largeur d'une cellule en unités (avance de JetBrains Mono, 600/1000 em,
-/// à 13 px, arrondie).
-const CELL_W: u32 = 8;
+/// Largeur d'une cellule en unités, à la taille de départ (13).
+const CELL_W: u32 = cell(font::CODE.size).0;
+/// Durée d'une phase du clignotement (ms) : allumé, puis éteint.
+const BLINK_MS: u64 = 600;
+
+/// Largeur et hauteur d'une cellule (unités) pour un texte de taille
+/// `size` : l'avance de JetBrains Mono (600/1000 em) et l'interligne de la
+/// charte, en proportion, arrondis.
+const fn cell(size: u32) -> (u32, u32) {
+    let base = font::CODE.size;
+    (
+        size.saturating_mul(6).saturating_add(5) / 10,
+        size.saturating_mul(font::CODE.line_height)
+            .saturating_add(base / 2)
+            / base,
+    )
+}
+
+/// Ce que les terminaux qui clignotent partagent avec le bureau : son
+/// heure, et le prochain changement qu'il doit réveiller.
+#[derive(Clone, Default)]
+pub(crate) struct Blinker {
+    pub(crate) clock: Clock,
+    pub(crate) next: Rc<cell::Cell<Option<u64>>>,
+}
+
+impl Blinker {
+    /// L'échéance du bureau à l'heure `now` : le changement attendu, ou le
+    /// suivant s'il est échu (ce tour-ci le dessine).
+    pub(crate) fn due(&self, now: u64) -> Option<u64> {
+        let next = self.next.take()?;
+        let late = now.checked_sub(next).map(|late| late % BLINK_MS);
+        Some(late.map_or(next, |late| {
+            now.saturating_add(BLINK_MS.saturating_sub(late))
+        }))
+    }
+}
 
 /// Zone cliente demandée : 80 × 24 cellules et la marge.
 pub(crate) const SIZE: Size = Size::new(
@@ -160,10 +199,11 @@ struct Metrics {
 }
 
 impl Metrics {
-    fn new(font: &Font<'_>, scale: Scale) -> Self {
+    fn new(font: &Font<'_>, scale: Scale, size: u32) -> Self {
         let s = u32::from(scale.factor());
-        let size = font::CODE.size.saturating_mul(s);
-        let cell_h = font::CODE.line_height.saturating_mul(s);
+        let (cell_w, cell_h) = cell(size);
+        let size = size.saturating_mul(s);
+        let cell_h = cell_h.saturating_mul(s);
         let upem = i64::from(font.units_per_em().max(1));
         let px = |units: i32| -> i32 {
             let v = i64::from(units).saturating_mul(i64::from(size));
@@ -174,7 +214,7 @@ impl Metrics {
         let room = int(cell_h).saturating_sub(ascent.saturating_add(descent));
         Self {
             scale,
-            cell_w: CELL_W.saturating_mul(s),
+            cell_w: cell_w.saturating_mul(s),
             cell_h,
             baseline: (room / 2).saturating_add(ascent),
             pad: PAD.saturating_mul(s),
@@ -269,6 +309,14 @@ pub struct Terminal {
     wheel: i32,
     /// Lignes par cran des réglages : de quoi retrouver les crans.
     lines: Rc<cell::Cell<u8>>,
+    /// Les réglages, partagés avec le bureau, et ceux déjà appliqués.
+    options: Rc<cell::Cell<Options>>,
+    applied: Options,
+    blinker: Blinker,
+    /// Début de la première phase allumée (ms) : la dernière frappe.
+    lit_from: u64,
+    /// Le curseur était allumé au dernier dessin.
+    lit: bool,
     /// De quoi relancer un programme à l'ouverture du volume.
     spawn: Option<Rc<RefCell<crate::SpawnProgram>>>,
     ended: bool,
@@ -313,6 +361,11 @@ impl Terminal {
             held: None,
             wheel: 0,
             lines: Rc::new(cell::Cell::new(Mouse::default().lines)),
+            options: Rc::default(),
+            applied: Options::default(),
+            blinker: Blinker::default(),
+            lit_from: 0,
+            lit: true,
             spawn: None,
             ended: false,
             closed: false,
@@ -327,6 +380,72 @@ impl Terminal {
     pub fn with_wheel(mut self, lines: Rc<cell::Cell<u8>>) -> Self {
         self.lines = lines;
         self
+    }
+
+    /// La fenêtre suit `options`, les réglages du Terminal, et réveille le
+    /// bureau par `blinker` quand son curseur clignote.
+    #[must_use]
+    pub(crate) fn with_options(
+        mut self,
+        options: Rc<cell::Cell<Options>>,
+        blinker: Blinker,
+    ) -> Self {
+        self.options = options;
+        self.blinker = blinker;
+        self
+    }
+
+    /// Applique les réglages s'ils ont changé ; `true` : tout est à
+    /// redessiner.
+    fn follow_options(&mut self) -> bool {
+        let options = self.options.get();
+        let before = core::mem::replace(&mut self.applied, options);
+        if options == before {
+            return false;
+        }
+        self.term.set_default_cursor_shape(options.cursor);
+        if options.history != before.history {
+            self.term.limit_scrollback_lines(options.history);
+            // Des lignes ont pu partir d'au-dessus : les rangs ont bougé.
+            self.selection = None;
+            self.selecting = false;
+        }
+        if let Some(m) = self.metrics
+            && options.size != before.size
+        {
+            self.resize(self.size, m.scale);
+        }
+        true
+    }
+
+    /// L'apparence sous laquelle dessiner : le thème des réglages l'emporte.
+    fn dressed(&self, look: Look) -> Look {
+        Look {
+            theme: self.applied.theme.unwrap_or(look.theme),
+            ..look
+        }
+    }
+
+    /// Le curseur est-il allumé ? Clignotant, le bureau est aussi réveillé
+    /// au prochain changement.
+    fn blink(&self) -> bool {
+        let clock = self.blinker.clock.get();
+        let Some(now) = clock
+            .filter(|_| self.applied.blink && self.focused && self.term.modes().cursor_visible)
+        else {
+            return true;
+        };
+        let since = now.saturating_sub(self.lit_from);
+        let left = BLINK_MS.saturating_sub(since % BLINK_MS);
+        let next = now.saturating_add(left);
+        let sooner = self.blinker.next.get().map_or(next, |n| n.min(next));
+        self.blinker.next.set(Some(sooner));
+        (since / BLINK_MS).is_multiple_of(2)
+    }
+
+    /// Un dessin montrerait-il autre chose que le dernier (aperçu) ?
+    fn stale(&self) -> bool {
+        self.options.get() != self.applied || self.blink() != self.lit
     }
 
     /// Le programme que la fenêtre relance à l'ouverture du volume.
@@ -357,6 +476,9 @@ impl Terminal {
         if changed {
             self.term.input(&self.scratch);
             wipe(&mut self.scratch);
+            if self.applied.follow_output {
+                self.term.scroll_display_to_bottom();
+            }
             // Le texte choisi a pu bouger : la sélection tombe.
             self.selection = None;
             self.selecting = false;
@@ -392,18 +514,22 @@ impl Terminal {
         changed
     }
 
-    /// Donne `bytes` au programme et ramène la vue à l'écran vivant.
+    /// Donne `bytes` au programme et ramène la vue à l'écran vivant (sauf
+    /// réglage contraire).
     fn send(&mut self, bytes: &[u8]) {
         if bytes.is_empty() || self.ended {
             return;
         }
         self.session.write(bytes);
-        self.term.scroll_display_to_bottom();
+        if self.applied.follow_keys {
+            self.term.scroll_display_to_bottom();
+        }
+        self.lit_from = self.blinker.clock.get().unwrap_or(0);
         self.selection = None;
     }
 
     fn resize(&mut self, size: Size, scale: Scale) {
-        let metrics = Metrics::new(&self.regular, scale);
+        let metrics = Metrics::new(&self.regular, scale, self.applied.size);
         self.metrics = Some(metrics);
         self.size = size;
         let grid = metrics.grid(scale.size(size));
@@ -781,7 +907,8 @@ impl Terminal {
         let whole = whole || self.look != Some(look);
         self.look = Some(look);
         let palette = terminal_palette(look.theme);
-        let accent = color(app_palette(look.scheme, look.theme).get(Token::Accent));
+        // `accent_bord`, l'accent des traits : lui seul se voit sur fond clair.
+        let accent = color(app_palette(look.scheme, look.theme).get(Token::AccentBord));
         let selection = color(app_palette(look.scheme, look.theme).get(Token::Selection));
         let background = color(palette.background);
         let mut canvas = buffer.canvas();
@@ -793,6 +920,8 @@ impl Terminal {
             self.drawn.clear();
             self.drawn_bar = None;
         }
+        self.lit = self.blink();
+        let lit = self.lit;
         let snap = self.term.snapshot();
         let rows = snap.lines.len();
         self.drawn.resize(rows, None);
@@ -801,7 +930,7 @@ impl Terminal {
         for (row, line) in snap.lines.iter().enumerate() {
             let cursor = snap
                 .cursor
-                .filter(|c| c.row == row)
+                .filter(|c| lit && c.row == row)
                 .map(|c| (c.col, snap.cursor_shape, self.focused));
             let at = first.saturating_add(row);
             let selected = selected.and_then(|((l0, c0), (l1, c1))| {
@@ -1085,13 +1214,16 @@ fn units(r: &Rect, scale: Scale) -> Rect {
 
 impl Client for Terminal {
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
-        let mut whole = false;
+        let mut whole = self.follow_options();
         match event {
             ClientEvent::Resized(size) => {
                 self.resize(size, buffer.scale());
                 whole = true;
             }
-            ClientEvent::Focused => self.focused = true,
+            ClientEvent::Focused => {
+                self.focused = true;
+                self.lit_from = self.blinker.clock.get().unwrap_or(0);
+            }
             ClientEvent::CloseRequested => {}
             ClientEvent::Input(Input::Blur) => {
                 self.focused = false;
@@ -1108,15 +1240,17 @@ impl Client for Terminal {
             ClientEvent::Input(input) => self.pointer(input),
         }
         self.pump();
-        self.draw(buffer, look, whole)
+        self.draw(buffer, self.dressed(look), whole)
     }
 
     fn poll(&mut self, buffer: &mut Surface, look: Look) -> Rect {
+        let whole = self.follow_options();
         let changed = self.pump();
-        if !changed && self.look == Some(look) {
+        let look = self.dressed(look);
+        if !whole && !changed && self.look == Some(look) && self.blink() == self.lit {
             return Rect::EMPTY;
         }
-        self.draw(buffer, look, false)
+        self.draw(buffer, look, whole)
     }
 
     fn request(&mut self) -> Option<ClientRequest> {
@@ -1147,7 +1281,7 @@ impl Client for Terminal {
                 self.term.input(ENDED);
             }
         }
-        self.draw(buffer, look, true)
+        self.draw(buffer, self.dressed(look), true)
     }
 
     fn shows_volume(&self) -> bool {
@@ -1179,7 +1313,7 @@ mod tests {
     fn metrics_follow_the_scale() {
         let font = Font::parse(MONO).unwrap();
         for k in 1..=3u8 {
-            let m = Metrics::new(&font, Scale::new(k).unwrap());
+            let m = Metrics::new(&font, Scale::new(k).unwrap(), 13);
             let s = u32::from(k);
             assert_eq!((m.cell_w, m.cell_h, m.pad), (8 * s, 20 * s, 8 * s));
             assert!(m.baseline > 0 && m.baseline < int(m.cell_h));
@@ -1646,5 +1780,113 @@ mod tests {
         w.resize(SIZE);
         w.says(&numbered(0, 3000));
         assert_eq!(w.t.term.scrollback().len(), HISTORY);
+    }
+
+    impl Win {
+        /// Change les réglages, puis un tour sans événement.
+        fn set(&mut self, change: impl Fn(&mut Options)) -> Rect {
+            let mut o = self.t.options.get();
+            change(&mut o);
+            self.t.options.set(o);
+            self.turn()
+        }
+
+        fn turn(&mut self) -> Rect {
+            self.t.poll(&mut self.buffer, Look::default())
+        }
+    }
+
+    /// Une taille plus grande laisse moins de cellules, dites au programme ;
+    /// chaque taille admise donne une cellule où le texte tient.
+    #[test]
+    fn the_text_size_changes_an_open_window() {
+        let mut w = Win::new(0);
+        assert_eq!(w.t.grid(), GridSize { cols: 20, rows: 4 });
+        assert!(!w.set(|o| o.size = 24).is_empty());
+        assert_eq!(w.t.grid(), GridSize { cols: 11, rows: 2 });
+        assert!(w.turn().is_empty(), "appliqué une fois");
+        w.set(|o| o.size = 13);
+        assert_eq!(w.t.grid(), GridSize { cols: 20, rows: 4 });
+        for size in Options::SIZES.0..=Options::SIZES.1 {
+            let m = Metrics::new(&w.t.regular, Scale::ONE, size);
+            assert!(m.cell_w * 10 >= size * 6 - 5, "{size}");
+            assert!(m.cell_h > size && m.baseline > 0, "{size}");
+        }
+        // Le plus petit texte donne la plus grande grille : la borne de
+        // mémoire que `docs/interface-bureau.md` écrit pour un écran 4K à 100 %.
+        let g = Metrics::new(&w.t.regular, Scale::ONE, Options::SIZES.0)
+            .grid(Size::new(3840 - 58, 2160 - 37));
+        let peak = Term::peak_bytes(g.cols.into(), g.rows.into(), HISTORY_BYTES);
+        assert!(peak <= 40 << 20, "{g:?} : {peak}");
+    }
+
+    /// Le thème des réglages l'emporte sur celui du bureau.
+    #[test]
+    fn the_colours_change_an_open_window() {
+        let mut w = Win::new(0);
+        let corner = |w: &Win| w.buffer.pixel(0, 0).unwrap();
+        for theme in [jaspe_theme::Theme::Light, jaspe_theme::Theme::Dark] {
+            w.set(|o| o.theme = Some(theme));
+            let paper = color(terminal_palette(theme).background).argb();
+            assert_eq!(corner(&w), paper);
+        }
+    }
+
+    /// Un historique raccourci part tout de suite ; l'historique par défaut
+    /// ne dépasse jamais sa borne.
+    #[test]
+    fn the_history_is_shortened_in_an_open_window() {
+        let mut w = Win::new(30);
+        assert!(w.t.term.scrollback().len() > 20);
+        w.set(|o| o.history = 0);
+        assert!(w.t.term.scrollback().is_empty());
+        assert!(!w.bar_is_drawn());
+    }
+
+    /// Remonté dans l'historique : la sortie et la frappe ramènent en bas,
+    /// ou non, selon les réglages.
+    #[test]
+    fn the_view_follows_what_the_settings_say() {
+        let mut w = Win::new(30);
+        w.set(|o| o.follow_keys = false);
+        w.shift(Key::PageUp);
+        let up = w.t.term.display_offset();
+        assert!(up > 0);
+        w.input(Input::Text('x'));
+        assert_eq!(w.t.term.display_offset(), up, "la frappe ne ramène plus");
+        w.set(|o| o.follow_output = true);
+        w.says("y");
+        assert_eq!(w.t.term.display_offset(), 0, "la sortie ramène");
+    }
+
+    /// Le curseur clignote dans la fenêtre qui a le clavier, réveille le
+    /// bureau pour chaque changement, et reste allumé pendant la frappe.
+    #[test]
+    fn a_blinking_cursor_wakes_the_desktop() {
+        let mut w = Win::new(0);
+        let clock = w.t.blinker.clock.clone();
+        let blinker = w.t.blinker.clone();
+        clock.set(Some(1000));
+        w.event(ClientEvent::Focused);
+        assert_eq!(blinker.due(1000), None, "fixe : aucun réveil");
+        w.set(|o| o.blink = true);
+        assert_eq!(blinker.due(1000), Some(1000 + BLINK_MS));
+        for (now, lit) in [(1599, true), (1600, false), (2199, false), (2200, true)] {
+            clock.set(Some(now));
+            w.turn();
+            assert_eq!(w.t.lit, lit, "à {now}");
+        }
+        assert_eq!(blinker.due(2200), Some(2800));
+        w.turn();
+        assert_eq!(blinker.due(2800), Some(3400), "échu : le suivant");
+        clock.set(Some(2900));
+        w.input(Input::Text('x'));
+        assert!(w.t.lit, "allumé à la frappe");
+        w.input(Input::Blur);
+        blinker.next.set(None);
+        clock.set(Some(3600));
+        w.turn();
+        assert!(w.t.lit, "sans le clavier : fixe");
+        assert_eq!(blinker.due(3600), None);
     }
 }

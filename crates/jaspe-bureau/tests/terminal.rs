@@ -252,7 +252,7 @@ fn the_grid_is_drawn_to_the_pixel_on_both_screens() {
         let (mut session, mut bench, _) = terminal(screen, scale, theme, &sample());
         session.run(&mut bench).unwrap();
         let palette = terminal_palette(theme);
-        let accent = rgb(app_palette(Scheme::DEFAULT, theme).get(Token::Accent));
+        let accent = rgb(app_palette(Scheme::DEFAULT, theme).get(Token::AccentBord));
         // Fond de la grille, au pixel près, hors du texte.
         assert_eq!(
             cell_pixel(&session, &bench, scale, 79, 23),

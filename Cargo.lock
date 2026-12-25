@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "jaspe-atlas"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-atlas-build",
  "jaspe-geom",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-atlas-build"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-text",
@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-boot"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-atlas",
  "jaspe-geom",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-bureau"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-charts",
  "jaspe-desktop",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-charts"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-desktop"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-gpu",
@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-display"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-iconpark",
@@ -106,14 +106,14 @@ dependencies = [
 
 [[package]]
 name = "jaspe-geom"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-testkit",
 ]
 
 [[package]]
 name = "jaspe-gpu"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-iconpark"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-icons",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-icons"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-layout"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-testkit",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-raster"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-testkit",
@@ -163,21 +163,21 @@ dependencies = [
 
 [[package]]
 name = "jaspe-reglages"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-testkit",
 ]
 
 [[package]]
 name = "jaspe-reseau"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-wipe",
 ]
 
 [[package]]
 name = "jaspe-svg-subset"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -186,11 +186,11 @@ dependencies = [
 
 [[package]]
 name = "jaspe-testkit"
-version = "0.78.2"
+version = "0.79.0"
 
 [[package]]
 name = "jaspe-text"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",
@@ -201,11 +201,11 @@ dependencies = [
 
 [[package]]
 name = "jaspe-theme"
-version = "0.78.2"
+version = "0.79.0"
 
 [[package]]
 name = "jaspe-ui"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-atlas",
  "jaspe-display",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-vt"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-testkit",
  "jaspe-wipe",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "jaspe-widgets"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-atlas",
  "jaspe-geom",
@@ -247,14 +247,14 @@ dependencies = [
 
 [[package]]
 name = "jaspe-wipe"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-wipe",
 ]
 
 [[package]]
 name = "jaspe-wire"
-version = "0.78.2"
+version = "0.79.0"
 dependencies = [
  "jaspe-geom",
  "jaspe-raster",

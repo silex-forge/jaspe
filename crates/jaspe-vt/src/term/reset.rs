@@ -5,7 +5,7 @@ use alloc::string::String;
 
 use super::Term;
 use crate::charset::Charsets;
-use crate::cursor::{Cursor, CursorShape, SavedCursor};
+use crate::cursor::{Cursor, SavedCursor};
 use crate::grid::Grid;
 use crate::modes::Modes;
 use crate::region::ScrollRegion;
@@ -22,7 +22,7 @@ impl Term {
         self.saved_cursor = SavedCursor::default();
         self.saved_cursor_alt = SavedCursor::default();
         self.modes = Modes::default();
-        self.cursor_shape = CursorShape::default();
+        self.cursor_shape = None;
         self.region = ScrollRegion::full(rows);
         self.tabs = TabStops::new(cols);
         self.charsets = Charsets::default();

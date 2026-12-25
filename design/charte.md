@@ -145,7 +145,7 @@ Le focus (2 px) a l'épaisseur du contour d'une pierre de 32 px (2 unités sur 3
 
 ### 2.5 Le terminal
 
-Seize couleurs dérivées (teintes fixes : rouge 25, vert 145, jaune 88, bleu 255, magenta 330, cyan 200 ; L 0,76 / vif 0,84 / C 0,12 en sombre ; L 0,50 / vif 0,44 / C 0,14 en clair). `noir`, `blanc`, `blanc_vif` échouent volontairement contre le fond du terminal dans un des deux thèmes : ce sont des couleurs de fond dans les programmes qui les emploient, pas des couleurs de texte. Le terminal n'applique pas l'accent du schéma, sauf au curseur (`accent`).
+Seize couleurs dérivées (teintes fixes : rouge 25, vert 145, jaune 88, bleu 255, magenta 330, cyan 200 ; L 0,76 / vif 0,84 / C 0,12 en sombre ; L 0,50 / vif 0,44 / C 0,14 en clair). `noir`, `blanc`, `blanc_vif` échouent volontairement contre le fond du terminal dans un des deux thèmes : ce sont des couleurs de fond dans les programmes qui les emploient, pas des couleurs de texte. Le terminal n'applique pas l'accent du schéma, sauf au curseur (`accent_bord` depuis 0.79.0 : `accent` ne se voyait pas assez sur le fond clair).
 
 ### 2.5b Les couleurs de données
 

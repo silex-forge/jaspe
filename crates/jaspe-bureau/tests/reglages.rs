@@ -9,10 +9,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{Bench, pnm, setup_for};
-use jaspe_bureau::{HARDWARE, Keeping, SETTINGS, Services, Settings};
+use jaspe_bureau::{HARDWARE, Keeping, SETTINGS, Services, Settings, TERMINAL};
 use jaspe_geom::Size;
 use jaspe_reglages::silex::{
-    CLOCK, DESKTOP, POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SETTINGS_APP, THEME,
+    CLOCK, DESKTOP, POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SETTINGS_APP, TERMINAL_BLINK,
+    TERMINAL_COLORS, TERMINAL_CURSOR, TERMINAL_SIZE, THEME,
 };
 use jaspe_reglages::{Access, Client, Local, Service, Store, Value};
 use jaspe_testkit::assert_digest;
@@ -23,6 +24,7 @@ const TAB: u8 = 0x2B;
 const ENTER: u8 = 0x28;
 const SPACE: u8 = 0x2C;
 const DOWN: u8 = 0x51;
+const RIGHT: u8 = 0x4F;
 const ESCAPE: u8 = 0x29;
 const CTRL: u8 = 0xE0;
 const F: u8 = 0x09;
@@ -452,4 +454,76 @@ fn without_a_network_service_the_panel_says_so() {
     bench.tap(0x4A);
     session.run(&mut bench).unwrap();
     assert_digest("reglages_reseau_absent_clair", &pnm(&bench.display));
+}
+
+/// La page « Terminal » et son aperçu, sur un écran courant et sur le plus
+/// petit ; au clavier seul, la taille du texte change pendant le réglage.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet, comparé à des images ; sur l'hôte ; sous Miri, terminal/options.rs et les essais de terminal/mod.rs parcourent chaque réglage"
+)]
+fn the_terminal_page_shows_a_live_preview() {
+    for screen in [SCREEN, Size::new(800, 600)] {
+        let (mut bench, mut session, settings) = on_screen(screen);
+        bench.chord(&[CTRL], F);
+        bench.type_text("texte du terminal");
+        bench.tap(ENTER);
+        session.run(&mut bench).unwrap();
+        let before = bench.display.data().to_vec();
+        for _ in 0..5 {
+            bench.tap(RIGHT);
+        }
+        session.run(&mut bench).unwrap();
+        assert_eq!(settings.borrow_mut().get(TERMINAL_SIZE), Ok(Value::Int(18)));
+        assert_ne!(bench.display.data(), before);
+        let (w, h) = (screen.width, screen.height);
+        assert_digest(&format!("reglages_terminal_{w}x{h}"), &pnm(&bench.display));
+    }
+}
+
+/// Un réglage écrit s'applique à une fenêtre déjà ouverte, sans qu'on y
+/// touche ; un curseur qui clignote réveille le bureau.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, prefs.rs et les essais de terminal/mod.rs parcourent chaque réglage"
+)]
+fn an_open_terminal_follows_the_settings() {
+    let (_store, settings) = service(None);
+    let mut setup = setup_for(SCREEN, Theme::Dark);
+    setup.autostart = &[TERMINAL];
+    let services = Services {
+        settings: Some(Rc::clone(&settings)),
+        ..Services::default()
+    };
+    let mut session = jaspe_bureau::session_with(setup, services).unwrap();
+    let mut bench = Bench::sized(SCREEN);
+    session.run(&mut bench).unwrap();
+    session.run(&mut bench).unwrap();
+    assert_eq!(bench.deadline, None, "curseur fixe : aucun réveil");
+    let before = bench.display.data().to_vec();
+    for (key, value) in [
+        (TERMINAL_SIZE, Value::Int(20)),
+        (TERMINAL_COLORS, Value::Choice("clair".into())),
+        (TERMINAL_CURSOR, Value::Choice("barre".into())),
+        (TERMINAL_BLINK, Value::Bool(true)),
+    ] {
+        settings.borrow_mut().set(key, &value).unwrap();
+    }
+    session.run(&mut bench).unwrap();
+    assert_digest("terminal_regle_clair_sur_sombre", &pnm(&bench.display));
+    let lit = bench.display.data().to_vec();
+    assert_ne!(lit, before);
+    // Quelques tours : allumé et éteint, chacun à l'heure dite.
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..4 {
+        session.run(&mut bench).unwrap();
+        let due = bench.deadline.expect("le bureau se réveille de lui-même");
+        assert!((1..=600).contains(&(due - bench.time.now)), "{due}");
+        bench.time.now = due;
+        session.run(&mut bench).unwrap();
+        seen.insert(bench.display.data() == lit);
+    }
+    assert_eq!(seen.len(), 2, "le curseur s'éteint et se rallume");
 }

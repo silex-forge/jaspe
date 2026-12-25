@@ -23,19 +23,21 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use jaspe_desktop::{ClientRequest, Preference, fit_scale, scale_for};
+use jaspe_desktop::{ClientRequest, Look, Preference, fit_scale, scale_for};
 use jaspe_geom::{Fixed, Size};
 use jaspe_icons::Atlas;
 use jaspe_reglages::silex::{
     CLOCK, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, MOUSE, POINTER_ACCELERATION,
-    POINTER_SPEED, SCALE, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SUPER_KEY, THEME,
+    POINTER_SPEED, SCALE, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SUPER_KEY, TERMINAL,
+    TERMINAL_BLINK, TERMINAL_COLORS, TERMINAL_CURSOR, TERMINAL_FOLLOW_KEYS, TERMINAL_FOLLOW_OUTPUT,
+    TERMINAL_HISTORY, TERMINAL_SIZE, THEME,
 };
 use jaspe_reglages::{Error, Keeping, KeyDef, Kind, Settings, Value, contains_folded, matches};
 use jaspe_reseau::{Error as NetError, Failure, Network, Phase, Prompt, Status, Strength, Visible};
 use jaspe_theme::{Token, font, height};
 use jaspe_ui::{
-    Action, ActionKind, Align, Axis, Dim, Edges, Group, Input, Key, Kind as Layout, Reply, Space,
-    Style, Ui, UiError, WidgetId,
+    Action, ActionKind, Align, Axis, Dim, Edges, Group, Images, Input, Key, Kind as Layout, Reply,
+    Space, Style, Ui, UiError, WidgetId,
 };
 use jaspe_widgets::{
     Button, ButtonKind, CheckBox, Label, List, ScrollArea, SecretField, Slider, Switch, TextField,
@@ -43,6 +45,7 @@ use jaspe_widgets::{
 
 use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
 use crate::keys::{KeyState, Keys};
+use crate::terminal;
 use crate::unlock::Screen;
 
 /// Zone cliente que « Réglages » demande.
@@ -60,6 +63,7 @@ pub(crate) enum Category {
     Appearance,
     Desktop,
     Input,
+    Terminal,
     Applications,
     Privacy,
     Users,
@@ -73,12 +77,13 @@ pub(crate) enum Category {
 
 impl Category {
     /// Les catégories, dans l'ordre de la barre.
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Network,
         Self::Display,
         Self::Appearance,
         Self::Desktop,
         Self::Input,
+        Self::Terminal,
         Self::Applications,
         Self::Privacy,
         Self::Users,
@@ -97,6 +102,7 @@ impl Category {
             Self::Appearance => "Apparence",
             Self::Desktop => "Bureau et lanceur",
             Self::Input => "Clavier et souris",
+            Self::Terminal => "Terminal",
             Self::Applications => "Applications",
             Self::Privacy => "Confidentialité",
             Self::Users => "Utilisateurs",
@@ -116,6 +122,7 @@ impl Category {
             Self::Appearance => "picture",
             Self::Desktop => "view-grid-card",
             Self::Input => "key",
+            Self::Terminal => "terminal",
             Self::Applications => "application-one",
             Self::Privacy => "protect",
             Self::Users => "lock",
@@ -157,6 +164,7 @@ impl Category {
                 "souris",
                 "touches",
             ],
+            Self::Terminal => &["console", "shell", "ligne de commande", "commandes"],
             Self::Applications => &["installées", "logiciels", "programmes", "géode"],
             Self::Privacy => &[
                 "autorisations",
@@ -197,6 +205,7 @@ impl Category {
             SCALE => Some(Self::Display),
             LAYOUT => Some(Self::Input),
             key if MOUSE.contains(&key) => Some(Self::Input),
+            key if TERMINAL.contains(&key) => Some(Self::Terminal),
             _ => None,
         }
     }
@@ -231,6 +240,11 @@ const ITEMS: &[(Category, &str, &[&str])] = &[
     (
         Category::Input,
         "Rétablir la souris",
+        &["défaut", "origine", "réinitialiser"],
+    ),
+    (
+        Category::Terminal,
+        "Rétablir le Terminal",
         &["défaut", "origine", "réinitialiser"],
     ),
     (Category::Privacy, "Caméra", &["webcam", "vidéo"]),
@@ -285,8 +299,8 @@ enum Control {
     Slider(&'static KeyDef, WidgetId),
     /// La zone d'essai du double-clic, et l'étiquette de ce qu'elle a vu.
     Try(WidgetId),
-    /// Remet les réglages de la souris à leur valeur de départ.
-    ResetMouse,
+    /// Remet ces clés à leur valeur de départ.
+    Reset(&'static [&'static str]),
     /// Bouton qui lance une application du lanceur.
     Launch(usize),
     /// Ouvre le dialogue « Sécurité » sur cet écran (changer la phrase,
@@ -360,6 +374,10 @@ pub(crate) struct Context {
     pub(crate) wait: Rc<Cell<bool>>,
     /// L'échelle à l'essai, que le bureau applique sans l'enregistrer.
     pub(crate) preview: Rc<Cell<Option<Preference>>>,
+    /// Les réglages du Terminal que le bureau applique, pour l'aperçu.
+    pub(crate) terminal: Rc<Cell<terminal::Options>>,
+    /// De quoi faire clignoter le curseur de l'aperçu.
+    pub(crate) blinker: terminal::Blinker,
 }
 
 /// Temps laissé pour garder une échelle neuve (ms) ; ensuite, l'ancienne
@@ -400,6 +418,8 @@ pub(crate) struct SettingsApp {
     trial: Option<Trial>,
     /// « Garder cette échelle ? » : la ligne, son texte, son bouton.
     question: (WidgetId, WidgetId, WidgetId),
+    /// L'aperçu du Terminal, sur sa page.
+    sample: Option<terminal::Preview>,
 }
 
 /// Pas d'une clé entière, pour son curseur.
@@ -416,6 +436,7 @@ fn amount(def: &KeyDef, v: i64) -> String {
     match (def.id, v) {
         (SCROLL_LINES, 1) => String::from("1 ligne par cran"),
         (SCROLL_LINES, _) => format!("{v} lignes par cran"),
+        (TERMINAL_SIZE, _) => format!("{v}"),
         _ => format!("{v} %"),
     }
 }
@@ -537,6 +558,7 @@ impl SettingsApp {
             net: NetView::default(),
             trial: None,
             question: (row, text, keep),
+            sample: None,
         };
         app.refill(ui, "");
         app.show(ui, Category::Appearance);
@@ -604,6 +626,7 @@ impl SettingsApp {
             let _ = ui.remove(kid);
         }
         self.controls.clear();
+        self.sample = None;
         // Un panneau qui manque de budget reste à moitié bâti, la fenêtre
         // avec : rien n'est perdu de ce qui est écrit au magasin.
         let _ = match category {
@@ -612,6 +635,7 @@ impl SettingsApp {
             Category::Appearance => self.appearance(ui),
             Category::Desktop => self.desktop(ui),
             Category::Input => self.input_panel(ui),
+            Category::Terminal => self.terminal(ui),
             Category::Applications => self.applications(ui),
             Category::Privacy => self.privacy(ui),
             Category::Users => self.users(ui),
@@ -1150,17 +1174,79 @@ impl SettingsApp {
         ui.set_style(list, style)?;
         let seen = Label::add(ui, group, TRY_NONE, font::CORPS, Token::TexteDoux)?;
         self.controls.push((list, Control::Try(seen)));
+        self.reset_button(
+            ui,
+            "Rétablir la souris",
+            &MOUSE,
+            "Remet ces réglages à leur valeur d'origine. Au clavier seul : Ctrl+F, « rétablir », Entrée, Entrée.",
+        )
+    }
+
+    /// Le bouton qui remet `keys` à leur valeur de départ.
+    fn reset_button(
+        &mut self,
+        ui: &mut Ui<'static, 'static>,
+        name: &str,
+        keys: &'static [&'static str],
+        help: &str,
+    ) -> Result<(), UiError> {
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        let reset = Button::add(ui, group, "Rétablir la souris", ButtonKind::Normal, false)?;
-        self.controls.push((reset, Control::ResetMouse));
-        Label::add(
+        let reset = Button::add(ui, group, name, ButtonKind::Normal, false)?;
+        self.controls.push((reset, Control::Reset(keys)));
+        Label::add(ui, group, help, font::CORPS, Token::TexteDoux)?;
+        Ok(())
+    }
+
+    /// « Terminal » : l'aperçu en tête, puis chaque réglage, que les
+    /// fenêtres ouvertes prennent aussitôt.
+    fn terminal(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        let group = self.section(ui, "Aperçu", &[])?;
+        self.sample = terminal::Preview::add(
             ui,
             group,
-            "Remet ces réglages à leur valeur d'origine. Au clavier seul : Ctrl+F, « rétablir », Entrée, Entrée.",
-            font::CORPS,
-            Token::TexteDoux,
+            Rc::clone(&self.context.terminal),
+            self.context.blinker.clone(),
         )?;
-        Ok(())
+        for (key, help) in [
+            (
+                TERMINAL_SIZE,
+                "Plus grande, la même fenêtre montre moins de lignes et de colonnes.",
+            ),
+            (
+                TERMINAL_COLORS,
+                "Clair ou sombre, ou le même thème que le reste du bureau.",
+            ),
+            (
+                TERMINAL_CURSOR,
+                "Un programme peut en demander une autre pendant qu'il tourne.",
+            ),
+            (
+                TERMINAL_BLINK,
+                "Seulement dans la fenêtre qui reçoit la frappe.",
+            ),
+            (
+                TERMINAL_HISTORY,
+                "Ce qu'on peut relire en remontant : 3 Mio au plus par fenêtre. Un nombre plus petit efface tout de suite les lignes en trop.",
+            ),
+            (
+                TERMINAL_FOLLOW_OUTPUT,
+                "Sinon, une vue remontée dans l'historique ne bouge pas.",
+            ),
+            (
+                TERMINAL_FOLLOW_KEYS,
+                "Sinon, la vue remontée reste où elle est pendant que vous tapez.",
+            ),
+        ] {
+            if let Some(def) = Self::key(key) {
+                self.setting(ui, def, Some(help))?;
+            }
+        }
+        self.reset_button(
+            ui,
+            "Rétablir le Terminal",
+            &TERMINAL,
+            "Remet ces réglages à leur valeur d'origine.",
+        )
     }
 
     fn applications(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
@@ -1563,13 +1649,13 @@ impl SettingsApp {
         true
     }
 
-    /// Remet la souris à ses valeurs de départ et montre ce qu'il en est.
-    fn reset_mouse(&mut self, ui: &mut Ui<'static, 'static>) {
+    /// Remet `keys` à leur valeur de départ et montre ce qu'il en est.
+    fn reset(&mut self, ui: &mut Ui<'static, 'static>, keys: &'static [&'static str]) {
         let done = self
             .settings
             .try_borrow_mut()
             .map_or(Err(Error::Link), |mut s| {
-                MOUSE.iter().try_for_each(|key| s.reset(key))
+                keys.iter().try_for_each(|key| s.reset(key))
             });
         match done {
             Ok(()) => self.say_keeping(ui),
@@ -1578,16 +1664,16 @@ impl SettingsApp {
                 let _ = ui.set_hidden(self.note, false);
             }
         }
-        self.show(ui, Category::Input);
+        self.show(ui, self.current);
         self.focus_reset(ui);
     }
 
-    /// Le clavier va au bouton « Rétablir la souris », s'il est montré.
+    /// Le clavier va au bouton « Rétablir » de la page, s'il y en a un.
     fn focus_reset(&self, ui: &mut Ui<'static, 'static>) -> bool {
         let found = self
             .controls
             .iter()
-            .find(|(_, c)| *c == Control::ResetMouse);
+            .find(|(_, c)| matches!(c, Control::Reset(_)));
         if let Some((id, _)) = found {
             focus(ui, *id);
         }
@@ -1625,7 +1711,7 @@ impl SettingsApp {
         }
         let placed = match target {
             Target::Key(_, key) => self.focus_key(ui, key),
-            Target::Item(Category::Input, _) => self.focus_reset(ui),
+            Target::Item(Category::Input | Category::Terminal, _) => self.focus_reset(ui),
             _ => false,
         };
         if !placed && let Some((id, _)) = self.controls.first() {
@@ -1804,7 +1890,7 @@ impl App for SettingsApp {
                             (Reply::REPAINT, ())
                         });
                     }
-                    (Control::ResetMouse, ActionKind::Activated) => self.reset_mouse(ui),
+                    (Control::Reset(keys), ActionKind::Activated) => self.reset(ui, keys),
                     (Control::Launch(app), ActionKind::Activated) => {
                         self.ask = Some(ClientRequest::Launch(app));
                     }
@@ -1854,7 +1940,12 @@ impl App for SettingsApp {
     fn tick(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
         let network = self.follow_network(ui, false);
         let trial = self.follow_trial(ui);
-        network | trial | self.follow_volume(ui)
+        let sample = self.sample.as_mut().is_some_and(|s| s.follow(ui));
+        network | trial | sample | self.follow_volume(ui)
+    }
+
+    fn images(&mut self, look: Look) -> Option<&mut dyn Images> {
+        self.sample.as_mut().map(|s| s.under(look))
     }
 
     /// Fermer sans répondre rend l'échelle d'avant.
@@ -1973,7 +2064,7 @@ mod tests {
         out
     }
 
-    /// Chacun des quatorze panneaux, pleinement fourni, à toute taille
+    /// Chacun des panneaux, pleinement fourni, à toute taille
     /// d'écran (échelles 1 et 2) : aucun texte n'en recouvre un autre ni
     /// n'est coupé sur les côtés.
     #[test]
@@ -2080,14 +2171,14 @@ mod tests {
         assert_eq!(alone.matches("— l'interface").count(), 1, "{alone}");
     }
 
-    /// Les quatorze catégories, dans l'ordre prévu, chacune avec son icône
+    /// Les catégories, dans l'ordre prévu, chacune avec son icône
     /// dans l'atlas.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "lit l'atlas d'icônes entier ; sur l'hôte ; sous Miri, jaspe-icons parcourt l'atlas"
     )]
-    fn fourteen_categories_in_order_each_with_its_icon() {
+    fn fifteen_categories_in_order_each_with_its_icon() {
         let names: Vec<&str> = Category::ALL.iter().map(|c| c.name()).collect();
         assert_eq!(
             names,
@@ -2097,6 +2188,7 @@ mod tests {
                 "Apparence",
                 "Bureau et lanceur",
                 "Clavier et souris",
+                "Terminal",
                 "Applications",
                 "Confidentialité",
                 "Utilisateurs",
@@ -2123,7 +2215,7 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "police entière, quatorze panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin"
+        ignore = "police entière, tous les panneaux ; sur l'hôte ; sous Miri, prefs.rs et jaspe-reglages parcourent le magasin"
     )]
     fn every_panel_says_what_it_has_and_what_is_missing() {
         let context = Context {
@@ -2376,6 +2468,10 @@ mod tests {
             ("molette", Category::Input),
             ("main gauche", Category::Input),
             ("retablir", Category::Input),
+            ("rétablir", Category::Terminal),
+            ("console", Category::Terminal),
+            ("historique", Category::Terminal),
+            ("clignot", Category::Terminal),
             ("camera", Category::Privacy),
             ("mot de passe", Category::Users),
             ("clé de secours", Category::Security),
@@ -2436,14 +2532,60 @@ mod tests {
             assert_ne!(held(&app, key), *was, "{key}");
         }
         act(&mut ui, &mut app, ActionKind::Activated, |c| {
-            *c == Control::ResetMouse
+            matches!(c, Control::Reset(_))
         });
         for (key, was) in MOUSE.iter().zip(&initial) {
             assert_eq!(held(&app, key), *was, "{key}");
         }
         assert_eq!(held(&app, LAYOUT), Value::Choice("us".into()), "à part");
-        let button = app.controls.iter().find(|c| c.1 == Control::ResetMouse);
+        let button = app
+            .controls
+            .iter()
+            .find(|c| matches!(c.1, Control::Reset(_)));
         assert_eq!(ui.focused(), button.map(|c| c.0));
+    }
+
+    /// Chaque réglage du Terminal s'écrit, et « Rétablir » les remet tous,
+    /// sans toucher à la souris.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "polices entières ; sur l'hôte ; sous Miri, prefs.rs et terminal/options.rs parcourent le chemin du magasin aux fenêtres"
+    )]
+    fn the_terminal_settings_are_written_and_restored() {
+        let (mut ui, mut app) = open(Context::default());
+        app.show(&mut ui, Category::Terminal);
+        assert!(app.sample.is_some(), "l'aperçu est là");
+        let initial: Vec<Value> = TERMINAL.iter().map(|k| held(&app, k)).collect();
+        app.settings
+            .borrow_mut()
+            .set(POINTER_SPEED, &Value::Int(150))
+            .unwrap();
+        for key in TERMINAL {
+            let (id, control) = *app
+                .controls
+                .iter()
+                .find(|(_, c)| matches!(c, Control::Slider(d, _) | Control::Switch(d) | Control::Choices(d) if d.id == key))
+                .unwrap();
+            let kind = match control {
+                Control::Slider(..) => ActionKind::Valued(20),
+                Control::Choices(_) => ActionKind::Selected(1),
+                _ => ActionKind::Toggled(held(&app, key) == Value::Bool(false)),
+            };
+            app.action(&mut ui, Action { id, kind });
+        }
+        for (key, was) in TERMINAL.iter().zip(&initial) {
+            assert_ne!(held(&app, key), *was, "{key}");
+        }
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            matches!(c, Control::Reset(_))
+        });
+        for (key, was) in TERMINAL.iter().zip(&initial) {
+            assert_eq!(held(&app, key), *was, "{key}");
+        }
+        assert_eq!(held(&app, POINTER_SPEED), Value::Int(150), "à part");
+        app.show(&mut ui, Category::About);
+        assert!(app.sample.is_none(), "l'aperçu part avec sa page");
     }
 
     /// Une fenêtre sur un écran de `screen` pixels, à la page Affichage.

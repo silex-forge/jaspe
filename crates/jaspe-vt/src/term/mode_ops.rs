@@ -94,7 +94,7 @@ impl Term {
     }
 
     pub(crate) fn set_cursor_shape(&mut self, param: u16) {
-        self.cursor_shape = CursorShape::from_decscusr(param);
+        self.cursor_shape = (param != 0).then(|| CursorShape::from_decscusr(param));
     }
 }
 
@@ -208,6 +208,23 @@ mod tests {
         );
         feed(&mut t, "\x1b[20l");
         assert!(!t.modes().line_feed_new_line);
+    }
+
+    /// Sans demande du programme, la forme est celle des réglages ; une
+    /// demande l'emporte, « 0 » et RIS y reviennent.
+    #[test]
+    fn the_default_cursor_shape_gives_way_to_the_program() {
+        let mut t = term(2, 1);
+        t.set_default_cursor_shape(CursorShape::Beam);
+        assert_eq!(t.cursor_shape(), CursorShape::Beam);
+        feed(&mut t, "\x1b[1 q");
+        assert_eq!(t.cursor_shape(), CursorShape::Block);
+        t.set_default_cursor_shape(CursorShape::Underline);
+        assert_eq!(t.snapshot().cursor_shape, CursorShape::Block);
+        for back in ["\x1b[0 q", "\x1b[1 q\x1bc"] {
+            feed(&mut t, back);
+            assert_eq!(t.cursor_shape(), CursorShape::Underline, "{back:?}");
+        }
     }
 
     #[test]

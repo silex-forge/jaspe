@@ -15,8 +15,8 @@ use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::Surface;
 use jaspe_theme::{Token, app_palette, font};
 use jaspe_ui::{
-    Action, Align, Axis, Clipboard, Edges, GlyphCache, Input, Kind, MemoryClipboard, NoClipboard,
-    Resources, Space, Style, Ui, UiError,
+    Action, Align, Axis, Clipboard, Edges, GlyphCache, Images, Input, Kind, MemoryClipboard,
+    NoClipboard, Resources, Space, Style, Ui, UiError,
 };
 use jaspe_widgets::{AppList, Label, List, ListModel, Tips};
 
@@ -249,6 +249,8 @@ pub(crate) struct BuiltIn {
     tip_wait: Rc<Cell<bool>>,
     /// Taille de l'écran, en pixels (vide : pas encore dite).
     screen: Rc<Cell<Size>>,
+    /// Le prochain changement d'un curseur de « Terminal » qui clignote.
+    blinker: terminal::Blinker,
 }
 
 /// Intervalle entre deux relevés de l'état des clés (ms) : un verrouillage
@@ -270,6 +272,10 @@ impl BuiltIn {
             settings,
             clipboard: Rc::new(RefCell::new(MemoryClipboard::default())),
             clock: Rc::clone(&clock),
+            blinker: terminal::Blinker {
+                clock: Rc::clone(&clock),
+                ..terminal::Blinker::default()
+            },
             wake: unlock::Wake {
                 clock,
                 ..unlock::Wake::default()
@@ -426,6 +432,8 @@ impl BuiltIn {
             clock: Rc::clone(&self.clock),
             wait: Rc::clone(&self.tip_wait),
             preview: Rc::clone(&self.follower.preview),
+            terminal: Rc::clone(&self.follower.terminal),
+            blinker: self.blinker.clone(),
         };
         let app = SettingsApp::open(
             &mut ui,
@@ -485,7 +493,8 @@ impl BuiltIn {
             (None, None) => Box::new(EchoSession::new()),
         };
         let mut client = Terminal::new(session, Rc::clone(&self.clipboard))?
-            .with_wheel(Rc::clone(&self.follower.lines));
+            .with_wheel(Rc::clone(&self.follower.lines))
+            .with_options(Rc::clone(&self.follower.terminal), self.blinker.clone());
         if let Some(spawn) = &self.spawn {
             client = client.with_program(Rc::clone(spawn));
         }
@@ -725,7 +734,7 @@ impl Shell for BuiltIn {
         } else {
             earliest(second, keys)
         };
-        earliest(due, tip)
+        earliest(earliest(due, tip), self.blinker.due(now))
     }
 
     /// L'état du volume vu par le service des clés : le chemin unique du
@@ -808,6 +817,12 @@ pub(crate) trait App {
     /// question est posée dans l'interface).
     fn close(&mut self, _ui: &mut Ui<'static, 'static>) -> bool {
         true
+    }
+
+    /// Les images fixes de l'interface ([`jaspe_ui::Item::Image`]), prêtes à
+    /// être dessinées sous `look`. Par défaut : aucune.
+    fn images(&mut self, _look: Look) -> Option<&mut dyn Images> {
+        None
     }
 
     /// Tour du bureau sans événement : l'application suit un service
@@ -950,9 +965,16 @@ impl<A: App> UiClient<A> {
             glyphs: &mut self.glyphs,
             icons: &mut self.icons,
         };
-        let _ = self
-            .ui
-            .render(&mut buffer.canvas(), Point::ORIGIN, &region, &mut res);
+        let mut canvas = buffer.canvas();
+        let _ = match self.app.images(look) {
+            Some(images) => {
+                self.ui
+                    .render_with(&mut canvas, Point::ORIGIN, &region, &mut res, images)
+            }
+            None => self
+                .ui
+                .render(&mut canvas, Point::ORIGIN, &region, &mut res),
+        };
         #[cfg(test)]
         tests::SEEN.set(self.ui.text_boxes());
         region.bounds()

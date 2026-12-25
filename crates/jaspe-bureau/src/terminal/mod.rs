@@ -43,6 +43,7 @@ use jaspe_widgets::scroll::{Extent, ScrollBar, WIDTH as BAR, bar_rect};
 use jaspe_widgets::wipe;
 
 use keys::{MouseAction, MouseButton};
+use session::Closed;
 pub use session::{
     EchoSession, GridSize, Journal, JournalSession, MEMORY_JOURNAL_BYTES, MemoryJournal,
     TermSession,
@@ -57,7 +58,8 @@ pub const HISTORY: usize = 2000;
 /// Octets d'historique gardés, au plus : les 2 000 lignes d'une fenêtre de
 /// 80 colonnes en prennent 2,6 Mio (16 octets par cellule) ; dans une fenêtre
 /// plus large que 95 colonnes, cette borne vient la première. Un changement
-/// de largeur en tient deux un instant : 6,5 Mio au plus, écran compris.
+/// de largeur en tient deux un instant : voir
+/// [`Term::peak_bytes`].
 pub const HISTORY_BYTES: usize = 3 << 20;
 /// Octets lus du programme par tour, au plus : un programme bavard ne
 /// fige pas le bureau, il est lu en plusieurs tours.
@@ -71,10 +73,7 @@ const ENDED: &[u8] = "\r\n\x1b[0;2m[Programme terminé]\x1b[m\x1b[?25l".as_bytes
 
 /// Ce que la fenêtre dit à la place de ce que le verrouillage a effacé.
 const LOCKED: &[u8] =
-    "\x1b[0;2m[Fichiers verrouillés : le contenu de cette fenêtre est effacé]\x1b[m".as_bytes();
-/// Lectures jetées d'un coup au verrouillage, au plus : un programme qui ne
-/// cesse d'écrire est lu, et jeté, aux tours suivants.
-const PURGE_TURNS: usize = 64;
+    "\x1b[0;2m[Fichiers verrouillés : le programme de cette fenêtre est fermé]\x1b[m".as_bytes();
 
 /// Marge autour de la grille (unités), sauf à droite.
 const PAD: u32 = space::S;
@@ -270,10 +269,11 @@ pub struct Terminal {
     wheel: i32,
     /// Lignes par cran des réglages : de quoi retrouver les crans.
     lines: Rc<cell::Cell<u8>>,
+    /// De quoi relancer un programme à l'ouverture du volume.
+    spawn: Option<Rc<RefCell<crate::SpawnProgram>>>,
     ended: bool,
-    /// Volume verrouillé : le programme est lu et jeté, rien ne lui est
-    /// écrit, jusqu'à l'ouverture.
-    muted: bool,
+    /// Volume verrouillé : [`Closed`] tient la place du programme.
+    closed: bool,
     title: String,
     asks: Vec<ClientRequest>,
     scratch: Vec<u8>,
@@ -313,8 +313,9 @@ impl Terminal {
             held: None,
             wheel: 0,
             lines: Rc::new(cell::Cell::new(Mouse::default().lines)),
+            spawn: None,
             ended: false,
-            muted: false,
+            closed: false,
             title: String::new(),
             asks: Vec::new(),
             scratch: Vec::new(),
@@ -325,6 +326,13 @@ impl Terminal {
     #[must_use]
     pub fn with_wheel(mut self, lines: Rc<cell::Cell<u8>>) -> Self {
         self.lines = lines;
+        self
+    }
+
+    /// Le programme que la fenêtre relance à l'ouverture du volume.
+    #[must_use]
+    pub fn with_program(mut self, spawn: Rc<RefCell<crate::SpawnProgram>>) -> Self {
+        self.spawn = Some(spawn);
         self
     }
 
@@ -345,9 +353,6 @@ impl Terminal {
         // laisserait une copie de ce que le programme écrit.
         self.scratch.reserve_exact(READ_PER_TURN);
         self.session.read(&mut self.scratch, READ_PER_TURN);
-        if self.muted {
-            wipe(&mut self.scratch);
-        }
         let mut changed = !self.scratch.is_empty();
         if changed {
             self.term.input(&self.scratch);
@@ -389,7 +394,7 @@ impl Terminal {
 
     /// Donne `bytes` au programme et ramène la vue à l'écran vivant.
     fn send(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() || self.ended || self.muted {
+        if bytes.is_empty() || self.ended {
             return;
         }
         self.session.write(bytes);
@@ -402,6 +407,8 @@ impl Terminal {
         self.metrics = Some(metrics);
         self.size = size;
         let grid = metrics.grid(scale.size(size));
+        // Avant de redécouper : la copie de l'écran ne s'ajoute pas au pic.
+        self.drawn.clear();
         if grid != self.grid {
             self.grid = grid;
             self.term
@@ -411,7 +418,6 @@ impl Terminal {
             }
         }
         self.selection = None;
-        self.drawn.clear();
     }
 
     /// Ligne `at` du texte (historique puis écran).
@@ -766,18 +772,6 @@ impl Terminal {
         self.drawn.clear();
     }
 
-    /// Jette ce que le programme avait encore à dire.
-    fn purge(&mut self) {
-        for _ in 0..PURGE_TURNS {
-            self.scratch.reserve_exact(READ_PER_TURN);
-            self.session.read(&mut self.scratch, READ_PER_TURN);
-            if self.scratch.is_empty() {
-                break;
-            }
-            wipe(&mut self.scratch);
-        }
-    }
-
     /// Dessine ce qui a changé (tout si `whole`) ; rend la zone dessinée,
     /// en unités.
     fn draw(&mut self, buffer: &mut Surface, look: Look, whole: bool) -> Rect {
@@ -1129,22 +1123,30 @@ impl Client for Terminal {
         (!self.asks.is_empty()).then(|| self.asks.remove(0))
     }
 
+    /// Verrouillé, le programme est fermé, avec ce qu'il avait encore à dire ;
+    /// à l'ouverture, un neuf prend sa place, sauf s'il avait déjà fini.
     fn volume_locked(&mut self, locked: bool, buffer: &mut Surface, look: Look) -> Rect {
-        // Jamais dessinée : elle s'ouvre sur un volume déjà fermé, son
-        // programme n'a rien pu y lire.
-        let fresh = self.metrics.is_none();
-        if fresh || locked == self.muted || !self.shows_volume() {
+        if locked == self.closed || !self.shows_volume() {
             return Rect::EMPTY;
         }
-        self.purge();
-        self.muted = locked;
-        if !locked {
-            // La suite s'écrit sous la phrase, pas à son bout.
-            self.term.input(b"\r\n");
-            return self.draw(buffer, look, false);
+        self.closed = locked;
+        if locked {
+            self.session = Box::new(Closed);
         }
         self.forget();
-        self.term.input(LOCKED);
+        self.held = None;
+        if locked {
+            self.term.input(LOCKED);
+        } else if !self.ended {
+            let spawn = self.spawn.as_ref().and_then(|s| s.try_borrow_mut().ok());
+            if let Some(session) = spawn.and_then(|mut spawn| spawn()) {
+                self.session = session;
+                self.session.resize(self.grid);
+            } else {
+                self.ended = true;
+                self.term.input(ENDED);
+            }
+        }
         self.draw(buffer, look, true)
     }
 
@@ -1499,39 +1501,61 @@ mod tests {
         }
     }
 
-    /// Après le verrouillage, rien de ce que le programme avait encore à dire
-    /// ne paraît, ni avant ni après l'ouverture ; rien ne lui est écrit.
+    /// Verrouillé, le programme est fermé : rien n'en est lu, rien ne lui est
+    /// écrit, quoi qu'il ait encore à dire. À l'ouverture, un programme neuf
+    /// prend sa place, dans un terminal aux modes neufs.
     #[test]
-    fn a_locked_window_reads_and_shows_nothing_more() {
+    fn locking_closes_the_program_and_unlocking_starts_a_new_one() {
         let mut w = Win::new(3);
-        let say = |w: &Win, text: &str| {
-            w.talk
-                .borrow_mut()
-                .output
-                .extend_from_slice(text.as_bytes());
-        };
+        let old = Rc::clone(&w.talk);
+        let fresh = Rc::new(RefCell::new(Talk::default()));
+        let next = Rc::clone(&fresh);
+        w.t = w.t.with_program(Rc::new(RefCell::new(Box::new(move || {
+            Some(Box::new(Program(Rc::clone(&next))) as Box<dyn TermSession>)
+        }))));
         let secret = |w: &Win| w.t.term.text().concat().contains("secret");
-        // Plus que ce qui se lit en un tour.
-        say(&w, &"secret\r\n".repeat(READ_PER_TURN / 4));
+        w.says("\x1b[?1000h\x1b[?2004h");
+        // Plus que ce qu'une purge bornée viderait.
+        let flood = b"secret\r\n".repeat(700_000);
+        old.borrow_mut().output.extend_from_slice(&flood);
         w.t.volume_locked(true, &mut w.buffer, Look::default());
-        assert!(w.talk.borrow().output.is_empty(), "tout est jeté");
-        w.says("secret\r\n\x1b]0;secret\x07");
-        assert!(!secret(&w) && w.t.request().is_none());
+        assert_eq!(Rc::strong_count(&old), 2, "le programme est fermé");
+        w.says("");
         w.input(Input::Text('x'));
-        assert!(w.written().is_empty());
-        say(&w, "secret");
+        assert_eq!(old.borrow().output.len(), flood.len(), "rien n'est lu");
+        assert!(!secret(&w) && w.written().is_empty());
+        assert!(w.t.term.text().concat().contains("verrouillés"));
         w.t.volume_locked(false, &mut w.buffer, Look::default());
+        assert!(!w.t.term.modes().bracketed_paste && w.t.term.text().concat().is_empty());
+        fresh.borrow_mut().output.extend_from_slice(b"neuf");
         w.says("");
         assert!(!secret(&w));
-        w.says("neuf");
         assert!(w.t.term.text().concat().contains("neuf"), "il reprend");
-        // Ouverte sur un volume déjà fermé : elle n'en a rien pu lire.
+        w.input(Input::Text('x'));
+        assert_eq!(fresh.borrow().written, b"x");
+        assert!(old.borrow().written.is_empty());
+    }
+
+    /// Ouverte sur un volume déjà fermé, la fenêtre est muette d'emblée.
+    #[test]
+    fn a_window_opened_on_a_locked_volume_is_silent() {
         let talk = Rc::new(RefCell::new(Talk::default()));
+        talk.borrow_mut().output.extend_from_slice(b"secret");
         let (mut t, _) = terminal(Box::new(Program(Rc::clone(&talk))));
-        t.volume_locked(true, &mut w.buffer, Look::default());
-        talk.borrow_mut().output.extend_from_slice(b"neuf");
-        t.event(ClientEvent::Resized(w.size), &mut w.buffer, Look::default());
-        assert!(t.term.text().concat().contains("neuf"));
+        let mut buffer = Surface::new(MIN.width, MIN.height, Color::rgb(0, 0, 0)).unwrap();
+        t.volume_locked(true, &mut buffer, Look::default());
+        for event in [
+            ClientEvent::Resized(MIN),
+            ClientEvent::Input(Input::Text('x')),
+        ] {
+            t.event(event, &mut buffer, Look::default());
+        }
+        let text = t.term.text().concat();
+        assert!(!text.contains("secret") && text.contains("verrouillés"));
+        assert!(talk.borrow().written.is_empty());
+        // Rien pour le relancer : la fenêtre le dit.
+        t.volume_locked(false, &mut buffer, Look::default());
+        assert!(t.term.text().concat().contains("Programme terminé"));
     }
 
     /// Une copie faite dans un shell vient du volume : le verrouillage
@@ -1581,6 +1605,12 @@ mod tests {
         assert!(w.t.title.is_empty() && w.t.scratch.is_empty());
         // Le même titre, redit après, est bien redemandé au bureau.
         while w.t.request().is_some() {}
+        w.t = w.t.with_program({
+            let talk = Rc::clone(&w.talk);
+            Rc::new(RefCell::new(Box::new(move || {
+                Some(Box::new(Program(Rc::clone(&talk))) as Box<dyn TermSession>)
+            })))
+        });
         w.t.volume_locked(false, &mut w.buffer, Look::default());
         w.says("\x1b]0;secret.txt\x07");
         assert_eq!(

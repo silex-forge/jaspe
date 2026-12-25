@@ -12,7 +12,13 @@ use crate::cell::Cell;
 
 /// Octets de combinants gardés par cellule : au-delà, ils sont perdus (un
 /// programme qui n'écrirait qu'eux ferait sinon grandir une cellule sans fin).
-pub const MAX_MARKS_BYTES: usize = 64;
+pub const MAX_MARKS_BYTES: usize = 16;
+
+/// Ce qu'une cellule à combinants coûte dans la table, texte non compris, et
+/// ce que la table coûte dès la première : un nœud a onze places, à moitié
+/// prises au pire.
+const MARK_BYTES: usize = 3 * size_of::<(usize, Marks)>();
+const MARKS_BYTES: usize = 12 * size_of::<(usize, Marks)>();
 
 /// Combinants d'une cellule, mis à zéro quand ils partent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -98,15 +104,22 @@ impl Line {
         self.cells.len()
     }
 
-    /// Octets que la ligne occupe, tampons compris (approché pour les
+    /// Octets que la ligne occupe, tampons compris (majorés pour les
     /// combinants).
     pub fn bytes(&self) -> usize {
         let marks: usize = self
             .zerowidth
             .values()
-            .map(|m| m.0.capacity() + 2 * size_of::<(usize, Marks)>())
+            .map(|m| m.0.capacity() + MARK_BYTES)
             .sum();
+        let marks = marks + usize::from(marks > 0) * MARKS_BYTES;
         size_of::<Self>() + self.cells.capacity() * size_of::<Cell>() + marks
+    }
+
+    /// Ce que [`Line::bytes`] rend au plus pour `cols` cellules.
+    pub(crate) const fn max_bytes(cols: usize) -> usize {
+        let cell = size_of::<Cell>() + MAX_MARKS_BYTES + MARK_BYTES;
+        size_of::<Self>() + MARKS_BYTES + cols * cell
     }
 
     /// Aucune cellule ?

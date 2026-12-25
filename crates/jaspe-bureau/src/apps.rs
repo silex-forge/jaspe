@@ -105,7 +105,8 @@ pub struct Services {
     /// sans lui, le panneau Réseau dit qu'il manque.
     pub network: Option<Rc<RefCell<dyn Network>>>,
     /// Le programme d'un « Terminal » (un interpréteur de commandes sur un
-    /// pty), lancé à chaque fenêtre ; `None` (ou un refus) : la session du
+    /// pty), lancé à chaque fenêtre, et relancé dans chacune quand le volume
+    /// s'ouvre (son verrouillage ferme le programme) ; `None` (ou un refus) : la session du
     /// journal si la plateforme en donne un, sinon une session d'écho.
     pub terminal: Option<SpawnProgram>,
     /// Le journal du système, lu par « Terminal » quand il n'a pas de
@@ -219,6 +220,8 @@ impl AppList for Catalog {
 pub(crate) struct BuiltIn {
     assets: Assets,
     services: Services,
+    /// Le programme d'un « Terminal », que ses fenêtres relancent.
+    spawn: Option<Rc<RefCell<SpawnProgram>>>,
     slot: OpenSlot,
     /// Ce que « Fichiers » a copié ou coupé, partagé entre ses fenêtres.
     clip: ClipSlot,
@@ -259,6 +262,7 @@ impl BuiltIn {
         let clock: monitor::Clock = Rc::default();
         Self {
             assets,
+            spawn: services.terminal.take().map(|s| Rc::new(RefCell::new(s))),
             services,
             slot: Rc::new(RefCell::new(None)),
             clip: ClipSlot::default(),
@@ -289,12 +293,18 @@ impl BuiltIn {
 
     /// Interface d'un texte : marges larges, contenu à sa taille.
     fn ui(&self) -> Result<Ui<'static, 'static>, UiError> {
-        self.ui_with(Space::L, Space::M, Align::Start)
+        self.ui_with(Space::L, Space::M, Align::Start, false)
+    }
+
+    /// Interface d'une surface du système : elle défile si l'écran est trop
+    /// petit pour elle.
+    fn system_ui(&self) -> Result<Ui<'static, 'static>, UiError> {
+        self.ui_with(Space::L, Space::M, Align::Start, true)
     }
 
     /// Interface d'une liste : marges fines, contenu sur toute la largeur.
     fn list_ui(&self) -> Result<Ui<'static, 'static>, UiError> {
-        self.ui_with(Space::S, Space::S, Align::Stretch)
+        self.ui_with(Space::S, Space::S, Align::Stretch, false)
     }
 
     fn ui_with(
@@ -302,11 +312,13 @@ impl BuiltIn {
         padding: Space,
         gap: Space,
         align: Align,
+        scroll: bool,
     ) -> Result<Ui<'static, 'static>, UiError> {
         let mut root = Style::new(Kind::Stack(Axis::Vertical));
         root.padding = Edges::all(padding);
         root.gap = gap;
         root.align = align;
+        root.scroll = scroll;
         let mut ui = Ui::new(self.assets.fonts, root)?;
         ui.set_atlas(self.assets.atlas.clone());
         ui.set_icon_draw(crate::draw_logo);
@@ -460,7 +472,7 @@ impl BuiltIn {
     /// « Terminal », devant le programme de la plateforme, ou le journal,
     /// ou une session d'écho.
     fn terminal(&mut self) -> Option<Launched> {
-        let program = self.services.terminal.as_mut().and_then(|spawn| spawn());
+        let program = self.spawn.as_ref().and_then(|s| (s.borrow_mut())());
         // Sans programme, la fenêtre dit ce qu'elle montre.
         let name = if program.is_none() && self.services.journal.is_some() {
             "Journal du système"
@@ -472,8 +484,11 @@ impl BuiltIn {
             (None, Some(journal)) => Box::new(JournalSession::new(journal())),
             (None, None) => Box::new(EchoSession::new()),
         };
-        let client = Terminal::new(session, Rc::clone(&self.clipboard))?
+        let mut client = Terminal::new(session, Rc::clone(&self.clipboard))?
             .with_wheel(Rc::clone(&self.follower.lines));
+        if let Some(spawn) = &self.spawn {
+            client = client.with_program(Rc::clone(spawn));
+        }
         Some(Launched {
             app: String::from(name),
             title: String::new(),
@@ -489,7 +504,7 @@ impl BuiltIn {
     fn unlock(&self) -> Option<Launched> {
         let keys = Rc::clone(self.services.keys.as_ref()?);
         let state = keys.try_borrow_mut().ok()?.state().ok()?;
-        let mut ui = self.ui().ok()?;
+        let mut ui = self.system_ui().ok()?;
         let app = UnlockApp::open(
             &mut ui,
             keys,
@@ -512,7 +527,7 @@ impl BuiltIn {
     /// surface du système, sur un volume ouvert.
     fn security(&self) -> Option<Launched> {
         let keys = Rc::clone(self.services.keys.as_ref()?);
-        let mut ui = self.ui().ok()?;
+        let mut ui = self.system_ui().ok()?;
         let app = UnlockApp::open_security(
             &mut ui,
             keys,
@@ -542,7 +557,7 @@ impl BuiltIn {
 
     /// La confirmation d'arrêt, surface du système.
     fn power(&self) -> Option<Launched> {
-        let mut ui = self.ui().ok()?;
+        let mut ui = self.system_ui().ok()?;
         let app = power::PowerApp::open(&mut ui).ok()?;
         Some(Launched {
             app: String::from("Éteindre"),
@@ -1222,6 +1237,46 @@ pub(crate) mod tests {
             autostart: &[],
         };
         BuiltIn::new(Assets { fonts, atlas }, Services::default(), &setup)
+    }
+
+    /// Une surface du système plus petite que son contenu défile : ce qui prend
+    /// le clavier est amené tout entier dans la fenêtre.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, keyboard_focus_reveals_the_widget (jaspe-ui) parcourt le même défilement"
+    )]
+    fn a_system_surface_scrolls_to_what_has_the_keyboard_on_a_tiny_screen() {
+        use jaspe_ui::{Mods, NoClipboard};
+        let tiny = Size::new(160, 58);
+        let desk = built_in();
+        let mut power = desk.system_ui().unwrap();
+        power::PowerApp::open(&mut power).unwrap();
+        let keys = crate::fake::MemoryKeys::locked("pierre à feu", crate::fake::SAMPLE_RECOVERY);
+        let mut phrase = desk.system_ui().unwrap();
+        UnlockApp::open(
+            &mut phrase,
+            Rc::new(RefCell::new(keys)),
+            crate::keys::KeyState::Locked,
+            desk.wake.clone(),
+            None,
+        )
+        .unwrap();
+        for ui in [&mut power, &mut phrase] {
+            let mut seen = std::collections::BTreeSet::new();
+            for _ in 0..8 {
+                let mut work = ui.default_work();
+                ui.frame(tiny, &mut work).unwrap();
+                let tab = Input::KeyDown(jaspe_ui::Key::Tab, Mods::NONE);
+                ui.dispatch(tab, &mut NoClipboard, &mut work).unwrap();
+                ui.frame(tiny, &mut work).unwrap();
+                let id = ui.focused().unwrap();
+                let r = ui.rect(id).unwrap();
+                assert!(r.y0() >= 0 && r.y1() <= 58, "{r:?}");
+                seen.insert(std::format!("{id:?}"));
+            }
+            assert!(seen.len() >= 2, "{seen:?}");
+        }
     }
 
     /// Verrouillé, « Fichiers » ne garde aucune copie des noms dans le magasin

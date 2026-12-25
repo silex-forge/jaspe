@@ -70,6 +70,16 @@ impl Term {
         }
     }
 
+    /// Octets qu'un terminal de `cols` × `rows` cellules demande au tas, au
+    /// plus, avec un historique de `history` octets, changement de largeur
+    /// compris (`cols` : la plus grande des deux) : deux historiques, trois
+    /// écrans (le principal, le même redécoupé, l'alternatif) dont chaque
+    /// cellule porte tous ses combinants, et un mébioctet pour le reste.
+    #[must_use]
+    pub const fn peak_bytes(cols: usize, rows: usize, history: usize) -> usize {
+        2 * history + 3 * rows * Line::max_bytes(cols) + (1 << 20)
+    }
+
     /// Redécoupe l'historique et l'écran principal à `cols` colonnes et rend,
     /// pour chaque curseur, sa nouvelle position (ligne, colonne) dans la grille.
     /// Le premier curseur (le vivant) borne les rangées reprises ; un suivant

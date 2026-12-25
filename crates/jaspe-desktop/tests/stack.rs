@@ -484,3 +484,27 @@ fn an_excessive_minimum_is_bounded() {
         assert!(s.open_fixed(Size::new(1, 1), Size::new(min, min)).is_some());
     }
 }
+
+/// Un écran plus petit que la plus petite fenêtre : elle s'y réduit, elle n'en
+/// sort pas, qu'elle s'y ouvre ou qu'il rapetisse ; un glissement n'y change rien.
+#[test]
+fn a_tiny_screen_shrinks_even_the_smallest_window() {
+    let tiny = Rect::from_ltrb(0, 0, 160, 90);
+    let size = Size::new(400, 300);
+    let mut opened = Stack::new(tiny, Dir::Ltr);
+    let mut shrunk = stack();
+    let ids = [&mut opened, &mut shrunk].map(|s| {
+        [
+            s.open(size, size).unwrap(),
+            s.open_fixed(size, size).unwrap(),
+        ]
+    });
+    shrunk.set_area(tiny, Dir::Ltr);
+    for (s, ids) in [opened, shrunk].iter_mut().zip(ids) {
+        for id in ids {
+            assert_eq!(s.rect(id), Some(tiny));
+        }
+        s.move_to(ids[1], Point::new(500, 500));
+        assert_eq!(s.rect(ids[1]), Some(tiny));
+    }
+}

@@ -128,6 +128,9 @@ pub(crate) struct Follower {
     pub(crate) preview: Rc<Cell<Option<Preference>>>,
     /// L'essai déjà appliqué.
     previewed: Option<Preference>,
+    /// La dernière échelle enregistrée connue : elle revient après un essai,
+    /// que le magasin réponde ou non.
+    scale: Option<Preference>,
     /// Lignes par cran de molette, partagées avec les terminaux.
     pub(crate) lines: Rc<Cell<u8>>,
 }
@@ -140,12 +143,27 @@ impl Follower {
             double_click: Rc::default(),
             preview: Rc::default(),
             previewed: None,
+            scale: None,
             lines: Rc::new(Cell::new(Mouse::default().lines)),
         }
     }
 
     /// Ce qui a changé depuis le dernier tour.
     pub(crate) fn changes(&mut self, out: &mut Vec<Preference>) {
+        self.stored(out);
+        let scale = |p: &&Preference| matches!(p, Preference::Scale(_));
+        let stored = out.iter().rfind(scale).copied();
+        self.scale = stored.or(self.scale);
+        // L'essai passe après l'enregistrée, qui revient quand il finit.
+        let preview = self.preview.get();
+        if preview != self.previewed || (preview.is_some() && stored.is_some()) {
+            out.extend(preview.or(self.scale));
+        }
+        self.previewed = preview;
+    }
+
+    /// Ce que le magasin a changé.
+    fn stored(&mut self, out: &mut Vec<Preference>) {
         // Occupé (une application l'appelle) : au prochain tour.
         let Ok(mut settings) = self.settings.try_borrow_mut() else {
             return;
@@ -180,20 +198,6 @@ impl Follower {
                 self.lines.set(*lines);
             }
         }
-        // L'essai passe après l'enregistrée, qui revient quand il finit.
-        let preview = self.preview.get();
-        if preview.is_some() {
-            let scale = |p: &Preference| matches!(p, Preference::Scale(_));
-            if preview != self.previewed || out.iter().any(scale) {
-                out.extend(preview);
-            }
-        } else if self.previewed.is_some() {
-            let Ok(stored) = settings.get(SCALE) else {
-                return;
-            };
-            out.extend(change(SCALE, &stored));
-        }
-        self.previewed = preview;
     }
 }
 
@@ -344,6 +348,24 @@ mod tests {
         set("1");
         follower.preview.set(None);
         assert_eq!(turn(&mut follower).last(), Some(&scale(1)));
+    }
+
+    /// L'essai finit même si le magasin ne répond plus : l'échelle d'avant,
+    /// retenue ici, revient au même tour.
+    #[test]
+    fn a_silent_store_does_not_delay_the_end_of_a_preview() {
+        let mut follower = Follower::new(fresh());
+        let mut out = Vec::new();
+        follower.changes(&mut out);
+        let scale = |n| Preference::Scale(Scale::new(n));
+        follower.preview.set(Some(scale(2)));
+        follower.changes(&mut out);
+        assert_eq!(out.last(), Some(&scale(2)));
+        follower.settings = Rc::new(RefCell::new(Client::new(Unreachable)));
+        follower.preview.set(None);
+        out.clear();
+        follower.changes(&mut out);
+        assert_eq!(out, [Preference::Scale(None)]);
     }
 
     /// Le délai de double-clic va aux fenêtres, dès le tour suivant.

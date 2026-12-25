@@ -45,6 +45,19 @@ pub trait TermSession {
     }
 }
 
+/// La place d'un programme fermé : rien à lire, rien n'est gardé de ce qui
+/// lui est écrit.
+pub(crate) struct Closed;
+
+impl TermSession for Closed {
+    fn read(&mut self, _: &mut Vec<u8>, _: usize) {}
+    fn write(&mut self, _: &[u8]) {}
+    fn resize(&mut self, _: GridSize) {}
+    fn ended(&self) -> bool {
+        false
+    }
+}
+
 /// Octets en attente d'une session d'écho, au plus : au-delà, ce qui est
 /// tapé est perdu (personne ne lit).
 const ECHO_PENDING: usize = 64 << 10;

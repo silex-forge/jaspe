@@ -294,9 +294,10 @@ fn each_erase_sequence_wipes_the_history() {
     }
 }
 
-/// Changer de largeur ne coûte jamais plus que l'historique d'avant, celui
-/// d'après et un demi-mébioctet (écran, file, ligne logique en cours) : lignes
-/// courtes qu'on élargit, ligne interminable, lignes pleines qu'on rétrécit.
+/// Un terminal ne demande jamais plus que [`jaspe_vt::Term::peak_bytes`], tout
+/// compris (écrans, historiques, tampons), même en changeant de largeur :
+/// lignes courtes ou sans fin, élargies ou rétrécies, combinants sur chaque
+/// cellule des deux écrans et de l'historique.
 #[test]
 fn a_change_of_width_has_a_bounded_peak() {
     const HISTORY: usize = jaspe_bureau::terminal::HISTORY_BYTES;
@@ -304,23 +305,39 @@ fn a_change_of_width_has_a_bounded_peak() {
     let short = "court\r\n".repeat(3000);
     let endless = "x".repeat(400_000);
     let accents = "e\u{301}漢".repeat(100_000);
-    for (name, said, from, to) in [
-        ("courtes, élargies", &short, 80, 320),
-        ("interminable, élargie", &endless, 80, 320),
-        ("interminable, rétrécie", &endless, 320, 80),
-        ("accents et larges", &accents, 80, 200),
-        ("courtes, rétrécies", &short, 320, 20),
+    let dense = format!("e{}", "\u{301}".repeat(40)).repeat(320 * 160);
+    let both = format!("{dense}\x1b[?1049h{dense}");
+    for (name, said, (from, rows), to) in [
+        ("courtes, élargies", &short, (80, 24), 320),
+        ("interminable, élargie", &endless, (80, 24), 320),
+        ("interminable, rétrécie", &endless, (320, 24), 80),
+        ("accents et larges", &accents, (80, 24), 200),
+        ("courtes, rétrécies", &short, (320, 24), 20),
+        ("denses, 80 × 24", &both, (80, 24), 100),
+        ("denses, rétrécies", &both, (320, 160), 200),
+        ("denses, élargies", &both, (200, 160), 320),
+        (
+            "un combinant par ligne",
+            &"e\u{301}\r\n".repeat(3000),
+            (80, 24),
+            320,
+        ),
     ] {
-        let mut term = jaspe_vt::Term::new(from, 24, 2000);
-        term.limit_scrollback_bytes(HISTORY);
-        term.input(said.as_bytes());
-        let before = term.scrollback().bytes();
         let start = LIVE.load(Ordering::Relaxed);
         PEAK.store(start, Ordering::Relaxed);
-        term.resize(to, 24);
-        let peak = PEAK.load(Ordering::Relaxed) - start + before;
-        println!("{name} : {before} o gardés, pic {peak} o");
+        let mut term = jaspe_vt::Term::new(from, rows, 2000);
+        term.limit_scrollback_bytes(HISTORY);
+        for part in said
+            .as_bytes()
+            .chunks(jaspe_bureau::terminal::READ_PER_TURN)
+        {
+            term.input(part);
+        }
+        term.resize(to, rows);
+        let peak = PEAK.load(Ordering::Relaxed) - start;
+        let bound = jaspe_vt::Term::peak_bytes(from.max(to), rows, HISTORY);
+        println!("{name} : pic {peak} o gardés sous {bound}");
         assert!(term.scrollback().bytes() <= HISTORY);
-        assert!(peak <= 2 * HISTORY + (512 << 10), "{name} : pic {peak} o");
+        assert!(peak <= bound, "{name} : pic {peak} o, borne {bound}");
     }
 }

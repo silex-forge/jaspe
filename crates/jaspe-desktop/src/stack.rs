@@ -29,7 +29,8 @@ pub const CORNER: i32 = 16;
 /// Largeur de barre de titre gardée dans la zone des fenêtres (px) : une
 /// fenêtre ne peut pas être poussée hors d'atteinte.
 pub const KEEP: i32 = 64;
-/// Plus petite fenêtre : largeur et hauteur (px).
+/// Plus petite fenêtre : largeur et hauteur (px), ou la zone des fenêtres si
+/// elle est encore plus petite.
 pub const MIN_SIZE: (u32, u32) = (240, 120);
 /// Plus grand côté d'une fenêtre (px) : celui d'un canevas.
 pub const MAX_SIDE: u32 = 16_384;
@@ -180,8 +181,8 @@ impl Stack {
                 self.fit(s.rect)
             };
             let min = Size::new(
-                s.min.width.min(area.width().max(MIN_SIZE.0)),
-                s.min.height.min(area.height().max(MIN_SIZE.1)),
+                s.min.width.min(area.width().max(1)),
+                s.min.height.min(area.height().max(1)),
             );
             if let Some(s) = self.slots.get_mut(i) {
                 s.rect = rect;
@@ -334,8 +335,7 @@ impl Stack {
             return None;
         }
         // Le minimum ne dépasse ni la zone, ni ce qu'une fenêtre peut être.
-        let least =
-            |min: u32, floor: u32, area: u32| min.max(floor).min(area.max(floor)).min(MAX_SIDE);
+        let least = |min: u32, floor: u32, area: u32| min.max(floor).min(area.max(1)).min(MAX_SIDE);
         let min = Size::new(
             least(min.width, MIN_SIZE.0, self.area.width()),
             least(min.height, MIN_SIZE.1, self.area.height()),
@@ -708,13 +708,12 @@ impl Stack {
     }
 
     /// Rectangle de taille `size` tout entier dans la zone, au plus près de
-    /// `origin` : rétréci s'il est plus grand qu'elle (jamais sous
-    /// [`MIN_SIZE`]).
+    /// `origin` : rétréci s'il est plus grand qu'elle.
     fn fit_at(&self, origin: Point, size: Size) -> Rect {
         let a = self.area;
         let size = Size::new(
-            size.width.min(a.width().max(MIN_SIZE.0)),
-            size.height.min(a.height().max(MIN_SIZE.1)),
+            size.width.min(a.width().max(1)),
+            size.height.min(a.height().max(1)),
         );
         let last = |end: i32, side: u32, start: i32| end.saturating_sub(px(side)).max(start);
         let x = origin.x.clamp(a.x0(), last(a.x1(), size.width, a.x0()));

@@ -1409,8 +1409,11 @@ impl SettingsApp {
                 self.rebuild(ui, def);
                 return;
             }
-            if self.try_scale(ui, &value) {
-                return;
+            match self.try_scale(ui, &value) {
+                Ok(true) => return,
+                Ok(false) => {}
+                // Sans l'échelle d'avant, rien ne pourrait revenir.
+                Err(e) => return self.refuse(ui, def, e),
             }
         }
         self.store(ui, def, &value);
@@ -1425,12 +1428,14 @@ impl SettingsApp {
             .map_or(Err(Error::Link), |mut s| s.set(def.id, value));
         match done {
             Ok(()) => self.say_keeping(ui),
-            Err(e) => {
-                set_label(ui, self.note, &refusal(e));
-                let _ = ui.set_hidden(self.note, false);
-                self.rebuild(ui, def);
-            }
+            Err(e) => self.refuse(ui, def, e),
         }
+    }
+
+    fn refuse(&mut self, ui: &mut Ui<'static, 'static>, def: &'static KeyDef, e: Error) {
+        set_label(ui, self.note, &refusal(e));
+        let _ = ui.set_hidden(self.note, false);
+        self.rebuild(ui, def);
     }
 
     /// Pourquoi l'échelle `value` ne tient pas sur cet écran ; `None` si
@@ -1467,17 +1472,17 @@ impl SettingsApp {
 
     /// Montre l'échelle `now` sans l'enregistrer : elle est à l'essai jusqu'à
     /// une réponse, ou jusqu'à [`TRIAL_MS`]. `false` si elle ne change rien à
-    /// l'écran, ou si le magasin ne répond pas : rien à confirmer.
-    fn try_scale(&mut self, ui: &mut Ui<'static, 'static>, now: &Value) -> bool {
+    /// l'écran : rien à confirmer. Refusée si celle d'avant ne se lit pas.
+    fn try_scale(&mut self, ui: &mut Ui<'static, 'static>, now: &Value) -> Result<bool, Error> {
         self.end_trial();
-        let stored = self.settings.try_borrow_mut().map(|mut s| s.get(SCALE));
-        let before = match stored {
-            Ok(Ok(before)) if self.applied(&before) != self.applied(now) => before,
-            _ => {
-                let _ = ui.set_hidden(self.question.0, true);
-                return false;
-            }
-        };
+        let _ = ui.set_hidden(self.question.0, true);
+        let before = self
+            .settings
+            .try_borrow_mut()
+            .map_or(Err(Error::Link), |mut s| s.get(SCALE))?;
+        if self.applied(&before) == self.applied(now) {
+            return Ok(false);
+        }
         self.context.preview.set(crate::prefs::change(SCALE, now));
         self.say_keeping(ui);
         self.trial = Some(Trial {
@@ -1489,7 +1494,7 @@ impl SettingsApp {
         self.context.wait.set(true);
         self.ask_trial(ui);
         let _ = ui.set_hidden(self.question.0, false);
-        true
+        Ok(true)
     }
 
     /// L'essai finit : le bureau revient à l'échelle enregistrée.
@@ -2558,6 +2563,46 @@ mod tests {
         let enter = Input::KeyDown(Key::Enter, jaspe_ui::Mods::NONE);
         assert!(app.input(&mut ui, enter));
         assert_eq!(late(&mut ui, &mut app), two);
+    }
+
+    /// Un magasin qui ne rend pas l'échelle d'avant n'en reçoit pas de
+    /// neuve : sans elle, rien ne pourrait revenir, donc rien à essayer.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle"
+    )]
+    fn a_scale_is_not_written_when_the_stored_one_cannot_be_read() {
+        struct Blind(Rc<Cell<bool>>);
+        impl Settings for Blind {
+            fn get(&mut self, _: &str) -> Result<Value, Error> {
+                Err(Error::Link)
+            }
+            fn set(&mut self, _: &str, _: &Value) -> Result<(), Error> {
+                self.0.set(true);
+                Ok(())
+            }
+            fn reset(&mut self, _: &str) -> Result<(), Error> {
+                Ok(())
+            }
+            fn subscribe(&mut self, _: &str) -> Result<u32, Error> {
+                Ok(0)
+            }
+            fn changes(&mut self, _: u32, _: &mut Vec<(String, Value)>) -> Result<(), Error> {
+                Ok(())
+            }
+            fn keeping(&mut self) -> Result<Keeping, Error> {
+                Ok(Keeping::Disk)
+            }
+        }
+        let (mut ui, mut app) = on_screen(Size::new(1920, 1200));
+        let written = Rc::new(Cell::new(false));
+        app.settings = Rc::new(RefCell::new(Blind(Rc::clone(&written))));
+        let def = SettingsApp::key(SCALE).unwrap();
+        app.write(&mut ui, def, Value::Choice("2".into()));
+        assert!(!written.get());
+        assert_eq!(tried(&app), None);
+        assert_eq!(ui.hidden(app.note), Some(false), "le refus est dit");
     }
 
     /// Une échelle où cette fenêtre ne tiendrait plus est refusée, et dit

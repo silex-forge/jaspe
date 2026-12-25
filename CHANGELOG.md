@@ -2,6 +2,16 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.78.2 — 2026-12-25 · « Shell neuf après le verrou »
+
+Sujet sensible (contenu gardé en mémoire, chemin de confiance). Suites de la relecture de 0.78.1.
+
+- **Verrouiller ferme le programme de chaque « Terminal »** : rien n'en est plus lu, rien ne peut réapparaître, quoi qu'il ait eu en attente. À l'ouverture du volume, la fenêtre en lance un neuf, dans un terminal remis à neuf. Une commande en cours est donc perdue au verrouillage.
+- **Corrigé : un « Terminal » ouvert volume fermé** montrait son programme et lui transmettait les frappes ; il est muet d'emblée.
+- **Borne de mémoire du Terminal** : les 6,5 Mio de 0.78.1 oubliaient les écrans. `Term::peak_bytes` compte tout : 7,8 Mio à 80 × 24, 26 Mio à 320 × 160 rempli d'accents, essayé avec des accents sur chaque cellule. Une cellule en garde 16 octets au plus (64 avant).
+- **Échelle** : refusée, et dit, si l'ancienne ne se lit pas ; elle était alors enregistrée sans confirmation. À la fin d'un essai, l'ancienne revient même si le magasin ne répond plus.
+- **Écran plus petit que 240 × 120** : aucune fenêtre n'en déborde ; les dialogues du système y défilent jusqu'à ce qui a le clavier.
+
 ## 0.78.1 — 2026-12-25 · « Rien après le verrou »
 
 Sujet sensible (contenu gardé en mémoire, chemin de confiance). Suites de la relecture de 0.76.1 à 0.78.0.

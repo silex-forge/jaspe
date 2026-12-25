@@ -238,5 +238,13 @@ mod tests {
         sb.extend(vec![line('g'), line('h')]);
         sb.limit_bytes(one);
         assert_eq!((sb.len(), sb.get(0).unwrap().text().as_str()), (1, "h "));
+        // De nouvelles bornes : la suite d'une ligne enroulée part avec elle.
+        let mut sb = Scrollback::new(100);
+        let mut start = line('i');
+        start.wrapped = true;
+        sb.extend(vec![start, line('j'), line('k')]);
+        sb.shrink_whole(2, usize::MAX);
+        assert_eq!((sb.len(), sb.bytes()), (1, one));
+        assert_eq!(sb.into_lines().next().unwrap().text(), "k ");
     }
 }

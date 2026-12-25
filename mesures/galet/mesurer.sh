@@ -48,6 +48,9 @@ printf '%-28s %8d o (plafond %d)\n' "boot (UEFI)" "$SIZE_boot" "$PLAFOND_BOOT"
 RUSTFLAGS="-C link-arg=--entry=efi_main -C relocation-model=static" \
     cargo build --quiet --release --target x86_64-unknown-none --target-dir target/boot-none --features boot
 n=$(stat -c %s target/boot-none/x86_64-unknown-none/release/galet-mesure)
-PLAFOND_BOOT_NONE=173080  # mesure 167 960 o (0.38.0) + 5 120 o
+# 0.78.0 : 173 000 o avant, 173 512 o après : la mise en page fait céder la
+# zone qui défile avant ses voisines (textes superposés dans une petite
+# fenêtre). Relevé de 512 o, la marge reste de 80 o.
+PLAFOND_BOOT_NONE=173592
 printf '%-28s %8d o (plafond %d)\n' "boot (nu, ELF)" "$n" "$PLAFOND_BOOT_NONE"
 [[ $n -le $PLAFOND_BOOT_NONE ]] || { echo "profil boot (nu) au-delà de son plafond" >&2; exit 1; }

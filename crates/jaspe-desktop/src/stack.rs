@@ -161,7 +161,8 @@ impl Stack {
     }
 
     /// Change la zone des fenêtres ou le sens : les fenêtres agrandies la
-    /// suivent, les autres sont ramenées à portée.
+    /// suivent, les autres sont ramenées tout entières dedans, rétrécies si
+    /// elles sont plus grandes qu'elle.
     pub fn set_area(&mut self, area: Rect, dir: Dir) {
         self.damage.add(self.area);
         self.damage.add(area);
@@ -171,13 +172,21 @@ impl Stack {
             let Some(s) = self.slots.get(i).copied().filter(|s| s.live) else {
                 continue;
             };
-            let rect = if s.restore.is_some() {
+            // Le rectangle à rendre d'une fenêtre agrandie tient lui aussi.
+            let restore = s.restore.map(|r| self.fit(r));
+            let rect = if restore.is_some() {
                 area
             } else {
-                self.reach(s.rect)
+                self.fit(s.rect)
             };
+            let min = Size::new(
+                s.min.width.min(area.width().max(MIN_SIZE.0)),
+                s.min.height.min(area.height().max(MIN_SIZE.1)),
+            );
             if let Some(s) = self.slots.get_mut(i) {
                 s.rect = rect;
+                s.restore = restore;
+                s.min = min;
             }
         }
     }
@@ -684,6 +693,20 @@ impl Stack {
             }
             None => self.set_focus(None),
         }
+    }
+
+    /// `rect` tout entier dans la zone, au plus près de sa place : rétréci
+    /// s'il est plus grand qu'elle (jamais sous [`MIN_SIZE`]).
+    fn fit(&self, rect: Rect) -> Rect {
+        let a = self.area;
+        let size = Size::new(
+            rect.width().min(a.width().max(MIN_SIZE.0)),
+            rect.height().min(a.height().max(MIN_SIZE.1)),
+        );
+        let last = |end: i32, side: u32, start: i32| end.saturating_sub(px(side)).max(start);
+        let x = rect.x0().clamp(a.x0(), last(a.x1(), size.width, a.x0()));
+        let y = rect.y0().clamp(a.y0(), last(a.y1(), size.height, a.y0()));
+        Rect::from_origin_size(Point::new(x, y), size)
     }
 
     /// Ramène `rect` à portée ([`Stack::reach_at`]).

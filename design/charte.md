@@ -718,7 +718,7 @@ Au survol, une infobulle dit l'accès en mots : « Accès : Projets (lecture et 
 ### 6.14 Jauge, curseur, compteur, segment, puce de port
 
 - **Jauge** de quota : 8 px, pans de 2, fond `champ`, contour `bordure_forte`, remplissage `encre` depuis le début. Quand elle atteint 90 %, le remplissage passe en `danger`, accompagné du texte « Presque plein ». Toujours suivie de la valeur en mots (« 195 Mo utilisés ») et de ce qui arrive à la limite.
-- **Curseur** : piste de 4 px `bordure_forte`, partie faite en `encre`, poignée de 16 px (cible de 24). Flèches ±1 pas, Page ±10 %.
+- **Curseur** : piste de 4 px `bordure_forte`, partie faite en `encre`, poignée de 16 px (cible de 24). Flèches ±1 pas, Page ±10 %, Début et Fin aux bornes. Livré en 0.78.0 (`Slider`) : toujours suivi de sa valeur en texte, appliquée pendant le glissement.
 - **Compteur** : − / valeur avec unité / +, chaque bouton de 32. La valeur est éditable au clavier.
 - **Segment** : choix exclusif à 2 à 4 options, en remplacement des interrupteurs. Option choisie : `selection` + arête basse 2 px `encre` + 600.
 - **Puce de port** : 24 px, `code_petit` (« TCP 22 »), bouton retirer de 24. En erreur : contour `danger` et message.

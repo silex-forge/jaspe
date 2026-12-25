@@ -255,13 +255,40 @@ fn maximizing_fills_the_area_and_restores_the_rectangle() {
     assert_eq!(s.rect(w).unwrap(), wide);
     assert!(s.toggle_maximize(w));
     assert_eq!(s.rect(w).unwrap(), before);
-    // Une zone plus petite ramène les fenêtres à portée.
+    // Une zone plus petite ramène les fenêtres tout entières dedans.
     s.move_to(w, Point::new(1500, 900));
-    s.set_area(Rect::from_ltrb(56, 0, 800, 600), Dir::Ltr);
+    let small = Rect::from_ltrb(56, 0, 800, 600);
+    s.set_area(small, Dir::Ltr);
+    let r = s.rect(w).unwrap();
+    assert_eq!(r.size(), before.size(), "elle y tient : même taille");
+    assert_eq!((r.x1(), r.y1()), (800, 600), "au plus près d'où elle était");
+    check(&s);
+}
+
+/// L'écran rétrécit (échelle agrandie, autre mode) : aucune fenêtre n'en
+/// sort, même plus grande que lui, réduite dans le panneau ou agrandie.
+#[test]
+fn no_window_leaves_a_smaller_area() {
+    let mut s = stack();
+    let min = Size::new(700, 500);
+    let big = s.open(Size::new(900, 600), min).unwrap();
+    let hidden = open(&mut s, 800, 400);
+    let maximized = s.open(Size::new(900, 600), min).unwrap();
+    assert!(s.minimize(hidden));
+    assert!(s.toggle_maximize(maximized));
+    let small = Rect::from_ltrb(56, 0, 640, 400);
+    s.set_area(small, Dir::Ltr);
     assert_eq!(
-        s.rect(w).unwrap().origin(),
-        Point::new(800 - KEEP, 600 - TITLE_BAR)
+        s.rect(big),
+        Some(small),
+        "plus grande que la zone : la zone"
     );
+    assert_eq!(s.rect(maximized), Some(small));
+    assert!(s.focus(hidden));
+    assert!(small.contains_rect(&s.rect(hidden).unwrap()));
+    // Rendue à sa taille, une fenêtre agrandie tient aussi.
+    assert!(s.toggle_maximize(maximized));
+    assert!(small.contains_rect(&s.rect(maximized).unwrap()));
     check(&s);
 }
 

@@ -11,7 +11,9 @@ use std::rc::Rc;
 use common::{Bench, pnm, setup_for};
 use jaspe_bureau::{HARDWARE, Keeping, SETTINGS, Services, Settings};
 use jaspe_geom::Size;
-use jaspe_reglages::silex::{CLOCK, DESKTOP, SCHEMAS, SCHEME, SETTINGS_APP, THEME};
+use jaspe_reglages::silex::{
+    CLOCK, DESKTOP, POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SETTINGS_APP, THEME,
+};
 use jaspe_reglages::{Access, Client, Local, Service, Store, Value};
 use jaspe_testkit::assert_digest;
 use jaspe_theme::{Scheme, Theme};
@@ -215,36 +217,174 @@ fn without_a_service_it_says_so_and_about_opens_the_hardware() {
 }
 
 /// Affichage, au clavier : Début mène à « Réseau », la flèche à
+/// Réglages seul, sur un écran de `screen` pixels.
+fn on_screen(
+    screen: Size,
+) -> (
+    Bench,
+    jaspe_bureau::Session<'static, 'static>,
+    Rc<RefCell<dyn Settings>>,
+) {
+    let (_store, settings) = service(None);
+    let mut setup = setup_for(screen, Theme::Dark);
+    setup.autostart = &[SETTINGS];
+    let services = Services {
+        settings: Some(Rc::clone(&settings)),
+        ..Services::default()
+    };
+    let mut session = jaspe_bureau::session_with(setup, services).unwrap();
+    let mut bench = Bench::sized(screen);
+    session.run(&mut bench).unwrap();
+    (bench, session, settings)
+}
+
+/// Chaque fenêtre est tout entière dans la zone des fenêtres.
+fn all_inside(session: &jaspe_bureau::Session<'_, '_>) {
+    let stack = session.desktop().seat().stack();
+    for id in stack.order() {
+        let r = stack.rect(*id).unwrap();
+        assert!(stack.area().contains_rect(&r), "{r:?}");
+    }
+}
+
 /// « Affichage », Entrée à l'échelle ; deux crans plus bas, 200 % : le
-/// bureau entier passe à l'échelle 2 sans redémarrer.
+/// bureau entier passe à l'échelle 2 sans redémarrer. Entrée la garde ;
+/// 300 %, sans réponse, repart au bout de dix secondes.
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, tests/preferences.rs de jaspe-desktop applique l'échelle"
+    ignore = "bureau complet sur un écran de 1920 × 1200 ; sur l'hôte ; sous Miri, tests/preferences.rs de jaspe-desktop applique l'échelle"
 )]
 fn the_scale_changes_from_the_display_panel() {
-    let (_store, settings) = service(None);
-    let mut session = settings_session(
-        Theme::Dark,
-        Services {
-            settings: Some(Rc::clone(&settings)),
-            ..Services::default()
-        },
-    );
-    let mut bench = Bench::sized(SCREEN);
-    session.run(&mut bench).unwrap();
-    assert_eq!(session.desktop().scale().factor(), 1);
-    bench.tap(0x4A);
-    bench.tap(DOWN);
-    bench.tap(ENTER);
-    bench.tap(DOWN);
-    bench.tap(DOWN);
+    let (mut bench, mut session, settings) = on_screen(Size::new(1920, 1200));
+    let factor = |s: &jaspe_bureau::Session<'_, '_>| s.desktop().scale().factor();
+    assert_eq!(factor(&session), 1);
+    for key in [0x4A, DOWN, ENTER, DOWN, DOWN] {
+        bench.tap(key);
+    }
     session.run(&mut bench).unwrap();
     assert_eq!(
-        settings.borrow_mut().get(jaspe_reglages::silex::SCALE),
+        settings.borrow_mut().get(SCALE),
         Ok(Value::Choice("2".into()))
     );
-    assert_eq!(session.desktop().scale().factor(), 2);
+    assert_eq!(factor(&session), 2);
+    all_inside(&session);
+    let soon = bench.deadline.expect("le bureau se réveille de lui-même");
+    assert!(soon <= bench.time.now + 1000, "{soon}");
+    assert_digest("reglages_echelle_a_l_essai", &pnm(&bench.display));
+    bench.tap(ENTER);
+    bench.time.now += 60_000;
+    session.run(&mut bench).unwrap();
+    assert_eq!(factor(&session), 2, "gardée");
+    // 300 %, sans réponse.
+    bench.tap(DOWN);
+    session.run(&mut bench).unwrap();
+    assert_eq!(factor(&session), 3);
+    all_inside(&session);
+    for _ in 0..11 {
+        bench.time.now += 1000;
+        session.run(&mut bench).unwrap();
+    }
+    session.run(&mut bench).unwrap();
+    assert_eq!(factor(&session), 2, "la dernière gardée");
+    all_inside(&session);
+}
+
+/// Sur un petit écran, une échelle qui sortirait la fenêtre de l'écran est
+/// refusée et le dit ; écrite ailleurs, elle est ramenée. À chaque choix,
+/// la fenêtre reste entière.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur des écrans jusqu'à 1024 × 768 ; sur l'hôte ; sous Miri, tests/stack.rs de jaspe-desktop parcourt le calcul"
+)]
+fn no_scale_pushes_the_window_out_of_a_small_screen() {
+    for screen in [Size::new(800, 600), Size::new(1024, 768)] {
+        let (mut bench, mut session, settings) = on_screen(screen);
+        for key in [0x4A, DOWN, ENTER, DOWN, DOWN] {
+            bench.tap(key);
+        }
+        session.run(&mut bench).unwrap();
+        assert_eq!(
+            settings.borrow_mut().get(SCALE),
+            Ok(Value::Choice("1".into())),
+            "200 % refusé"
+        );
+        let (w, h) = (screen.width, screen.height);
+        assert_digest(
+            &format!("reglages_echelle_refusee_{w}x{h}"),
+            &pnm(&bench.display),
+        );
+        for id in ["2", "3", "1", "auto"] {
+            let value = Value::Choice(id.into());
+            settings.borrow_mut().set(SCALE, &value).unwrap();
+            session.run(&mut bench).unwrap();
+            assert_eq!(session.desktop().scale().factor(), 1);
+            all_inside(&session);
+        }
+    }
+}
+
+/// La page « Clavier et souris », sur un écran courant et sur le plus petit.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet, comparé à des images ; sur l'hôte ; sous Miri, prefs.rs et tests/input.rs de jaspe-desktop parcourent chaque réglage"
+)]
+fn the_mouse_page_shows_its_settings() {
+    for screen in [SCREEN, Size::new(800, 600)] {
+        let (mut bench, mut session, _settings) = on_screen(screen);
+        bench.tap(0x4A);
+        for _ in 0..4 {
+            bench.tap(DOWN);
+        }
+        bench.tap(ENTER);
+        bench.tap(TAB);
+        session.run(&mut bench).unwrap();
+        let (w, h) = (screen.width, screen.height);
+        assert_digest(&format!("reglages_souris_{w}x{h}"), &pnm(&bench.display));
+    }
+}
+
+/// Au clavier seul : la vitesse change pendant le réglage, le pointeur la
+/// suit au déplacement suivant ; Ctrl+F, « rétablir », Entrée, Entrée rend
+/// la souris d'origine.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, prefs.rs et tests/input.rs de jaspe-desktop parcourent chaque réglage"
+)]
+fn the_mouse_is_set_and_restored_from_the_keyboard() {
+    let (mut bench, mut session, settings) = on_screen(SCREEN);
+    let moved = |bench: &mut Bench, session: &mut jaspe_bureau::Session<'_, '_>, dx| {
+        let from = session.pointer().x;
+        let event = jaspe_bureau::DeviceEvent::Motion { dx, dy: 0 };
+        bench.events.push_back(event);
+        session.run(bench).unwrap();
+        session.pointer().x - from
+    };
+    assert_eq!(moved(&mut bench, &mut session, 20), 20);
+    bench.chord(&[CTRL], F);
+    bench.type_text("vitesse du pointeur");
+    bench.tap(ENTER);
+    bench.tap(0x4D);
+    session.run(&mut bench).unwrap();
+    assert_eq!(
+        settings.borrow_mut().get(POINTER_SPEED),
+        Ok(Value::Int(300))
+    );
+    assert_eq!(moved(&mut bench, &mut session, -20), -60);
+    bench.chord(&[CTRL], F);
+    bench.chord(&[CTRL], 0x14);
+    bench.type_text("rétablir");
+    bench.tap(ENTER);
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    assert_eq!(
+        settings.borrow_mut().get(POINTER_SPEED),
+        Ok(Value::Int(100))
+    );
+    assert_eq!(moved(&mut bench, &mut session, 20), 20);
 }
 
 /// Réseau, au clavier seul, sur le faux réseau : Entrée sur « Maison »

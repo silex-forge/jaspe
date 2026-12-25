@@ -399,6 +399,37 @@ fn text_measure_pays_in_the_same_budget() {
     assert_eq!(t.absolute(p).unwrap().width, px(300));
 }
 
+/// Une zone défilante qui remplit la pile cède la place qui manque ; ses
+/// voisins gardent leur taille, tant qu'ils tiennent à eux seuls.
+#[test]
+fn a_scrolling_child_gives_way_before_its_neighbours() {
+    let heights = |room: i32| {
+        let mut t = Tree::new();
+        let root = t.add(stack(Axis::Vertical)).unwrap();
+        let title = t.add(leaf(50, 30)).unwrap();
+        let mut s = stack(Axis::Vertical);
+        s.scroll = true;
+        s.height = Dim::Fill(1);
+        let panel = t.add(s).unwrap();
+        let long = t.add(leaf(50, 1000)).unwrap();
+        t.push_child(root, title).unwrap();
+        t.push_child(root, panel).unwrap();
+        t.push_child(panel, long).unwrap();
+        compute(&mut t, root, 50, room, &mut Sizes::default());
+        (
+            t.frame(title).unwrap().height,
+            t.frame(panel).unwrap().height,
+        )
+    };
+    assert_eq!(heights(200), (px(30), px(170)));
+    assert_eq!(heights(30), (px(30), px(0)));
+    let (title, panel) = heights(10);
+    assert!(
+        title < px(30) && title.saturating_add(panel) <= px(10),
+        "plus rien ne tient"
+    );
+}
+
 #[test]
 fn scrolling_stack_exposes_viewport_and_content() {
     let mut t = Tree::new();

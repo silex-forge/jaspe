@@ -487,10 +487,12 @@ impl Widget for List {
                 }
                 match self.row_at(rows, at) {
                     // Second clic sur la rangée déjà choisie : comme
-                    // Entrée. Les entrées n'ont pas d'heure, donc pas de
-                    // délai de double-clic.
+                    // Entrée, s'il vient dans le délai de double-clic
+                    // (sans limite tant qu'aucun n'est réglé).
                     Some(i) if self.selected == Some(i) => {
-                        cx.emit(ActionKind::Activated);
+                        if cx.repeated() {
+                            cx.emit(ActionKind::Activated);
+                        }
                         Reply::HANDLED
                     }
                     Some(i) => self.choose(i, cx),

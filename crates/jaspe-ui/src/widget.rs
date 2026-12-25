@@ -69,6 +69,8 @@ pub enum Role {
     MenuItem,
     /// Barre d'onglets (un arrêt de tabulation, nommée par l'onglet actif).
     Tabs,
+    /// Curseur de réglage (une valeur entre deux bornes).
+    Slider,
 }
 
 impl Role {
@@ -90,6 +92,7 @@ impl Role {
             Self::Menu => "menu",
             Self::MenuItem => "menuitem",
             Self::Tabs => "tabs",
+            Self::Slider => "slider",
         }
     }
 }
@@ -231,6 +234,8 @@ pub struct EventCx<'c, 'f, 'a> {
     pub(crate) work: &'c mut Work,
     pub(crate) requests: Requests,
     pub(crate) scroll: Option<Scroll>,
+    #[cfg(feature = "engine")]
+    pub(crate) repeated: bool,
 }
 
 impl<'f, 'a> EventCx<'_, 'f, 'a> {
@@ -256,6 +261,22 @@ impl<'f, 'a> EventCx<'_, 'f, 'a> {
     #[must_use]
     pub const fn dir(&self) -> Dir {
         self.dir
+    }
+
+    /// L'appui en cours suit-il le précédent d'assez près, dans le temps et
+    /// sur l'écran, pour un double-clic ([`crate::Ui::set_click_time`]) ?
+    /// Toujours, sans délai réglé.
+    #[cfg(feature = "engine")]
+    #[must_use]
+    pub const fn repeated(&self) -> bool {
+        self.repeated
+    }
+
+    /// Le profil de démarrage n'a pas de délai de double-clic.
+    #[cfg(not(feature = "engine"))]
+    #[must_use]
+    pub const fn repeated(&self) -> bool {
+        true
     }
 
     /// Signale une action à l'application.

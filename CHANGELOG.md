@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.78.0 — 2026-12-25 · « À votre main »
+
+Demandes de l'utilisateur après un essai sur machine réelle : « il faut pouvoir régler la souris dans les paramètres » et « que la mise à l'échelle soit toujours en plein écran ».
+
+- **Réglages de la souris** dans « Clavier et souris » : vitesse du pointeur (50 à 300 %), accélération, sens du défilement, lignes par cran (1 à 10 ; le Terminal les suit), main gauche, délai du double-clic avec une liste d'essai. Tout s'applique aussitôt, la vitesse pendant le glissement, et se retient comme les autres réglages. Sans rien toucher, rien ne change.
+- **« Rétablir la souris »** remet les valeurs de départ, au clavier aussi (rechercher « rétablir »).
+- **Aucune fenêtre ne sort plus de l'écran** quand l'échelle ou l'écran change, ni à l'ouverture : elle est ramenée dans la zone de travail et rétrécie s'il le faut. À 800 × 600, l'échelle 200 % poussait Réglages hors de l'écran.
+- **Une échelle trop grande pour l'écran est refusée**, la fenêtre dit la plus grande possible. Les autres se confirment : « Garder cette échelle ? », retour à l'ancienne après 10 s, sur Échap ou à la fermeture.
+- **Corrigé : textes superposés dans une petite fenêtre Réglages.** La mise en page rétrécissait le titre et la note autant que la zone qui défile ; celle-ci cède maintenant la première (`jaspe-layout`).
+- Nouveau widget `Slider` ; `ActionKind::Valued`, `Role::Slider`, `Ui::set_click_time`, `EventCx::repeated`, `Preference::{PointerSpeed, PointerAcceleration, NaturalScroll, ScrollLines, LeftHanded}`, `Shell::{pressed, screen}` (corps par défaut).
+- Profil de démarrage : 173 512 o (173 000 avant), par la correction de la mise en page ; plafond relevé de 512 o, à 173 592.
+- Limites : une fenêtre rétrécie ne regrandit pas quand l'échelle revient ; le pavé tactile suit les réglages de la souris, sans réglage à lui.
+- Images de référence de Réglages : deux régénérées (la note n'est plus rognée), cinq nouvelles.
+
 ## 0.77.0 — 2026-12-25 · « Remonter le fil »
 
 Sujet sensible (contenu gardé en mémoire). Demande de l'utilisateur après un essai sur machine réelle : « il faut pouvoir scroller sur le terminal ».

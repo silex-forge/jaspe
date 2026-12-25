@@ -330,6 +330,38 @@ fn scroll_of(tree: &Tree, node: NodeId, frame: Frame) -> Option<Scroll> {
     })
 }
 
+/// Écart, en unités, sous lequel deux appuis sont « au même endroit ».
+#[cfg(feature = "engine")]
+const CLICK_SLOP: u32 = 8;
+
+/// De quoi juger un double-clic.
+#[cfg(feature = "engine")]
+#[derive(Clone, Copy, Debug, Default)]
+struct Clicks {
+    now: u64,
+    within: Option<u64>,
+    /// Le dernier appui, s'il peut commencer un double-clic.
+    last: Option<(u64, Point)>,
+    /// L'appui en cours est le second d'un double-clic.
+    repeated: bool,
+}
+
+#[cfg(feature = "engine")]
+impl Clicks {
+    /// Un appui du bouton principal en `at`.
+    fn press(&mut self, at: Point) {
+        self.repeated = self.within.is_none_or(|within| {
+            self.last.is_some_and(|(then, p)| {
+                self.now.saturating_sub(then) <= within
+                    && p.x.abs_diff(at.x) <= CLICK_SLOP
+                    && p.y.abs_diff(at.y) <= CLICK_SLOP
+            })
+        });
+        // Le second d'un double-clic n'en commence pas un autre.
+        self.last = (self.within.is_none() || !self.repeated).then_some((self.now, at));
+    }
+}
+
 /// L'interface d'une fenêtre.
 pub struct Ui<'f, 'a> {
     tree: Tree,
@@ -357,6 +389,8 @@ pub struct Ui<'f, 'a> {
     hover: Option<u32>,
     focus: Option<u32>,
     capture: Option<u32>,
+    #[cfg(feature = "engine")]
+    clicks: Clicks,
     /// Zone à rendre visible au prochain passage : widget et rectangle
     /// relatif à son coin haut gauche (la géométrie n'est à jour qu'après
     /// la mise en page).
@@ -471,6 +505,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             hover: None,
             focus: None,
             capture: None,
+            #[cfg(feature = "engine")]
+            clicks: Clicks::default(),
             pending_reveal: None,
             focus_request: None,
             dropped_focus: 0,
@@ -1180,6 +1216,15 @@ impl<'f, 'a> Ui<'f, 'a> {
         self.tree.set_style(node, style)?;
         self.layout_dirty = true;
         Ok(())
+    }
+
+    /// L'heure `now` (ms, horloge monotone) des prochains appuis, et le
+    /// délai `within` (ms) sous lequel deux appuis au même endroit font un
+    /// double-clic. `None` : sans limite, comme au départ.
+    #[cfg(feature = "engine")]
+    pub const fn set_click_time(&mut self, now: u64, within: Option<u64>) {
+        self.clicks.now = now;
+        self.clicks.within = within;
     }
 
     /// Sens de l'interface : cadres en miroir, textes des libellés dans ce
@@ -2289,6 +2334,8 @@ impl<'f, 'a> Ui<'f, 'a> {
             // Décalage courant (une demande faite par une entrée précédente
             // du même passage compte déjà), étendue du dernier placement.
             scroll: s.node.and_then(|n| scroll_of(&self.tree, n, s.frame)),
+            #[cfg(feature = "engine")]
+            repeated: self.clicks.repeated,
         };
         let reply = widget.event(event, &mut cx);
         let requests = cx.requests;
@@ -2726,6 +2773,8 @@ impl<'f, 'a> Ui<'f, 'a> {
                     return Ok(());
                 };
                 if button == Button::Primary {
+                    #[cfg(feature = "engine")]
+                    self.clicks.press(p);
                     self.capture = Some(t);
                     self.set_state(t, |s| s.pressed = true);
                 }

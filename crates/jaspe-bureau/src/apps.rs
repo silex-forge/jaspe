@@ -244,6 +244,8 @@ pub(crate) struct BuiltIn {
     keys_polled_at: Option<u64>,
     /// Une infobulle attend son délai : le bureau se réveille bientôt.
     tip_wait: Rc<Cell<bool>>,
+    /// Taille de l'écran, en pixels (vide : pas encore dite).
+    screen: Rc<Cell<Size>>,
 }
 
 /// Intervalle entre deux relevés de l'état des clés (ms) : un verrouillage
@@ -272,6 +274,7 @@ impl BuiltIn {
             seen_locked: false,
             keys_polled_at: None,
             tip_wait: Rc::default(),
+            screen: Rc::new(Cell::new(Size::new(0, 0))),
         }
     }
 
@@ -280,6 +283,7 @@ impl BuiltIn {
         TipClock {
             clock: Rc::clone(&self.clock),
             wait: Rc::clone(&self.tip_wait),
+            double_click: Rc::clone(&self.follower.double_click),
         }
     }
 
@@ -406,6 +410,9 @@ impl BuiltIn {
                 .keys
                 .clone()
                 .map(|keys| (keys, Rc::clone(&self.wake.secure))),
+            screen: Rc::clone(&self.screen),
+            clock: Rc::clone(&self.clock),
+            wait: Rc::clone(&self.tip_wait),
         };
         let app = SettingsApp::open(
             &mut ui,
@@ -736,6 +743,15 @@ impl Shell for BuiltIn {
         }
     }
 
+    /// Un appui est daté tout de suite : le double-clic se juge là-dessus.
+    fn pressed(&mut self, now: u64) {
+        self.clock.set(Some(now));
+    }
+
+    fn screen(&mut self, pixels: Size) {
+        self.screen.set(pixels);
+    }
+
     /// Ce que le magasin de réglages a changé pour le bureau.
     fn preferences(&mut self, out: &mut Vec<Preference>) {
         self.follower.changes(out);
@@ -810,12 +826,15 @@ struct UiClient<A> {
     tip_clock: Option<TipClock>,
 }
 
-/// Ce que les infobulles partagent avec le bureau : son heure, et un
-/// drapeau levé quand l'une attend son délai.
+/// Ce que les fenêtres partagent avec le bureau pour ce qui dépend du
+/// temps : son heure, un drapeau levé quand une infobulle attend son délai,
+/// et le délai du double-clic.
 #[derive(Clone)]
 struct TipClock {
     clock: monitor::Clock,
     wait: Rc<Cell<bool>>,
+    /// Le délai de double-clic des réglages.
+    double_click: Rc<Cell<Option<u64>>>,
 }
 
 impl<A: App> UiClient<A> {
@@ -939,6 +958,10 @@ impl<A: App> Client for UiClient<A> {
         if let ClientEvent::Input(input) = event
             && !self.app.input(&mut self.ui, input)
         {
+            if let Some(c) = &self.tip_clock {
+                self.ui
+                    .set_click_time(c.clock.get().unwrap_or(0), c.double_click.get());
+            }
             let mut work = self.ui.default_work();
             // Un budget épuisé laisse l'interface cohérente : l'entrée
             // est perdue, pas l'application.
@@ -1108,6 +1131,7 @@ pub(crate) mod tests {
             (800, 600),
             (1024, 768),
             (1280, 720),
+            (1280, 800),
             (1360, 768),
             (1920, 1080),
             (2560, 1600),

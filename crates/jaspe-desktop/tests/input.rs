@@ -3,7 +3,8 @@
 #![allow(clippy::cast_possible_truncation)]
 
 use jaspe_desktop::{
-    DeviceEvent, Devices, KeyEvent, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, RawInput,
+    DeviceEvent, Devices, KeyEvent, Layout, Mouse, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, RawInput,
+    WHEEL_LINE, WHEEL_NOTCH,
 };
 use jaspe_geom::{Point, Size};
 use jaspe_testkit::Rng;
@@ -547,4 +548,91 @@ fn a_held_key_says_nothing_to_the_next_receiver() {
     d.hand_over();
     d.feed(DeviceEvent::KeyboardLost);
     assert_eq!(texts(d.feed(key(0x08, true))), ['e']);
+}
+
+fn mouse(set: impl FnOnce(&mut Mouse)) -> Devices {
+    let mut d = Devices::new(Size::new(2000, 2000), Layout::Us);
+    let mut m = Mouse::default();
+    set(&mut m);
+    d.set_mouse(m);
+    d
+}
+
+/// Où `n` déplacements identiques mènent le pointeur, depuis le milieu.
+fn moved(d: &mut Devices, n: u32, dx: i32, dy: i32) -> (i32, i32) {
+    let from = d.pointer();
+    for _ in 0..n {
+        d.feed(DeviceEvent::Motion { dx, dy }).for_each(drop);
+    }
+    (d.pointer().x - from.x, d.pointer().y - from.y)
+}
+
+/// Sans réglage, un point du pilote est un pixel : le comportement d'avant.
+#[test]
+fn the_default_mouse_changes_nothing() {
+    let mut d = Devices::new(Size::new(2000, 2000), Layout::Us);
+    assert_eq!(d.mouse(), Mouse::default());
+    assert_eq!(moved(&mut d, 3, 40, -7), (120, -21));
+    assert_eq!(WHEEL_NOTCH, 3 * WHEEL_LINE);
+}
+
+/// La vitesse multiplie ; un geste lent s'accumule au lieu de se perdre ;
+/// hors bornes, elle est ramenée dedans : le pointeur bouge toujours.
+#[test]
+fn the_pointer_speed_scales_and_keeps_the_fractions() {
+    let at = |speed| mouse(|m| m.speed = speed);
+    assert_eq!(moved(&mut at(200), 1, 10, -10), (20, -20));
+    assert_eq!(moved(&mut at(50), 10, 1, -1), (5, -5));
+    assert_eq!(moved(&mut at(125), 4, 1, 0), (5, 0));
+    assert_eq!(moved(&mut at(0), 1, 10, 0), (5, 0), "50 % au moins");
+    assert_eq!(moved(&mut at(u16::MAX), 1, 10, 0), (30, 0), "300 % au plus");
+    let mut d = at(300);
+    moved(&mut d, 3, i32::MAX, i32::MIN);
+    assert_eq!((d.pointer().x, d.pointer().y), (1999, 0), "borné à l'écran");
+}
+
+/// L'accélération laisse un geste lent tel quel et double au plus un geste
+/// vif ; les deux axes gardent leur rapport.
+#[test]
+fn acceleration_only_stretches_fast_moves() {
+    let mut d = mouse(|m| m.acceleration = true);
+    assert_eq!(moved(&mut d, 1, 4, 2), (4, 2));
+    assert_eq!(moved(&mut d, 1, 9, 0), (13, 0), "150 %");
+    let mut d = mouse(|m| m.acceleration = true);
+    assert_eq!(moved(&mut d, 1, 100, 50), (200, 100));
+}
+
+/// Lignes par cran et sens naturel, sur les deux axes.
+#[test]
+fn the_wheel_follows_its_lines_and_direction() {
+    let wheel = |mut d: Devices| match d.feed(DeviceEvent::Wheel { dx: 1, dy: -2 }).next() {
+        Some(RawInput::Wheel { dx, dy, .. }) => (dx, dy),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(wheel(mouse(|m| m.lines = 1)), (20, -40));
+    assert_eq!(wheel(mouse(|m| m.natural = true)), (-60, 120));
+    assert_eq!(wheel(mouse(|m| m.lines = 0)), (20, -40), "une au moins");
+    assert_eq!(wheel(mouse(|m| m.lines = 255)), (200, -400), "dix au plus");
+}
+
+/// Main gauche : les deux boutons s'échangent, celui du milieu non ; un
+/// bouton tenu pendant le changement se relâche comme il a été pressé.
+#[test]
+fn left_handed_swaps_the_buttons_and_never_sticks_one() {
+    use jaspe_ui::Button::{Middle, Primary, Secondary};
+    let mut d = mouse(|m| m.left_handed = true);
+    let tell = |d: &mut Devices, button, pressed| match d
+        .feed(DeviceEvent::Button { button, pressed })
+        .next()
+    {
+        Some(RawInput::PointerDown(_, b)) => (b, true),
+        Some(RawInput::PointerUp(_, b)) => (b, false),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(tell(&mut d, Primary, true), (Secondary, true));
+    assert_eq!(tell(&mut d, Secondary, true), (Primary, true));
+    assert_eq!(tell(&mut d, Middle, true), (Middle, true));
+    d.set_mouse(Mouse::default());
+    assert_eq!(tell(&mut d, Primary, false), (Secondary, false));
+    assert_eq!(tell(&mut d, Primary, true), (Primary, true));
 }

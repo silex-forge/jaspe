@@ -231,6 +231,8 @@ pub enum ActionKind {
     /// Fermeture d'un onglet demandée par sa croix (rang) : la barre ne le
     /// retire pas, l'appelant décide.
     CloseRequested(usize),
+    /// Valeur choisie par un curseur de réglage, à chaque pas traversé.
+    Valued(i64),
 }
 
 /// Action d'un widget.

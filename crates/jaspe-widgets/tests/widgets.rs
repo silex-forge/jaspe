@@ -17,7 +17,9 @@ use jaspe_theme::{Theme, Token, font};
 use jaspe_ui::{
     ActionKind, Axis, Button as Mouse, Dir, Input, Item, Key, Kind, Mods, Style, Ui, WidgetId,
 };
-use jaspe_widgets::{Button, ButtonKind, ButtonShape, CheckBox, Label, Switch};
+use jaspe_widgets::{
+    Button, ButtonKind, ButtonShape, CheckBox, Label, SLIDER_WIDTH, Slider, Switch,
+};
 
 fn items(ui: &Ui<'_, '_>, id: WidgetId) -> Vec<Item> {
     ui.display_list(id).unwrap().items().to_vec()
@@ -888,5 +890,84 @@ fn focus_ring_is_visible_on_every_button_kind_and_palette() {
                 );
             }
         }
+    }
+}
+
+/// Le curseur : chaque pas traversé est signalé pendant le glissement, la
+/// valeur ne sort jamais des bornes, et le clavier fait tout.
+#[test]
+fn slider_reports_each_step_while_dragged_and_by_keyboard() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Horizontal);
+    let root = ui.root();
+    let s = Slider::add(&mut ui, root, "Vitesse", (50, 300), 25, 100).unwrap();
+    frame(&mut ui, 400, 48);
+    let r = ui.rect(s).unwrap();
+    assert_eq!((r.width() as i32, r.height()), (SLIDER_WIDTH, 32));
+    let value = |ui: &Ui<'_, '_>| ui.get::<Slider>(s).unwrap().value();
+    let y = r.y0() + 16;
+    assert_eq!(value(&ui), 100);
+    // Presser la poignée ne change rien ; glisser loin à droite, le plus.
+    let thumb = r.x0() + 184 * 2 / 10 + 8;
+    send(&mut ui, Input::PointerMove(Point::new(thumb, y)));
+    send(
+        &mut ui,
+        Input::PointerDown(Point::new(thumb, y), Mouse::Primary),
+    );
+    assert_eq!(ui.drain_actions().count(), 0);
+    for x in thumb..=r.x1() + 500 {
+        send(&mut ui, Input::PointerMove(Point::new(x, y + 90)));
+    }
+    let seen: Vec<_> = ui.drain_actions().map(|a| a.kind).collect();
+    let steps: Vec<_> = (5..=12).map(|k| ActionKind::Valued(k * 25)).collect();
+    assert_eq!(seen, steps, "chaque pas une fois, bouton tenu");
+    send(
+        &mut ui,
+        Input::PointerUp(Point::new(r.x1() + 500, y), Mouse::Primary),
+    );
+    send(&mut ui, Input::PointerMove(Point::new(r.x0(), y)));
+    assert_eq!(value(&ui), 300, "relâché : le survol ne règle rien");
+    let press = |ui: &mut Ui<'_, '_>, key| {
+        send(ui, Input::KeyDown(key, Mods::NONE));
+        value(ui)
+    };
+    assert_eq!(press(&mut ui, Key::Right), 300);
+    assert_eq!(press(&mut ui, Key::Left), 275);
+    assert_eq!(press(&mut ui, Key::Down), 250);
+    assert_eq!(press(&mut ui, Key::Up), 275);
+    assert_eq!(press(&mut ui, Key::PageDown), 250);
+    assert_eq!(press(&mut ui, Key::PageUp), 275);
+    assert_eq!(press(&mut ui, Key::Home), 50);
+    assert_eq!(press(&mut ui, Key::Left), 50);
+    assert_eq!(press(&mut ui, Key::End), 300);
+    // En droite-à-gauche, tout est en miroir.
+    ui.set_direction(Dir::Rtl);
+    let st = frame(&mut ui, 400, 48);
+    assert!(!st.laid_out);
+    assert_eq!(press(&mut ui, Key::Right), 275);
+    let r = ui.rect(s).unwrap();
+    let right = Point::new(r.x1() - 2, y);
+    send(&mut ui, Input::PointerDown(right, Mouse::Primary));
+    assert_eq!(value(&ui), 50);
+}
+
+/// Bornes serrées ou fautives : ni panique ni valeur hors d'elles.
+#[test]
+fn slider_survives_odd_ranges() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    for (range, step, value, want) in [
+        ((5, 5), 1, 9, 5),
+        ((9, 1), 0, 4, 9),
+        ((1, 10), 1, i64::MAX, 10),
+        ((1, 10), 4, 10, 9),
+    ] {
+        let s = Slider::add(&mut ui, root, "x", range, step, value).unwrap();
+        assert_eq!(ui.get::<Slider>(s).unwrap().value(), want);
+        frame(&mut ui, 400, 200);
+        let p = center(ui.rect(s).unwrap());
+        send(&mut ui, Input::PointerDown(p, Mouse::Primary));
+        send(&mut ui, Input::PointerUp(p, Mouse::Primary));
     }
 }

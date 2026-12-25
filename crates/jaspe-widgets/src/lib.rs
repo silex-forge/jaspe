@@ -8,6 +8,8 @@
 //!   icône, icône seule, large (choix d'une demande).
 //! - [`CheckBox`] : case à cocher.
 //! - [`Switch`] : interrupteur, en segment à deux options (charte 14).
+//! - `Slider` : curseur de réglage, valeurs entières à pas fixe,
+//!   signalées pendant le glissement (`engine`).
 //! - `TextField` : champ de saisie d'une ligne (curseur visuel,
 //!   sélection, bidirectionnel, presse-papiers abstrait) ; avec le
 //!   moteur de polices seulement (fonctionnalité `engine`, par défaut).
@@ -50,6 +52,8 @@ mod menu;
 pub mod scroll;
 #[cfg(feature = "engine")]
 mod secret;
+#[cfg(feature = "engine")]
+mod slider;
 mod switch;
 mod switcher;
 mod tabs;
@@ -73,6 +77,8 @@ pub use menu::{ItemKind, Menu, MenuItem, MenuSeparator};
 pub use scroll::ScrollBar;
 #[cfg(feature = "engine")]
 pub use secret::{Alphabet, MAX_PHRASE, MAX_RECOVERY, MAX_SECRET, SecretField, scrub, wipe, zero};
+#[cfg(feature = "engine")]
+pub use slider::{SLIDER_WIDTH, Slider};
 pub use switch::Switch;
 pub use switcher::{
     CASE_HEIGHT, CASE_WIDTH, MAX_CASES, MAX_TITLE_BYTES, MAX_WINDOWS, PREVIEW, Switcher,

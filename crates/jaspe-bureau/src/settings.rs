@@ -14,27 +14,31 @@
 //! | Entrée (catégories) | aller au premier réglage du panneau |
 //! | Ctrl+F | la recherche |
 //! | Échap (recherche) | effacer la recherche |
+//! | Entrée, Échap (après un changement d'échelle) | la garder, revenir à la précédente |
 
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
-use jaspe_desktop::ClientRequest;
+use jaspe_desktop::{ClientRequest, fit_scale, scale_for};
 use jaspe_geom::{Fixed, Size};
 use jaspe_icons::Atlas;
-use jaspe_reglages::silex::{CLOCK, DESKTOP_SCHEMA, LAYOUT, SCALE, SCHEME, SUPER_KEY, THEME};
+use jaspe_reglages::silex::{
+    CLOCK, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, MOUSE, POINTER_ACCELERATION,
+    POINTER_SPEED, SCALE, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SUPER_KEY, THEME,
+};
 use jaspe_reglages::{Error, Keeping, KeyDef, Kind, Settings, Value, contains_folded, matches};
 use jaspe_reseau::{Error as NetError, Failure, Network, Phase, Prompt, Status, Strength, Visible};
 use jaspe_theme::{Token, font, height};
 use jaspe_ui::{
-    Action, ActionKind, Axis, Dim, Edges, Group, Input, Key, Kind as Layout, Reply, Space, Style,
-    Ui, UiError, WidgetId,
+    Action, ActionKind, Align, Axis, Dim, Edges, Group, Input, Key, Kind as Layout, Reply, Space,
+    Style, Ui, UiError, WidgetId,
 };
 use jaspe_widgets::{
-    Button, ButtonKind, CheckBox, Label, List, ScrollArea, SecretField, Switch, TextField,
+    Button, ButtonKind, CheckBox, Label, List, ScrollArea, SecretField, Slider, Switch, TextField,
 };
 
 use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
@@ -192,6 +196,7 @@ impl Category {
             CLOCK | SUPER_KEY => Some(Self::Desktop),
             SCALE => Some(Self::Display),
             LAYOUT => Some(Self::Input),
+            key if MOUSE.contains(&key) => Some(Self::Input),
             _ => None,
         }
     }
@@ -225,8 +230,8 @@ const ITEMS: &[(Category, &str, &[&str])] = &[
     ),
     (
         Category::Input,
-        "Souris",
-        &["vitesse", "boutons", "pavé tactile"],
+        "Rétablir la souris",
+        &["défaut", "origine", "réinitialiser"],
     ),
     (Category::Privacy, "Caméra", &["webcam", "vidéo"]),
     (Category::Privacy, "Micro", &["microphone", "son"]),
@@ -276,6 +281,12 @@ enum Control {
     Switch(&'static KeyDef),
     /// Liste des choix d'une clé.
     Choices(&'static KeyDef),
+    /// Curseur d'une clé entière, et l'étiquette de sa valeur.
+    Slider(&'static KeyDef, WidgetId),
+    /// La zone d'essai du double-clic, et l'étiquette de ce qu'elle a vu.
+    Try(WidgetId),
+    /// Remet les réglages de la souris à leur valeur de départ.
+    ResetMouse,
     /// Bouton qui lance une application du lanceur.
     Launch(usize),
     /// Ouvre le dialogue « Sécurité » sur cet écran (changer la phrase,
@@ -341,6 +352,26 @@ pub(crate) struct Context {
     /// Le service des clés et la case où « Sécurité » dit quel écran le
     /// dialogue doit ouvrir.
     pub(crate) security: Option<Security>,
+    /// Taille de l'écran, en pixels ; vide : inconnue.
+    pub(crate) screen: Rc<Cell<Size>>,
+    /// L'heure du bureau.
+    pub(crate) clock: crate::monitor::Clock,
+    /// Levé tant que la fenêtre attend une heure : le bureau se réveille.
+    pub(crate) wait: Rc<Cell<bool>>,
+}
+
+/// Temps laissé pour garder une échelle neuve (ms) ; ensuite, l'ancienne
+/// revient d'elle-même.
+const TRIAL_MS: u64 = 10_000;
+
+/// Une échelle à l'essai.
+struct Trial {
+    /// Celle d'avant, qui revient sans réponse.
+    before: Value,
+    /// Heure du retour ; `None` : pas encore datée.
+    until: Option<u64>,
+    /// Secondes restantes, telles que montrées.
+    left: u64,
 }
 
 /// L'application.
@@ -362,6 +393,35 @@ pub(crate) struct SettingsApp {
     controls: Vec<(WidgetId, Control)>,
     ask: Option<ClientRequest>,
     net: NetView,
+    trial: Option<Trial>,
+    /// « Garder cette échelle ? » : la ligne, son texte, son bouton.
+    question: (WidgetId, WidgetId, WidgetId),
+}
+
+/// Pas d'une clé entière, pour son curseur.
+const fn step(range: (i64, i64)) -> i64 {
+    if range.1.saturating_sub(range.0) > 100 {
+        25
+    } else {
+        1
+    }
+}
+
+/// La valeur d'une clé entière, comme elle se lit.
+fn amount(def: &KeyDef, v: i64) -> String {
+    match (def.id, v) {
+        (SCROLL_LINES, 1) => String::from("1 ligne par cran"),
+        (SCROLL_LINES, _) => format!("{v} lignes par cran"),
+        _ => format!("{v} %"),
+    }
+}
+
+/// Libellé de `value` dans la clé à choix `def`.
+fn choice_name(def: &KeyDef, value: &Value) -> &'static str {
+    def.choices()
+        .iter()
+        .find(|c| matches!(value, Value::Choice(id) if id == c.id))
+        .map_or("", |c| c.label.fr)
 }
 
 fn set_label(ui: &mut Ui<'static, 'static>, id: WidgetId, text: &str) {
@@ -435,6 +495,20 @@ impl SettingsApp {
         let body = ui.add(root, body, Group::default())?;
         let title = Label::add(ui, body, " ", font::ENTETE, Token::Texte)?;
         let note = Label::add(ui, body, " ", font::CORPS, Token::TexteDoux)?;
+        let mut row = Style::new(Layout::Stack(Axis::Horizontal));
+        row.gap = Space::S;
+        row.align = Align::Center;
+        let row = ui.add(body, row, Group::default())?;
+        let text = Label::add(ui, row, " ", font::CORPS_FORT, Token::Texte)?;
+        let mut style = ui.style(text)?;
+        style.width = Dim::Fill(1);
+        ui.set_style(text, style)?;
+        let keep = Button::add(ui, row, "Garder", ButtonKind::Primary, false)?;
+        // La question passe à la ligne ; le bouton garde son mot entier.
+        let mut style = ui.style(keep)?;
+        style.min_width = Fixed::from_int(96);
+        ui.set_style(keep, style)?;
+        ui.set_hidden(row, true)?;
         // Un panneau plus haut que la fenêtre défile au lieu de se
         // tasser : chaque réglage garde sa taille.
         let panel = ScrollArea::add(ui, body)?;
@@ -457,6 +531,8 @@ impl SettingsApp {
             controls: Vec::new(),
             ask: None,
             net: NetView::default(),
+            trial: None,
+            question: (row, text, keep),
         };
         app.refill(ui, "");
         app.show(ui, Category::Appearance);
@@ -596,6 +672,16 @@ impl SettingsApp {
                     (Reply::REPAINT, ())
                 });
                 (id, Control::Choices(def))
+            }
+            (Kind::Int { min, max }, Value::Int(v)) => {
+                let mut row = Style::new(Layout::Stack(Axis::Horizontal));
+                row.gap = Space::M;
+                row.align = Align::Center;
+                let row = ui.add(group, row, Group::default())?;
+                let range = (min, max);
+                let id = Slider::add(ui, row, def.label.fr, range, step(range), *v)?;
+                let text = Label::add(ui, row, &amount(def, *v), font::CORPS, Token::Texte)?;
+                (id, Control::Slider(def, text))
             }
             _ => return Ok(()),
         };
@@ -992,7 +1078,7 @@ impl SettingsApp {
             self.setting(
                 ui,
                 def,
-                Some("La taille du texte et des contrôles. « Selon l'écran » la déduit de sa hauteur."),
+                Some("La taille du texte et des contrôles. « Selon l'écran » la déduit de sa hauteur. Une échelle qui ne laisserait plus la place à cette fenêtre n'est pas appliquée."),
             )?;
         }
         self.section(
@@ -1016,10 +1102,60 @@ impl SettingsApp {
                 Some("Appliquée tout de suite aux claviers PS/2 et USB."),
             )?;
         }
-        self.section(
+        for (key, help) in [
+            (
+                POINTER_SPEED,
+                "Souris et pavé tactile. Une tablette, qui donne une position et non un déplacement, n'en dépend pas.",
+            ),
+            (
+                POINTER_ACCELERATION,
+                "Un geste vif porte plus loin qu'un geste lent, jusqu'au double.",
+            ),
+            (
+                SCROLL_DIRECTION,
+                "Classique : la molette vers le bas descend dans la page. Naturel : le contenu suit le doigt.",
+            ),
+            (SCROLL_LINES, "Dans toutes les fenêtres, Terminal compris."),
+            (
+                LEFT_HANDED,
+                "Échange le bouton principal et le bouton secondaire.",
+            ),
+            (
+                DOUBLE_CLICK,
+                "Sans limite : un second clic sur l'élément choisi l'ouvre, quel que soit le temps passé.",
+            ),
+        ] {
+            if let Some(def) = Self::key(key) {
+                self.setting(ui, def, Some(help))?;
+            }
+        }
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(
             ui,
-            "Souris",
-            &["Ni vitesse ni boutons réglables : les mouvements arrivent tels que le pilote les lit."],
+            group,
+            "Essai du double-clic",
+            font::CORPS_FORT,
+            Token::Texte,
+        )?;
+        let rows = Vec::from([(String::from("Double-cliquez ici"), None)]);
+        let list = List::add(ui, group, Box::new(Rows { rows, icons: false }), true)?;
+        let mut style = ui.style(list)?;
+        style.height = Dim::Px(Fixed::from_int(
+            i32::try_from(height::LIGNE_DENSE).unwrap_or(28),
+        ));
+        style.max_width = Fixed::from_int(320);
+        ui.set_style(list, style)?;
+        let seen = Label::add(ui, group, TRY_NONE, font::CORPS, Token::TexteDoux)?;
+        self.controls.push((list, Control::Try(seen)));
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        let reset = Button::add(ui, group, "Rétablir la souris", ButtonKind::Normal, false)?;
+        self.controls.push((reset, Control::ResetMouse));
+        Label::add(
+            ui,
+            group,
+            "Remet ces réglages à leur valeur d'origine. Au clavier seul : Ctrl+F, « rétablir », Entrée, Entrée.",
+            font::CORPS,
+            Token::TexteDoux,
         )?;
         Ok(())
     }
@@ -1264,18 +1400,184 @@ impl SettingsApp {
     /// Écrit `value` dans `def` ; un refus est dit, le panneau revient à
     /// ce que le magasin garde.
     fn write(&mut self, ui: &mut Ui<'static, 'static>, def: &'static KeyDef, value: Value) {
+        let before = if def.id == SCALE {
+            if let Some(why) = self.too_big(def, &value) {
+                set_label(ui, self.note, &why);
+                let _ = ui.set_hidden(self.note, false);
+                self.rebuild(ui, def);
+                return;
+            }
+            self.settings
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut s| s.get(SCALE).ok())
+        } else {
+            None
+        };
         let done = self
             .settings
             .try_borrow_mut()
             .map_or(Err(Error::Link), |mut s| s.set(def.id, &value));
         match done {
-            Ok(()) => self.say_keeping(ui),
+            Ok(()) => {
+                self.say_keeping(ui);
+                if let Some(before) = before {
+                    self.try_scale(ui, before, &value);
+                }
+            }
             Err(e) => {
                 set_label(ui, self.note, &refusal(e));
                 let _ = ui.set_hidden(self.note, false);
                 self.rebuild(ui, def);
             }
         }
+    }
+
+    /// Pourquoi l'échelle `value` ne tient pas sur cet écran ; `None` si
+    /// elle y tient, ou si l'écran n'est pas connu.
+    fn too_big(&self, def: &KeyDef, value: &Value) -> Option<String> {
+        let screen = self.context.screen.get();
+        let Value::Choice(id) = value else {
+            return None;
+        };
+        let wanted: u8 = id.parse().ok()?;
+        let most = fit_scale(wanted, screen).factor();
+        (screen != Size::default() && most < wanted).then(|| {
+            format!(
+                "{} ne tient pas sur cet écran de {} × {} : au plus {} %.",
+                choice_name(def, value),
+                screen.width,
+                screen.height,
+                u32::from(most).saturating_mul(100)
+            )
+        })
+    }
+
+    /// L'échelle que `value` donne sur cet écran.
+    fn applied(&self, value: &Value) -> u8 {
+        let screen = self.context.screen.get();
+        match value {
+            Value::Choice(id) => id.parse().map_or_else(
+                |_| scale_for(screen).factor(),
+                |wanted| fit_scale(wanted, screen).factor(),
+            ),
+            _ => 0,
+        }
+    }
+
+    /// L'échelle vient de passer de `before` à `now` : elle est à l'essai
+    /// jusqu'à une réponse, ou jusqu'à [`TRIAL_MS`]. La référence est la
+    /// dernière échelle gardée, quel que soit le nombre d'essais.
+    fn try_scale(&mut self, ui: &mut Ui<'static, 'static>, before: Value, now: &Value) {
+        let before = self.trial.take().map_or(before, |t| t.before);
+        // Rien ne change à l'écran : rien à confirmer.
+        if self.applied(&before) == self.applied(now) {
+            let _ = ui.set_hidden(self.question.0, true);
+            return;
+        }
+        self.trial = Some(Trial {
+            before,
+            until: None,
+            left: TRIAL_MS / 1000,
+        });
+        self.context.wait.set(true);
+        self.ask_trial(ui);
+        let _ = ui.set_hidden(self.question.0, false);
+    }
+
+    fn ask_trial(&self, ui: &mut Ui<'static, 'static>) {
+        if let (Some(t), Some(def)) = (&self.trial, Self::key(SCALE)) {
+            let text = format!(
+                "Garder cette échelle ? Sinon, retour à « {} » dans {}\u{A0}s (Échap\u{A0}: tout de suite).",
+                choice_name(def, &t.before),
+                t.left
+            );
+            set_label(ui, self.question.1, &text);
+        }
+    }
+
+    /// L'échelle à l'essai est gardée.
+    fn keep_scale(&mut self, ui: &mut Ui<'static, 'static>) {
+        self.trial = None;
+        // Le bouton qui avait le clavier disparaît : la liste le reprend.
+        if ui.focused() == Some(self.question.2) && !self.focus_key(ui, SCALE) {
+            focus(ui, self.list);
+        }
+        let _ = ui.set_hidden(self.question.0, true);
+    }
+
+    /// L'échelle d'avant l'essai revient.
+    fn revert_scale(&mut self, ui: &mut Ui<'static, 'static>) {
+        let Some(trial) = self.trial.take() else {
+            return;
+        };
+        let done = self
+            .settings
+            .try_borrow_mut()
+            .map_or(Err(Error::Link), |mut s| s.set(SCALE, &trial.before));
+        let _ = ui.set_hidden(self.question.0, true);
+        if let Err(e) = done {
+            set_label(ui, self.note, &refusal(e));
+            let _ = ui.set_hidden(self.note, false);
+        }
+        if self.current == Category::Display
+            && let Some(def) = Self::key(SCALE)
+        {
+            self.rebuild(ui, def);
+        } else if ui.focused() == Some(self.question.2) {
+            focus(ui, self.list);
+        }
+    }
+
+    /// Le temps de l'essai passe ; `true` si l'interface a changé.
+    fn follow_trial(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        let Some(trial) = &mut self.trial else {
+            return false;
+        };
+        let now = self.context.clock.get().unwrap_or(0);
+        let until = *trial.until.get_or_insert(now.saturating_add(TRIAL_MS));
+        let left = until.saturating_sub(now).div_ceil(1000);
+        if left == 0 {
+            self.revert_scale(ui);
+            return true;
+        }
+        self.context.wait.set(true);
+        if left == core::mem::replace(&mut trial.left, left) {
+            return false;
+        }
+        self.ask_trial(ui);
+        true
+    }
+
+    /// Remet la souris à ses valeurs de départ et montre ce qu'il en est.
+    fn reset_mouse(&mut self, ui: &mut Ui<'static, 'static>) {
+        let done = self
+            .settings
+            .try_borrow_mut()
+            .map_or(Err(Error::Link), |mut s| {
+                MOUSE.iter().try_for_each(|key| s.reset(key))
+            });
+        match done {
+            Ok(()) => self.say_keeping(ui),
+            Err(e) => {
+                set_label(ui, self.note, &refusal(e));
+                let _ = ui.set_hidden(self.note, false);
+            }
+        }
+        self.show(ui, Category::Input);
+        self.focus_reset(ui);
+    }
+
+    /// Le clavier va au bouton « Rétablir la souris », s'il est montré.
+    fn focus_reset(&self, ui: &mut Ui<'static, 'static>) -> bool {
+        let found = self
+            .controls
+            .iter()
+            .find(|(_, c)| *c == Control::ResetMouse);
+        if let Some((id, _)) = found {
+            focus(ui, *id);
+        }
+        found.is_some()
     }
 
     /// Rebâtit le panneau en gardant le focus sur le contrôle de `def`.
@@ -1286,8 +1588,8 @@ impl SettingsApp {
 
     fn focus_key(&self, ui: &mut Ui<'static, 'static>, key: &str) -> bool {
         let found = self.controls.iter().find(|(_, c)| match c {
-            Control::Switch(d) | Control::Choices(d) => d.id == key,
-            Control::Launch(_) | Control::Net(_) | Control::Secure(_) | Control::Lock => false,
+            Control::Switch(d) | Control::Choices(d) | Control::Slider(d, _) => d.id == key,
+            _ => false,
         });
         if let Some((id, _)) = found {
             focus(ui, *id);
@@ -1309,6 +1611,7 @@ impl SettingsApp {
         }
         let placed = match target {
             Target::Key(_, key) => self.focus_key(ui, key),
+            Target::Item(Category::Input, _) => self.focus_reset(ui),
             _ => false,
         };
         if !placed && let Some((id, _)) = self.controls.first() {
@@ -1316,6 +1619,11 @@ impl SettingsApp {
         }
     }
 }
+
+/// Ce que la zone d'essai du double-clic a vu.
+const TRY_NONE: &str = "Pas encore essayé.";
+const TRY_ONE: &str = "Un clic vu. Un second, dans le délai et au même endroit, ouvre.";
+const TRY_TWO: &str = "Double-clic reconnu.";
 
 /// Ce que dit un refus du magasin.
 fn refusal(e: Error) -> String {
@@ -1367,6 +1675,18 @@ impl App for SettingsApp {
             return false;
         }
         match key {
+            Key::Escape if self.trial.is_some() => self.revert_scale(ui),
+            // Sur la liste des échelles, Entrée garde celle qui est à
+            // l'essai (un second clic, lui, ne répond pas à la question).
+            Key::Enter
+                if self.trial.is_some()
+                    && self.controls.iter().any(|(id, c)| {
+                        ui.focused() == Some(*id)
+                            && matches!(c, Control::Choices(d) if d.id == SCALE)
+                    }) =>
+            {
+                self.keep_scale(ui);
+            }
             Key::Char('f' | 'F') if mods.ctrl => focus(ui, self.search),
             Key::Escape if ui.focused() == Some(self.search) && !self.query(ui).is_empty() => {
                 if let Some(t) = ui.get::<TextField>(self.search).map(TextField::text) {
@@ -1411,6 +1731,7 @@ impl App for SettingsApp {
                 }
             }
             ActionKind::Submitted if action.id == self.search => self.go(ui, 0, true),
+            ActionKind::Activated if action.id == self.question.2 => self.keep_scale(ui),
             ActionKind::Selected(i) if action.id == self.list => self.go(ui, i, false),
             ActionKind::Activated if action.id == self.list => {
                 let at = ui
@@ -1447,6 +1768,22 @@ impl App for SettingsApp {
                             self.write(ui, def, Value::Choice(String::from(c.id)));
                         }
                     }
+                    (Control::Slider(def, text), ActionKind::Valued(v)) => {
+                        set_label(ui, text, &amount(def, v));
+                        self.write(ui, def, Value::Int(v));
+                    }
+                    (Control::Try(seen), ActionKind::Selected(_)) => {
+                        set_label(ui, seen, TRY_ONE);
+                    }
+                    (Control::Try(seen), ActionKind::Activated) => {
+                        set_label(ui, seen, TRY_TWO);
+                        // Prête pour un nouvel essai.
+                        let _ = ui.update::<List, _>(action.id, |list, _| {
+                            list.select(None);
+                            (Reply::REPAINT, ())
+                        });
+                    }
+                    (Control::ResetMouse, ActionKind::Activated) => self.reset_mouse(ui),
                     (Control::Launch(app), ActionKind::Activated) => {
                         self.ask = Some(ClientRequest::Launch(app));
                     }
@@ -1495,7 +1832,14 @@ impl App for SettingsApp {
 
     fn tick(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
         let network = self.follow_network(ui, false);
-        network | self.follow_volume(ui)
+        let trial = self.follow_trial(ui);
+        network | trial | self.follow_volume(ui)
+    }
+
+    /// Fermer sans répondre rend l'échelle d'avant.
+    fn close(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        self.revert_scale(ui);
+        true
     }
 }
 
@@ -1645,6 +1989,7 @@ mod tests {
                 Rc::new(RefCell::new(net))
             }),
             security: Some((keys, Rc::new(core::cell::Cell::new(Screen::Change)))),
+            ..Context::default()
         };
         let (mut ui, mut app) = open(context);
         let mut failures = std::collections::BTreeSet::new();
@@ -1653,6 +1998,7 @@ mod tests {
             (800, 600),
             (1024, 768),
             (1280, 720),
+            (1280, 800),
             (1360, 768),
             (1920, 1080),
             (2560, 1600),
@@ -1666,7 +2012,9 @@ mod tests {
                     let k = jaspe_desktop::fit_scale(wanted, Size::new(sw, sh)).factor();
                     let max = Size::new(sw / u32::from(k) - 56, sh / u32::from(k) - 32);
                     let def = Size::new(SIZE.width.min(max.width), SIZE.height.min(max.height));
-                    for size in [def, max] {
+                    // La plus petite fenêtre aussi : c'est elle qui décide de
+                    // la plus grande échelle.
+                    for size in [def, max, MIN] {
                         let mut work = ui.default_work();
                         ui.frame(size, &mut work).unwrap();
                         let boxes = ui.text_boxes();
@@ -1772,8 +2120,7 @@ mod tests {
             ],
             storage: Some(String::from("Volume de la partition d'essai.")),
             hardware: true,
-            network: None,
-            security: None,
+            ..Context::default()
         };
         let (mut ui, mut app) = open(context);
         let expected: [(Category, &[&str], usize); 14] = [
@@ -1787,8 +2134,16 @@ mod tests {
             (Category::Desktop, &["Heure dans le panneau"], 2),
             (
                 Category::Input,
-                &["Disposition du clavier", "PS/2 et USB", "Souris"],
-                1,
+                &[
+                    "Disposition du clavier",
+                    "PS/2 et USB",
+                    "Vitesse du pointeur",
+                    "100 %",
+                    "3 lignes par cran",
+                    "Essai du double-clic",
+                    "Rétablir la souris",
+                ],
+                9,
             ),
             (Category::Applications, &["Notes — Bloc-notes", "Géode"], 0),
             (
@@ -1996,6 +2351,9 @@ mod tests {
             ("wifi", Category::Network),
             ("résolution", Category::Display),
             ("qwerty", Category::Input),
+            ("molette", Category::Input),
+            ("main gauche", Category::Input),
+            ("retablir", Category::Input),
             ("camera", Category::Privacy),
             ("mot de passe", Category::Users),
             ("clé de secours", Category::Security),
@@ -2009,6 +2367,169 @@ mod tests {
                 targets(query).iter().any(|t| t.category() == category),
                 "« {query} »"
             );
+        }
+    }
+
+    /// Signale `kind` pour le contrôle que `which` choisit.
+    fn act(
+        ui: &mut Ui<'static, 'static>,
+        app: &mut SettingsApp,
+        kind: ActionKind,
+        which: impl Fn(&Control) -> bool,
+    ) {
+        let id = app.controls.iter().find(|(_, c)| which(c)).unwrap().0;
+        app.action(ui, Action { id, kind });
+    }
+
+    fn held(app: &SettingsApp, key: &str) -> Value {
+        app.settings.borrow_mut().get(key).unwrap()
+    }
+
+    /// Un curseur écrit chaque valeur qu'il traverse ; « Rétablir » remet
+    /// les six réglages de la souris, et eux seuls, à leur départ, et garde
+    /// le clavier.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn the_mouse_settings_are_written_and_restored() {
+        let (mut ui, mut app) = open(Context::default());
+        app.show(&mut ui, Category::Input);
+        let initial: Vec<Value> = MOUSE.iter().map(|k| held(&app, k)).collect();
+        let is = |key: &'static str| move |c: &Control| matches!(c, Control::Slider(d, _) | Control::Switch(d) | Control::Choices(d) if d.id == key);
+        for v in [125, 150] {
+            act(&mut ui, &mut app, ActionKind::Valued(v), is(POINTER_SPEED));
+            assert_eq!(held(&app, POINTER_SPEED), Value::Int(v));
+            assert!(tree(&mut ui).contains(&std::format!("{v} %")));
+        }
+        act(&mut ui, &mut app, ActionKind::Valued(1), is(SCROLL_LINES));
+        assert!(tree(&mut ui).contains("1 ligne par cran"));
+        for key in [POINTER_ACCELERATION, SCROLL_DIRECTION, LEFT_HANDED] {
+            act(&mut ui, &mut app, ActionKind::Toggled(true), is(key));
+        }
+        act(&mut ui, &mut app, ActionKind::Selected(3), is(DOUBLE_CLICK));
+        act(&mut ui, &mut app, ActionKind::Selected(1), is(LAYOUT));
+        for (key, was) in MOUSE.iter().zip(&initial) {
+            assert_ne!(held(&app, key), *was, "{key}");
+        }
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            *c == Control::ResetMouse
+        });
+        for (key, was) in MOUSE.iter().zip(&initial) {
+            assert_eq!(held(&app, key), *was, "{key}");
+        }
+        assert_eq!(held(&app, LAYOUT), Value::Choice("us".into()), "à part");
+        let button = app.controls.iter().find(|c| c.1 == Control::ResetMouse);
+        assert_eq!(ui.focused(), button.map(|c| c.0));
+    }
+
+    /// Une fenêtre sur un écran de `screen` pixels, à la page Affichage.
+    fn on_screen(screen: Size) -> (Ui<'static, 'static>, SettingsApp) {
+        let context = Context::default();
+        context.screen.set(screen);
+        context.clock.set(Some(0));
+        let (ui, app) = open(context);
+        let mut opened = (ui, app);
+        opened.1.show(&mut opened.0, Category::Display);
+        opened
+    }
+
+    fn choose_scale(ui: &mut Ui<'static, 'static>, app: &mut SettingsApp, rank: usize) {
+        act(
+            ui,
+            app,
+            ActionKind::Selected(rank),
+            |c| matches!(c, Control::Choices(d) if d.id == SCALE),
+        );
+    }
+
+    const ESCAPE: Input = Input::KeyDown(Key::Escape, jaspe_ui::Mods::NONE);
+
+    /// Une échelle neuve est à l'essai dix secondes ; sans réponse, la
+    /// dernière gardée revient, même après plusieurs essais.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn an_unanswered_scale_goes_back() {
+        let (mut ui, mut app) = on_screen(Size::new(3840, 2400));
+        let auto = held(&app, SCALE);
+        assert_eq!(ui.hidden(app.question.0), Some(true));
+        choose_scale(&mut ui, &mut app, 2);
+        choose_scale(&mut ui, &mut app, 1);
+        assert_eq!(held(&app, SCALE), Value::Choice("1".into()), "appliquée");
+        assert!(app.context.wait.get(), "le bureau se réveillera");
+        app.context.clock.set(Some(50_000));
+        app.tick(&mut ui);
+        assert_eq!(ui.hidden(app.question.0), Some(false));
+        assert!(tree(&mut ui).contains("« Selon l'écran » dans 10\u{A0}s"));
+        app.context.clock.set(Some(53_500));
+        app.context.wait.set(false);
+        assert!(app.tick(&mut ui), "le décompte avance");
+        assert!(app.context.wait.get());
+        assert!(tree(&mut ui).contains("dans 7\u{A0}s"));
+        assert_eq!(held(&app, SCALE), Value::Choice("1".into()));
+        app.context.clock.set(Some(60_000));
+        assert!(app.tick(&mut ui));
+        assert_eq!(held(&app, SCALE), auto);
+        assert_eq!(ui.hidden(app.question.0), Some(true));
+    }
+
+    /// Échap et la fermeture rendent l'échelle d'avant tout de suite ;
+    /// « Garder » et Entrée la gardent.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn a_scale_is_kept_only_when_told_so() {
+        let two = Value::Choice("2".into());
+        let late = |ui: &mut Ui<'static, 'static>, app: &mut SettingsApp| {
+            app.context.clock.set(Some(1_000_000));
+            app.tick(ui);
+            app.context.clock.set(Some(2_000_000));
+            app.tick(ui);
+            held(app, SCALE)
+        };
+        let big = Size::new(3840, 2400);
+        let (mut ui, mut app) = on_screen(big);
+        let auto = held(&app, SCALE);
+        choose_scale(&mut ui, &mut app, 2);
+        assert!(app.input(&mut ui, ESCAPE));
+        assert_eq!(held(&app, SCALE), auto);
+        assert!(!app.input(&mut ui, ESCAPE), "plus rien à rendre");
+        choose_scale(&mut ui, &mut app, 2);
+        assert!(app.close(&mut ui));
+        assert_eq!(held(&app, SCALE), auto);
+        // Le bouton.
+        choose_scale(&mut ui, &mut app, 2);
+        let id = app.question.2;
+        focus(&mut ui, id);
+        let kind = ActionKind::Activated;
+        app.action(&mut ui, Action { id, kind });
+        assert_eq!(late(&mut ui, &mut app), two);
+        assert_ne!(ui.focused(), Some(id), "le clavier n'est pas perdu");
+        // Entrée, sur la liste.
+        let (mut ui, mut app) = on_screen(big);
+        choose_scale(&mut ui, &mut app, 2);
+        app.focus_key(&mut ui, SCALE);
+        let enter = Input::KeyDown(Key::Enter, jaspe_ui::Mods::NONE);
+        assert!(app.input(&mut ui, enter));
+        assert_eq!(late(&mut ui, &mut app), two);
+    }
+
+    /// Une échelle où cette fenêtre ne tiendrait plus est refusée, et dit
+    /// laquelle convient.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn a_scale_too_big_for_the_screen_is_refused() {
+        for screen in [Size::new(800, 600), Size::new(1024, 768)] {
+            let (mut ui, mut app) = on_screen(screen);
+            let auto = held(&app, SCALE);
+            for rank in [2, 3] {
+                choose_scale(&mut ui, &mut app, rank);
+                assert_eq!(held(&app, SCALE), auto);
+                let text = tree(&mut ui);
+                assert!(text.contains("ne tient pas sur cet écran"), "{text}");
+                assert!(text.contains("au plus 100 %"), "{text}");
+                assert_eq!(ui.hidden(app.question.0), Some(true));
+            }
+            choose_scale(&mut ui, &mut app, 1);
+            assert_eq!(held(&app, SCALE), Value::Choice("1".into()));
+            assert_eq!(ui.hidden(app.question.0), Some(true), "même taille");
         }
     }
 }

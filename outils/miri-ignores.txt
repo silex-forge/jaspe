@@ -521,6 +521,10 @@ jaspe-bureau --lib monitor::view::tests::what_the_source_does_not_measure_is_sai
 jaspe-bureau --lib apps::tests::no_text_of_any_application_overlaps_or_is_cut_at_any_screen_size
 # Ignoré sous Miri seulement — police entière ; sur l'hôte
 jaspe-bureau --lib apps::tests::without_a_program_the_terminal_window_is_named_after_the_journal
+jaspe-bureau --lib settings::tests::the_mouse_settings_are_written_and_restored
+jaspe-bureau --lib settings::tests::an_unanswered_scale_goes_back
+jaspe-bureau --lib settings::tests::a_scale_is_kept_only_when_told_so
+jaspe-bureau --lib settings::tests::a_scale_too_big_for_the_screen_is_refused
 # Ignoré sous Miri seulement — des centaines de panneaux entiers ; sur l'hôte
 jaspe-bureau --lib settings::tests::no_text_of_any_panel_overlaps_or_is_cut_at_any_screen_size
 # Ignoré sous Miri seulement — police entière ; sur l'hôte
@@ -539,3 +543,14 @@ jaspe-desktop --test=session a_key_held_in_a_prompt_never_reaches_the_next_appli
 jaspe-desktop --test=panneau the_trust_indicator_says_who_has_the_keyboard_and_no_application_reaches_it
 # Ignoré sous Miri seulement — remplit 3 Mio d'historique ; sur l'hôte ; sous Miri, the_history_is_bounded_in_bytes_too (jaspe-vt) parcourt la même borne
 jaspe-bureau --lib terminal::tests::the_history_of_a_wide_window_is_bounded_in_bytes
+# Ignoré sous Miri seulement — bureau complet sur des écrans jusqu'à 1024 × 768 ; sur l'hôte ; sous Miri, tests/stack.rs de jaspe-desktop parcourt le calcul
+jaspe-bureau --test=reglages no_scale_pushes_the_window_out_of_a_small_screen
+# Ignoré sous Miri seulement — bureau complet, comparé à des images ; sur l'hôte ; sous Miri, prefs.rs et tests/input.rs de jaspe-desktop parcourent chaque réglage
+jaspe-bureau --test=reglages the_mouse_page_shows_its_settings
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, prefs.rs et tests/input.rs de jaspe-desktop parcourent chaque réglage
+jaspe-bureau --test=reglages the_mouse_is_set_and_restored_from_the_keyboard
+# Ignoré sous Miri seulement — session complète sur des écrans jusqu'à 1920 × 1200 ; sur l'hôte ; sous Miri, no_window_leaves_a_smaller_area (tests/stack.rs) parcourt le calcul
+jaspe-desktop --test=preferences no_window_leaves_the_screen_at_any_scale
+jaspe-desktop --test=preferences a_scale_too_big_for_a_screen_comes_back_on_a_larger_one
+# Ignoré sous Miri seulement — session complète sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, tests/input.rs parcourt chaque réglage
+jaspe-desktop --test=preferences the_mouse_settings_apply_to_the_next_event

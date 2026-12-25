@@ -20,6 +20,30 @@ pub const LAYOUT: &str = "bureau.clavier";
 pub const CLOCK: &str = "bureau.horloge";
 /// La touche Silex seule ouvre le lanceur.
 pub const SUPER_KEY: &str = "bureau.touche-silex";
+/// Vitesse du pointeur, en pour cent (50 à 300 : hors de là, il ne se
+/// conduit plus).
+pub const POINTER_SPEED: &str = "bureau.souris-vitesse";
+/// Accélération du pointeur.
+pub const POINTER_ACCELERATION: &str = "bureau.souris-acceleration";
+/// Sens du défilement : `classique` ou `naturel`.
+pub const SCROLL_DIRECTION: &str = "bureau.souris-defilement";
+/// Lignes par cran de molette (1 à 10).
+pub const SCROLL_LINES: &str = "bureau.souris-lignes";
+/// Boutons échangés, pour la main gauche.
+pub const LEFT_HANDED: &str = "bureau.souris-gaucher";
+/// Délai du double-clic : `libre` (sans limite), `long`, `moyen`, `court`.
+pub const DOUBLE_CLICK: &str = "bureau.souris-double-clic";
+
+/// Les réglages de la souris, que « Rétablir » remet ensemble à leur
+/// valeur de départ.
+pub const MOUSE: [&str; 6] = [
+    POINTER_SPEED,
+    POINTER_ACCELERATION,
+    SCROLL_DIRECTION,
+    SCROLL_LINES,
+    LEFT_HANDED,
+    DOUBLE_CLICK,
+];
 
 const fn label(key: &'static str, fr: &'static str) -> Label {
     Label { key, fr }
@@ -56,6 +80,18 @@ const SCALES: &[Choice] = &[
 const LAYOUTS: &[Choice] = &[
     choice("fr", "reglages-clavier-fr", "Français (AZERTY)"),
     choice("us", "reglages-clavier-us", "Anglais américain (QWERTY)"),
+];
+
+const DIRECTIONS: &[Choice] = &[
+    choice("classique", "reglages-defilement-classique", "Classique"),
+    choice("naturel", "reglages-defilement-naturel", "Naturel"),
+];
+
+const DOUBLE_CLICKS: &[Choice] = &[
+    choice("libre", "reglages-double-clic-libre", "Sans limite"),
+    choice("long", "reglages-double-clic-long", "Long (0,8 s)"),
+    choice("moyen", "reglages-double-clic-moyen", "Moyen (0,5 s)"),
+    choice("court", "reglages-double-clic-court", "Court (0,3 s)"),
 ];
 
 /// Les clés du bureau.
@@ -104,6 +140,48 @@ pub static DESKTOP_SCHEMA: Schema = Schema {
             label: label("reglages-touche-silex", "La touche Silex ouvre le lanceur"),
             keywords: &["lanceur", "super", "windows", "raccourci", "applications"],
         },
+        KeyDef {
+            id: POINTER_SPEED,
+            kind: Kind::Int { min: 50, max: 300 },
+            initial: Initial::Int(100),
+            label: label("reglages-souris-vitesse", "Vitesse du pointeur"),
+            keywords: &["souris", "pavé tactile", "curseur", "sensibilité"],
+        },
+        KeyDef {
+            id: POINTER_ACCELERATION,
+            kind: Kind::Bool,
+            initial: Initial::Bool(false),
+            label: label("reglages-souris-acceleration", "Accélération du pointeur"),
+            keywords: &["souris", "pavé tactile", "vitesse", "précision"],
+        },
+        KeyDef {
+            id: SCROLL_DIRECTION,
+            kind: Kind::Choice(DIRECTIONS),
+            initial: Initial::Choice("classique"),
+            label: label("reglages-souris-defilement", "Sens du défilement"),
+            keywords: &["souris", "molette", "pavé tactile", "inversé"],
+        },
+        KeyDef {
+            id: SCROLL_LINES,
+            kind: Kind::Int { min: 1, max: 10 },
+            initial: Initial::Int(3),
+            label: label("reglages-souris-lignes", "Vitesse du défilement"),
+            keywords: &["souris", "molette", "lignes", "cran"],
+        },
+        KeyDef {
+            id: LEFT_HANDED,
+            kind: Kind::Bool,
+            initial: Initial::Bool(false),
+            label: label("reglages-souris-gaucher", "Souris pour gaucher"),
+            keywords: &["main gauche", "boutons", "inverser", "échanger"],
+        },
+        KeyDef {
+            id: DOUBLE_CLICK,
+            kind: Kind::Choice(DOUBLE_CLICKS),
+            initial: Initial::Choice("libre"),
+            label: label("reglages-souris-double-clic", "Délai du double-clic"),
+            keywords: &["souris", "ouvrir", "clic", "temps"],
+        },
     ],
 };
 
@@ -119,7 +197,8 @@ mod tests {
     fn the_desktop_schema_is_valid_and_settings_may_write_it() {
         let mut store = Store::new(&SCHEMAS).unwrap();
         store.grant(SETTINGS_APP, DESKTOP, Access::Write).unwrap();
-        for key in [THEME, SCHEME, SCALE, LAYOUT, CLOCK, SUPER_KEY] {
+        let keys = [THEME, SCHEME, SCALE, LAYOUT, CLOCK, SUPER_KEY];
+        for key in keys.into_iter().chain(MOUSE) {
             let value = store.get(SETTINGS_APP, key).unwrap();
             assert_eq!(store.set(SETTINGS_APP, key, value), Ok(false), "{key}");
         }
@@ -127,5 +206,21 @@ mod tests {
             store.set(SETTINGS_APP, THEME, Value::Choice("clair".into())),
             Ok(true)
         );
+    }
+
+    /// Une vitesse qui rendrait le pointeur inutilisable est refusée.
+    #[test]
+    fn an_unusable_pointer_is_refused() {
+        let mut store = Store::new(&SCHEMAS).unwrap();
+        for (key, values) in [
+            (POINTER_SPEED, [i64::MIN, 0, 49, 301]),
+            (SCROLL_LINES, [-3, 0, 11, i64::MAX]),
+        ] {
+            let before = store.get(DESKTOP, key).unwrap();
+            for v in values {
+                assert!(store.set(DESKTOP, key, Value::Int(v)).is_err(), "{key} {v}");
+            }
+            assert_eq!(store.get(DESKTOP, key).unwrap(), before);
+        }
     }
 }

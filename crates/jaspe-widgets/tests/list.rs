@@ -925,8 +925,8 @@ fn a_row_chosen_by_the_program_is_brought_into_view() {
 }
 
 /// Un clic choisit la rangée ; un second clic sur la rangée déjà choisie
-/// l'active, comme Entrée. Les entrées n'ont pas d'heure : pas de délai
-/// de double-clic, le second clic vaut quel que soit le temps passé.
+/// l'active, comme Entrée. Sans délai de double-clic réglé, le second clic
+/// vaut quel que soit le temps passé.
 #[test]
 fn a_second_click_on_the_chosen_row_activates_it() {
     let env = Env::new();
@@ -946,6 +946,36 @@ fn a_second_click_on_the_chosen_row_activates_it() {
     // Une autre rangée : choisie, pas activée.
     assert_eq!(click(&mut ui, at(4)), [ActionKind::Selected(4)]);
     assert_eq!(list(&ui, l).selected(), Some(4));
+}
+
+/// Avec un délai, le second clic n'active que s'il vient à temps et au même
+/// endroit ; un troisième ne vaut pas un second double-clic.
+#[test]
+fn a_double_click_delay_judges_the_second_click() {
+    let env = Env::new();
+    let (mut ui, l, _) = setup(&env, 50, false);
+    let r = ui.rect(l).unwrap();
+    let at = |x: i32, row: i32| Point::new(r.x0() + x, r.y0() + 32 * row + 5);
+    let click = |ui: &mut Ui<'_, '_>, now: u64, p: Point| {
+        ui.set_click_time(now, Some(500));
+        send(ui, Input::PointerDown(p, Mouse::Primary));
+        send(ui, Input::PointerUp(p, Mouse::Primary));
+        ui.drain_actions()
+            .filter(|a| a.id == l)
+            .map(|a| a.kind)
+            .collect::<Vec<_>>()
+    };
+    let (chosen, opened) = (ActionKind::Selected(2), ActionKind::Activated);
+    assert_eq!(click(&mut ui, 1_000, at(40, 2)), [chosen]);
+    assert_eq!(click(&mut ui, 1_501, at(40, 2)), [], "trop tard");
+    assert_eq!(click(&mut ui, 2_001, at(42, 2)), [opened], "500 ms juste");
+    assert_eq!(click(&mut ui, 2_100, at(42, 2)), [], "troisième clic");
+    assert_eq!(click(&mut ui, 2_200, at(42, 2)), [opened]);
+    assert_eq!(click(&mut ui, 3_000, at(40, 2)), []);
+    assert_eq!(click(&mut ui, 3_100, at(80, 2)), [], "ailleurs");
+    // Entrée ne dépend pas du délai.
+    send(&mut ui, Input::KeyDown(Key::Enter, Mods::NONE));
+    assert_eq!(ui.drain_actions().last().unwrap().kind, opened);
 }
 
 /// Changer le modèle efface les rangées déjà montrées : aucune ne reste dans

@@ -70,10 +70,83 @@ pub enum DeviceEvent {
     },
 }
 
-/// Ce qu'un cran de molette fait défiler, en pixels : trois lignes de texte
-/// du Terminal (interligne de 20). Le périphérique compte en crans
+/// Une ligne de défilement, en pixels : l'interligne du Terminal.
+pub const WHEEL_LINE: i32 = 20;
+
+/// Ce qu'un cran de molette fait défiler, en pixels, au réglage d'origine :
+/// trois lignes ([`Mouse::lines`]). Le périphérique compte en crans
 /// ([`DeviceEvent::Wheel`]), l'interface en pixels ([`RawInput::Wheel`]).
 pub const WHEEL_NOTCH: i32 = 60;
+
+/// Réglages de la souris et du pavé tactile, que le bureau applique à leurs
+/// événements bruts. Les valeurs par défaut ne changent rien à ce que le
+/// pilote dit : un pixel par point de déplacement, trois lignes par cran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mouse {
+    /// Vitesse du pointeur, en pour cent, ramenée entre [`Mouse::SPEEDS`].
+    pub speed: u16,
+    /// Un geste vif porte plus loin qu'un geste lent (jusqu'au double).
+    pub acceleration: bool,
+    /// Le contenu suit le doigt, au lieu de la vue.
+    pub natural: bool,
+    /// Lignes par cran de molette, ramenées entre [`Mouse::LINES`].
+    pub lines: u8,
+    /// Boutons principal et secondaire échangés.
+    pub left_handed: bool,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self {
+            speed: 100,
+            acceleration: false,
+            natural: false,
+            lines: 3,
+            left_handed: false,
+        }
+    }
+}
+
+impl Mouse {
+    /// Vitesses admises : hors d'elles, le pointeur ne se conduit plus.
+    pub const SPEEDS: (u16, u16) = (50, 300);
+    /// Lignes par cran admises.
+    pub const LINES: (u8, u8) = (1, 10);
+
+    /// Pour dix mille : ce que vaut un point du déplacement `(dx, dy)`.
+    /// L'accélération monte de 10 % par point au-delà de quatre dans un
+    /// même événement, et s'arrête au double.
+    fn gain(&self, dx: i32, dy: i32) -> i64 {
+        let boost = if self.acceleration {
+            let fast = dx.unsigned_abs().max(dy.unsigned_abs()).saturating_sub(4);
+            i64::from(fast.min(10)).saturating_mul(10)
+        } else {
+            0
+        };
+        i64::from(self.speed.clamp(Self::SPEEDS.0, Self::SPEEDS.1))
+            .saturating_mul(boost.saturating_add(100))
+    }
+
+    /// Pixels par cran de molette, signés selon le sens du défilement.
+    fn notch(&self) -> i32 {
+        let px =
+            i32::from(self.lines.clamp(Self::LINES.0, Self::LINES.1)).saturating_mul(WHEEL_LINE);
+        if self.natural {
+            px.saturating_neg()
+        } else {
+            px
+        }
+    }
+}
+
+/// `delta` points à `gain` pour dix mille, en pixels entiers ; `rest` garde
+/// la fraction pour la suite : un geste lent n'est jamais perdu.
+fn scaled(delta: i32, gain: i64, rest: &mut i64) -> i64 {
+    const ONE: i64 = 10_000;
+    let total = i64::from(delta).saturating_mul(gain).saturating_add(*rest);
+    *rest = total.checked_rem(ONE).unwrap_or(0);
+    total.checked_div(ONE).unwrap_or(0)
+}
 
 /// Périphérique d'entrée dont le bureau suit la présence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +254,12 @@ pub struct Devices {
     /// destinataire : muettes jusqu'à leur relâchement.
     muted: Keys,
     pointer: Point,
+    mouse: Mouse,
+    /// Fractions de pixel que la vitesse a laissées (dix-millièmes).
+    rest: (i64, i64),
+    /// Boutons principal et secondaire pressés échangés : leur relâchement
+    /// l'est aussi, même si le réglage a changé entre les deux.
+    swapped: [bool; 2],
 }
 
 /// Ensemble de touches, un bit par usage HID.
@@ -221,6 +300,9 @@ impl Devices {
             down: Keys::default(),
             muted: Keys::default(),
             pointer: Point::ORIGIN,
+            mouse: Mouse::default(),
+            rest: (0, 0),
+            swapped: [false; 2],
         };
         d.pointer = d.clamp(i64::from(screen.width / 2), i64::from(screen.height / 2));
         d
@@ -235,6 +317,34 @@ impl Devices {
     /// Change la disposition du clavier.
     pub const fn set_layout(&mut self, layout: Layout) {
         self.layout = layout;
+    }
+
+    /// Réglages de la souris.
+    #[must_use]
+    pub const fn mouse(&self) -> Mouse {
+        self.mouse
+    }
+
+    /// Change les réglages de la souris, dès le prochain événement.
+    pub const fn set_mouse(&mut self, mouse: Mouse) {
+        self.mouse = mouse;
+        self.rest = (0, 0);
+    }
+
+    /// Le bouton que l'interface reçoit pour `button`.
+    fn button(&mut self, button: Button, pressed: bool) -> Button {
+        let (i, other) = match button {
+            Button::Primary => (0, Button::Secondary),
+            Button::Secondary => (1, Button::Primary),
+            Button::Middle => return button,
+        };
+        let Some(swapped) = self.swapped.get_mut(i) else {
+            return button;
+        };
+        if pressed {
+            *swapped = self.mouse.left_handed;
+        }
+        if *swapped { other } else { button }
     }
 
     /// L'écran change de taille : le pointeur y est ramené.
@@ -290,9 +400,12 @@ impl Devices {
         match event {
             DeviceEvent::Key { usage, pressed } => self.key(usage, pressed),
             DeviceEvent::Motion { dx, dy } => {
+                let gain = self.mouse.gain(dx, dy);
+                let right = scaled(dx, gain, &mut self.rest.0);
+                let down = scaled(dy, gain, &mut self.rest.1);
                 let to = self.clamp(
-                    i64::from(self.pointer.x).saturating_add(i64::from(dx)),
-                    i64::from(self.pointer.y).saturating_add(i64::from(dy)),
+                    i64::from(self.pointer.x).saturating_add(right),
+                    i64::from(self.pointer.y).saturating_add(down),
                 );
                 self.move_to(to)
             }
@@ -310,15 +423,18 @@ impl Devices {
                 );
                 self.move_to(to)
             }
-            DeviceEvent::Button { button, pressed } => one(if pressed {
-                RawInput::PointerDown(self.pointer, button)
-            } else {
-                RawInput::PointerUp(self.pointer, button)
-            }),
+            DeviceEvent::Button { button, pressed } => {
+                let button = self.button(button, pressed);
+                one(if pressed {
+                    RawInput::PointerDown(self.pointer, button)
+                } else {
+                    RawInput::PointerUp(self.pointer, button)
+                })
+            }
             DeviceEvent::Wheel { dx, dy } => one(RawInput::Wheel {
                 at: self.pointer,
-                dx: dx.saturating_mul(WHEEL_NOTCH),
-                dy: dy.saturating_mul(WHEEL_NOTCH),
+                dx: dx.saturating_mul(self.mouse.notch()),
+                dy: dy.saturating_mul(self.mouse.notch()),
             }),
             DeviceEvent::KeyboardLost
             | DeviceEvent::Presence {

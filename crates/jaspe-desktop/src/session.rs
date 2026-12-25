@@ -28,6 +28,7 @@ use jaspe_widgets::AppList;
 
 use crate::desktop::{
     Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, RenderStats, Screen, WindowSpec,
+    fit_scale,
 };
 use crate::input::{DeviceEvent, Devices, Layout};
 use crate::seat::{ClientEvent, Mode, RawInput};
@@ -154,7 +155,8 @@ pub enum Preference {
     Theme(Theme),
     /// Schéma de couleurs (l'accent).
     Scheme(Scheme),
-    /// Échelle de l'interface ; `None` : déduite de l'écran.
+    /// Échelle de l'interface ; `None` : déduite de l'écran. Ramenée à la
+    /// plus grande que l'écran permet ([`fit_scale`]).
     Scale(Option<Scale>),
     /// Disposition du clavier.
     Layout(Layout),
@@ -162,6 +164,16 @@ pub enum Preference {
     Clock(bool),
     /// La touche Silex seule ouvre le lanceur (le bouton-logo, toujours).
     LauncherKey(bool),
+    /// Vitesse du pointeur ([`Mouse::speed`]).
+    PointerSpeed(u16),
+    /// Accélération du pointeur ([`Mouse::acceleration`]).
+    PointerAcceleration(bool),
+    /// Défilement naturel ([`Mouse::natural`]).
+    NaturalScroll(bool),
+    /// Lignes par cran de molette ([`Mouse::lines`]).
+    ScrollLines(u8),
+    /// Boutons échangés, pour la main gauche ([`Mouse::left_handed`]).
+    LeftHanded(bool),
 }
 
 /// Préférences lues au plus par tour.
@@ -208,6 +220,15 @@ pub trait Shell {
     fn power_dialog(&self) -> Option<usize> {
         None
     }
+
+    /// Un bouton du pointeur est pressé à l'instant `now` (horloge monotone,
+    /// en millisecondes), dit avant que l'appui n'atteigne une fenêtre. Par
+    /// défaut : rien.
+    fn pressed(&mut self, _now: u64) {}
+
+    /// Taille de l'écran en pixels, à la création de la session et à chaque
+    /// changement. Par défaut : rien.
+    fn screen(&mut self, _pixels: Size) {}
 
     /// Les réglages du bureau changés depuis la dernière lecture, dans
     /// l'ordre : lus à la création de la session (avant les applications
@@ -367,6 +388,10 @@ pub struct Session<'f, 'a> {
     closing: Vec<WindowId>,
     /// L'heure est-elle montrée dans le panneau ?
     clock_shown: bool,
+    /// L'échelle que les réglages demandent, avant d'être ramenée à ce que
+    /// l'écran permet ; `None` : déduite de l'écran, ou choisie par la
+    /// plateforme.
+    wanted: Option<Scale>,
 }
 
 impl core::fmt::Debug for Session<'_, '_> {
@@ -411,7 +436,9 @@ impl<'f, 'a> Session<'f, 'a> {
             locked: false,
             closing: Vec::new(),
             clock_shown: true,
+            wanted: None,
         };
+        session.shell.screen(session.desktop.device());
         // Les réglages d'abord : les fenêtres du démarrage naissent sous
         // la bonne apparence.
         session.preferences()?;
@@ -580,15 +607,27 @@ impl<'f, 'a> Session<'f, 'a> {
         let mut changed = Vec::new();
         self.shell.preferences(&mut changed);
         let mut look = self.desktop.look();
+        let mut mouse = self.devices.mouse();
         for preference in changed.into_iter().take(MAX_PREFERENCES) {
             match preference {
                 Preference::Theme(theme) => look.theme = theme,
                 Preference::Scheme(scheme) => look.scheme = scheme,
-                Preference::Scale(scale) => look.scale = scale,
+                Preference::Scale(scale) => {
+                    self.wanted = scale;
+                    look.scale = scale.map(|s| fit_scale(s.factor(), self.desktop.device()));
+                }
                 Preference::Layout(layout) => self.set_layout(layout),
                 Preference::Clock(shown) => self.set_clock_shown(shown)?,
                 Preference::LauncherKey(on) => self.set_launcher_key(on),
+                Preference::PointerSpeed(speed) => mouse.speed = speed,
+                Preference::PointerAcceleration(on) => mouse.acceleration = on,
+                Preference::NaturalScroll(on) => mouse.natural = on,
+                Preference::ScrollLines(lines) => mouse.lines = lines,
+                Preference::LeftHanded(on) => mouse.left_handed = on,
             }
+        }
+        if mouse != self.devices.mouse() {
+            self.devices.set_mouse(mouse);
         }
         if look != self.desktop.look() {
             self.set_look(look)?;
@@ -602,16 +641,21 @@ impl<'f, 'a> Session<'f, 'a> {
         self.clients.len()
     }
 
-    /// L'écran change de taille (`screen`, en pixels). Si l'échelle en
-    /// change, chaque application reçoit un tampon neuf et
-    /// [`ClientEvent::Resized`].
+    /// L'écran change de taille (`screen`, en pixels). Aucune fenêtre n'en
+    /// sort ; une application dont la taille ou l'échelle change reçoit un
+    /// tampon neuf et [`ClientEvent::Resized`]. L'échelle que les réglages
+    /// demandent est ramenée à ce que le nouvel écran permet.
     ///
     /// # Errors
     /// Celles de [`Desktop::resize`].
     pub fn resize(&mut self, screen: Size) -> Result<(), DesktopError> {
-        let scale = self.desktop.scale();
+        let (scale, sizes) = (self.desktop.scale(), self.sizes());
+        self.shell.screen(screen);
+        if let Some(wanted) = self.wanted {
+            self.desktop.ask_scale(fit_scale(wanted.factor(), screen));
+        }
         self.desktop.resize(screen)?;
-        self.rescaled(scale)
+        self.rescaled(scale, &sizes)
     }
 
     /// Change l'apparence ; comme [`Session::resize`] si l'échelle change.
@@ -619,10 +663,10 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Celles de [`Desktop::set_look`].
     pub fn set_look(&mut self, look: Look) -> Result<(), DesktopError> {
-        let scale = self.desktop.scale();
+        let (scale, sizes) = (self.desktop.scale(), self.sizes());
         let before = self.desktop.look();
         self.desktop.set_look(look)?;
-        self.rescaled(scale)?;
+        self.rescaled(scale, &sizes)?;
         // Autre palette, même échelle : chaque application redessine tout
         // sous la nouvelle (le tampon garde l'ancienne image).
         if (before.theme, before.scheme) != (look.theme, look.scheme)
@@ -635,32 +679,38 @@ impl<'f, 'a> Session<'f, 'a> {
 
     /// Après un changement d'écran ou d'apparence : le pointeur est ramené
     /// dans le bureau et, si l'échelle n'est plus `before`, chaque
-    /// application redessine dans un tampon à la nouvelle.
-    fn rescaled(&mut self, before: Scale) -> Result<(), DesktopError> {
+    /// application redessine dans un tampon à la nouvelle ; sinon, celles
+    /// dont la fenêtre n'a plus sa taille de `sizes`.
+    fn rescaled(&mut self, before: Scale, sizes: &[(WindowId, Size)]) -> Result<(), DesktopError> {
         self.devices.set_screen(self.desktop.screen());
         self.desktop
             .handle(RawInput::PointerMove(self.devices.pointer()))?;
         self.dispatch()?;
         if self.desktop.scale() != before {
-            self.redraw_all()?;
+            return self.redraw_all();
+        }
+        for (id, size) in self.sizes() {
+            if !sizes.contains(&(id, size)) {
+                self.deliver(id, ClientEvent::Resized(size))?;
+            }
         }
         Ok(())
+    }
+
+    /// Taille de la zone cliente de chaque application.
+    fn sizes(&self) -> Vec<(WindowId, Size)> {
+        let stack = self.desktop.seat().stack();
+        self.clients
+            .iter()
+            .filter_map(|c| Some((c.0, stack.client_rect(c.0)?.size())))
+            .collect()
     }
 
     /// Chaque application reçoit [`ClientEvent::Resized`] à sa taille et
     /// redessine tout.
     fn redraw_all(&mut self) -> Result<(), DesktopError> {
-        let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
-        for id in windows {
-            if let Some(size) = self
-                .desktop
-                .seat()
-                .stack()
-                .client_rect(id)
-                .map(|r| r.size())
-            {
-                self.deliver(id, ClientEvent::Resized(size))?;
-            }
+        for (id, size) in self.sizes() {
+            self.deliver(id, ClientEvent::Resized(size))?;
         }
         Ok(())
     }
@@ -710,6 +760,11 @@ impl<'f, 'a> Session<'f, 'a> {
         let mut output = Output::new(MAX_CARD);
         loop {
             while let Some(event) = platform.next_event() {
+                // L'heure du dernier tour est celle d'avant l'attente : un
+                // appui est daté, pour juger d'un double-clic.
+                if matches!(event, DeviceEvent::Button { pressed: true, .. }) {
+                    self.shell.pressed(platform.time().now);
+                }
                 self.feed(event)?;
             }
             let time = platform.time();

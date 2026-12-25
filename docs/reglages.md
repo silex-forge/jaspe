@@ -1,6 +1,6 @@
 # Réglages : le magasin et le service `reglagesd`
 
-État : 0.65.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
+État : 0.78.0. Crate `jaspe-reglages` (`no_std` + `alloc`, sans `unsafe`, sans dépendance), testée sur l'hôte. Un processus `reglagesd` ne ferait que relier un transport et un disque à la logique décrite ici. Dans Silex aujourd'hui, l'assemblage (`os`) tient le magasin dans le processus du bureau, son fichier sur le volume d'Ardoise, par `Local` : un service de Basalte a huit capacités au plus, et le bureau les a toutes. Le protocole (§ 5) attend le jour où un `reglagesd` à part pourra être appelé.
 
 Le modèle est celui de GSettings et de dconf, en plus simple : les réglages sont des **clés typées décrites par un schéma**, gardées par un **service** séparé de l'interface. L'application Réglages n'est qu'un client parmi d'autres ; le bureau en est un autre, abonné à ses propres clés, et c'est lui qui applique un changement.
 
@@ -19,6 +19,17 @@ Un `Schema` appartient à un propriétaire (`owner` : une application, ou `burea
 `Store::new` refuse un schéma fautif : deux clés du même nom, nom mal formé, clé hors de l'espace de son propriétaire, valeur de départ refusée.
 
 Les clés du bureau sont dans `jaspe_reglages::silex` : `bureau.theme` (`sombre`, `clair`), `bureau.schema` (`galet`, `ardoise`, `geode`, `quartz`, `pyrite`, `onyx` — le schéma de couleurs porte l'accent), `bureau.echelle` (`auto`, `1`, `2`, `3`), `bureau.clavier` (`fr`, `us`), `bureau.horloge` (oui) et `bureau.touche-silex` (oui).
+
+Celles de la souris (0.78.0), dont les valeurs de départ sont le comportement d'avant :
+
+| Clé | Valeurs | Départ |
+|---|---|---|
+| `bureau.souris-vitesse` | 50 à 300 (en %) ; hors de là, refusée | 100 |
+| `bureau.souris-acceleration` | oui, non | non |
+| `bureau.souris-defilement` | `classique`, `naturel` | `classique` |
+| `bureau.souris-lignes` | 1 à 10 lignes par cran | 3 |
+| `bureau.souris-gaucher` | oui, non | non |
+| `bureau.souris-double-clic` | `libre` (aucun délai), `long` (800 ms), `moyen` (500 ms), `court` (300 ms) | `libre` |
 
 ## 2. Droits
 
@@ -66,7 +77,7 @@ Un fichier partiel (écriture coupée) est relu ligne par ligne, ou ignoré en e
 
 ## 7. Le bureau suit ses clés (0.64.0)
 
-`jaspe-desktop` a un réglage à appliquer, `Preference` : `Theme`, `Scheme` (l'accent), `Scale(Option<Scale>)`, `Layout`, `Clock(bool)` (l'heure dans le panneau) et `LauncherKey(bool)` (la touche Silex seule ouvre le lanceur ; le bouton-logo l'ouvre toujours, et Silex+lettre garde ses raccourcis). Le `Shell` les dit par `Shell::preferences(&mut Vec<Preference>)` (rien par défaut) ; la session les lit à sa création, avant les applications du démarrage, puis à chaque `Session::poll`, seize au plus par tour, et les applique aussitôt. Un thème ou un schéma changé à échelle égale fait redessiner chaque fenêtre (`ClientEvent::Resized` à sa taille) : tout le bureau change, sans redémarrage.
+`jaspe-desktop` a un réglage à appliquer, `Preference` : `Theme`, `Scheme` (l'accent), `Scale(Option<Scale>)`, `Layout`, `Clock(bool)` (l'heure dans le panneau) `LauncherKey(bool)` (la touche Silex seule ouvre le lanceur ; le bouton-logo l'ouvre toujours, et Silex+lettre garde ses raccourcis) et, depuis 0.78.0, `PointerSpeed(u16)`, `PointerAcceleration(bool)`, `NaturalScroll(bool)`, `ScrollLines(u8)` et `LeftHanded(bool)`. Le délai du double-clic ne passe pas par là : `jaspe-bureau` le suit et le donne à chaque fenêtre (`Ui::set_click_time`). Le `Shell` les dit par `Shell::preferences(&mut Vec<Preference>)` (rien par défaut) ; la session les lit à sa création, avant les applications du démarrage, puis à chaque `Session::poll`, seize au plus par tour, et les applique aussitôt. Un thème ou un schéma changé à échelle égale fait redessiner chaque fenêtre (`ClientEvent::Resized` à sa taille) : tout le bureau change, sans redémarrage.
 
 Dans `jaspe-bureau`, le shell est abonné au préfixe `bureau` du magasin. Au premier tour il relit toutes les clés du bureau ; ensuite il ne reçoit que ce qui change, qui que ce soit qui l'écrive. Si le service ne répond plus, il se réabonne et relit tout quand le service revient. Le magasin vient de la plateforme (`Services::settings`). Sans lui, le bureau en tient un en mémoire dans son processus, qui part de ce que la plateforme a choisi (`Setup`) et que Réglages dit perdu à l'arrêt.
 
@@ -76,8 +87,10 @@ Rang `jaspe_bureau::SETTINGS`, à instance unique, icône `setting-two`. Une fen
 
 - **Treize catégories depuis 0.65.0**, dans cet ordre : Réseau, Affichage, Apparence, Bureau et lanceur, Clavier et souris, Applications, Confidentialité, Utilisateurs, Langue et région, Date et heure, Stockage, Mises à jour, À propos (0.64.0 n'avait qu'Apparence, Bureau et lanceur et À propos).
 - **Réglages qui agissent** : Affichage porte l'échelle de l'interface (Selon l'écran, 100 %, 200 %, 300 %) et Clavier et souris la disposition du clavier (Français AZERTY, anglais américain QWERTY), appliquées tout de suite comme le thème.
+- **Une échelle se confirme** (0.78.0) : « Garder cette échelle ? » pendant 10 s ; sans réponse, sur Échap ou à la fermeture de la fenêtre, l'échelle d'avant revient. Une échelle qui ne laisserait pas un bureau de 640 × 400 unités est refusée, et la fenêtre dit la plus grande possible. Une échelle qui ne change rien à l'écran ne demande rien.
+- **Souris** (0.78.0), dans Clavier et souris : vitesse et lignes par cran (curseurs, appliqués pendant le glissement), accélération, sens du défilement, main gauche, délai du double-clic avec une liste d'essai, et « Rétablir la souris », que la recherche trouve aussi (« rétablir ») : on y arrive au clavier seul. L'accélération porte un geste vif jusqu'au double, un geste lent est inchangé. Une tablette, qui donne une position, n'est touchée ni par la vitesse ni par l'accélération.
 - **Réseau** (§ 9) : l'état, les réseaux Wi-Fi visibles, se connecter, la phrase secrète dans un champ masqué, se déconnecter, oublier, quand la plateforme branche `Services::network` ; sans lui, le panneau dit qu'il manque.
-- **Panneaux qui disent ce qui manque**, sans contrôle qui ne ferait rien : Affichage (résolution choisie au démarrage dans Galet, paysage seulement), Clavier et souris (souris sans réglage), Applications (les cinq applications du bureau ; installer et retirer viendra avec Géode), Confidentialité (ce que chaque application atteint ; réseau, caméra et micro inaccessibles ; révocation impossible tant que les applications partagent le processus du bureau), Utilisateurs (une session sans compte), Langue et région (français seul, formats à la française), Date et heure (horloge de la machine sans fuseau ni réseau), Stockage (ce que la plateforme dit du volume, bouton « Ouvrir Fichiers », où sont gardés les réglages ; place libre non dite), Mises à jour (pas de mise à jour automatique, Géode absent).
+- **Panneaux qui disent ce qui manque**, sans contrôle qui ne ferait rien : Affichage (résolution choisie au démarrage dans Galet, paysage seulement), Applications (les cinq applications du bureau ; installer et retirer viendra avec Géode), Confidentialité (ce que chaque application atteint ; réseau, caméra et micro inaccessibles ; révocation impossible tant que les applications partagent le processus du bureau), Utilisateurs (une session sans compte), Langue et région (français seul, formats à la française), Date et heure (horloge de la machine sans fuseau ni réseau), Stockage (ce que la plateforme dit du volume, bouton « Ouvrir Fichiers », où sont gardés les réglages ; place libre non dite), Mises à jour (pas de mise à jour automatique, Géode absent).
 - **Apparence** : thème (Sombre, Clair), schéma de couleurs (Galet, Ardoise, Géode, Quartz, Pyrite, Onyx : l'accent des boutons choisis, du focus et des icônes). Le fond d'écran est absent : le bureau n'a pas d'image de fond, et le panneau le dit. Transparence et flou sont montrés grisés, avec « Nécessite le rendu par carte graphique » (`docs/design/effets.md`).
 - **Bureau et lanceur** : heure dans le panneau, touche Silex qui ouvre le lanceur.
 - **À propos** : Jaspe à sa version, puis les lignes que la plateforme donne (`Services::about`, couples libellé et valeur, par exemple chaque brique de Silex à sa version) ; un bouton ouvre « Matériel ».

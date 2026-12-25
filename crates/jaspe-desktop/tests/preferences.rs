@@ -154,6 +154,7 @@ fn a_chosen_scale_replaces_the_one_from_the_screen() {
     let env = Env::new();
     let (queue, seen) = (Queue::default(), Seen::default());
     let mut s = session(&env, &queue, &seen, &[]);
+    s.resize(Size::new(1920, 1080)).unwrap();
     assert_eq!(s.desktop().scale(), Scale::ONE);
     queue.borrow_mut().push(Preference::Scale(Scale::new(2)));
     s.poll().unwrap();
@@ -235,4 +236,90 @@ fn the_silex_key_may_stop_opening_the_launcher() {
     s.poll().unwrap();
     tap(&mut s, 0xE3);
     assert_eq!(s.desktop().seat().mode(), Mode::Launcher);
+}
+
+/// À toute résolution et à toute échelle demandée, le bureau garde au moins
+/// son plus petit écran, aucune fenêtre n'en sort, et chaque application
+/// connaît la taille de la sienne.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "session complète sur des écrans jusqu'à 1920 × 1200 ; sur l'hôte ; sous Miri, no_window_leaves_a_smaller_area (tests/stack.rs) parcourt le calcul"
+)]
+fn no_window_leaves_the_screen_at_any_scale() {
+    let env = Env::new();
+    let small = [Size::new(800, 600), Size::new(1024, 768)];
+    for screen in [small[0], small[1], Size::new(1920, 1200)] {
+        let (queue, seen) = (Queue::default(), Seen::default());
+        let mut s = session(&env, &queue, &seen, &[0, 0, 0]);
+        s.resize(screen).unwrap();
+        for wanted in [Some(1), Some(2), Some(3), None] {
+            let scale = wanted.and_then(Scale::new);
+            queue.borrow_mut().push(Preference::Scale(scale));
+            s.poll().unwrap();
+            let desktop = s.desktop();
+            let units = desktop.screen();
+            assert!(units.width >= 640 && units.height >= 400, "{units:?}");
+            if small.contains(&screen) {
+                assert_eq!(desktop.scale(), Scale::ONE, "ramenée à 100 %");
+            }
+            let stack = desktop.seat().stack();
+            assert_eq!(stack.area().x1(), i32::try_from(units.width).unwrap());
+            for id in stack.order() {
+                assert!(stack.area().contains_rect(&stack.rect(*id).unwrap()));
+            }
+        }
+    }
+}
+
+/// L'échelle demandée reste demandée : un écran trop petit la ramène, un
+/// plus grand la rend. Une fenêtre que l'écran rétrécit l'apprend.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "session complète sur des écrans jusqu'à 1920 × 1200 ; sur l'hôte ; sous Miri, no_window_leaves_a_smaller_area (tests/stack.rs) parcourt le calcul"
+)]
+fn a_scale_too_big_for_a_screen_comes_back_on_a_larger_one() {
+    let env = Env::new();
+    let (queue, seen) = (Queue::default(), Seen::default());
+    let mut s = session(&env, &queue, &seen, &[0]);
+    queue.borrow_mut().push(Preference::Scale(Scale::new(2)));
+    s.poll().unwrap();
+    assert_eq!(s.desktop().scale().factor(), 1, "1280 × 720 : 640 × 360");
+    s.resize(Size::new(1920, 1200)).unwrap();
+    assert_eq!(s.desktop().scale().factor(), 2);
+    s.resize(Size::new(800, 600)).unwrap();
+    assert_eq!(s.desktop().scale().factor(), 1);
+    // À échelle égale, seul ce qui change de taille est redessiné.
+    seen.borrow_mut().clear();
+    s.resize(Size::new(1024, 768)).unwrap();
+    assert!(seen.borrow().is_empty(), "elle y tenait déjà");
+    s.resize(Size::new(300, 200)).unwrap();
+    let w = s.desktop().seat().stack().order()[0];
+    let size = s.desktop().seat().stack().client_rect(w).unwrap().size();
+    assert_eq!(seen.borrow().last().unwrap().0, ClientEvent::Resized(size));
+    assert!(size.width < 300);
+}
+
+/// Les réglages de la souris valent dès l'événement suivant.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "session complète sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, tests/input.rs parcourt chaque réglage"
+)]
+fn the_mouse_settings_apply_to_the_next_event() {
+    let env = Env::new();
+    let (queue, seen) = (Queue::default(), Seen::default());
+    let mut s = session(&env, &queue, &seen, &[]);
+    let at = s.pointer();
+    queue.borrow_mut().extend([
+        Preference::PointerSpeed(200),
+        Preference::PointerAcceleration(false),
+        Preference::NaturalScroll(true),
+        Preference::ScrollLines(1),
+        Preference::LeftHanded(true),
+    ]);
+    s.poll().unwrap();
+    s.feed(DeviceEvent::Motion { dx: 10, dy: -5 }).unwrap();
+    assert_eq!((s.pointer().x, s.pointer().y), (at.x + 20, at.y - 10));
 }

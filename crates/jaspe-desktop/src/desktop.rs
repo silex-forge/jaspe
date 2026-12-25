@@ -854,8 +854,15 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.pump()
     }
 
+    /// L'échelle demandée au prochain [`Desktop::resize`], qui l'applique
+    /// avec la taille : les fenêtres ne sont ajustées qu'une fois.
+    pub(crate) const fn ask_scale(&mut self, scale: Scale) {
+        self.look.scale = Some(scale);
+    }
+
     /// L'écran change de taille (`screen`, en pixels) ou l'apparence
-    /// d'échelle : tout est redessiné, les fenêtres sont ramenées à portée.
+    /// d'échelle : tout est redessiné, les fenêtres sont ramenées dans
+    /// l'écran, rétrécies s'il le faut.
     /// Si l'échelle change, chaque tampon de fenêtre est remplacé à sa
     /// prochaine lecture ([`Desktop::buffer`]) : les applications
     /// redessinent tout.

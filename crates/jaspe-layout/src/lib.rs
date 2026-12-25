@@ -25,6 +25,8 @@
 //! prennent selon leur poids ; s'il en manque, les enfants qui ne sont pas
 //! de taille fixe rétrécissent en proportion de leur taille, sans passer
 //! sous leur minimum (le contenu déborde alors, voir [`Tree::overflows`]).
+//! Un enfant qui défile le long de la pile et la remplit cède le premier :
+//! ce qu'il ne montre plus se défile, un titre écrasé ne se lit plus.
 //!
 //! **Calcul incrémental** : chaque nœud garde sa largeur intrinsèque, sa
 //! dernière hauteur (pour sa dernière largeur) et la taille de son dernier
@@ -580,6 +582,16 @@ fn main_sizes(kids: &[Child], bases: &[Fixed], axis: Axis, avail: Option<Fixed>)
     };
     let used = bases.iter().fold(0i64, |a, &b| a.saturating_add(raw(b)));
     let grow = used <= raw(avail);
+    let yields = |c: &Child| {
+        c.style.scroll && c.style.kind == Kind::Stack(axis) && matches!(fixed_dim(c), Dim::Fill(_))
+    };
+    // Les zones défilantes suffisent à céder ce qui manque.
+    let firm = kids
+        .iter()
+        .zip(bases)
+        .filter(|(c, _)| !yields(c))
+        .fold(0i64, |a, (_, &b)| a.saturating_add(raw(b)));
+    let spare = !grow && firm <= raw(avail);
     let items: Vec<Item> = kids
         .iter()
         .zip(bases)
@@ -603,6 +615,12 @@ fn main_sizes(kids: &[Child], bases: &[Fixed], axis: Axis, avail: Option<Fixed>)
                     max,
                 },
                 (Dim::Auto, true) => Item {
+                    base: b,
+                    slope: 0,
+                    min: b,
+                    max: b,
+                },
+                (_, false) if spare && !yields(c) => Item {
                     base: b,
                     slope: 0,
                     min: b,

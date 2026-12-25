@@ -6,11 +6,13 @@
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 use jaspe_desktop::{Layout, Preference, Scale, Setup};
 use jaspe_reglages::silex::{
-    CLOCK, DESKTOP, DESKTOP_SCHEMA, LAYOUT, SCALE, SCHEMAS, SCHEME, SETTINGS_APP, SUPER_KEY, THEME,
+    CLOCK, DESKTOP, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, POINTER_ACCELERATION,
+    POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SETTINGS_APP, SUPER_KEY,
+    THEME,
 };
 use jaspe_reglages::{Access, Client, Local, Service, Settings, Store, Value};
 use jaspe_theme::{Scheme, Theme};
@@ -41,6 +43,30 @@ pub(crate) fn change(key: &str, value: &Value) -> Option<Preference> {
         },
         (CLOCK, Value::Bool(b)) => Some(Preference::Clock(*b)),
         (SUPER_KEY, Value::Bool(b)) => Some(Preference::LauncherKey(*b)),
+        (POINTER_SPEED, Value::Int(v)) => u16::try_from(*v).ok().map(Preference::PointerSpeed),
+        (POINTER_ACCELERATION, Value::Bool(b)) => Some(Preference::PointerAcceleration(*b)),
+        (SCROLL_DIRECTION, Value::Choice(id)) => match id.as_str() {
+            "classique" => Some(Preference::NaturalScroll(false)),
+            "naturel" => Some(Preference::NaturalScroll(true)),
+            _ => None,
+        },
+        (SCROLL_LINES, Value::Int(v)) => u8::try_from(*v).ok().map(Preference::ScrollLines),
+        (LEFT_HANDED, Value::Bool(b)) => Some(Preference::LeftHanded(*b)),
+        _ => None,
+    }
+}
+
+/// Le délai de double-clic (ms ; `None` : sans limite) que `value` porte
+/// pour `key`. Les fenêtres l'appliquent, pas la session.
+fn double_click(key: &str, value: &Value) -> Option<Option<u64>> {
+    match (key, value) {
+        (DOUBLE_CLICK, Value::Choice(id)) => match id.as_str() {
+            "libre" => Some(None),
+            "long" => Some(Some(800)),
+            "moyen" => Some(Some(500)),
+            "court" => Some(Some(300)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -96,6 +122,8 @@ impl jaspe_reglages::Link for Unreachable {
 pub(crate) struct Follower {
     settings: Rc<RefCell<dyn Settings>>,
     subscription: Option<u32>,
+    /// Le délai de double-clic, partagé avec les fenêtres.
+    pub(crate) double_click: Rc<Cell<Option<u64>>>,
 }
 
 impl Follower {
@@ -103,6 +131,7 @@ impl Follower {
         Self {
             settings,
             subscription: None,
+            double_click: Rc::default(),
         }
     }
 
@@ -129,6 +158,11 @@ impl Follower {
                         changed.push((String::from(def.id), value));
                     }
                 }
+            }
+        }
+        for (k, v) in &changed {
+            if let Some(within) = double_click(k, v) {
+                self.double_click.set(within);
             }
         }
         out.extend(changed.iter().filter_map(|(k, v)| change(k, v)));
@@ -169,13 +203,23 @@ mod tests {
                 Kind::Choice(choices) => {
                     for c in choices {
                         let v = Value::Choice(String::from(c.id));
-                        assert!(change(def.id, &v).is_some(), "{} = {}", def.id, c.id);
+                        assert!(
+                            change(def.id, &v).is_some() || double_click(def.id, &v).is_some(),
+                            "{} = {}",
+                            def.id,
+                            c.id
+                        );
                     }
                 }
                 Kind::Bool => {
                     assert!(change(def.id, &Value::Bool(false)).is_some(), "{}", def.id);
                 }
-                _ => panic!("type inattendu pour {}", def.id),
+                Kind::Int { min, max } => {
+                    for v in [min, max] {
+                        assert!(change(def.id, &Value::Int(v)).is_some(), "{}", def.id);
+                    }
+                }
+                Kind::Text { .. } => panic!("type inattendu pour {}", def.id),
             }
         }
         assert_eq!(Theme::ALL.len(), 2);
@@ -209,6 +253,50 @@ mod tests {
         out.clear();
         follower.changes(&mut out);
         assert!(out.is_empty(), "{out:?}");
+    }
+
+    /// Tant que rien n'est réglé, la souris se comporte comme avant les
+    /// réglages ; les bornes du schéma sont celles que le bureau applique.
+    #[test]
+    fn the_initial_mouse_is_the_one_of_the_desktop() {
+        use jaspe_desktop::Mouse;
+        let mut follower = Follower::new(fresh());
+        let mut out = Vec::new();
+        follower.changes(&mut out);
+        let m = Mouse::default();
+        for p in [
+            Preference::PointerSpeed(m.speed),
+            Preference::PointerAcceleration(m.acceleration),
+            Preference::NaturalScroll(m.natural),
+            Preference::ScrollLines(m.lines),
+            Preference::LeftHanded(m.left_handed),
+        ] {
+            assert!(out.contains(&p), "{p:?}");
+        }
+        assert_eq!(follower.double_click.get(), None, "sans limite");
+        for def in DESKTOP_SCHEMA.keys {
+            let (min, max) = match def.id {
+                POINTER_SPEED => (Mouse::SPEEDS.0.into(), Mouse::SPEEDS.1.into()),
+                SCROLL_LINES => (Mouse::LINES.0.into(), Mouse::LINES.1.into()),
+                _ => continue,
+            };
+            assert_eq!(def.kind, Kind::Int { min, max });
+        }
+    }
+
+    /// Le délai de double-clic va aux fenêtres, dès le tour suivant.
+    #[test]
+    fn the_double_click_delay_reaches_the_windows() {
+        let settings = fresh();
+        let mut follower = Follower::new(Rc::clone(&settings));
+        let shared = Rc::clone(&follower.double_click);
+        follower.changes(&mut Vec::new());
+        settings
+            .borrow_mut()
+            .set(DOUBLE_CLICK, &Value::Choice("court".into()))
+            .unwrap();
+        follower.changes(&mut Vec::new());
+        assert_eq!(shared.get(), Some(300));
     }
 
     /// Ce que Réglages écrit, le bureau l'apprend au tour suivant.

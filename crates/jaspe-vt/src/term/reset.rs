@@ -30,7 +30,8 @@ impl Term {
         self.scrollback.clear();
         self.current_link = None;
         self.compact_links();
-        self.link_refusals = 0;
+        self.links_since_scan = Self::LINK_RESCAN_EVERY;
+        self.parked = [None; 2];
         self.set_title(String::new());
         self.notify_if_host_modes_changed(before);
     }

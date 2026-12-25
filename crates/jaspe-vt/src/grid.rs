@@ -36,6 +36,12 @@ impl Grid {
         Self { cols, rows, lines }
     }
 
+    /// Sort les `n` premières lignes ; les autres partent. La grille reste
+    /// sans ligne : l'appelant la remplace.
+    pub(crate) fn take_lines(&mut self, n: usize) -> impl Iterator<Item = Line> + use<> {
+        core::mem::take(&mut self.lines).into_iter().take(n)
+    }
+
     /// Nombre de colonnes.
     pub fn cols(&self) -> usize {
         self.cols
@@ -116,8 +122,11 @@ impl Grid {
         }
     }
 
-    /// Porte la grille à `cols` × `rows`, sans reflow.
+    /// Porte la grille à `cols` × `rows`, sans reflow. Les rangées en trop
+    /// partent d'abord : à aucun moment une rangée condamnée n'est élargie,
+    /// et la mémoire ne dépasse pas la plus grande des deux tailles.
     pub fn resize(&mut self, cols: usize, rows: usize, template: Cell) {
+        self.lines.truncate(rows);
         for line in &mut self.lines {
             line.resize(cols, template);
         }

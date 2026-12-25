@@ -61,13 +61,26 @@ pub struct Term {
     pub(crate) current_link: Option<LinkId>,
     /// Compactages de la table des liens (tests).
     pub(crate) link_compactions: u64,
-    /// Liens refusés de suite, table pleine : le balayage complet n'est
-    /// retenté qu'un refus sur `LINK_RESCAN_EVERY`.
-    pub(crate) link_refusals: u32,
+    /// Liens nouveaux depuis le dernier balayage : table pleine, un autre
+    /// n'est tenté qu'après `LINK_RESCAN_EVERY` d'entre eux.
+    pub(crate) links_since_scan: u32,
+    /// Les curseurs de l'écran principal, le vivant puis le sauvegardé,
+    /// dont la ligne est partie dans l'historique quand l'écran a rétréci.
+    pub(crate) parked: [Option<Parked>; 2],
     /// L'analyseur, en boîte : ses tampons bornés (4 Kio de chaîne OSC)
     /// ne gonflent pas le terminal.
     /// Toujours là, sauf pendant [`Term::input`] qui l'emprunte.
     parser: Option<Box<Parser>>,
+}
+
+/// Un curseur dont la ligne est au-dessus de l'écran : il attend sur la
+/// première rangée, et la retrouve si elle revient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Parked {
+    /// Rang de sa ligne depuis le début ([`Scrollback::above`]).
+    pub(crate) line: usize,
+    pub(crate) col: usize,
+    pub(crate) pending_wrap: bool,
 }
 
 impl Term {
@@ -94,7 +107,8 @@ impl Term {
             links: Arc::default(),
             current_link: None,
             link_compactions: 0,
-            link_refusals: 0,
+            links_since_scan: Self::LINK_RESCAN_EVERY,
+            parked: [None; 2],
             parser: Some(Box::new(Parser::new())),
         }
     }
@@ -123,6 +137,10 @@ impl Term {
 
     /// Interprète des octets venus du PTY.
     pub fn input(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() {
+            // Le programme reprend la main sur son curseur, là où il est.
+            self.parked[0] = None;
+        }
         let mut parser = self.parser.take().unwrap_or_default();
         parser.advance(self, bytes);
         self.parser = Some(parser);
@@ -212,8 +230,9 @@ impl Term {
         self.current_link
     }
 
-    /// Table pleine de liens vivants : un rebalayage par autant de refus.
-    pub(crate) const LINK_RESCAN_EVERY: u32 = 1024;
+    /// Table pleine : un balayage pour autant de liens nouveaux au plus,
+    /// qu'ils soient refusés ou que chacun prenne la place d'un lien mort.
+    pub(crate) const LINK_RESCAN_EVERY: u32 = 256;
 
     /// Compactages de la table des liens.
     pub fn link_compactions(&self) -> u64 {
@@ -224,6 +243,7 @@ impl Term {
     /// historique) et renumérote ces cellules.
     pub fn compact_links(&mut self) {
         self.link_compactions += 1;
+        self.links_since_scan = 0;
         let mut used = vec![false; self.links.len() + 1];
         let mark = |line: &crate::line::Line, used: &mut Vec<bool>| {
             for cell in line.cells() {
@@ -246,7 +266,7 @@ impl Term {
         for line in self.scrollback.iter() {
             mark(line, &mut used);
         }
-        let (kept, map) = self.links.retain_remapped(|id| used[usize::from(id.get())]);
+        let map = Arc::make_mut(&mut self.links).retain_remapped(|id| used[usize::from(id.get())]);
         let remap = |cell: &mut Cell| {
             if let Some(id) = cell.link {
                 cell.link = map[usize::from(id.get())];
@@ -264,7 +284,6 @@ impl Term {
             }
         }
         self.current_link = self.current_link.and_then(|id| map[usize::from(id.get())]);
-        self.links = Arc::new(kept);
     }
 }
 

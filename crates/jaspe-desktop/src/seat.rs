@@ -188,6 +188,8 @@ pub struct Seat {
     told: Option<WindowId>,
     events: Vec<Event>,
     lost: u32,
+    /// Un secret se tape ([`Seat::guard_secret`]).
+    secret: bool,
 }
 
 fn px(v: u32) -> i32 {
@@ -223,6 +225,7 @@ impl Seat {
             told: None,
             events: Vec::new(),
             lost: 0,
+            secret: false,
         }
     }
 
@@ -301,6 +304,12 @@ impl Seat {
         self.mode = mode;
         self.settle();
         true
+    }
+
+    /// La fenêtre qui a le clavier y reçoit un secret (ou plus) : tant que
+    /// c'est vrai, les « ? » ne répondent pas.
+    pub fn guard_secret(&mut self, typing: bool) {
+        self.secret = typing;
     }
 
     /// Une surface du système (déverrouillage, confirmation) est ouverte :
@@ -642,6 +651,9 @@ impl Seat {
                 Grab::Panel
             }
             Hover::Nothing => Grab::Void,
+            // Un secret se tape : l'aide ne s'ouvrira pas, et son bouton ne
+            // prend pas le clavier non plus.
+            Hover::Window(_, Zone::Button(FrameButton::Help)) if self.secret => Grab::Void,
             Hover::Window(id, zone) => {
                 // Un clic sur une fenêtre la passe devant, où qu'il tombe.
                 self.stack.focus(id);

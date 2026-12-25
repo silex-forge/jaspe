@@ -32,6 +32,14 @@ pub(crate) const MIN: Size = Size::new(300, 200);
 /// Largeur de la colonne des touches et des gestes.
 const KEYS: i32 = 128;
 
+/// Ce qu'une fenêtre du Terminal dit d'elle ([`Client::help_variant`]) :
+/// elle montre le journal du système.
+///
+/// [`Client::help_variant`]: jaspe_desktop::Client::help_variant
+pub(crate) const SHOWS_JOURNAL: u8 = 1;
+/// Elle montre une session d'écho.
+pub(crate) const SHOWS_ECHO: u8 = 2;
+
 /// Rang de l'aide d'une fenêtre « Journal du système » : pas une application.
 pub(crate) const JOURNAL: usize = 14;
 /// Rang de l'aide d'une session d'écho, sans programme non plus.
@@ -347,6 +355,16 @@ impl HelpTexts {
 /// L'application de rang `app` a-t-elle une aide ?
 pub(crate) const fn exists(app: usize) -> bool {
     TEXTS.of(app).is_some()
+}
+
+/// L'aide de l'application `app`, selon ce que sa fenêtre dit d'elle ; seul
+/// le Terminal en a plusieurs, et tout autre numéro vaut la sienne.
+pub(crate) const fn guide_of(app: usize, variant: u8) -> usize {
+    match (app, variant) {
+        (TERMINAL, SHOWS_JOURNAL) => JOURNAL,
+        (TERMINAL, SHOWS_ECHO) => ECHO,
+        _ => app,
+    }
 }
 
 /// La fenêtre d'aide d'une application.

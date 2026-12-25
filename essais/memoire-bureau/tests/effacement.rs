@@ -307,21 +307,50 @@ fn a_change_of_width_has_a_bounded_peak() {
     let accents = "e\u{301}漢".repeat(100_000);
     let dense = format!("e{}", "\u{301}".repeat(40)).repeat(320 * 160);
     let both = format!("{dense}\x1b[?1049h{dense}");
-    for (name, said, (from, rows), to) in [
-        ("courtes, élargies", &short, (80, 24), 320),
-        ("interminable, élargie", &endless, (80, 24), 320),
-        ("interminable, rétrécie", &endless, (320, 24), 80),
-        ("accents et larges", &accents, (80, 24), 200),
-        ("courtes, rétrécies", &short, (320, 24), 20),
-        ("denses, 80 × 24", &both, (80, 24), 100),
-        ("denses, rétrécies", &both, (320, 160), 200),
-        ("denses, élargies", &both, (200, 160), 320),
+    let links: String = (0..11_000)
+        .map(|i| format!("\x1b]8;;https://{i}/{}\x1b\\{i}", "u".repeat(2000)))
+        .collect();
+    let named: String = (0..11_000)
+        .map(|i| format!("\x1b]8;id={i}{};h\x1b\\x", "n".repeat(4000)))
+        .collect();
+    let small: String = (0..70_000)
+        .map(|i| format!("\x1b]8;;h{i}\x1b\\x"))
+        .collect();
+    let noisy: String = (0..40_000)
+        .map(|i| {
+            format!(
+                "\x1b]0;{i}{}\x07\x1b[c\x07\x1b[?1h\x1b[?1l",
+                "t".repeat(i % 3000)
+            )
+        })
+        .collect();
+    for (name, said, (from, rows), (to, then)) in [
+        ("courtes, élargies", &short, (80, 24), (320, 24)),
+        ("interminable, élargie", &endless, (80, 24), (320, 24)),
+        ("interminable, rétrécie", &endless, (320, 24), (80, 24)),
+        ("accents et larges", &accents, (80, 24), (200, 24)),
+        ("courtes, rétrécies", &short, (320, 24), (20, 24)),
+        ("denses, 80 × 24", &both, (80, 24), (100, 24)),
+        ("denses, rétrécies", &both, (320, 160), (200, 160)),
+        ("denses, élargies", &both, (200, 160), (320, 160)),
         (
             "un combinant par ligne",
             &"e\u{301}\r\n".repeat(3000),
             (80, 24),
-            320,
+            (320, 24),
         ),
+        ("de haut en large", &both, (76, 1091), (2726, 30)),
+        ("de large en haut", &both, (2726, 30), (76, 1091)),
+        (
+            "vide, de haut en large",
+            &String::new(),
+            (76, 1091),
+            (2726, 30),
+        ),
+        ("adresses longues", &links, (80, 24), (81, 24)),
+        ("noms de lien longs", &named, (80, 24), (81, 24)),
+        ("liens nombreux", &small, (80, 24), (81, 24)),
+        ("titres, demandes, sonneries", &noisy, (80, 24), (81, 24)),
     ] {
         let start = LIVE.load(Ordering::Relaxed);
         PEAK.store(start, Ordering::Relaxed);
@@ -333,9 +362,10 @@ fn a_change_of_width_has_a_bounded_peak() {
         {
             term.input(part);
         }
-        term.resize(to, rows);
+        term.resize(to, then);
         let peak = PEAK.load(Ordering::Relaxed) - start;
-        let bound = jaspe_vt::Term::peak_bytes(from.max(to), rows, HISTORY);
+        let bound = jaspe_vt::Term::peak_bytes(from, rows, HISTORY)
+            .max(jaspe_vt::Term::peak_bytes(to, then, HISTORY));
         println!("{name} : pic {peak} o gardés sous {bound}");
         assert!(term.scrollback().bytes() <= HISTORY);
         assert!(peak <= bound, "{name} : pic {peak} o, borne {bound}");
@@ -345,9 +375,10 @@ fn a_change_of_width_has_a_bounded_peak() {
 /// Une fenêtre entière ne demande jamais plus que
 /// [`jaspe_bureau::terminal::WINDOW_BYTES`], image de la fenêtre à part :
 /// moteur, ce que le dessin retient, glyphes et tampon de lecture, les deux
-/// écrans et l'historique pleins de combinants, dessinés, puis redécoupés.
-/// La troisième fenêtre, plus grande qu'aucun écran courant, montre que le
-/// code borne la grille au lieu de compter sur la taille de l'écran.
+/// écrans et l'historique pleins de combinants, liens et titres compris,
+/// dessinés, puis redécoupés. Les fenêtres démesurées, jusqu'à la plus
+/// grande image que [`Surface`] accepte et d'une forme à l'autre, montrent
+/// que le code borne la grille au lieu de compter sur la taille de l'écran.
 #[test]
 fn a_whole_window_has_a_bounded_peak() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -357,10 +388,26 @@ fn a_whole_window_has_a_bounded_peak() {
         ("626 × 140", Size::new(5030, 2816), Size::new(4000, 2816)),
         ("élargie", Size::new(4000, 2816), Size::new(5030, 2816)),
         ("démesurée", Size::new(9000, 5000), Size::new(5000, 9000)),
+        (
+            "haute puis large",
+            Size::new(480, 16_384),
+            Size::new(16_384, 480),
+        ),
+        (
+            "large puis haute",
+            Size::new(16_384, 480),
+            Size::new(480, 16_384),
+        ),
+        (
+            "la plus large",
+            Size::new(16_384, 2000),
+            Size::new(480, 480),
+        ),
     ] {
         let mut first = Surface::new(from.width, from.height, Color::from_argb(0)).unwrap();
         let mut second = Surface::new(to.width, to.height, Color::from_argb(0)).unwrap();
-        let cells = (from.width / 8 * (from.height / 20)) as usize;
+        // De quoi remplir l'écran, et 3 Mio d'historique au-dessus.
+        let cells = (from.width / 8 * (from.height / 20)) as usize + 40_000;
         // Des lettres de toutes sortes : le cache de glyphes se remplit aussi.
         let dense: String = (0..cells)
             .flat_map(|i| {
@@ -369,13 +416,31 @@ fn a_whole_window_has_a_bounded_peak() {
                     .chain(marks.chars())
             })
             .collect();
-        let said = format!("{dense}\x1b[?1049h{dense}").leak();
+        let links: String = (0..4000)
+            .map(|i| {
+                format!(
+                    "\x1b]8;;{i}{}\x1b\\\x1b]0;{i}{}\x07",
+                    "u".repeat(2000),
+                    "t".repeat(2000)
+                )
+            })
+            .collect();
+        let said = format!("{dense}{links}\x1b]8;;\x07\x1b[?1049h{dense}").leak();
         let clipboard = Rc::new(RefCell::new(MemoryClipboard::default()));
         let start = LIVE.load(Ordering::Relaxed);
         PEAK.store(start, Ordering::Relaxed);
         let mut t = Terminal::new(Box::new(Says(said.as_bytes())), clipboard).unwrap();
         t.event(ClientEvent::Resized(from), &mut first, look);
-        while !t.poll(&mut first, look).is_empty() {}
+        // Titres et liens ne redessinent rien : un nombre de tours, pas la zone
+        // rendue, dit que tout est lu.
+        for _ in 0..=said.len() / jaspe_bureau::terminal::READ_PER_TURN {
+            t.poll(&mut first, look);
+        }
+        let kept = t.term().scrollback().bytes();
+        assert!(
+            kept > (3 << 20) - (1 << 19),
+            "{name} : historique de {kept} o"
+        );
         t.event(ClientEvent::Resized(to), &mut second, look);
         t.event(ClientEvent::Resized(from), &mut first, look);
         let peak = PEAK.load(Ordering::Relaxed) - start;

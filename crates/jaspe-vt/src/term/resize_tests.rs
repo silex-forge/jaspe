@@ -249,17 +249,17 @@ fn a_stale_saved_cursor_never_pushes_the_prompt_into_history() {
     assert_eq!(c.col, 2);
 }
 
+/// Un écran peint se voit : ses rangées partent dans l'historique avec
+/// l'invite, qui revient avec elles, curseur compris.
 #[test]
-fn colored_blank_rows_below_the_cursor_are_not_kept() {
+fn painted_rows_below_the_cursor_are_kept() {
     let mut t = term(10, 4);
-    // Effacement à fond rouge : toutes les rangées sont des espaces colorées.
     feed(&mut t, "\x1b[41m\x1b[2J\x1b[H$");
     t.resize(8, 2);
-    assert_eq!(t.text()[t.cursor().row], "$");
-    assert!(
-        t.scrollback().is_empty(),
-        "aucune rangée blanche ne pousse l'invite"
-    );
+    assert_eq!(t.scrollback().len(), 2);
+    t.resize(8, 4);
+    assert_eq!(t.text()[0], "$");
+    assert_eq!((t.cursor().row, t.cursor().col), (0, 1));
 }
 
 #[test]
@@ -416,7 +416,7 @@ fn fewer_rows_drop_the_blank_ones_first() {
 fn max_rows_is_the_most_that_fits() {
     let (history, bytes) = (3 << 20, 39 << 20);
     for cols in [1, 80, 626, 5000] {
-        let rows = crate::Term::max_rows(cols, history, bytes);
+        let rows = crate::Term::max_rows(cols, history, bytes).unwrap();
         assert!(
             crate::Term::peak_bytes(cols, rows, history) <= bytes,
             "{cols}"
@@ -426,5 +426,96 @@ fn max_rows_is_the_most_that_fits() {
             "{cols}"
         );
     }
-    assert_eq!(crate::Term::max_rows(80, history, 0), 1);
+    // Budget trop petit ou nombres démesurés : `None`, ni panique ni une
+    // rangée qui ne tient pas.
+    assert_eq!(crate::Term::max_rows(80, history, 0), None);
+    assert_eq!(crate::Term::max_rows(80, history, history), None);
+    let one = crate::Term::peak_bytes(80, 1, history);
+    assert_eq!(crate::Term::max_rows(80, history, one), Some(1));
+    assert_eq!(crate::Term::max_rows(80, history, one - 1), None);
+    for (cols, history) in [(usize::MAX, 0), (80, usize::MAX), (usize::MAX, usize::MAX)] {
+        assert_eq!(crate::Term::max_rows(cols, history, 40 << 20), None);
+        assert_eq!(
+            crate::Term::peak_bytes(cols, usize::MAX, history),
+            usize::MAX
+        );
+    }
+}
+
+/// Le curseur suit sa ligne dans l'historique et la retrouve, retour à la
+/// ligne en attente compris, vivant ou sauvegardé, en une fois ou par étapes.
+#[test]
+fn a_cursor_whose_line_left_comes_back_with_it() {
+    for at in 1..=6 {
+        for alt in [false, true] {
+            for steps in [&[(4, 2), (4, 6)][..], &[(4, 3), (4, 1), (4, 2), (4, 6)]] {
+                let mut t = term(4, 6);
+                feed(
+                    &mut t,
+                    &format!("a\r\nb\r\nc\r\nd\r\ne\r\nf\x1b[{at}H1234\x1b7"),
+                );
+                let (before, live) = (t.saved_cursor.cursor, t.cursor());
+                assert!(live.pending_wrap);
+                if alt {
+                    feed(&mut t, "\x1b[?1049h");
+                }
+                for &(cols, rows) in steps {
+                    t.resize(cols, rows);
+                }
+                assert_eq!(t.saved_cursor.cursor, before, "sauvegardé, {at}, {alt}");
+                if !alt {
+                    assert_eq!(t.cursor(), live, "vivant, {at}");
+                }
+            }
+        }
+    }
+}
+
+/// Une ligne qui ne revient pas toute : le curseur reste en haut, puis la
+/// retrouve ; à travers un changement de largeur aussi.
+#[test]
+fn a_parked_cursor_survives_a_partial_return_and_a_reflow() {
+    let mut t = term(4, 6);
+    feed(&mut t, "a\r\nb\r\nc\r\nd\r\ne\r\nf\x1b[2;2H");
+    t.resize(4, 1);
+    t.resize(4, 3);
+    assert_eq!(t.cursor().row, 0, "sa ligne est encore au-dessus");
+    t.resize(9, 3);
+    t.resize(9, 6);
+    assert_eq!((t.cursor().row, t.cursor().col), (1, 1));
+    assert_eq!(t.text()[1], "b");
+}
+
+/// Dès que le programme écrit, le curseur est là où il l'a mis ; le
+/// sauvegardé attend toujours sa ligne, même poussée plus haut.
+#[test]
+fn what_the_program_writes_releases_the_live_cursor_only() {
+    let mut t = term(4, 4);
+    feed(&mut t, "a\r\nb\r\nc\r\nd\x1b[2;2H\x1b7");
+    t.resize(4, 1);
+    feed(&mut t, "D\r\ne");
+    t.resize(4, 3);
+    assert_eq!(t.cursor().row, 2, "sous « e »");
+    t.resize(4, 5);
+    assert_eq!(t.text(), ["a", "b", "c", "dD", "e"]);
+    assert_eq!((t.cursor().row, t.cursor().col), (4, 1));
+    feed(&mut t, "\x1b8");
+    assert_eq!((t.cursor().row, t.cursor().col), (1, 1), "DECRC sur « b »");
+}
+
+/// Une ligne d'espaces peinte ou accentuée se voit : elle n'est pas vide, et
+/// part dans l'historique au lieu d'être perdue.
+#[test]
+fn a_painted_or_accented_row_of_spaces_is_not_lost() {
+    for row in ["\x1b[44m    \x1b[m", " \u{301}", "\x1b[7m  \x1b[m"] {
+        for cols in [4, 6] {
+            let mut t = term(4, 4);
+            feed(&mut t, &format!("\x1b[3;1H{row}\x1b[H"));
+            let line = t.grid().lines()[2].clone();
+            t.resize(cols, 2);
+            t.resize(4, 4);
+            let kept = t.scrollback().iter().chain(t.grid().lines());
+            assert!(kept.into_iter().any(|l| *l == line), "{row:?} à {cols}");
+        }
+    }
 }

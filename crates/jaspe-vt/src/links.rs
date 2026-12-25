@@ -6,7 +6,6 @@ use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use alloc::collections::BTreeMap;
 use core::num::NonZeroU16;
 
 /// Identifiant d'un lien dans la table ; `NonZeroU16` pour que
@@ -22,56 +21,88 @@ pub struct Link {
     pub id_param: Option<String>,
 }
 
-/// Liens d'un terminal, dédupliqués par `(uri, id)`, bornés par `MAX_LINKS`.
+/// Liens d'un terminal, dédupliqués par `(uri, id)`, bornés en nombre
+/// ([`LinkTable::MAX_LINKS`]) et en octets ([`LinkTable::MAX_BYTES`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkTable {
     links: Vec<Link>,
-    index: BTreeMap<(String, Option<String>), LinkId>,
+    /// Les identifiants, dans l'ordre de `(uri, id)` : chaque texte n'est
+    /// gardé qu'une fois.
+    order: Vec<LinkId>,
+    /// Somme des [`cost`] gardés.
+    bytes: usize,
 }
 
 /// Une adresse est du contenu montré : effacée quand la table part.
 impl Drop for LinkTable {
     fn drop(&mut self) {
-        let mut wipe = |text: String| jaspe_wipe::wipe(&mut text.into_bytes());
-        for link in self.links.drain(..) {
-            wipe(link.uri);
-            link.id_param.map(&mut wipe);
-        }
-        for ((uri, id_param), _) in core::mem::take(&mut self.index) {
-            wipe(uri);
-            id_param.map(&mut wipe);
-        }
+        self.links.drain(..).for_each(wipe_link);
     }
+}
+
+fn wipe_link(link: Link) {
+    jaspe_wipe::wipe(&mut link.uri.into_bytes());
+    if let Some(id) = link.id_param {
+        jaspe_wipe::wipe(&mut id.into_bytes());
+    }
+}
+
+/// Octets qu'un lien demande au tas, au plus : ses textes, et sa place dans
+/// les deux tables, comptée trois fois (une table qui double tient un instant
+/// l'ancienne et la nouvelle).
+fn cost(uri: &str, id_param: Option<&str>) -> usize {
+    let entry = 3 * (size_of::<Link>() + size_of::<LinkId>());
+    let id = id_param.map_or(0, str::len);
+    entry.saturating_add(uri.len()).saturating_add(id)
 }
 
 impl LinkTable {
     /// Capacité de `LinkId` : au-delà, `insert` refuse les liens nouveaux.
     pub const MAX_LINKS: usize = u16::MAX as usize;
 
-    /// L'identifiant du lien `(uri, id_param)`, créé s'il est nouveau ;
-    /// `None` si la table est pleine et le lien inconnu.
-    /// L'identifiant d'un lien déjà connu, sans rien modifier.
-    pub fn find(&self, uri: &str, id_param: Option<&str>) -> Option<LinkId> {
-        let key = (uri.to_string(), id_param.map(str::to_string));
-        self.index.get(&key).copied()
+    /// Octets que la table demande au tas, au plus : environ 9 000 adresses
+    /// de 80 octets, 900 des plus longues.
+    pub const MAX_BYTES: usize = 2 << 20;
+
+    /// La place de `(uri, id_param)` dans `order`, ou celle où l'insérer.
+    fn position(&self, uri: &str, id_param: Option<&str>) -> Result<usize, usize> {
+        self.order.binary_search_by(|&id| {
+            self.get(id).map_or(core::cmp::Ordering::Less, |l| {
+                (l.uri.as_str(), l.id_param.as_deref()).cmp(&(uri, id_param))
+            })
+        })
     }
 
-    /// Déclare un lien (ou retrouve le même) ; `None` si la table est pleine.
+    /// L'identifiant d'un lien déjà connu, sans rien modifier.
+    pub fn find(&self, uri: &str, id_param: Option<&str>) -> Option<LinkId> {
+        let at = self.position(uri, id_param).ok()?;
+        self.order.get(at).copied()
+    }
+
+    /// Déclare un lien (ou retrouve le même) ; `None` si la table est
+    /// pleine, en nombre ou en octets.
     pub fn insert(&mut self, uri: &str, id_param: Option<&str>) -> Option<LinkId> {
-        if let Some(id) = self.find(uri, id_param) {
-            return Some(id);
-        }
-        let key = (uri.to_string(), id_param.map(str::to_string));
-        if self.links.len() >= Self::MAX_LINKS {
+        let at = match self.position(uri, id_param) {
+            Ok(at) => return self.order.get(at).copied(),
+            Err(at) => at,
+        };
+        let bytes = self.bytes.saturating_add(cost(uri, id_param));
+        if self.links.len() >= Self::MAX_LINKS || bytes > Self::MAX_BYTES {
             return None;
         }
+        let id = LinkId::new(u16::try_from(self.links.len() + 1).ok()?)?;
         self.links.push(Link {
-            uri: key.0.clone(),
-            id_param: key.1.clone(),
+            uri: uri.to_string(),
+            id_param: id_param.map(str::to_string),
         });
-        let id = LinkId::new(u16::try_from(self.links.len()).ok()?)?;
-        self.index.insert(key, id);
+        self.order.insert(at, id);
+        self.bytes = bytes;
         Some(id)
+    }
+
+    /// Octets comptés, bornés par [`LinkTable::MAX_BYTES`].
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// Le lien `id`.
@@ -94,24 +125,40 @@ impl LinkTable {
         self.links.is_empty()
     }
 
-    /// Une table réduite aux liens `used`, renumérotés, et la correspondance
-    /// ancien identifiant (indexée par `id.get()`, entrée 0 inutilisée) →
-    /// nouvel identifiant.
-    pub fn retain_remapped(
-        &self,
-        used: impl Fn(LinkId) -> bool,
-    ) -> (LinkTable, Vec<Option<LinkId>>) {
-        let mut kept = LinkTable::default();
+    /// Réduit la table, sur place, aux liens `used`, renumérotés ; rend la
+    /// correspondance ancien identifiant (indexée par `id.get()`, entrée 0
+    /// inutilisée) → nouvel identifiant.
+    pub fn retain_remapped(&mut self, used: impl Fn(LinkId) -> bool) -> Vec<Option<LinkId>> {
         let mut map = vec![None; self.links.len() + 1];
-        for (i, link) in self.links.iter().enumerate() {
-            let Some(old) = u16::try_from(i + 1).ok().and_then(LinkId::new) else {
-                continue;
+        let mut kept: u16 = 0;
+        for (old, new) in map.iter_mut().enumerate().skip(1) {
+            let Some(id) = u16::try_from(old).ok().and_then(LinkId::new) else {
+                break;
             };
-            if used(old) {
-                map[usize::from(old.get())] = kept.insert(&link.uri, link.id_param.as_deref());
+            if used(id) {
+                self.links.swap(usize::from(kept), old - 1);
+                kept += 1;
+                *new = LinkId::new(kept);
             }
         }
-        (kept, map)
+        self.links.drain(usize::from(kept)..).for_each(wipe_link);
+        self.order
+            .retain_mut(|id| match map[usize::from(id.get())] {
+                Some(new) => {
+                    *id = new;
+                    true
+                }
+                None => false,
+            });
+        // La place rendue n'est plus comptée : elle est rendue vraiment.
+        self.links.shrink_to_fit();
+        self.order.shrink_to_fit();
+        let costs = self
+            .links
+            .iter()
+            .map(|l| cost(&l.uri, l.id_param.as_deref()));
+        self.bytes = costs.sum();
+        map
     }
 }
 
@@ -137,18 +184,38 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "65 535 liens insérés : trop long sous Miri ; sur l'hôte ; sous Miri, retain_remapped_keeps_only_used_links_and_renumbers parcourt la table"
+        ignore = "table des liens remplie jusqu'à ses 2 Mio : trop long sous Miri ; sur l'hôte ; sous Miri, retain_remapped_keeps_only_used_links_and_renumbers parcourt la table"
     )]
-    fn the_table_is_bounded() {
-        let mut t = LinkTable::default();
-        for i in 0..LinkTable::MAX_LINKS {
-            assert!(t.insert(&format!("u{i}"), None).is_some());
+    fn the_table_is_bounded_in_bytes() {
+        for size in [1, 80, 2000] {
+            let mut t = LinkTable::default();
+            let mut n = 0;
+            while t.insert(&format!("{n:0size$}"), Some("id")).is_some() {
+                n += 1;
+            }
+            assert_eq!(t.len(), n);
+            assert!(t.bytes() <= LinkTable::MAX_BYTES);
+            assert!(
+                t.bytes() + size + 200 > LinkTable::MAX_BYTES,
+                "pleine : {} o",
+                t.bytes()
+            );
+            let known = format!("{:0size$}", 0);
+            assert!(t.insert(&known, Some("id")).is_some(), "un lien connu");
+            // Tout reste trouvable, à son numéro.
+            for i in 0..n {
+                let id = t.find(&format!("{i:0size$}"), Some("id")).unwrap();
+                assert_eq!(usize::from(id.get()), i + 1);
+            }
         }
-        assert_eq!(t.insert("one-more", None), None, "pleine");
-        assert!(
-            t.insert("u0", None).is_some(),
-            "un lien connu reste utilisable"
-        );
+    }
+
+    /// Un seul lien ne passe pas la borne : refusé, rien n'est gardé.
+    #[test]
+    fn a_link_larger_than_the_table_is_refused() {
+        let mut t = LinkTable::default();
+        assert_eq!(t.insert(&"u".repeat(LinkTable::MAX_BYTES), None), None);
+        assert!(t.is_empty() && t.bytes() == 0);
     }
 
     #[test]
@@ -157,7 +224,8 @@ mod tests {
         let a = t.insert("a", None).unwrap();
         let b = t.insert("b", None).unwrap();
         let c = t.insert("c", None).unwrap();
-        let (mut kept, map) = t.retain_remapped(|id| id == b || id == c);
+        let map = t.retain_remapped(|id| id == b || id == c);
+        let mut kept = t;
         assert_eq!(kept.len(), 2);
         assert_eq!(map[a.get() as usize], None);
         assert_eq!(kept.uri(map[b.get() as usize].unwrap()), Some("b"));

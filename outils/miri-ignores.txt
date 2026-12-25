@@ -334,12 +334,12 @@ jaspe-bureau --test=terminal the_grid_is_drawn_to_the_pixel_on_both_screens
 jaspe-bureau --test=terminal the_wheel_scrolls_back_into_history
 # Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, les essais de terminal::session parcourent l'écho et le journal
 jaspe-bureau --test=terminal the_end_of_the_program_is_said_and_the_journal_can_be_read
-# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
+# Ignoré sous Miri seulement — table des liens remplie jusqu'à ses 2 Mio : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
 jaspe-vt --lib term::osc::tests::a_saturated_table_is_not_rescanned_for_every_refused_link
-# Ignoré sous Miri seulement — table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
+# Ignoré sous Miri seulement — table des liens remplie jusqu'à ses 2 Mio : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table
 jaspe-vt --lib term::osc::tests::a_full_table_is_compacted_before_refusing
-# Ignoré sous Miri seulement — 65 535 liens insérés : trop long sous Miri ; sur l'hôte ; sous Miri, retain_remapped_keeps_only_used_links_and_renumbers parcourt la table
-jaspe-vt --lib links::tests::the_table_is_bounded
+# Ignoré sous Miri seulement — table des liens remplie jusqu'à ses 2 Mio : trop long sous Miri ; sur l'hôte ; sous Miri, retain_remapped_keeps_only_used_links_and_renumbers parcourt la table
+jaspe-vt --lib links::tests::the_table_is_bounded_in_bytes
 # Ignoré sous Miri seulement — mesure chronométrée sur 10 000 lignes : sans objet sous Miri ; sur l'hôte ; sous Miri, les essais de reflow/tests.rs parcourent le même repli
 jaspe-vt --lib reflow::perf::reflowing_ten_thousand_short_lines_is_fast
 # Ignoré sous Miri seulement — mesure chronométrée sur 10 000 lignes : sans objet sous Miri ; sur l'hôte ; sous Miri, les essais de reflow/tests.rs parcourent le même repli
@@ -527,6 +527,9 @@ jaspe-bureau --lib settings::tests::the_terminal_settings_are_written_and_restor
 jaspe-bureau --lib settings::tests::the_level_decides_what_every_page_shows
 jaspe-bureau --lib settings::tests::the_search_says_at_which_level_a_setting_is
 jaspe-bureau --lib settings::tests::a_changed_setting_is_never_hidden
+jaspe-bureau --lib settings::tests::what_cannot_be_read_is_shown_and_what_is_hidden_is_not_reset
+jaspe-bureau --lib settings::tests::an_open_page_follows_the_store
+jaspe-bureau --lib settings::tests::a_setting_put_back_by_hand_says_so
 jaspe-bureau --lib settings::tests::an_unanswered_scale_goes_back
 jaspe-bureau --lib settings::tests::a_scale_is_kept_only_when_told_so
 jaspe-bureau --lib settings::tests::a_scale_too_big_for_the_screen_is_refused
@@ -566,6 +569,7 @@ jaspe-bureau --lib apps::tests::every_help_window_fits_and_follows_the_level
 # Ignoré sous Miri seulement — écrans de 1280 × 720 ; sur l'hôte ; sous Miri, the_help_button_is_only_there_when_asked (tests/seat.rs) parcourt le bouton et la touche
 jaspe-desktop --test=session the_question_mark_opens_the_help_of_the_application
 jaspe-desktop --test=session the_help_never_takes_the_keyboard_from_a_secret
+jaspe-desktop --test=session the_question_mark_of_another_window_waits_for_the_secret
 # Ignoré sous Miri seulement — session complète sur des écrans jusqu'à 1920 × 1200 ; sur l'hôte ; sous Miri, no_window_leaves_a_smaller_area (tests/stack.rs) parcourt le calcul
 jaspe-desktop --test=preferences no_window_leaves_the_screen_at_any_scale
 jaspe-desktop --test=preferences a_scale_too_big_for_a_screen_comes_back_on_a_larger_one

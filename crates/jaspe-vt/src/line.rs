@@ -119,7 +119,21 @@ impl Line {
     /// Ce que [`Line::bytes`] rend au plus pour `cols` cellules.
     pub(crate) const fn max_bytes(cols: usize) -> usize {
         let cell = size_of::<Cell>() + MAX_MARKS_BYTES + MARK_BYTES;
-        size_of::<Self>() + MARKS_BYTES + cols * cell
+        (size_of::<Self>() + MARKS_BYTES).saturating_add(cols.saturating_mul(cell))
+    }
+
+    /// Rien d'écrit ni de peint : que des espaces au fond par défaut, sans
+    /// attribut, lien ni combinant. (Une couleur de texte seule ne se voit
+    /// pas.)
+    pub(crate) fn is_untouched(&self) -> bool {
+        let blank = Cell::default();
+        self.zerowidth.is_empty()
+            && self.cells.iter().all(|c| {
+                c.c == blank.c
+                    && c.style.attrs == blank.style.attrs
+                    && c.style.bg == blank.style.bg
+                    && c.link.is_none()
+            })
     }
 
     /// Aucune cellule ?

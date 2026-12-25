@@ -793,6 +793,11 @@ impl<'f, 'a> Desktop<'f, 'a> {
         }
     }
 
+    /// La fenêtre qui a le clavier y reçoit un secret (ou plus).
+    pub(crate) fn guard_secret(&mut self, typing: bool) {
+        self.seat.guard_secret(typing);
+    }
+
     /// Un périphérique d'entrée manque ou revient : le panneau le dit
     /// (« sans clavier », « sans souris ») ; sans souris, le curseur n'est
     /// pas dessiné.

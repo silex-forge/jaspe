@@ -140,6 +140,9 @@ pub(crate) struct Follower {
     pub(crate) terminal: Rc<Cell<Options>>,
     /// Le niveau de maîtrise, partagé avec Réglages et les aides.
     pub(crate) level: Rc<Cell<Level>>,
+    /// Avance à chaque changement du magasin, d'où qu'il vienne : « Réglages »
+    /// ouvert relit alors ce qu'il montre.
+    pub(crate) revision: Rc<Cell<u32>>,
 }
 
 impl Follower {
@@ -154,6 +157,7 @@ impl Follower {
             lines: Rc::new(Cell::new(Mouse::default().lines)),
             terminal: Rc::default(),
             level: Rc::default(),
+            revision: Rc::default(),
         }
     }
 
@@ -195,6 +199,9 @@ impl Follower {
                     }
                 }
             }
+        }
+        if !changed.is_empty() {
+            self.revision.set(self.revision.get().wrapping_add(1));
         }
         let mut terminal = self.terminal.get();
         for (k, v) in &changed {

@@ -438,6 +438,7 @@ impl BuiltIn {
             wait: Rc::clone(&self.tip_wait),
             preview: Rc::clone(&self.follower.preview),
             level: Rc::clone(&self.follower.level),
+            revision: Rc::clone(&self.follower.revision),
             terminal: Rc::clone(&self.follower.terminal),
             blinker: self.blinker.clone(),
         };
@@ -493,23 +494,21 @@ impl BuiltIn {
         } else {
             "Terminal"
         };
-        let (session, guide): (Box<dyn TermSession>, _) =
+        let (session, shows): (Box<dyn TermSession>, _) =
             match (program, self.services.journal.as_mut()) {
-                (Some(program), _) => (program, None),
+                (Some(program), _) => (program, 0),
                 (None, Some(journal)) => (
                     Box::new(JournalSession::new(journal())),
-                    Some(help::JOURNAL),
+                    help::SHOWS_JOURNAL,
                 ),
-                (None, None) => (Box::new(EchoSession::new()), Some(help::ECHO)),
+                (None, None) => (Box::new(EchoSession::new()), help::SHOWS_ECHO),
             };
         let mut client = Terminal::new(session, Rc::clone(&self.clipboard))?
             .with_wheel(Rc::clone(&self.follower.lines))
-            .with_options(Rc::clone(&self.follower.terminal), self.blinker.clone());
+            .with_options(Rc::clone(&self.follower.terminal), self.blinker.clone())
+            .with_help(shows);
         if let Some(spawn) = &self.spawn {
             client = client.with_program(Rc::clone(spawn));
-        }
-        if let Some(rank) = guide.and_then(|g| self.help(g)) {
-            client = client.with_help(rank);
         }
         Some(Launched {
             app: String::from(name),
@@ -723,8 +722,9 @@ impl Shell for BuiltIn {
         Some(POWER)
     }
 
-    fn help(&self, app: usize) -> Option<usize> {
-        help::exists(app).then(|| HELP.saturating_add(app))
+    fn help(&self, app: usize, variant: u8) -> Option<usize> {
+        let guide = help::guide_of(app, variant);
+        help::exists(guide).then(|| HELP.saturating_add(guide))
     }
 
     /// « À propos », « Matériel » et « Réglages » n'ont rien à montrer
@@ -1298,12 +1298,12 @@ pub(crate) mod tests {
         let look = Look::default();
         for app in (0..=SECURITY).chain([help::JOURNAL, help::ECHO]) {
             let expected = (app <= MONITOR || app > SECURITY) && app != ABOUT;
-            assert_eq!(built_in.help(app).is_some(), expected, "{app}");
-            let Some(rank) = built_in.help(app) else {
+            assert_eq!(built_in.help(app, 0).is_some(), expected, "{app}");
+            let Some(rank) = built_in.help(app, 0) else {
                 assert!(built_in.launch(HELP + app).is_none());
                 continue;
             };
-            assert!(built_in.help(rank).is_none() && built_in.single(rank));
+            assert!(built_in.help(rank, 0).is_none() && built_in.single(rank));
             assert!(!built_in.system(rank));
             for (sw, sh, k) in [
                 (640, 480, 1),
@@ -1364,14 +1364,23 @@ pub(crate) mod tests {
         assert_eq!(echo.app, "Terminal");
         // Chacune a son aide, qui ne promet aucune commande.
         for (window, title) in [(journal, "Journal du système"), (echo, "Session d'écho")] {
-            let help = built_in.launch(window.client.help().unwrap()).unwrap();
+            let rank = built_in.help(TERMINAL, window.client.help_variant());
+            let help = built_in.launch(rank.unwrap()).unwrap();
             assert_eq!((help.app.as_str(), help.title.as_str()), ("Aide", title));
         }
         // Avec un programme, l'aide du Terminal.
         built_in.spawn = Some(Rc::new(RefCell::new(Box::new(|| {
             Some(Box::new(EchoSession::new()) as Box<dyn TermSession>)
         }))));
-        assert_eq!(built_in.launch(TERMINAL).unwrap().client.help(), None);
+        assert_eq!(built_in.launch(TERMINAL).unwrap().client.help_variant(), 0);
+        // Aucun numéro ne mène ailleurs que dans les aides.
+        for app in 0..=SECURITY {
+            for variant in 0..=u8::MAX {
+                if let Some(rank) = built_in.help(app, variant) {
+                    assert!(rank >= HELP && !is_system(rank), "{app}, {variant}");
+                }
+            }
+        }
     }
 
     fn built_in() -> BuiltIn {

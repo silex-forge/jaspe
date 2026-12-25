@@ -16,6 +16,10 @@ pub struct Scrollback {
     /// Somme des [`Line::bytes`] gardés.
     bytes: usize,
     max_bytes: usize,
+    /// Lignes passées au-dessus de l'écran, moins celles qui en sont
+    /// revenues : le rang de la première rangée de l'écran depuis le début,
+    /// que les lignes d'avant soient encore gardées ou non.
+    above: usize,
 }
 
 impl Scrollback {
@@ -26,6 +30,7 @@ impl Scrollback {
             max_lines,
             bytes: 0,
             max_bytes: usize::MAX,
+            above: 0,
         }
     }
 
@@ -52,6 +57,11 @@ impl Scrollback {
         }
     }
 
+    /// Rang, depuis le début, de la première rangée de l'écran.
+    pub(crate) fn above(&self) -> usize {
+        self.above
+    }
+
     /// Lignes gardées au plus.
     pub fn max_lines(&self) -> usize {
         self.max_lines
@@ -69,6 +79,7 @@ impl Scrollback {
 
     /// Ajoute une ligne ; les plus anciennes partent si l'historique est plein.
     pub fn push(&mut self, line: Line) {
+        self.above = self.above.wrapping_add(1);
         if self.max_lines == 0 {
             return;
         }
@@ -138,6 +149,7 @@ impl Scrollback {
     /// Retire et rend la ligne la plus récente (celle juste au-dessus de l'écran).
     pub fn pop_newest(&mut self) -> Option<Line> {
         let line = self.lines.pop_back()?;
+        self.above = self.above.wrapping_sub(1);
         self.bytes = self.bytes.saturating_sub(line.bytes());
         Some(line)
     }

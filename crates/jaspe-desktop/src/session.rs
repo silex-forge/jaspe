@@ -91,17 +91,19 @@ pub trait Client {
         false
     }
 
-    /// Le rang de l'aide qui convient à ce que la fenêtre montre, quand ce
-    /// n'est pas celle de son application ([`Shell::help`]) : un terminal
-    /// sans programme n'a pas de commandes. Par défaut : aucune à soi.
-    fn help(&self) -> Option<usize> {
-        None
+    /// Laquelle des aides de son application convient à ce que la fenêtre
+    /// montre : un terminal sans programme n'a pas de commandes. Un numéro
+    /// qui n'a de sens que pour [`Shell::help`], jamais un rang : une
+    /// application ne choisit pas ce que le bureau lance. Par défaut : 0,
+    /// l'aide ordinaire.
+    fn help_variant(&self) -> u8 {
+        0
     }
 
-    /// Un secret se tape-t-il (phrase d'un réseau, d'un volume) ? Si oui, ni
-    /// le « ? » de la fenêtre ni Silex + H n'ouvrent son aide, qui prendrait
-    /// le clavier : la suite de la phrase se taperait ailleurs, en clair. Par
-    /// défaut : non.
+    /// Un secret se tape-t-il (phrase d'un réseau, d'un volume) ? Si oui, et
+    /// tant que la fenêtre a le clavier, ni le « ? » d'aucune fenêtre ni
+    /// Silex + H n'ouvrent d'aide, qui prendrait le clavier : la suite de la
+    /// phrase se taperait ailleurs, en clair. Par défaut : non.
     fn typing_secret(&self) -> bool {
         false
     }
@@ -238,8 +240,11 @@ pub trait Shell {
 
     /// Rang de l'application qui montre **l'aide** de celle de rang `app` :
     /// ses fenêtres portent alors un « ? » dans leur barre de titre, qui la
-    /// lance (comme Silex + H). Par défaut : pas d'aide.
-    fn help(&self, _app: usize) -> Option<usize> {
+    /// lance (comme Silex + H). `variant` : ce que la fenêtre dit d'elle
+    /// ([`Client::help_variant`]) ; un numéro inconnu vaut l'aide ordinaire.
+    /// Une surface du système n'est jamais une aide : la session la refuse.
+    /// Par défaut : pas d'aide.
+    fn help(&self, _app: usize, _variant: u8) -> Option<usize> {
         None
     }
 
@@ -757,6 +762,9 @@ impl<'f, 'a> Session<'f, 'a> {
         if let DeviceEvent::Presence { device, present } = event {
             self.desktop.set_present(device, present)?;
         }
+        // Dit avant l'entrée : un clic sur un « ? » ne donne pas le clavier à
+        // sa fenêtre pendant qu'un secret se tape dans une autre.
+        self.desktop.guard_secret(self.typing_secret());
         for input in self.devices.feed(event) {
             self.desktop.handle(input)?;
         }
@@ -977,15 +985,17 @@ impl<'f, 'a> Session<'f, 'a> {
                     },
                     DesktopEvent::Launch(app) => self.start(app)?,
                     DesktopEvent::Help(window) => {
-                        // Le clavier ne quitte ni un secret qui se tape, ni
-                        // une surface du système.
-                        let app = (self.clients.iter())
-                            .find(|c| c.0 == window && !c.2.typing_secret())
-                            .filter(|_| !self.desktop.seat().guarded());
-                        if let Some(help) = app.and_then(|c| {
-                            let app = c.1.and_then(|a| self.shell.help(a))?;
-                            Some(c.2.help().unwrap_or(app))
-                        }) {
+                        // Le clavier ne quitte ni un secret qui se tape,
+                        // dans quelque fenêtre que ce soit, ni une surface
+                        // du système.
+                        if self.typing_secret() || self.desktop.seat().guarded() {
+                            continue;
+                        }
+                        let client = self.clients.iter().find(|c| c.0 == window);
+                        let help = client
+                            .and_then(|c| self.shell.help(c.1?, c.2.help_variant()))
+                            .filter(|help| !self.shell.system(*help));
+                        if let Some(help) = help {
                             self.start(help)?;
                         }
                     }
@@ -1002,6 +1012,12 @@ impl<'f, 'a> Session<'f, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// La fenêtre qui a le clavier y reçoit un secret.
+    fn typing_secret(&self) -> bool {
+        let focused = self.desktop.seat().stack().focused();
+        (self.clients.iter()).any(|c| Some(c.0) == focused && c.2.typing_secret())
     }
 
     /// Remet [`ClientEvent::CloseRequested`] à l'application de `window`
@@ -1157,7 +1173,7 @@ impl<'f, 'a> Session<'f, 'a> {
         } else {
             self.desktop.open_window(&spec)?
         };
-        if app.is_some_and(|a| self.shell.help(a).is_some()) {
+        if app.is_some_and(|a| self.shell.help(a, 0).is_some()) {
             self.desktop.set_help(id, true)?;
         }
         self.clients.push((id, app, launched.client));

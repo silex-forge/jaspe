@@ -3,12 +3,13 @@
 
 use alloc::vec::Vec;
 
-use super::Term;
+use super::{Parked, Term};
 use crate::cell::Cell;
 use crate::cursor::Cursor;
 use crate::grid::Grid;
 use crate::line::Line;
-use crate::reflow::{Sink, is_blank, reflow_into};
+use crate::links::LinkTable;
+use crate::reflow::{Sink, reflow_into};
 use crate::region::ScrollRegion;
 use crate::scrollback::Scrollback;
 use crate::tabs::TabStops;
@@ -33,12 +34,23 @@ impl Term {
             // curseur est alors celui sauvegardé à l'entrée (mode 1049). Sinon,
             // le curseur vivant et celui de DECSC suivent tous deux leur caractère.
             if self.modes.alt_screen {
-                let saved = self.saved_cursor.cursor;
-                reflowed_saved = self.reflow_primary(cols, rows, &[saved], top)[0];
+                let saved = [(self.saved_cursor.cursor, self.parked[1])];
+                let moved = self.reflow_primary(cols, rows, &saved, top);
+                reflowed_saved = moved.first().copied().flatten();
             } else {
-                let cursors = [self.cursor, self.saved_cursor.cursor];
+                let cursors = [
+                    (self.cursor, self.parked[0]),
+                    (self.saved_cursor.cursor, self.parked[1]),
+                ];
                 let moved = self.reflow_primary(cols, rows, &cursors, top);
-                (reflowed_cursor, reflowed_saved) = (moved[0], moved[1]);
+                reflowed_cursor = moved.first().copied().flatten();
+                reflowed_saved = moved.get(1).copied().flatten();
+                self.parked[0] = reflowed_cursor.and_then(|at| self.park(at));
+            }
+            self.parked[1] = reflowed_saved.and_then(|at| self.park(at));
+            let start = self.scrollback.above();
+            for at in [&mut reflowed_cursor, &mut reflowed_saved] {
+                *at = at.map(|(row, col)| (row.saturating_sub(start), col));
             }
         } else {
             self.scrollback.resize_lines(cols, template);
@@ -70,27 +82,50 @@ impl Term {
         }
     }
 
-    /// Octets qu'un terminal de `cols` × `rows` cellules demande au tas, au
-    /// plus, avec un historique de `history` octets, changement de largeur
-    /// compris (`cols` : la plus grande des deux) : deux historiques, trois
+    /// Octets qu'un terminal demande au tas, au plus, avec un historique de
+    /// `history` octets, tant que ses tailles tiennent toutes dans
+    /// `cols` × `rows` : deux historiques (l'ancien et le redécoupé), trois
     /// écrans (le principal, le même redécoupé, l'alternatif) dont chaque
-    /// cellule porte tous ses combinants, et un mébioctet pour le reste.
+    /// cellule porte tous ses combinants, la table des liens, et un mébioctet
+    /// pour le reste (analyseur, titre, événements, réponses, passages).
+    /// D'une forme à une autre, c'est la plus grande des deux bornes. Un
+    /// instantané que l'hôte garde n'y est pas. `usize::MAX` : pas de borne
+    /// qui se compte.
     #[must_use]
     pub const fn peak_bytes(cols: usize, rows: usize, history: usize) -> usize {
-        2 * history + 3 * rows * Line::max_bytes(cols) + (1 << 20)
+        let screens = rows.saturating_mul(Line::max_bytes(cols)).saturating_mul(3);
+        history
+            .saturating_mul(2)
+            .saturating_add(screens)
+            .saturating_add(LinkTable::MAX_BYTES)
+            .saturating_add(1 << 20)
     }
 
     /// Le plus de rangées de `cols` cellules pour que [`Term::peak_bytes`]
-    /// reste dans `bytes` ; une au moins.
+    /// reste dans `bytes` ; `None` si pas même une n'y tient.
     #[must_use]
-    pub const fn max_rows(cols: usize, history: usize, bytes: usize) -> usize {
+    pub const fn max_rows(cols: usize, history: usize, bytes: usize) -> Option<usize> {
         let empty = Self::peak_bytes(cols, 0, history);
-        let rows = bytes.saturating_sub(empty) / (Self::peak_bytes(cols, 1, history) - empty);
-        if rows == 0 { 1 } else { rows }
+        let row = Line::max_bytes(cols).saturating_mul(3);
+        match bytes.checked_sub(empty) {
+            Some(left) if left >= row => Some(left / row),
+            _ => None,
+        }
+    }
+
+    /// La position (rang de ligne depuis le début, colonne) d'un curseur, à
+    /// retenir si elle est au-dessus de l'écran.
+    fn park(&self, (line, col): (usize, usize)) -> Option<Parked> {
+        (line < self.scrollback.above()).then(|| Parked {
+            line,
+            col: col.min(self.cols() - 1),
+            pending_wrap: col >= self.cols(),
+        })
     }
 
     /// Redécoupe l'historique et l'écran principal à `cols` colonnes et rend,
-    /// pour chaque curseur, sa nouvelle position (ligne, colonne) dans la grille.
+    /// pour chaque curseur, sa nouvelle position : rang de sa ligne depuis le
+    /// début ([`Scrollback::above`] : la première rangée de l'écran), colonne.
     /// Le premier curseur (le vivant) borne les rangées reprises ; un suivant
     /// au-delà, comme un DECSC périmé, rend `None` et sera seulement borné.
     /// `top`, la première ligne d'une vue remontée, est suivie de même : le
@@ -99,14 +134,16 @@ impl Term {
         &mut self,
         cols: usize,
         rows: usize,
-        cursors: &[Cursor],
+        cursors: &[(Cursor, Option<Parked>)],
         top: Option<usize>,
     ) -> Vec<Option<(usize, usize)>> {
         let old = core::mem::replace(&mut self.scrollback, Scrollback::new(0));
         let (max_lines, max_bytes) = (old.max_lines(), old.max_bytes());
         let history = old.len();
+        // Première ligne gardée, comptée comme `Scrollback::above`.
+        let first = old.above().wrapping_sub(history);
         let screen = self.grid.lines();
-        let used = used_rows(screen, cursors.first().map_or(0, |c| c.row + 1));
+        let used = used_rows(screen, cursors.first().map_or(0, |(c, _)| c.row + 1));
         // De quoi remplir l'historique et l'écran, et la ligne d'avant, qui dit
         // si la première gardée est entière.
         let spare = rows.saturating_add(1);
@@ -119,27 +156,33 @@ impl Term {
                 .saturating_add(spare_bytes),
         );
         let mut out = Sink { kept, count: 0 };
-        let positions: Vec<(usize, usize)> = cursors
+        // Où est chaque curseur dans ces lignes : à l'écran, ou là où il est
+        // parti. Hors des rangées reprises ou de l'historique : nulle part.
+        let at = |&(c, parked): &(Cursor, Option<Parked>)| match parked {
+            Some(p) => {
+                let row = p.line.wrapping_sub(first);
+                (row < history).then(|| (row, p.col + usize::from(p.pending_wrap)))
+            }
+            None => (c.row < used).then(|| (history + c.row, c.col + usize::from(c.pending_wrap))),
+        };
+        let found: Vec<Option<(usize, usize)>> = cursors.iter().map(at).collect();
+        let positions: Vec<(usize, usize)> = found
             .iter()
-            .filter(|c| c.row < used)
-            .map(|c| (history + c.row, c.col + usize::from(c.pending_wrap)))
+            .copied()
+            .flatten()
             .chain(top.map(|row| (row, 0)))
             .collect();
-        let lines = old.into_lines().chain(screen[..used].iter().cloned());
+        // Les rangées passent, elles ne sont pas copiées : la grille est
+        // refaite ensuite.
+        let rows_in = self.grid.take_lines(used);
+        let lines = old.into_lines().chain(rows_in);
         let mut moved = reflow_into(lines, &positions, cols, &mut out);
         let Sink { mut kept, count } = out;
         let top = top.and_then(|_| moved.pop().flatten());
-        // Les curseurs hors des rangées reprises n'ont pas de position.
-        let mut moved_iter = moved.into_iter();
-        let moved: Vec<_> = cursors
+        let mut moved = moved.into_iter();
+        let moved: Vec<_> = found
             .iter()
-            .map(|c| {
-                if c.row < used {
-                    moved_iter.next().flatten()
-                } else {
-                    None
-                }
-            })
+            .map(|at| at.and_then(|_| moved.next().flatten()))
             .collect();
         // Les `rows` dernières lignes à l'écran : aucun texte n'est perdu. Si
         // un curseur était plus haut, il reste en haut de l'écran (l'application
@@ -152,9 +195,6 @@ impl Term {
         self.scrollback = kept;
         self.grid = Grid::from_lines(cols, rows, rest);
         moved
-            .into_iter()
-            .map(|at| at.map(|(row, col)| (row.saturating_sub(start), col)))
-            .collect()
     }
 
     /// Avant de tronquer le bas de l'écran principal, pousse assez de lignes
@@ -172,21 +212,31 @@ impl Term {
             return 0;
         }
         let old_bottom = self.rows() - 1;
+        let above = self.scrollback.above();
         let evicted = self.grid.scroll_up(0, old_bottom, k, template);
         self.scrollback.extend(evicted);
-        for cursor in self.primary_cursors() {
-            // Parti avec sa ligne, il reste en haut, sans retour en attente.
-            cursor.pending_wrap &= cursor.row >= k;
+        for (cursor, parked) in self.primary_cursors() {
+            if parked.is_none() && cursor.row < k {
+                // Parti avec sa ligne : il attend en haut qu'elle revienne.
+                *parked = Some(Parked {
+                    line: above.wrapping_add(cursor.row),
+                    col: cursor.col,
+                    pending_wrap: cursor.pending_wrap,
+                });
+                cursor.pending_wrap = false;
+            }
             cursor.row = cursor.row.saturating_sub(k);
         }
         k
     }
 
-    /// Les curseurs de l'écran principal : le sauvegardé, et le vivant s'il
-    /// n'est pas dans l'écran alternatif.
-    fn primary_cursors(&mut self) -> impl Iterator<Item = &mut Cursor> {
-        let live = (!self.modes.alt_screen).then_some(&mut self.cursor);
-        live.into_iter().chain([&mut self.saved_cursor.cursor])
+    /// Les curseurs de l'écran principal, et leur ligne partie : le vivant
+    /// s'il n'est pas dans l'écran alternatif, le sauvegardé.
+    fn primary_cursors(&mut self) -> impl Iterator<Item = (&mut Cursor, &mut Option<Parked>)> {
+        let [live, saved] = &mut self.parked;
+        let live = (!self.modes.alt_screen).then_some((&mut self.cursor, live));
+        live.into_iter()
+            .chain([(&mut self.saved_cursor.cursor, saved)])
     }
 
     /// Après agrandissement, rapatrie depuis l'historique autant de lignes que
@@ -203,19 +253,29 @@ impl Term {
                 *self.grid.line_mut(row) = line;
             }
         }
-        for cursor in self.primary_cursors() {
-            cursor.row += k;
+        let above = self.scrollback.above();
+        for (cursor, parked) in self.primary_cursors() {
+            match *parked {
+                None => cursor.row += k,
+                Some(p) if p.line >= above => {
+                    cursor.row = p.line - above;
+                    cursor.col = p.col;
+                    cursor.pending_wrap = p.pending_wrap;
+                    *parked = None;
+                }
+                Some(_) => {}
+            }
         }
         k
     }
 }
 
-/// Rangées de l'écran à garder : jusqu'à la dernière écrite, et `least` au
-/// moins.
+/// Rangées de l'écran à garder : jusqu'à la dernière écrite ou peinte, et
+/// `least` au moins.
 fn used_rows(screen: &[Line], least: usize) -> usize {
     screen
         .iter()
-        .rposition(|l| !l.cells().iter().all(is_blank))
+        .rposition(|l| !l.is_untouched())
         .map_or(0, |i| i + 1)
         .max(least)
         .min(screen.len())

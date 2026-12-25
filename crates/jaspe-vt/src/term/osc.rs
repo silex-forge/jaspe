@@ -58,14 +58,10 @@ impl Term {
             return;
         }
         let mut id = Arc::make_mut(&mut self.links).insert(&uri, id_param);
-        if id.is_none() && self.link_refusals.is_multiple_of(Self::LINK_RESCAN_EVERY) {
+        self.links_since_scan = self.links_since_scan.saturating_add(1);
+        if id.is_none() && self.links_since_scan > Self::LINK_RESCAN_EVERY {
             self.compact_links();
             id = Arc::make_mut(&mut self.links).insert(&uri, id_param);
-        }
-        if id.is_none() {
-            self.link_refusals += 1;
-        } else {
-            self.link_refusals = 0;
         }
         self.current_link = id;
     }
@@ -109,10 +105,8 @@ mod tests {
         assert_eq!(t.title(), "World");
         assert_eq!(
             t.drain_events(),
-            vec![
-                TermEvent::Title("Hello".into()),
-                TermEvent::Title("World".into())
-            ]
+            vec![TermEvent::Title("World".into())],
+            "le dernier titre seul"
         );
     }
 
@@ -252,16 +246,18 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
+        ignore = "table des liens remplie jusqu'à ses 2 Mio : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
     )]
     fn a_saturated_table_is_not_rescanned_for_every_refused_link() {
         // Tous les liens vivants : le compactage ne libère rien, un nouveau
         // lien est refusé, et les refus suivants ne rebalaient pas tout.
         let mut t = Term::new(4, 2, 70_000);
-        for i in 0..LinkTable::MAX_LINKS {
+        let mut i = 0;
+        while t.current_link().is_some() || i == 0 {
             t.input(format!("\x1b]8;;https://{i}\x1b\\a\r\n").as_bytes());
+            i += 1;
         }
-        assert_eq!(t.links().len(), LinkTable::MAX_LINKS);
+        assert!(t.links().bytes() > LinkTable::MAX_BYTES - 1000);
         t.input(b"\x1b]8;;https://full\x1b\\x");
         assert_eq!(t.current_link(), None);
         let before = t.link_compactions();
@@ -294,20 +290,20 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "table des liens remplie jusqu'à 65 535 : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
+        ignore = "table des liens remplie jusqu'à ses 2 Mio : trop long sous Miri ; sur l'hôte ; sous Miri, ris_clears_the_table_and_the_current_link et retain_remapped_keeps_only_used_links_and_renumbers parcourent la table"
     )]
     fn a_full_table_is_compacted_before_refusing() {
         let mut t = Term::new(4, 2, 0);
-        for i in 0..LinkTable::MAX_LINKS {
+        let mut i = 0;
+        while t.link_compactions() == 0 {
             t.input(format!("\x1b]8;;u{i}\x1b\\\r").as_bytes());
+            i += 1;
         }
-        t.input(b"\x1b]8;;https://new\x1b\\z");
+        assert!(i > 5000, "{i} liens");
         let id = t
-            .grid()
-            .cell(0, 0)
-            .link
+            .current_link()
             .expect("après compactage, place pour le nouveau lien");
-        assert_eq!(t.links().uri(id), Some("https://new"));
+        assert_eq!(t.links().uri(id), Some(format!("u{}", i - 1).as_str()));
         assert_eq!(t.links().len(), 1);
     }
 

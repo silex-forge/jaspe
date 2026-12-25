@@ -233,7 +233,7 @@ static TOPICS: &[Topic] = &[
         all(
             SUPER_KEY,
             "",
-            "Seule, la touche Silex montre toutes les applications.",
+            "Sur « Oui », appuyer sur la touche Silex seule ouvre le lanceur. Le logo du panneau l'ouvre toujours.",
             "Le logo du panneau ouvre toujours le lanceur. Alt-Tab passe d'une fenêtre à l'autre.",
             "touche seule ; les combinaisons Silex + touche restent",
         ),
@@ -375,9 +375,9 @@ static TOPICS: &[Topic] = &[
         all(
             TERMINAL_FOLLOW_KEYS,
             "",
-            "Sur « Non », si vous relisez plus haut, ce que vous tapez part sans que vous le voyiez.",
-            "« Non » : la vue remontée ne bouge pas, et la frappe part sans se voir.",
-            "non : la vue remontée reste en place à la frappe, qui part sans se voir",
+            "Sur « Non », si vous relisez plus haut, la fenêtre y reste quand vous tapez. Une marque en bas vous le dit : cliquez dessus pour redescendre.",
+            "« Non » : la vue remontée ne bouge pas ; une marque dit que la frappe est plus bas.",
+            "non : la vue remontée reste en place à la frappe ; marque « saisie plus bas », un clic y descend",
         ),
     ),
     all(
@@ -542,31 +542,75 @@ pub(crate) fn key(id: &str) -> Option<&'static KeyDef> {
     DESKTOP_SCHEMA.keys.iter().find(|d| d.id == id)
 }
 
-/// Ce qu'une clé montrée sous son niveau ajoute à son explication.
-const CHANGED: &str = "Montré ici parce qu'il a été modifié.";
+/// Où en est une clé, telle que la page la montre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum State {
+    /// À sa valeur de départ (ou un sujet sans clé).
+    Initial,
+    /// À une autre valeur : elle paraît à tout niveau.
+    Changed,
+    /// Revenue à sa valeur de départ pendant que la page la montre : elle ne
+    /// disparaît pas sous la main, et dit qu'elle le fera.
+    Returned,
+    /// Illisible : elle est peut-être modifiée, donc elle paraît.
+    Unread,
+}
 
-/// Le sujet `id` paraît-il à ce niveau ? `changed` : sa clé n'a plus sa
-/// valeur de départ.
-pub(crate) fn visible(id: &str, level: Level, changed: bool) -> bool {
+impl State {
+    /// L'état de `def` dont le magasin garde `held` (`None` : illisible).
+    pub(crate) fn of(def: &KeyDef, held: Option<&Value>) -> Self {
+        match held {
+            None => Self::Unread,
+            Some(v) if *v == Value::from(def.initial) => Self::Initial,
+            Some(_) => Self::Changed,
+        }
+    }
+
+    /// Pourquoi la clé est là, alors que le niveau la cacherait (`beyond`) ;
+    /// une valeur illisible se dit toujours.
+    const fn why(self, beyond: bool) -> &'static str {
+        match self {
+            Self::Changed if beyond => CHANGED,
+            Self::Returned if beyond => RETURNED,
+            Self::Unread => UNREAD,
+            _ => "",
+        }
+    }
+}
+
+/// Une clé que le niveau cacherait est là parce qu'elle a été modifiée.
+const CHANGED: &str = "Montré ici parce qu'il a été modifié.";
+/// La même, revenue à son départ.
+const RETURNED: &str = "Revenu à sa valeur de départ : il ne sera plus montré ici.";
+/// Le contrôle montre alors la valeur de départ, qui n'est peut-être pas la
+/// bonne.
+const UNREAD: &str = "Sa valeur n'a pas pu être lue : celle de départ est affichée.";
+
+/// Le sujet `id` paraît-il à ce niveau ?
+pub(crate) fn visible(id: &str, level: Level, state: State) -> bool {
     TOPICS
         .iter()
-        .any(|t| t.id == id && (changed || t.from <= level))
+        .any(|t| t.id == id && (state != State::Initial || t.from <= level))
 }
 
 /// Ce qu'il faut montrer du sujet `id` à ce niveau ([`visible`]) ; `None` :
 /// rien.
-pub(crate) fn explain(id: &str, level: Level, changed: bool) -> Option<Shown> {
+pub(crate) fn explain(id: &str, level: Level, state: State) -> Option<Shown> {
     let topic = TOPICS
         .iter()
-        .find(|t| t.id == id && (changed || t.from <= level))?;
+        .find(|t| t.id == id && (state != State::Initial || t.from <= level))?;
     let def = key(id);
     let text = topic.text.at(level);
-    let text = match def.filter(|_| level == Level::Expert) {
+    let mut text = match def.filter(|_| level == Level::Expert) {
         Some(def) if text.is_empty() => technical(def),
         Some(def) => format!("{}\n{text}", technical(def)),
-        None if topic.from > level => format!("{text} {CHANGED}"),
         None => String::from(text),
     };
+    let why = state.why(topic.from > level);
+    if !text.is_empty() && !why.is_empty() {
+        text.push(' ');
+    }
+    text.push_str(why);
     let text = spaced(&text);
     Some(Shown {
         name: def.map_or(topic.name, |d| d.label.fr),
@@ -651,11 +695,19 @@ mod tests {
             seen.push(t.id);
             assert_eq!(t.name.is_empty(), key(t.id).is_some(), "{}", t.id);
             for level in Level::ALL {
-                for changed in [false, true] {
-                    let shown = changed || t.from <= level;
-                    assert_eq!(explain(t.id, level, changed).is_some(), shown);
-                    assert_eq!(visible(t.id, level, changed), shown);
+                for state in [
+                    State::Initial,
+                    State::Changed,
+                    State::Returned,
+                    State::Unread,
+                ] {
+                    let shown = state != State::Initial || t.from <= level;
+                    assert_eq!(explain(t.id, level, state).is_some(), shown);
+                    assert_eq!(visible(t.id, level, state), shown);
                 }
+                // Illisible : dit partout, même quand il n'y a rien d'autre.
+                let unread = explain(t.id, level, State::Unread).unwrap();
+                assert!(unread.text.unwrap().contains("n'a pas pu être lue"));
             }
             // Une clé peut paraître à tout niveau : elle y est expliquée.
             if t.from == Level::Novice || key(t.id).is_some() {
@@ -665,11 +717,19 @@ mod tests {
                 assert!(t.text.intermediate.ends_with('.'), "{}", t.id);
             }
         }
-        assert_eq!(explain("inconnu", Level::Expert, true), None);
-        let blink = |level, changed| explain(TERMINAL_BLINK, level, changed)?.text;
-        assert_eq!(blink(Level::Novice, false), None);
-        assert!(blink(Level::Novice, true).unwrap().ends_with(CHANGED));
-        assert!(!blink(Level::Expert, true).unwrap().contains(CHANGED));
+        assert_eq!(explain("inconnu", Level::Expert, State::Changed), None);
+        let blink = |level, state| explain(TERMINAL_BLINK, level, state)?.text;
+        assert_eq!(blink(Level::Novice, State::Initial), None);
+        let said = |state| blink(Level::Novice, state).unwrap();
+        assert!(said(State::Changed).ends_with(CHANGED));
+        assert!(said(State::Returned).ends_with(&spaced(RETURNED)));
+        assert!(!said(State::Returned).contains(CHANGED));
+        for state in [State::Changed, State::Returned] {
+            assert_eq!(
+                blink(Level::Expert, state),
+                blink(Level::Expert, State::Initial)
+            );
+        }
     }
 
     /// Novice : une ou deux phrases, sans mot de métier. Intermédiaire :
@@ -708,7 +768,12 @@ mod tests {
     /// schéma lui-même.
     #[test]
     fn the_expert_text_comes_from_the_schema() {
-        let text = |id| explain(id, Level::Expert, false).unwrap().text.unwrap();
+        let text = |id| {
+            explain(id, Level::Expert, State::Initial)
+                .unwrap()
+                .text
+                .unwrap()
+        };
         assert!(text(POINTER_SPEED).starts_with(&spaced(
             "bureau.souris-vitesse : 50 à 300, pas de 25 ; départ 100\n"
         )));

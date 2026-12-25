@@ -2,6 +2,24 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.80.2 — 2026-12-25 · « Bornes tenues, secrets gardés »
+
+Sujet sensible (saisie d'un secret, mémoire bornée, lancement des aides). Suites de la relecture de 0.80.1 : cinq constats mal fermés et dix défauts, tous corrigés.
+
+- **Mémoire d'un Terminal : 42 Mio par fenêtre**, image à part (`terminal::WINDOW_BYTES`, 40 en 0.80.1). La borne de 0.80.1 oubliait les liens et ne tenait pas d'une forme extrême à l'autre : 57 Mo en passant de 76 × 1 091 à 2 726 × 30 cellules. Les rangées condamnées partent maintenant avant d'être élargies, l'écran redécoupé n'est plus copié, la grille a 4 096 colonnes et 4 096 lignes au plus. Pic mesuré : 27,8 Mo.
+- **Liens d'un terminal : 2 Mio** (`LinkTable::MAX_BYTES`), textes gardés une seule fois. Table pleine, les liens morts partent, puis un lien neuf est refusé : son texte reste, sans lien.
+- **Un programme bavard ne remplit plus la mémoire** : un seul titre, une seule demande de presse-papiers et une seule sonnerie attendent, et 64 Kio de réponses non lues.
+- **Corrigé : le « ? » d'une autre fenêtre prenait le clavier pendant la saisie d'une phrase secrète.** Tant qu'un secret se tape, aucun « ? » ne répond.
+- **Corrigé : une fenêtre ne peut plus nommer l'aide à ouvrir par son rang**, ce qui permettait de viser une surface du système. Elle donne une variante, le shell choisit.
+- **« ↓ saisie plus bas »** : quand la vue du Terminal est remontée et que la frappe ne la ramène pas, la fenêtre le montre. Un clic dessus redescend.
+- **Corrigé : rétrécir puis agrandir** perdait les rangées d'espaces colorés ou accentués, et laissait le curseur loin de sa ligne.
+- **Réglages** : un réglage illisible paraît et le dit, au lieu de passer pour non modifié. La page et la recherche suivent le magasin. « Rétablir » n'écrit que les réglages montrés au moment du clic. Un réglage remis à la main à sa valeur de départ ne se dit plus modifié.
+- **Corrigé : après l'ouverture du volume, un programme relancé** gardait l'aide de la session d'écho.
+- Le bas vide d'une très grande fenêtre Terminal ne répond plus aux clics.
+- L'explication de la touche Silex est juste, qu'elle soit activée ou non.
+- **Rupture d'interface** : `Client::help` devient `Client::help_variant() -> u8`, `Shell::help` reçoit cette variante, `Term::max_rows` rend `Option<usize>`, `LinkTable::retain_remapped` réduit la table sur place.
+- Limites : une saisie masquée faite par un programme dans le Terminal n'est pas connue du bureau. Une ligne chassée d'un historique plein est perdue.
+
 ## 0.80.1 — 2026-12-25 · « Rien de perdu, rien de caché »
 
 Sujet sensible (saisie d'un secret, mémoire bornée). Suites de la relecture indépendante de 0.79.0 et 0.80.0 : douze constats, tous corrigés.

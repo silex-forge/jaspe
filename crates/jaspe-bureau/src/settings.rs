@@ -42,7 +42,7 @@ use jaspe_widgets::{
 };
 
 use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
-use crate::guide::{self, Level};
+use crate::guide::{self, Level, State};
 use crate::keys::{KeyState, Keys};
 use crate::terminal;
 use crate::unlock::Screen;
@@ -438,6 +438,8 @@ pub(crate) struct Context {
     pub(crate) level: Rc<Cell<Level>>,
     /// Les réglages du Terminal que le bureau applique, pour l'aperçu.
     pub(crate) terminal: Rc<Cell<terminal::Options>>,
+    /// Avance quand le magasin change, d'ici ou d'ailleurs.
+    pub(crate) revision: Rc<Cell<u32>>,
     /// De quoi faire clignoter le curseur de l'aperçu.
     pub(crate) blinker: terminal::Blinker,
 }
@@ -458,6 +460,15 @@ struct Trial {
     left: u64,
 }
 
+/// Une clé de la page montrée, telle que lue au magasin.
+struct Known {
+    def: &'static KeyDef,
+    /// Ce que le magasin en gardait ; `None` : illisible.
+    held: Option<Value>,
+    /// L'étiquette de son explication, si elle en a une.
+    text: Option<WidgetId>,
+}
+
 /// L'application.
 pub(crate) struct SettingsApp {
     settings: Rc<RefCell<dyn Settings>>,
@@ -475,6 +486,10 @@ pub(crate) struct SettingsApp {
     /// refait quand il change (déverrouillé ou verrouillé ailleurs).
     shown_state: Option<Result<KeyState, crate::keys::KeysError>>,
     controls: Vec<(WidgetId, Control)>,
+    /// Les clés de la page, montrées ou cachées par le niveau.
+    known: Vec<Known>,
+    /// La révision du magasin déjà suivie.
+    revision: u32,
     ask: Option<ClientRequest>,
     net: NetView,
     trial: Option<Trial>,
@@ -599,6 +614,7 @@ impl SettingsApp {
         style.height = Dim::Fill(1);
         ui.set_style(panel, style)?;
         let level = context.level.get();
+        let context_revision = context.revision.get();
         let mut app = Self {
             settings,
             context,
@@ -612,6 +628,8 @@ impl SettingsApp {
             current: Category::Appearance,
             shown_state: None,
             controls: Vec::new(),
+            known: Vec::new(),
+            revision: context_revision,
             ask: None,
             net: NetView::default(),
             trial: None,
@@ -640,7 +658,7 @@ impl SettingsApp {
 
     /// Remplit la barre : les catégories, ou ce que la recherche trouve.
     fn refill(&mut self, ui: &mut Ui<'static, 'static>, query: &str) {
-        self.rows = targets(query, self.level, |key| self.changed(key));
+        self.rows = targets(query, self.level, |key| self.state(key));
         let rows = self
             .rows
             .iter()
@@ -676,7 +694,7 @@ impl SettingsApp {
             // Caché à ce niveau : dire où le trouver, pas qu'il n'existe pas.
             let higher = Level::ALL
                 .into_iter()
-                .find(|l| !targets(query, *l, |_| false).is_empty());
+                .find(|l| !targets(query, *l, |_| State::Initial).is_empty());
             let title = match higher {
                 Some(l) => format!("« {query} » : au niveau {}, dans Général", l.name()),
                 None => format!("Aucun réglage pour « {query} »"),
@@ -688,12 +706,52 @@ impl SettingsApp {
         }
     }
 
-    /// La clé `key` a-t-elle quitté sa valeur de départ ? Le niveau ne la
-    /// cache plus.
-    fn changed(&self, key: &str) -> bool {
-        let held = self.settings.try_borrow_mut().ok();
-        let held = held.and_then(|mut s| s.get(key).ok());
-        guide::key(key).is_some_and(|d| held.is_some_and(|v| v != Value::from(d.initial)))
+    /// Ce que le magasin garde de `key` ; `None` : illisible.
+    fn read(&self, key: &str) -> Option<Value> {
+        self.settings.try_borrow_mut().ok()?.get(key).ok()
+    }
+
+    /// Où en est la clé `key`. Illisible, elle ne se cache pas : elle est
+    /// peut-être modifiée.
+    fn state(&self, key: &str) -> State {
+        guide::key(key).map_or(State::Initial, |d| State::of(d, self.read(key).as_ref()))
+    }
+
+    /// Refait les résultats d'une recherche en cours : une clé modifiée ou
+    /// revenue à son départ n'y paraît plus pareil. La rangée choisie le
+    /// reste si elle y est encore.
+    fn search_again(&mut self, ui: &mut Ui<'static, 'static>) {
+        let query = self.query(ui);
+        if query.trim().is_empty() {
+            return;
+        }
+        let at = ui.get::<List>(self.list).and_then(List::selected);
+        let chosen = at.and_then(|i| self.rows.get(i)).copied();
+        self.refill(ui, &query);
+        let at = (self.rows.iter()).position(|t| Some(*t) == chosen);
+        if at.is_some() {
+            let _ = ui.update::<List, _>(self.list, |list, _| {
+                list.select(at);
+                (Reply::REPAINT, ())
+            });
+        }
+    }
+
+    /// Le magasin a changé, ici ou ailleurs : si une clé de la page n'a plus
+    /// la valeur montrée, la page se refait. Ce que cette fenêtre vient
+    /// d'écrire est déjà à jour ([`SettingsApp::store`]).
+    fn follow_store(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        let revision = self.context.revision.get();
+        if revision == self.revision {
+            return false;
+        }
+        self.revision = revision;
+        if self.known.iter().any(|k| self.read(k.def.id) != k.held) {
+            self.redo(ui);
+        } else {
+            self.search_again(ui);
+        }
+        true
     }
 
     /// Montre le panneau de `category`.
@@ -705,6 +763,7 @@ impl SettingsApp {
             let _ = ui.remove(kid);
         }
         self.controls.clear();
+        self.known.clear();
         self.sample = None;
         self.hidden = 0;
         // Un panneau qui manque de budget reste à moitié bâti, la fenêtre
@@ -738,10 +797,18 @@ impl SettingsApp {
     /// Le réglage de la clé `key`, s'il paraît à ce niveau : son libellé, son
     /// contrôle, ce que [`guide`] en dit.
     fn setting(&mut self, ui: &mut Ui<'static, 'static>, key: &str) -> Result<(), UiError> {
-        let (Some(def), Some(shown)) = (
-            guide::key(key),
-            guide::explain(key, self.level, self.changed(key)),
-        ) else {
+        let Some(def) = guide::key(key) else {
+            return Ok(());
+        };
+        // Lue une fois : ce qui est montré et ce qui en est dit s'accordent.
+        let held = self.read(key);
+        let state = State::of(def, held.as_ref());
+        self.known.push(Known {
+            def,
+            held: held.clone(),
+            text: None,
+        });
+        let Some(shown) = guide::explain(key, self.level, state) else {
             self.hidden = self.hidden.saturating_add(1);
             return Ok(());
         };
@@ -750,7 +817,7 @@ impl SettingsApp {
         let tried = self.trial.as_ref().filter(|_| def.id == SCALE);
         let value = tried
             .map(|t| t.now.clone())
-            .or_else(|| self.settings.try_borrow_mut().ok()?.get(def.id).ok())
+            .or(held)
             .unwrap_or_else(|| Value::from(def.initial));
         let choices = def.choices();
         let control = match (def.kind, &value) {
@@ -804,7 +871,10 @@ impl SettingsApp {
         };
         self.controls.push(control);
         if let Some(text) = shown.text {
-            Label::add(ui, group, &text, font::CORPS, Token::TexteDoux)?;
+            let text = Label::add(ui, group, &text, font::CORPS, Token::TexteDoux)?;
+            if let Some(known) = self.known.last_mut() {
+                known.text = Some(text);
+            }
         }
         Ok(())
     }
@@ -864,7 +934,7 @@ impl SettingsApp {
         ui: &mut Ui<'static, 'static>,
         id: &str,
     ) -> Result<Option<WidgetId>, UiError> {
-        let Some(shown) = guide::explain(id, self.level, false) else {
+        let Some(shown) = guide::explain(id, self.level, State::Initial) else {
             self.hidden = self.hidden.saturating_add(1);
             return Ok(None);
         };
@@ -1037,20 +1107,34 @@ impl SettingsApp {
             return false;
         }
         self.level = level;
+        self.redo(ui);
+        true
+    }
+
+    /// Refait la barre et la page ; le clavier reste sur le réglage qui
+    /// l'avait.
+    fn redo(&mut self, ui: &mut Ui<'static, 'static>) {
         let focused = ui.focused();
         let on_page = focused != Some(self.list) && focused != Some(self.search);
+        let on_reset = self
+            .controls
+            .iter()
+            .any(|(id, c)| Some(*id) == focused && matches!(c, Control::Reset(_)));
         let key = self
             .controls
             .iter()
             .find(|(id, _)| Some(*id) == focused)
             .and_then(|(_, c)| c.key());
-        let query = self.query(ui);
         self.show(ui, self.current);
-        self.refill(ui, &query);
-        if on_page && !key.is_some_and(|k| self.focus_key(ui, k)) {
+        if self.query(ui).trim().is_empty() {
+            self.refill(ui, "");
+        } else {
+            self.search_again(ui);
+        }
+        let kept = key.is_some_and(|k| self.focus_key(ui, k)) || (on_reset && self.focus_reset(ui));
+        if on_page && !kept {
             focus(ui, self.list);
         }
-        true
     }
 
     /// Une demande au service réseau ; un refus est dit.
@@ -1180,7 +1264,7 @@ impl SettingsApp {
         id: &str,
         keys: &'static [&'static str],
     ) -> Result<(), UiError> {
-        let Some(shown) = guide::explain(id, self.level, false) else {
+        let Some(shown) = guide::explain(id, self.level, State::Initial) else {
             self.hidden = self.hidden.saturating_add(1);
             return Ok(());
         };
@@ -1260,7 +1344,7 @@ impl SettingsApp {
             ),
             Err(e) => ("chiffrement-muet", e.text()),
         };
-        let Some(shown) = guide::explain(id, self.level, false) else {
+        let Some(shown) = guide::explain(id, self.level, State::Initial) else {
             return Ok(());
         };
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
@@ -1362,9 +1446,38 @@ impl SettingsApp {
             .try_borrow_mut()
             .map_or(Err(Error::Link), |mut s| s.set(def.id, value));
         match done {
-            Ok(()) => self.say_keeping(ui),
+            Ok(()) => {
+                self.say_keeping(ui);
+                self.written(ui, def, value);
+            }
             Err(e) => self.refuse(ui, def, e),
         }
+    }
+
+    /// `def` vaut maintenant `value`. S'il quitte sa valeur de départ ou y
+    /// revient, son explication et la recherche le disent aussitôt ; son
+    /// contrôle, peut-être sous le doigt, reste jusqu'à ce que la page se
+    /// refasse.
+    fn written(&mut self, ui: &mut Ui<'static, 'static>, def: &'static KeyDef, value: &Value) {
+        let Some(known) = self.known.iter_mut().find(|k| k.def.id == def.id) else {
+            return;
+        };
+        let before = State::of(def, known.held.as_ref());
+        known.held = Some(value.clone());
+        let after = State::of(def, Some(value));
+        if after == before {
+            return;
+        }
+        let state = if after == State::Initial {
+            State::Returned
+        } else {
+            after
+        };
+        if let Some(label) = known.text {
+            let text = guide::explain(def.id, self.level, state).and_then(|s| s.text);
+            set_label(ui, label, text.as_deref().unwrap_or(" "));
+        }
+        self.search_again(ui);
     }
 
     fn refuse(&mut self, ui: &mut Ui<'static, 'static>, def: &'static KeyDef, e: Error) {
@@ -1498,13 +1611,15 @@ impl SettingsApp {
         true
     }
 
-    /// Remet `keys` à leur valeur de départ et montre ce qu'il en est.
+    /// Remet à leur valeur de départ celles de `keys` que la page montre au
+    /// moment du clic, et elles seules : rien ne change sans se voir.
     fn reset(&mut self, ui: &mut Ui<'static, 'static>, keys: &'static [&'static str]) {
+        let shown = |key: &&&str| self.controls.iter().any(|(_, c)| c.key() == Some(**key));
         let done = self
             .settings
             .try_borrow_mut()
             .map_or(Err(Error::Link), |mut s| {
-                keys.iter().try_for_each(|key| s.reset(key))
+                (keys.iter().filter(shown)).try_for_each(|key| s.reset(key))
             });
         match done {
             Ok(()) => self.say_keeping(ui),
@@ -1514,6 +1629,7 @@ impl SettingsApp {
             }
         }
         self.show(ui, self.current);
+        self.search_again(ui);
         self.focus_reset(ui);
     }
 
@@ -1584,8 +1700,8 @@ fn refusal(e: Error) -> String {
 
 /// Les rangées de la barre pour `query` : les catégories quand elle est
 /// vide ; sinon les catégories, clés et réglages sans clé qui répondent et
-/// qui paraissent à ce niveau, ou que `changed` dit modifiées.
-fn targets(query: &str, level: Level, changed: impl Fn(&str) -> bool) -> Vec<Target> {
+/// qui paraissent à ce niveau, dans l'état que `state` donne à chaque clé.
+fn targets(query: &str, level: Level, state: impl Fn(&str) -> State) -> Vec<Target> {
     let query = query.trim();
     if query.is_empty() {
         return Category::ALL.iter().map(|c| Target::Category(*c)).collect();
@@ -1601,14 +1717,14 @@ fn targets(query: &str, level: Level, changed: impl Fn(&str) -> bool) -> Vec<Tar
     for def in DESKTOP_SCHEMA.keys {
         if let Some(c) = Category::of(def.id)
             && matches(def, query)
-            && guide::visible(def.id, level, changed(def.id))
+            && guide::visible(def.id, level, state(def.id))
         {
             out.push(Target::Key(c, def.id));
         }
     }
     for (i, (c, name, words, topic)) in ITEMS.iter().enumerate() {
         let found = contains_folded(name, query) || words.iter().any(|w| contains_folded(w, query));
-        if found && guide::visible(topic, level, false) {
+        if found && guide::visible(topic, level, State::Initial) {
             out.push(Target::Item(*c, i));
         }
     }
@@ -1791,7 +1907,8 @@ impl App for SettingsApp {
         let trial = self.follow_trial(ui);
         let sample = self.sample.as_mut().is_some_and(|s| s.follow(ui));
         let level = self.follow_level(ui);
-        network | trial | sample | level | self.follow_volume(ui)
+        let store = self.follow_store(ui);
+        network | trial | sample | level | store | self.follow_volume(ui)
     }
 
     fn images(&mut self, look: Look) -> Option<&mut dyn Images> {
@@ -2432,7 +2549,7 @@ mod tests {
             for key in keys {
                 app.show(&mut ui, category);
                 let def = guide::key(key).unwrap();
-                let hidden = !guide::visible(key, level, false);
+                let hidden = !guide::visible(key, level, State::Initial);
                 let shown =
                     |app: &SettingsApp| app.controls.iter().any(|c| c.1.key() == Some(*key));
                 assert_eq!(shown(&app), !hidden, "{key}");
@@ -2450,6 +2567,161 @@ mod tests {
                 assert_eq!(shown(&app), !hidden, "{key} rétabli");
             }
         }
+    }
+
+    /// Un magasin dont certaines clés ne se lisent pas, et qui note ce qu'on
+    /// lui remet.
+    struct Partial {
+        inner: Rc<RefCell<dyn Settings>>,
+        unread: Rc<RefCell<Vec<&'static str>>>,
+        reset: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Settings for Partial {
+        fn get(&mut self, key: &str) -> Result<Value, Error> {
+            if self.unread.borrow().contains(&key) {
+                return Err(Error::Link);
+            }
+            self.inner.borrow_mut().get(key)
+        }
+        fn set(&mut self, key: &str, value: &Value) -> Result<(), Error> {
+            self.inner.borrow_mut().set(key, value)
+        }
+        fn reset(&mut self, key: &str) -> Result<(), Error> {
+            self.reset.borrow_mut().push(key.into());
+            self.inner.borrow_mut().reset(key)
+        }
+        fn subscribe(&mut self, prefix: &str) -> Result<u32, Error> {
+            self.inner.borrow_mut().subscribe(prefix)
+        }
+        fn changes(&mut self, id: u32, out: &mut Vec<(String, Value)>) -> Result<(), Error> {
+            self.inner.borrow_mut().changes(id, out)
+        }
+        fn keeping(&mut self) -> Result<Keeping, Error> {
+            Ok(Keeping::Disk)
+        }
+    }
+
+    fn shows(app: &SettingsApp, key: &str) -> bool {
+        app.controls.iter().any(|c| c.1.key() == Some(key))
+    }
+
+    /// Une lecture qui échoue ne fait passer aucun réglage pour non modifié ;
+    /// « Rétablir » n'écrit que ce que la page montre au clic, même si le
+    /// magasin a bougé depuis.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de guide.rs parcourent chaque sujet à chaque niveau"
+    )]
+    fn what_cannot_be_read_is_shown_and_what_is_hidden_is_not_reset() {
+        let (mut ui, mut app) = open(at(Level::Novice));
+        let inner = Rc::clone(&app.settings);
+        let unread = Rc::new(RefCell::new(vec![POINTER_ACCELERATION]));
+        let reset = Rc::new(RefCell::new(Vec::new()));
+        app.settings = Rc::new(RefCell::new(Partial {
+            inner: Rc::clone(&inner),
+            unread: Rc::clone(&unread),
+            reset: Rc::clone(&reset),
+        }));
+        inner
+            .borrow_mut()
+            .set(POINTER_ACCELERATION, &Value::Bool(true))
+            .unwrap();
+        app.show(&mut ui, Category::Input);
+        assert!(shows(&app, POINTER_ACCELERATION));
+        assert!(tree(&mut ui).contains("n'a pas pu être lue"));
+        assert!(!shows(&app, SCROLL_LINES));
+        // Lisible de nouveau : la page le suit.
+        unread.borrow_mut().clear();
+        app.context.revision.set(1);
+        assert!(app.tick(&mut ui));
+        assert!(shows(&app, POINTER_ACCELERATION));
+        assert!(!tree(&mut ui).contains("n'a pas pu être lue"));
+        // Modifié ailleurs juste avant le clic, et pas encore montré : intact.
+        inner
+            .borrow_mut()
+            .set(SCROLL_LINES, &Value::Int(7))
+            .unwrap();
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            matches!(c, Control::Reset(_))
+        });
+        assert_eq!(held(&app, SCROLL_LINES), Value::Int(7));
+        assert_eq!(held(&app, POINTER_ACCELERATION), Value::Bool(false));
+        assert!(!reset.borrow().iter().any(|k| k == SCROLL_LINES));
+        assert!(reset.borrow().iter().any(|k| k == POINTER_ACCELERATION));
+        assert!(shows(&app, SCROLL_LINES), "la page refaite le montre");
+    }
+
+    /// Un réglage changé ailleurs paraît dans la page et dans la recherche
+    /// déjà ouvertes, le clavier restant où il est.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de guide.rs parcourent chaque sujet à chaque niveau"
+    )]
+    fn an_open_page_follows_the_store() {
+        let (mut ui, mut app) = open(at(Level::Novice));
+        app.show(&mut ui, Category::Input);
+        let query = ui
+            .get::<TextField>(app.search)
+            .map(TextField::text)
+            .unwrap();
+        ui.set_text(app.search, query, b"acceler").unwrap();
+        app.refill(&mut ui, "acceler");
+        let target = Target::Key(Category::Input, POINTER_ACCELERATION);
+        assert!(!app.rows.contains(&target));
+        assert!(app.focus_key(&mut ui, POINTER_SPEED));
+        assert!(!app.tick(&mut ui), "rien n'a changé");
+        app.settings
+            .borrow_mut()
+            .set(POINTER_ACCELERATION, &Value::Bool(true))
+            .unwrap();
+        app.context.revision.set(1);
+        assert!(app.tick(&mut ui));
+        assert!(shows(&app, POINTER_ACCELERATION) && app.rows.contains(&target));
+        let focused = app.controls.iter().find(|c| Some(c.0) == ui.focused());
+        assert_eq!(focused.and_then(|c| c.1.key()), Some(POINTER_SPEED));
+        // « Rétablir » le cache : la recherche ne le propose plus.
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            matches!(c, Control::Reset(_))
+        });
+        assert!(!shows(&app, POINTER_ACCELERATION) && !app.rows.contains(&target));
+    }
+
+    /// Remis à la main à sa valeur de départ, un réglage ne se dit plus
+    /// modifié ; il ne disparaît pas sous le doigt, mais à la page suivante.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de guide.rs parcourent chaque sujet à chaque niveau"
+    )]
+    fn a_setting_put_back_by_hand_says_so() {
+        let (mut ui, mut app) = open(at(Level::Novice));
+        app.settings
+            .borrow_mut()
+            .set(POINTER_ACCELERATION, &Value::Bool(true))
+            .unwrap();
+        app.show(&mut ui, Category::Input);
+        assert!(app.focus_key(&mut ui, POINTER_ACCELERATION));
+        let focused = ui.focused();
+        for (on, said) in [
+            (false, "Revenu à sa valeur de départ"),
+            (true, "parce qu'il a été modifié"),
+            (false, "Revenu à sa valeur de départ"),
+        ] {
+            act(&mut ui, &mut app, ActionKind::Toggled(on), |c| {
+                c.key() == Some(POINTER_ACCELERATION)
+            });
+            app.context.revision.set(app.context.revision.get() + 1);
+            app.tick(&mut ui);
+            let page = tree(&mut ui);
+            assert!(page.contains(said), "{page}");
+            assert_eq!(page.matches("il a été modifié").count(), usize::from(on));
+            assert_eq!(ui.focused(), focused, "le clavier ne bouge pas");
+        }
+        app.show(&mut ui, Category::Input);
+        assert!(!shows(&app, POINTER_ACCELERATION));
     }
 
     /// La recherche trouve les nouveaux panneaux par leurs mots.
@@ -2476,7 +2748,7 @@ mod tests {
             ("echelle", Category::Display),
         ] {
             assert!(
-                targets(query, Level::Expert, |_| false)
+                targets(query, Level::Expert, |_| State::Initial)
                     .iter()
                     .any(|t| t.category() == category),
                 "« {query} »"

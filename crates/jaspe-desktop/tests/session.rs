@@ -121,9 +121,9 @@ impl Client for Probe {
         self.secret
     }
 
-    /// Un caractère tapé, et la sonde montre autre chose : l'aide 8.
-    fn help(&self) -> Option<usize> {
-        (self.app == 4 && self.typed == 1).then_some(8)
+    /// Autant de caractères tapés, autant d'aides demandées.
+    fn help_variant(&self) -> u8 {
+        self.typed as u8
     }
 }
 
@@ -180,9 +180,15 @@ impl Shell for Probes {
         self.power
     }
 
-    /// L'application 4 a une aide : la 9.
-    fn help(&self, app: usize) -> Option<usize> {
-        (app == 4).then_some(9)
+    /// L'application 4 a une aide, la 9, et une autre après un caractère, la
+    /// 8 ; après trois, elle se trompe et nomme la surface du système. Les
+    /// applications 5 et 6 n'en ont pas.
+    fn help(&self, app: usize, variant: u8) -> Option<usize> {
+        (app == 4).then_some(match variant {
+            1 => 8,
+            3 => 2,
+            _ => 9,
+        })
     }
 }
 
@@ -1292,6 +1298,17 @@ fn the_question_mark_opens_the_help_of_the_application() {
         s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
     }
     assert!(trace().contains(&String::from("launch 8")));
+    // Jamais une surface du système, même si le shell la nomme.
+    let mut odd = session_at(&env, &log, &[], None, None, Some(2));
+    odd.launch(4).unwrap();
+    for _ in 0..3 {
+        tap(&mut odd, 0x04);
+    }
+    trace();
+    for (usage, pressed) in [(0xE3, true), (0x0B, true), (0x0B, false), (0xE3, false)] {
+        odd.feed(DeviceEvent::Key { usage, pressed }).unwrap();
+    }
+    assert!(trace().iter().all(|t| !t.starts_with("launch")));
     // Le « ? » est dessiné : sans lui, la barre de titre est unie.
     let mut other = session(&env, &log);
     other.launch(5).unwrap();
@@ -1345,6 +1362,46 @@ fn the_help_never_takes_the_keyboard_from_a_secret() {
     let windows = s.windows();
     assert_eq!(ask(&mut s), (true, false), "sous une surface du système");
     assert_eq!(s.windows(), windows);
+}
+
+/// Le secret se tape dans une fenêtre, le « ? » cliqué est celui d'une autre :
+/// ni aide, ni clavier perdu, et la suite de la phrase va au même endroit.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, the_help_button_is_only_there_when_asked (tests/seat.rs) parcourt le bouton et la touche"
+)]
+fn the_question_mark_of_another_window_waits_for_the_secret() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_at(&env, &log, &[], None, None, None);
+    let helped = s.launch(4).unwrap().unwrap();
+    let typing = s.launch(5).unwrap().unwrap();
+    let mark = s
+        .desktop()
+        .seat()
+        .stack()
+        .button_rect(helped, FrameButton::Help)
+        .expect("un « ? »");
+    let at = Point::new(mark.x0() + 10, mark.y0() + 10);
+    let focused = |s: &Session<'_, '_>| s.desktop().seat().stack().focused();
+    tap(&mut s, 0x0E); // « k » : un secret se tape dans la fenêtre 5
+    trace();
+    click(&mut s, at);
+    assert_eq!(focused(&s), Some(typing), "le clavier reste");
+    assert!(trace().iter().all(|t| !t.starts_with("launch")));
+    log.borrow_mut().clear();
+    tap(&mut s, 0x04);
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|(app, e)| *app == 5 && matches!(e, ClientEvent::Input(Input::Text(_)))),
+        "la suite de la phrase"
+    );
+    // Le secret fini, le même clic ouvre l'aide.
+    tap(&mut s, 0x0E);
+    click(&mut s, at);
+    assert!(trace().contains(&String::from("launch 9")));
 }
 
 /// Une application ordinaire ne peut pas faire surgir une surface du

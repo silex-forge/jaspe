@@ -98,7 +98,8 @@ impl Term {
         if self.modes.alt_screen {
             self.saved_cursor_alt = saved
         } else {
-            self.saved_cursor = saved
+            self.saved_cursor = saved;
+            self.parked[1] = None;
         }
     }
 

@@ -68,9 +68,18 @@ pub const HISTORY: usize = 2000;
 pub const HISTORY_BYTES: usize = 3 << 20;
 /// Octets qu'une fenêtre tient au plus, son image à part (celle-ci prend
 /// quatre octets par pixel) : écrans, historique, ce que le dessin retient,
-/// glyphes et tampon de lecture, tout caractère couvert d'accents, changement
-/// de taille compris. [`Metrics::grid`] y tient la grille.
-pub const WINDOW_BYTES: usize = 40 << 20;
+/// liens, titre, glyphes et tampon de lecture, tout caractère couvert
+/// d'accents, changement de taille compris, quelles que soient les deux
+/// formes. [`Metrics::grid`] y tient la grille.
+pub const WINDOW_BYTES: usize = 42 << 20;
+/// Ce que [`WINDOW_BYTES`] laisse au moteur et au dessin.
+const ENGINE: usize = WINDOW_BYTES - GLYPH_CACHE - READ_PER_TURN;
+/// Colonnes et lignes d'une grille, au plus, chacune ; leur produit est
+/// borné par [`ENGINE`]. La plus grande image, en plus petits caractères,
+/// n'en demande pas tant.
+const MAX_SIDE: u16 = 4096;
+// La plus large des grilles tient au moins une ligne dans la borne.
+const _: () = assert!(Term::max_rows(MAX_SIDE as usize, HISTORY_BYTES, ENGINE).is_some());
 /// Octets lus du programme par tour, au plus : un programme bavard ne
 /// fige pas le bureau, il est lu en plusieurs tours.
 pub const READ_PER_TURN: usize = 64 << 10;
@@ -78,6 +87,9 @@ pub const READ_PER_TURN: usize = 64 << 10;
 pub const MAX_PASTE: usize = 64 << 10;
 /// Caractères gardés du titre que le programme donne.
 const MAX_TITLE: usize = 120;
+/// Ce que la fenêtre dit quand la frappe se fait plus bas que la vue : le
+/// premier qui tient en largeur. Un clic dessus redescend.
+const BELOW: [&str; 2] = [" ↓ saisie plus bas ", "↓"];
 /// Ce que la fenêtre dit quand le programme a fini.
 const ENDED: &[u8] = "\r\n\x1b[0;2m[Programme terminé]\x1b[m\x1b[?25l".as_bytes();
 
@@ -238,11 +250,11 @@ impl Metrics {
                 .saturating_sub(self.pad.saturating_add(end))
                 .checked_div(cell)
                 .unwrap_or(0);
-            u16::try_from(n.max(1)).unwrap_or(u16::MAX)
+            u16::try_from(n.max(1)).unwrap_or(MAX_SIDE).min(MAX_SIDE)
         };
-        const ENGINE: usize = WINDOW_BYTES - GLYPH_CACHE - READ_PER_TURN;
         let cols = fit(size.width, self.right, self.cell_w);
-        let most = Term::max_rows(cols.into(), HISTORY_BYTES, ENGINE);
+        // Vérifié à la compilation pour la plus large : jamais `None`.
+        let most = Term::max_rows(cols.into(), HISTORY_BYTES, ENGINE).unwrap_or(1);
         GridSize {
             cols,
             rows: fit(size.height, self.pad, self.cell_h)
@@ -260,6 +272,28 @@ impl Metrics {
             at(col, self.cell_w, self.pad),
             at(row, self.cell_h, self.pad),
         )
+    }
+
+    /// Rectangle des cellules (pixels).
+    fn cells(&self, grid: GridSize) -> Rect {
+        let side = |cell: u32, n: u16| cell.saturating_mul(n.into());
+        Rect::from_origin_size(
+            self.origin(0, 0),
+            Size::new(side(self.cell_w, grid.cols), side(self.cell_h, grid.rows)),
+        )
+    }
+
+    /// Le point `p` (pixels) est-il sur la grille, à la marge près ? Dans une
+    /// très grande fenêtre, le bas reste vide : rien n'y est à choisir.
+    fn on_grid(&self, p: Point, grid: GridSize) -> bool {
+        let (cells, pad) = (self.cells(grid), int(self.pad));
+        Rect::from_ltrb(
+            cells.x0().saturating_sub(pad),
+            cells.y0().saturating_sub(pad),
+            cells.x1().saturating_add(pad),
+            cells.y1().saturating_add(pad),
+        )
+        .contains(p)
     }
 
     /// Cellule sous le point `p` (pixels), ramenée dans la grille.
@@ -291,6 +325,8 @@ struct Drawn {
     cursor: Option<(usize, CursorShape, bool)>,
     /// Colonnes choisies, bornes comprises.
     selected: Option<(usize, usize)>,
+    /// La marque [`BELOW`] est posée dessus.
+    marked: bool,
 }
 
 /// Un terminal dans une fenêtre.
@@ -334,10 +370,14 @@ pub struct Terminal {
     /// Volume verrouillé : [`Closed`] tient la place du programme.
     closed: bool,
     title: String,
-    asks: Vec<ClientRequest>,
+    /// Le titre à donner à la fenêtre, le dernier seul.
+    retitle: Option<String>,
+    /// Une frappe est partie au programme alors que la vue était remontée :
+    /// ce qu'il en montre est plus bas.
+    typed_below: bool,
     scratch: Vec<u8>,
-    /// Rang d'une aide à soi ([`Terminal::with_help`]).
-    help: Option<usize>,
+    /// Ce que la fenêtre montre sans programme ([`Terminal::with_help`]).
+    shows: u8,
 }
 
 impl Terminal {
@@ -383,9 +423,10 @@ impl Terminal {
             ended: false,
             closed: false,
             title: String::new(),
-            asks: Vec::new(),
+            retitle: None,
+            typed_below: false,
             scratch: Vec::new(),
-            help: None,
+            shows: 0,
         })
     }
 
@@ -474,11 +515,11 @@ impl Terminal {
         &self.term
     }
 
-    /// L'aide de cette fenêtre est au rang `rank` : elle n'a pas de
-    /// programme, donc pas de commandes.
+    /// Ce que cette fenêtre montre à la place d'un programme, pour choisir
+    /// son aide ([`Client::help_variant`]) ; 0 : un programme.
     #[must_use]
-    pub(crate) fn with_help(mut self, rank: usize) -> Self {
-        self.help = Some(rank);
+    pub(crate) fn with_help(mut self, shows: u8) -> Self {
+        self.shows = shows;
         self
     }
 
@@ -517,7 +558,8 @@ impl Terminal {
                     let kept = title.chars().filter(|c| !c.is_control());
                     clean.extend(kept.take(MAX_TITLE));
                     if clean != self.title {
-                        self.asks.push(ClientRequest::Title(clean.clone()));
+                        let old = self.retitle.replace(clean.clone());
+                        wipe(&mut old.unwrap_or_default().into_bytes());
                         core::mem::swap(&mut self.title, &mut clean);
                     }
                     wipe(&mut clean.into_bytes());
@@ -546,8 +588,30 @@ impl Terminal {
         if self.applied.follow_keys {
             self.term.scroll_display_to_bottom();
         }
+        self.typed_below = self.looks_up();
         self.lit_from = self.blinker.clock.get().unwrap_or(0);
         self.selection = None;
+    }
+
+    /// La vue est-elle remontée dans l'historique ?
+    fn looks_up(&self) -> bool {
+        self.term.display_offset() > 0 && !self.term.modes().alt_screen
+    }
+
+    /// Le texte et la place (pixels) de la marque qui dit que la frappe est
+    /// plus bas, au bout de la dernière rangée ; `None` : rien à dire.
+    fn mark(&self) -> Option<(&'static str, Rect)> {
+        let m = self
+            .metrics
+            .filter(|_| self.typed_below && self.looks_up())?;
+        let wide = |text: &str| u16::try_from(text.chars().count()).unwrap_or(u16::MAX);
+        let fits = |text: &&str| wide(text) <= self.grid.cols;
+        let text = BELOW.into_iter().find(fits)?;
+        let from = self.grid.cols.saturating_sub(wide(text));
+        let row = self.grid.rows.saturating_sub(1);
+        let width = m.cell_w.saturating_mul(wide(text).into());
+        let at = m.origin(from.into(), row.into());
+        Some((text, Rect::from_origin_size(at, Size::new(width, m.cell_h))))
     }
 
     fn resize(&mut self, size: Size, scale: Scale) {
@@ -713,7 +777,14 @@ impl Terminal {
         let Some(m) = self.metrics else {
             return;
         };
-        let (col, row) = m.cell_at(m.scale.point(at), self.grid);
+        let p = m.scale.point(at);
+        // Un bouton tenu se suit jusqu'hors de la grille, ramené au bord ;
+        // rien d'autre n'y est rapporté.
+        let held = matches!(action, MouseAction::Release | MouseAction::Move(Some(_)));
+        if !held && !m.on_grid(p, self.grid) {
+            return;
+        }
+        let (col, row) = m.cell_at(p, self.grid);
         let mut bytes = Vec::new();
         let modes = *self.term.modes();
         keys::mouse(
@@ -737,6 +808,19 @@ impl Terminal {
     fn pointer(&mut self, input: Input) {
         if self.on_bar(input) {
             return;
+        }
+        if let (Input::PointerDown(at, button), Some(m)) = (input, self.metrics) {
+            let p = m.scale.point(at);
+            if button == Button::Primary && self.mark().is_some_and(|(_, r)| r.contains(p)) {
+                self.term.scroll_display_to_bottom();
+                return;
+            }
+            // Sous une grille bornée, il n'y a pas de texte ; coller n'a pas
+            // de place à dire.
+            let pastes = button == Button::Middle && !self.reports_mouse(Mods::NONE);
+            if !pastes && !m.on_grid(p, self.grid) {
+                return;
+            }
         }
         let mods = Mods::NONE;
         match input {
@@ -910,11 +994,8 @@ impl Terminal {
         self.glyphs.forget();
         wipe(&mut self.scratch);
         wipe(&mut core::mem::take(&mut self.title).into_bytes());
-        for ask in self.asks.drain(..) {
-            if let ClientRequest::Title(title) = ask {
-                wipe(&mut title.into_bytes());
-            }
-        }
+        wipe(&mut self.retitle.take().unwrap_or_default().into_bytes());
+        self.typed_below = false;
         self.selection = None;
         self.selecting = false;
         self.drawn.clear();
@@ -948,6 +1029,9 @@ impl Terminal {
         // trois écrans, les deux du moteur et ce que `drawn` retient.
         let rows = self.term.grid().lines().len();
         self.drawn.resize(rows, None);
+        // Revenue en bas, la vue montre la frappe : la marque est oubliée.
+        self.typed_below &= self.looks_up();
+        let mark = self.mark();
         let selected = self.selected();
         let first = self.spot_row(0);
         let under = self.term.cursor();
@@ -978,7 +1062,10 @@ impl Terminal {
                     (from, to)
                 })
             });
-            let same = |d: &Drawn| (d.cursor, d.selected) == (cursor, selected) && d.line == *line;
+            let marked = mark.is_some() && row.saturating_add(1) == rows;
+            let same = |d: &Drawn| {
+                (d.cursor, d.selected, d.marked) == (cursor, selected, marked) && d.line == *line
+            };
             if self
                 .drawn
                 .get(row)
@@ -991,8 +1078,19 @@ impl Terminal {
                 line: line.clone(),
                 cursor,
                 selected,
+                marked,
             };
             let rect = self.draw_row(&mut canvas, &m, row, &now, &palette, accent, selection);
+            if let Some((text, place)) = mark.filter(|_| marked) {
+                self.draw_mark(
+                    &mut canvas,
+                    &m,
+                    text,
+                    place,
+                    accent,
+                    color(palette.background),
+                );
+            }
             damage = damage.union(&rect);
             if let Some(slot) = self.drawn.get_mut(row) {
                 *slot = Some(now);
@@ -1005,6 +1103,25 @@ impl Terminal {
             damage = damage.union(&rect);
         }
         units(&damage, m.scale)
+    }
+
+    /// Pose la marque `text` dans `place` (pixels), sur la dernière rangée.
+    fn draw_mark(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        m: &Metrics,
+        text: &str,
+        place: Rect,
+        ground: Color,
+        ink: Color,
+    ) {
+        canvas.fill_rect(place, ground);
+        let mut at = Point::new(place.x0(), place.y0().saturating_add(m.baseline));
+        for c in text.chars() {
+            let cell = Cell::new(c, jaspe_vt::Style::default());
+            self.glyph(canvas, m, cell, at, m.cell_w, ink, true);
+            at.x = at.x.saturating_add(int(m.cell_w));
+        }
     }
 
     /// Dessine la barre de défilement, celle des autres fenêtres
@@ -1290,7 +1407,7 @@ impl Client for Terminal {
     }
 
     fn request(&mut self) -> Option<ClientRequest> {
-        (!self.asks.is_empty()).then(|| self.asks.remove(0))
+        self.retitle.take().map(ClientRequest::Title)
     }
 
     /// Verrouillé, le programme est fermé, avec ce qu'il avait encore à dire ;
@@ -1312,6 +1429,9 @@ impl Client for Terminal {
             if let Some(session) = spawn.and_then(|mut spawn| spawn()) {
                 self.session = session;
                 self.session.resize(self.grid);
+                // Un vrai programme : l'aide du Terminal convient, même si la
+                // fenêtre montrait autre chose avant.
+                self.shows = 0;
             } else {
                 self.ended = true;
                 self.term.input(ENDED);
@@ -1324,8 +1444,8 @@ impl Client for Terminal {
         self.session.shows_volume()
     }
 
-    fn help(&self) -> Option<usize> {
-        self.help
+    fn help_variant(&self) -> u8 {
+        self.shows
     }
 }
 
@@ -1866,8 +1986,12 @@ mod tests {
             Size::new(7680, 4320),
             Size::new(1000, u32::MAX),
             Size::new(u32::MAX, u32::MAX),
+            Size::new(u32::MAX, 1),
+            Size::new(480, 16_384),
+            Size::new(16_384, 480),
         ] {
             let g = m.grid(size);
+            assert!(g.cols <= MAX_SIDE && g.rows <= MAX_SIDE && g.rows > 0);
             let peak = Term::peak_bytes(g.cols.into(), g.rows.into(), HISTORY_BYTES)
                 + GLYPH_CACHE
                 + READ_PER_TURN;
@@ -1920,6 +2044,150 @@ mod tests {
         w.set(|o| o.history = 0);
         assert!(w.t.term.scrollback().is_empty());
         assert!(!w.bar_is_drawn());
+    }
+
+    /// La frappe hors de la vue se dit dans la fenêtre même, et la marque
+    /// s'en va avec sa raison : vue redescendue, clic dessus, plein écran.
+    #[test]
+    fn typing_below_the_view_is_said_on_the_window() {
+        let mut w = Win::new(30);
+        w.set(|o| {
+            o.follow_keys = false;
+            o.follow_output = false;
+        });
+        let look = |w: &Win| -> Vec<_> {
+            let bounds = w.buffer.bounds();
+            let row = bounds.y1() - int(PAD) - 4;
+            (0..bounds.x1()).map(|x| w.buffer.pixel(x, row)).collect()
+        };
+        w.input(Input::Text('x'));
+        assert!(w.t.mark().is_none(), "en bas, la frappe se voit");
+        w.shift(Key::PageUp);
+        assert!(w.t.mark().is_none(), "regarder n'est pas taper");
+        let plain = look(&w);
+        w.input(Input::Text('x'));
+        let (text, place) = w.t.mark().expect("la marque");
+        assert_eq!(text, " ↓ saisie plus bas ");
+        assert!(w.t.bold.glyph_index('↓').is_some());
+        assert_ne!(look(&w), plain, "elle est dessinée");
+        w.says("réponse\r\n");
+        assert!(w.t.mark().is_some(), "la sortie ne ramène pas la vue");
+        // Un clic dessus redescend, et rien n'en reste.
+        let at = Point::new(place.x0() + 2, place.y0() + 2);
+        w.input(Input::PointerDown(at, Button::Primary));
+        w.input(Input::PointerUp(at, Button::Primary));
+        assert_eq!(w.t.term.display_offset(), 0);
+        assert!(w.t.mark().is_none() && w.t.selection.is_none());
+        let after = look(&w);
+        w.t.look = None;
+        w.turn();
+        assert_eq!(look(&w), after, "redessinée en entier, la même image");
+        // Maj + Page suivante aussi ; et regarder encore ne la rappelle pas.
+        w.shift(Key::PageUp);
+        w.input(Input::Text('x'));
+        w.shift(Key::End);
+        w.shift(Key::PageUp);
+        assert!(w.t.mark().is_none());
+        // Un programme en plein écran n'a pas de vue remontée.
+        w.input(Input::Text('x'));
+        w.says("\x1b[?1049h");
+        assert!(w.t.mark().is_none());
+        // Une fenêtre trop étroite garde la flèche seule.
+        w.says("\x1b[?1049l");
+        w.shift(Key::PageUp);
+        w.input(Input::Text('x'));
+        w.t.grid.cols = 5;
+        assert_eq!(w.t.mark().map(|m| m.0), Some("↓"));
+    }
+
+    /// Sous une grille bornée, rien n'est à choisir ni à rapporter ; un geste
+    /// commencé dedans s'y poursuit, ramené au bord.
+    #[test]
+    fn the_empty_area_below_the_grid_is_inert() {
+        let mut w = Win::new(0);
+        w.says("\x1b[2J\x1b[Habc");
+        // Comme si la fenêtre était bien plus haute que sa grille.
+        w.t.grid.rows = 2;
+        let m = w.t.metrics.unwrap();
+        let below = Point::new(int(PAD) + 4, int(PAD + 3 * m.cell_h));
+        let inside = Point::new(int(PAD) + 4, int(PAD) + 4);
+        w.input(Input::PointerDown(below, Button::Primary));
+        w.input(Input::PointerMove(Point::new(60, below.y)));
+        assert!(w.t.selection.is_none(), "rien n'est choisi");
+        w.input(Input::PointerUp(below, Button::Primary));
+        w.input(Input::PointerDown(inside, Button::Primary));
+        w.input(Input::PointerMove(below));
+        assert_eq!(w.t.selected(), Some(((0, 0), (1, 0))), "ramené au bord");
+        w.input(Input::PointerUp(below, Button::Primary));
+        // Un programme qui suit la souris n'entend que la grille.
+        w.says("\x1b[?1003h\x1b[?1006h");
+        w.talk.borrow_mut().written.clear();
+        for button in [Button::Primary, Button::Middle, Button::Secondary] {
+            w.input(Input::PointerDown(below, button));
+            w.input(Input::PointerUp(below, button));
+        }
+        w.input(Input::PointerMove(below));
+        w.input(Input::Wheel {
+            at: below,
+            dx: 0,
+            dy: 400,
+        });
+        assert!(w.talk.borrow().written.is_empty());
+        w.input(Input::PointerDown(inside, Button::Primary));
+        w.input(Input::PointerMove(below));
+        w.input(Input::PointerUp(below, Button::Primary));
+        assert_eq!(
+            w.talk.borrow().written,
+            b"\x1b[<0;1;1M\x1b[<32;1;2M\x1b[<0;1;2m"
+        );
+    }
+
+    /// Un programme qui change de titre sans arrêt n'en laisse qu'un à lire.
+    #[test]
+    fn only_the_last_title_waits() {
+        let mut w = Win::new(0);
+        for i in 0..500 {
+            w.says(&std::format!("\x1b]0;titre {i}\x07"));
+        }
+        assert_eq!(
+            w.t.request(),
+            Some(ClientRequest::Title("titre 499".into()))
+        );
+        assert_eq!(w.t.request(), None);
+    }
+
+    /// Le journal à la place du programme, puis un programme à l'ouverture
+    /// du volume : l'aide redevient celle du Terminal.
+    #[test]
+    fn a_program_that_comes_back_has_its_own_help() {
+        for comes in [true, false] {
+            let spawn: crate::SpawnProgram = Box::new(move || {
+                comes.then(|| Box::new(Program(Rc::default())) as Box<dyn TermSession>)
+            });
+            let (t, _) = terminal(Box::new(EchoSession::new()));
+            let mut t = t.with_help(2).with_program(Rc::new(RefCell::new(spawn)));
+            t.session = Box::new(Files);
+            let mut buffer = Surface::new(200, 100, Color::rgb(0, 0, 0)).unwrap();
+            for locked in [true, false] {
+                t.volume_locked(locked, &mut buffer, Look::default());
+            }
+            assert_eq!(t.help_variant(), if comes { 0 } else { 2 });
+        }
+    }
+
+    /// Une session qui montre le volume.
+    struct Files;
+
+    impl TermSession for Files {
+        fn read(&mut self, _: &mut Vec<u8>, _: usize) {}
+        fn write(&mut self, _: &[u8]) {}
+        fn resize(&mut self, _: GridSize) {}
+        fn ended(&self) -> bool {
+            false
+        }
+        fn shows_volume(&self) -> bool {
+            true
+        }
     }
 
     /// Remonté dans l'historique : la sortie et la frappe ramènent en bas,

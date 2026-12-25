@@ -252,11 +252,26 @@ fn the_pointer_stays_on_the_screen() {
         [RawInput::PointerUp(Point::new(399, 599), Button::Primary)]
     );
     assert_eq!(
-        moved(&mut d, DeviceEvent::Wheel { dx: 0, dy: -3 }),
+        moved(&mut d, DeviceEvent::Wheel { dx: 1, dy: -3 }),
         [RawInput::Wheel {
             at: Point::new(399, 599),
-            dx: 0,
-            dy: -3
+            dx: 60,
+            dy: -180
+        }],
+        "le périphérique compte en crans, l'interface en pixels"
+    );
+    assert_eq!(
+        moved(
+            &mut d,
+            DeviceEvent::Wheel {
+                dx: i32::MIN,
+                dy: i32::MAX
+            }
+        ),
+        [RawInput::Wheel {
+            at: Point::new(399, 599),
+            dx: i32::MIN,
+            dy: i32::MAX
         }]
     );
     // L'écran rétrécit : le pointeur y est ramené.

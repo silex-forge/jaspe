@@ -62,7 +62,8 @@ impl Term {
     }
 
     pub(crate) fn set_title(&mut self, title: String) {
-        self.title.clone_from(&title);
+        let old = core::mem::replace(&mut self.title, title.clone());
+        jaspe_wipe::wipe(&mut old.into_bytes());
         self.outbox.event(TermEvent::Title(title));
     }
 

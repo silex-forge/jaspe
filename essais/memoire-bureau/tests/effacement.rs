@@ -1,0 +1,265 @@
+//! Ce qu'une fenêtre « Terminal » a montré ne reste pas en mémoire : un
+//! allocateur témoin cherche un caractère reconnaissable dans chaque bloc
+//! rendu, puis dans chaque bloc encore vivant. Il voit donc les copies
+//! qu'aucun essai de comportement ne voit : ligne qui grandit, instantané du
+//! dessin, repli à une autre largeur, ligne chassée de l'historique.
+//!
+//! À part de l'espace de travail : un allocateur demande `unsafe`.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use jaspe_bureau::Look;
+use jaspe_bureau::terminal::{GridSize, TermSession, Terminal};
+use jaspe_desktop::{Client, ClientEvent};
+use jaspe_geom::Size;
+use jaspe_raster::{Color, Surface};
+use jaspe_ui::{Input, Key, MemoryClipboard, Mods};
+
+/// Le caractère cherché (usage privé : rien d'autre ne l'emploie), tel
+/// qu'une cellule le range, puis tel que le programme l'écrit.
+const MARK: char = '\u{10F0AB}';
+const IN_CELL: [u8; 4] = (MARK as u32).to_le_bytes();
+const IN_TEXT: [u8; 4] = [0xF4, 0x8F, 0x82, 0xAB];
+
+static ARMED: AtomicBool = AtomicBool::new(false);
+/// Blocs rendus avec le caractère dedans.
+static LEAKED: AtomicUsize = AtomicUsize::new(0);
+
+/// Blocs vivants demandés depuis que le témoin est armé : adresse et taille,
+/// table ouverte (0 : jamais pris, 1 : libéré).
+const SLOTS: usize = 1 << 16;
+static ADDRESS: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static BYTES: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+
+struct Witness;
+
+#[global_allocator]
+static ALLOCATOR: Witness = Witness;
+
+fn slots(ptr: usize) -> impl Iterator<Item = usize> {
+    let first = (ptr >> 4).wrapping_mul(0x9E37_79B9) % SLOTS;
+    (0..SLOTS).map(move |i| (first + i) % SLOTS)
+}
+
+/// Le bloc contient-il le caractère ?
+///
+/// # Safety
+/// `ptr` désigne `len` octets vivants et initialisés (l'allocateur les rend
+/// toujours à zéro).
+unsafe fn holds_mark(ptr: *const u8, len: usize) -> bool {
+    let mut last = [0u8; 4];
+    (0..len).any(|i| {
+        // SAFETY: `i < len`, par contrat de l'appelant.
+        let byte = unsafe { ptr.add(i).read_volatile() };
+        last = [last[1], last[2], last[3], byte];
+        last == IN_CELL || last == IN_TEXT
+    })
+}
+
+// SAFETY: délègue à `System` ; ne fait que lire les blocs, et tenir une table
+// d'atomiques qui n'alloue pas. `realloc` garde sa forme par défaut (bloc
+// neuf, copie, ancien rendu) : l'ancien passe donc par `dealloc`.
+unsafe impl GlobalAlloc for Witness {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: même contrat que l'appelant.
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if ARMED.load(Ordering::Relaxed) && !ptr.is_null() {
+            for i in slots(ptr as usize) {
+                let free = ADDRESS[i].load(Ordering::Relaxed);
+                if free <= 1
+                    && ADDRESS[i]
+                        .compare_exchange(free, ptr as usize, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    BYTES[i].store(layout.size(), Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if ARMED.load(Ordering::Relaxed) {
+            // SAFETY: le bloc est encore à l'appelant, de cette taille.
+            if unsafe { holds_mark(ptr, layout.size()) } {
+                LEAKED.fetch_add(1, Ordering::Relaxed);
+            }
+            for i in slots(ptr as usize) {
+                match ADDRESS[i].load(Ordering::Relaxed) {
+                    0 => break,
+                    a if a == ptr as usize => {
+                        ADDRESS[i].store(1, Ordering::Relaxed);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // SAFETY: `ptr` vient de `System` avec ce `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+/// Un essai à la fois : le témoin est unique.
+static ONE: Mutex<()> = Mutex::new(());
+
+/// Joue `f` témoin armé ; rend ce qu'il rend et les blocs rendus avec le
+/// caractère dedans.
+fn watched<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    for a in &ADDRESS {
+        a.store(0, Ordering::Relaxed);
+    }
+    LEAKED.store(0, Ordering::Relaxed);
+    ARMED.store(true, Ordering::Relaxed);
+    let out = f();
+    ARMED.store(false, Ordering::Relaxed);
+    (out, LEAKED.load(Ordering::Relaxed))
+}
+
+/// Blocs vivants qui contiennent le caractère.
+fn alive() -> usize {
+    (0..SLOTS)
+        .filter(|&i| {
+            let ptr = ADDRESS[i].load(Ordering::Relaxed);
+            // SAFETY: bloc encore vivant de la table (un seul fil le tient),
+            // de la taille notée à sa demande.
+            ptr > 1 && unsafe { holds_mark(ptr as *const u8, BYTES[i].load(Ordering::Relaxed)) }
+        })
+        .count()
+}
+
+/// Programme qui écrit `0`, puis plus rien.
+struct Says(&'static [u8]);
+
+impl TermSession for Says {
+    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+        let (now, later) = self.0.split_at(max.min(self.0.len()));
+        out.extend_from_slice(now);
+        self.0 = later;
+    }
+    fn write(&mut self, _: &[u8]) {}
+    fn resize(&mut self, _: GridSize) {}
+    fn ended(&self) -> bool {
+        false
+    }
+}
+
+/// Trois mille lignes qui portent toutes le caractère : seul, long (repli),
+/// avec un accent combinant, à côté d'un caractère large, puis l'écran
+/// alternatif, et un retour à l'écran principal.
+fn output() -> &'static [u8] {
+    let mut out = String::new();
+    for i in 0..3000 {
+        match i % 4 {
+            0 => out.push_str(&format!("{i} {MARK}\r\n")),
+            1 => out.push_str(&format!("{}\r\n", MARK.to_string().repeat(130))),
+            2 => out.push_str(&format!("e\u{301}{MARK}\u{301}\u{302} fin\r\n")),
+            _ => out.push_str(&format!("漢{MARK}字 \x1b[31m{MARK}\x1b[m\r\n")),
+        }
+    }
+    out.push_str(&format!("\x1b[?1049h{MARK} plein écran\x1b[2;5H{MARK}\x1b[?1049l"));
+    out.push_str(&format!("{MARK}\x1b[4D\x1b[2@\x1b[P{MARK}"));
+    String::leak(out).as_bytes()
+}
+
+struct Window {
+    terminal: Terminal,
+    buffer: Surface,
+}
+
+impl Window {
+    fn open(size: Size) -> Self {
+        let clipboard = Rc::new(RefCell::new(MemoryClipboard::default()));
+        let mut w = Self {
+            terminal: Terminal::new(Box::new(Says(SAID.with(|s| *s))), clipboard).unwrap(),
+            buffer: Surface::new(size.width, size.height, Color::from_argb(0)).unwrap(),
+        };
+        w.resize(size);
+        w
+    }
+
+    fn resize(&mut self, size: Size) {
+        self.buffer = Surface::new(size.width, size.height, Color::from_argb(0)).unwrap();
+        self.event(ClientEvent::Resized(size));
+        for _ in 0..40 {
+            self.terminal.poll(&mut self.buffer, Look::default());
+        }
+    }
+
+    fn event(&mut self, event: ClientEvent) {
+        self.terminal
+            .event(event, &mut self.buffer, Look::default());
+    }
+
+    /// Ce qu'un utilisateur fait : remonte, élargit, rétrécit, redescend.
+    fn live(&mut self) {
+        let mods = Mods {
+            shift: true,
+            ..Mods::NONE
+        };
+        self.event(ClientEvent::Input(Input::KeyDown(Key::PageUp, mods)));
+        self.resize(Size::new(1200, 700));
+        self.resize(Size::new(300, 200));
+        self.event(ClientEvent::Input(Input::KeyDown(Key::Home, mods)));
+        self.resize(Size::new(664, 496));
+        self.event(ClientEvent::Input(Input::KeyDown(Key::End, mods)));
+    }
+}
+
+thread_local! {
+    /// Demandée avant d'armer le témoin : ce que le programme d'essai tient
+    /// ne compte pas.
+    static SAID: &'static [u8] = output();
+}
+
+#[test]
+fn a_closed_window_leaves_nothing_of_its_history() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    SAID.with(|s| assert!(!s.is_empty()));
+    let (lines, leaked) = watched(|| {
+        let mut w = Window::open(Size::new(664, 496));
+        w.live();
+        assert!(alive() > 100, "le témoin voit l'historique");
+        w.terminal.term().scrollback().len()
+    });
+    assert!(lines > 500, "{lines} lignes en historique");
+    assert_eq!(leaked, 0, "blocs rendus sans être effacés");
+    assert_eq!(alive(), 0);
+}
+
+#[test]
+fn locking_leaves_nothing_of_the_history_of_an_open_window() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    SAID.with(|s| assert!(!s.is_empty()));
+    let (w, leaked) = watched(|| {
+        let mut w = Window::open(Size::new(664, 496));
+        w.live();
+        w.terminal
+            .volume_locked(true, &mut w.buffer, Look::default());
+        w
+    });
+    assert_eq!(leaked, 0, "blocs rendus sans être effacés");
+    assert_eq!(alive(), 0, "blocs encore vivants");
+    assert!(w.terminal.term().scrollback().is_empty());
+}
+
+/// Ce que l'assemblage envoie déjà au verrouillage (`ESC c`, `ESC [ 3 J`)
+/// efface aussi, et non plus seulement oublie.
+#[test]
+fn the_erase_sequence_wipes_the_history() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let marked = String::leak(format!("{MARK}\r\n").repeat(500)).as_bytes();
+    let (term, leaked) = watched(|| {
+        let mut term = jaspe_vt::Term::new(80, 24, 2000);
+        term.input(marked);
+        term.input(b"\x1bc\x1b[3J");
+        term
+    });
+    assert_eq!((leaked, alive()), (0, 0));
+    drop(term);
+}

@@ -121,6 +121,21 @@ pub fn wipe_pod<T: Copy>(values: &mut Vec<T>) {
     compiler_fence(Ordering::SeqCst);
 }
 
+/// Remet chaque valeur à sa valeur par défaut sans que l'écriture puisse
+/// être retirée : pour des valeurs qui restent en place (les cellules d'une
+/// ligne de terminal) avant de lâcher ou de raccourcir leur tampon. Une
+/// écriture par valeur, pas par octet : un historique entier passe par là.
+pub fn overwrite<T: Copy + Default>(values: &mut [T]) {
+    #[cfg(feature = "witness")]
+    witness::pod(core::mem::size_of_val(values));
+    for value in values.iter_mut() {
+        // SAFETY: référence exclusive vivante sur un `T` initialisé ; `T` est
+        // `Copy`, aucune destruction n'est sautée.
+        unsafe { core::ptr::write_volatile(value, T::default()) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
 /// Le motif `needle` est-il encore dans la queue de `bytes`, entre sa
 /// longueur et `high` ? C'est la zone qu'un `wipe` laisse derrière lui : mise
 /// à zéro, donc vide de tout motif si l'effacement a eu lieu. Pour les essais
@@ -212,5 +227,16 @@ mod tests {
         assert!(v.is_empty());
         let mut none: Vec<u64> = Vec::new();
         wipe_pod(&mut none);
+    }
+
+    /// Des valeurs qui restent en place (les cellules d'une ligne de
+    /// terminal) reprennent leur valeur par défaut, et le témoin le voit.
+    #[test]
+    fn overwrite_puts_default_values_in_place() {
+        witness::reset();
+        let mut v = [(7u32, 'a'); 3];
+        overwrite(&mut v);
+        assert_eq!(v, [(0, '\0'); 3]);
+        assert_eq!(witness::pods_of(24), 1);
     }
 }

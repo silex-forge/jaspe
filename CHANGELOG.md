@@ -2,6 +2,19 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.77.0 — 2026-12-25 · « Remonter le fil »
+
+Sujet sensible (contenu gardé en mémoire). Demande de l'utilisateur après un essai sur machine réelle : « il faut pouvoir scroller sur le terminal ».
+
+- **Corrigé : la molette ne défilait presque pas, dans aucune fenêtre.** Les pilotes comptent en crans, l'interface en pixels, et rien ne traduisait : un cran déplaçait la vue d'un pixel, il en fallait vingt pour une ligne du Terminal. Un cran vaut maintenant 60 pixels (`jaspe_desktop::WHEEL_NOTCH`), soit trois lignes.
+- **Barre de défilement dans « Terminal »**, le composant des autres fenêtres : cliquable, à glisser, absente quand il n'y a rien à parcourir. Sa gouttière est toujours réservée : la fenêtre s'ouvre 8 unités plus large, toujours sur 80 × 24.
+- **La vue tient** : à la sortie du programme, elle ne bouge pas si l'on a remonté ; au redimensionnement, elle garde sa première ligne (elle retombait en bas). Maj+Page préc., Page suiv., Début et Fin fonctionnaient déjà ; dans l'écran alternatif, ils ne déplacent plus en cachette la vue de l'écran principal.
+- **Souris suivie par le programme** : un rapport par cran ; vue remontée, la molette et les clics restent à la fenêtre.
+- **Historique borné en octets aussi** : 2 000 lignes et 3 Mio par fenêtre (une fenêtre de 320 colonnes pouvait en garder 10). Accents combinants bornés à 64 octets par cellule : un programme pouvait faire grandir une cellule sans fin.
+- **Historique effacé de la mémoire, et non plus oublié** : chaque ligne est mise à zéro quand elle part (`jaspe_wipe::overwrite`), à la fermeture de la fenêtre, par `ESC c` et `ESC [ 3 J`, et au verrouillage (`Client::volume_locked`). `TermSession` gagne `shows_volume` (par défaut : oui ; le journal : non). Un allocateur témoin le vérifie sur chaque bloc rendu et chaque bloc vivant (`essais/memoire-bureau/tests/effacement.rs`).
+- Coût : le terminal entier lit 19 % moins vite en ASCII, 13 % en français, autant en couleurs (même machine, avant et après).
+- Images de référence du Terminal régénérées (gouttière) ; aucune autre ne change.
+
 ## 0.76.1 — 2026-12-25 · « Sans issue, pas de réussite »
 
 Sujet sensible (changement de secret, chemin de confiance). Suites de la relecture de la 0.76.0.

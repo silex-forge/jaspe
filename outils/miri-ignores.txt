@@ -537,3 +537,5 @@ jaspe-desktop --test=scene the_screen_is_described_back_to_front
 jaspe-desktop --test=session a_key_held_in_a_prompt_never_reaches_the_next_application
 # Ignoré sous Miri seulement — rend des écrans de 800 × 600 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
 jaspe-desktop --test=panneau the_trust_indicator_says_who_has_the_keyboard_and_no_application_reaches_it
+# Ignoré sous Miri seulement — remplit 3 Mio d'historique ; sur l'hôte ; sous Miri, the_history_is_bounded_in_bytes_too (jaspe-vt) parcourt la même borne
+jaspe-bureau --lib terminal::tests::the_history_of_a_wide_window_is_bounded_in_bytes

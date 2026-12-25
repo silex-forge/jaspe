@@ -1,5 +1,5 @@
 //! Historique des lignes sorties par le haut de l'écran principal. Anneau
-//! borné ; l'écran alternatif n'en a pas.
+//! borné, en lignes et en octets ; l'écran alternatif n'en a pas.
 
 use alloc::vec::Vec;
 
@@ -13,6 +13,9 @@ use crate::line::Line;
 pub struct Scrollback {
     lines: VecDeque<Line>,
     max_lines: usize,
+    /// Somme des [`Line::bytes`] gardés.
+    bytes: usize,
+    max_bytes: usize,
 }
 
 impl Scrollback {
@@ -21,6 +24,31 @@ impl Scrollback {
         Self {
             lines: VecDeque::new(),
             max_lines,
+            bytes: 0,
+            max_bytes: usize::MAX,
+        }
+    }
+
+    /// Octets que les lignes gardées occupent.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Borne aussi l'historique à `max` octets (sans borne au départ) : une
+    /// ligne pèse sa largeur, deux mille lignes d'une fenêtre très large bien
+    /// plus que celles d'une petite.
+    pub fn limit_bytes(&mut self, max: usize) {
+        self.max_bytes = max;
+        self.trim();
+    }
+
+    /// Chasse les plus anciennes lignes tant qu'une borne est dépassée.
+    fn trim(&mut self) {
+        while self.lines.len() > self.max_lines || self.bytes > self.max_bytes {
+            let Some(old) = self.lines.pop_front() else {
+                break;
+            };
+            self.bytes = self.bytes.saturating_sub(old.bytes());
         }
     }
 
@@ -39,15 +67,14 @@ impl Scrollback {
         self.lines.is_empty()
     }
 
-    /// Ajoute une ligne ; la plus ancienne part si l'historique est plein.
+    /// Ajoute une ligne ; les plus anciennes partent si l'historique est plein.
     pub fn push(&mut self, line: Line) {
         if self.max_lines == 0 {
             return;
         }
-        if self.lines.len() == self.max_lines {
-            self.lines.pop_front();
-        }
+        self.bytes = self.bytes.saturating_add(line.bytes());
         self.lines.push_back(line);
+        self.trim();
     }
 
     /// Ajoute des lignes, de la plus ancienne à la plus récente.
@@ -75,20 +102,23 @@ impl Scrollback {
         self.lines.iter_mut()
     }
 
-    /// Oublie tout.
+    /// Efface tout, de la mémoire aussi (chaque [`Line`] s'efface en partant).
     pub fn clear(&mut self) {
+        self.bytes = 0;
         self.lines.clear();
     }
 
-    /// Retire et rend la ligne la plus récente (celle juste au-dessus de l'écran).
     /// Vide l'historique et rend ses lignes, de la plus ancienne à la plus récente.
     pub fn drain_all(&mut self) -> Vec<Line> {
+        self.bytes = 0;
         self.lines.drain(..).collect()
     }
 
-    /// Retire et rend la ligne la plus récente.
+    /// Retire et rend la ligne la plus récente (celle juste au-dessus de l'écran).
     pub fn pop_newest(&mut self) -> Option<Line> {
-        self.lines.pop_back()
+        let line = self.lines.pop_back()?;
+        self.bytes = self.bytes.saturating_sub(line.bytes());
+        Some(line)
     }
 
     /// Porte chaque ligne à `cols` cellules, sans reflow.
@@ -96,6 +126,8 @@ impl Scrollback {
         for line in &mut self.lines {
             line.resize(cols, template);
         }
+        self.bytes = self.lines.iter().map(Line::bytes).sum();
+        self.trim();
     }
 }
 
@@ -159,5 +191,33 @@ mod tests {
         assert_eq!(sb.pop_newest().unwrap().text(), "b ");
         assert_eq!(sb.pop_newest().unwrap().text(), "a ");
         assert!(sb.pop_newest().is_none());
+    }
+
+    #[test]
+    fn the_history_is_bounded_in_bytes_too() {
+        let mut sb = Scrollback::new(100);
+        sb.push(line('a'));
+        let one = sb.bytes();
+        assert!(one >= 2 * size_of::<Cell>());
+        sb.limit_bytes(3 * one);
+        for c in ['b', 'c', 'd', 'e'] {
+            sb.push(line(c));
+        }
+        assert_eq!((sb.len(), sb.bytes()), (3, 3 * one));
+        assert_eq!(sb.get(2).unwrap().text(), "c ");
+        // Des lignes plus larges : les plus anciennes partent.
+        sb.resize_lines(20, Cell::default());
+        assert!(sb.bytes() <= 3 * one && sb.len() < 3);
+        sb.clear();
+        assert_eq!(sb.bytes(), 0);
+        sb.push(line('f'));
+        sb.pop_newest();
+        assert_eq!(sb.bytes(), 0);
+        // Une borne plus basse que ce qui est gardé s'applique aussitôt.
+        sb.extend(vec![line('g'), line('h')]);
+        sb.limit_bytes(one);
+        assert_eq!((sb.len(), sb.get(0).unwrap().text().as_str()), (1, "h "));
+        sb.drain_all();
+        assert_eq!(sb.bytes(), 0);
     }
 }

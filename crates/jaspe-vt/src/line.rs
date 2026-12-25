@@ -10,14 +10,63 @@ use core::ops::Range;
 
 use crate::cell::Cell;
 
-/// Une ligne de la grille ou de l'historique.
+/// Octets de combinants gardés par cellule : au-delà, ils sont perdus (un
+/// programme qui n'écrirait qu'eux ferait sinon grandir une cellule sans fin).
+pub const MAX_MARKS_BYTES: usize = 64;
+
+/// Combinants d'une cellule, mis à zéro quand ils partent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Marks(String);
+
+impl Marks {
+    fn push(&mut self, ch: char) {
+        let len = self.0.len() + ch.len_utf8();
+        if len > MAX_MARKS_BYTES {
+            return;
+        }
+        if len > self.0.capacity() {
+            // Grandir ici : le tas garderait l'ancienne copie telle quelle.
+            let mut grown = String::with_capacity(len.next_power_of_two());
+            grown.push_str(&self.0);
+            // L'ancien texte part avec `old`, qui l'efface.
+            let old = Self(core::mem::replace(&mut self.0, grown));
+            drop(old);
+        }
+        self.0.push(ch);
+    }
+}
+
+impl Drop for Marks {
+    fn drop(&mut self) {
+        jaspe_wipe::wipe(&mut core::mem::take(&mut self.0).into_bytes());
+    }
+}
+
+/// Porte la capacité de `cells` à `capacity` ; l'ancien tampon est effacé
+/// avant d'être rendu.
+pub(crate) fn move_to_capacity(cells: &mut Vec<Cell>, capacity: usize) {
+    let mut moved = Vec::with_capacity(capacity.max(cells.len()));
+    moved.extend_from_slice(cells);
+    jaspe_wipe::overwrite(cells);
+    *cells = moved;
+}
+
+/// Une ligne de la grille ou de l'historique. Ce qu'elle montrait est effacé
+/// de la mémoire quand elle part, d'où qu'elle parte : historique plein ou
+/// vidé, écran réinitialisé, instantané du dessin, fenêtre fermée.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     cells: Vec<Cell>,
     /// Caractères à largeur nulle attachés à une colonne, dans l'ordre d'arrivée.
-    zerowidth: BTreeMap<usize, String>,
+    zerowidth: BTreeMap<usize, Marks>,
     /// Vrai si la ligne a débordé sur la suivante (saut de ligne implicite).
     pub wrapped: bool,
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        jaspe_wipe::overwrite(&mut self.cells);
+    }
 }
 
 impl Line {
@@ -47,6 +96,17 @@ impl Line {
     /// Nombre de cellules.
     pub fn len(&self) -> usize {
         self.cells.len()
+    }
+
+    /// Octets que la ligne occupe, tampons compris (approché pour les
+    /// combinants).
+    pub fn bytes(&self) -> usize {
+        let marks: usize = self
+            .zerowidth
+            .values()
+            .map(|m| m.0.capacity() + 2 * size_of::<(usize, Marks)>())
+            .sum();
+        size_of::<Self>() + self.cells.capacity() * size_of::<Cell>() + marks
     }
 
     /// Aucune cellule ?
@@ -102,7 +162,7 @@ impl Line {
 
     /// Caractères combinants de la cellule `col`.
     pub fn zerowidth(&self, col: usize) -> Option<&str> {
-        self.zerowidth.get(&col).map(String::as_str)
+        self.zerowidth.get(&col).map(|m| m.0.as_str())
     }
 
     /// Remplit la ligne de `template`, sans combinants ni enroulement.
@@ -129,7 +189,7 @@ impl Line {
         let n = n.min(cols - col);
         self.cells[col..].rotate_right(n);
         self.cells[col..col + n].fill(template);
-        let moved: Vec<(usize, String)> = self
+        let moved: Vec<(usize, Marks)> = self
             .zerowidth
             .range(col..)
             .filter(|(c, _)| **c + n < cols)
@@ -149,7 +209,7 @@ impl Line {
         let n = n.min(cols - col);
         self.cells[col..].rotate_left(n);
         self.cells[cols - n..].fill(template);
-        let moved: Vec<(usize, String)> = self
+        let moved: Vec<(usize, Marks)> = self
             .zerowidth
             .range(col + n..)
             .map(|(c, s)| (c - n, s.clone()))
@@ -160,6 +220,18 @@ impl Line {
 
     /// Porte la ligne à `cols` cellules, complétées de `template`.
     pub fn resize(&mut self, cols: usize, template: Cell) {
+        if cols == self.cells.len() {
+            return;
+        }
+        if let Some(cut) = self.cells.get_mut(cols..) {
+            jaspe_wipe::overwrite(cut);
+            self.cells.truncate(cols);
+        }
+        // Plus large que le tampon, ou deux fois plus étroit : l'historique
+        // d'une fenêtre rétrécie ne garde pas la place de la grande.
+        if cols > self.cells.capacity() || cols < self.cells.capacity() / 2 {
+            move_to_capacity(&mut self.cells, cols);
+        }
         self.cells.resize(cols, template);
         self.zerowidth.retain(|c, _| *c < cols);
     }
@@ -173,7 +245,7 @@ impl Line {
             }
             out.push(cell.c);
             if let Some(zw) = self.zerowidth.get(&col) {
-                out.push_str(zw);
+                out.push_str(&zw.0);
             }
         }
         out
@@ -315,5 +387,28 @@ mod tests {
         l.wrapped = true;
         l.reset(Cell::default());
         assert_eq!(l, Line::new(2));
+    }
+
+    /// Un programme qui n'écrit que des combinants ne fait pas grandir une
+    /// cellule sans fin.
+    #[test]
+    fn the_marks_of_a_cell_are_bounded() {
+        let mut l = Line::new(1);
+        for _ in 0..10_000 {
+            l.push_zerowidth(0, '\u{301}');
+        }
+        let kept = l.zerowidth(0).unwrap();
+        assert_eq!(kept.len(), MAX_MARKS_BYTES);
+        assert!(kept.chars().all(|c| c == '\u{301}'));
+    }
+
+    /// Une ligne beaucoup plus étroite rend sa place.
+    #[test]
+    fn a_much_narrower_line_gives_its_room_back() {
+        let mut l = Line::new(320);
+        l.set(0, styled('a'));
+        l.resize(80, Cell::default());
+        assert!(l.bytes() < Line::new(100).bytes());
+        assert_eq!(l.get(0).c, 'a');
     }
 }

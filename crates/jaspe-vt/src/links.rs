@@ -29,6 +29,21 @@ pub struct LinkTable {
     index: BTreeMap<(String, Option<String>), LinkId>,
 }
 
+/// Une adresse est du contenu montré : effacée quand la table part.
+impl Drop for LinkTable {
+    fn drop(&mut self) {
+        let mut wipe = |text: String| jaspe_wipe::wipe(&mut text.into_bytes());
+        for link in self.links.drain(..) {
+            wipe(link.uri);
+            link.id_param.map(&mut wipe);
+        }
+        for ((uri, id_param), _) in core::mem::take(&mut self.index) {
+            wipe(uri);
+            id_param.map(&mut wipe);
+        }
+    }
+}
+
 impl LinkTable {
     /// Capacité de `LinkId` : au-delà, `insert` refuse les liens nouveaux.
     pub const MAX_LINKS: usize = u16::MAX as usize;

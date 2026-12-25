@@ -162,7 +162,8 @@ fn the_program_learns_each_new_size() {
     session.run(&mut bench).unwrap();
     let c = client(&session);
     let expected = GridSize {
-        cols: ((c.width() - 16) / 8) as u16,
+        // 8 unités à gauche ; à droite, 4 et la barre de défilement (12).
+        cols: ((c.width() - 24) / 8) as u16,
         rows: ((c.height() - 16) / 20) as u16,
     };
     assert!(expected.cols > 80 && expected.rows > 24, "{expected:?}");
@@ -302,12 +303,14 @@ fn the_wheel_scrolls_back_into_history() {
     session.run(&mut bench).unwrap();
     let c = client(&session);
     bench.point_at(Point::new(c.x0() + 100, c.y0() + 100));
-    // Trois interlignes vers le haut, puis une frappe ramène l'écran vivant.
+    // Un cran vers le haut : trois lignes ; puis une frappe ramène l'écran
+    // vivant.
     bench
         .events
-        .push_back(jaspe_bureau::DeviceEvent::Wheel { dx: 0, dy: -60 });
+        .push_back(jaspe_bureau::DeviceEvent::Wheel { dx: 0, dy: -1 });
     session.run(&mut bench).unwrap();
     assert_digest("terminal_historique", &pnm(&bench.display));
+    // 61 lignes, 24 rangées : 37 en historique, la vue commence à 34.
     // La barre de défilement est là, dans la marge de droite.
     let background = rgb(terminal_palette(Theme::Dark).background);
     let lane = (c.y0()..c.y1())

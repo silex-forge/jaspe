@@ -111,6 +111,20 @@ Règles : rien n'est jamais écrasé. Une copie dans le dossier d'origine, ou su
 
 Sans l'un ni l'autre, le terminal ouvre une **session d'écho** (une petite discipline de ligne qui renvoie ce qu'on tape, Ctrl+D la termine), et le dit.
 
+**Depuis 0.77.0 : l'historique du terminal se parcourt.**
+
+| Geste | Effet |
+|---|---|
+| Molette | trois lignes par cran |
+| Maj+Page préc. / Page suiv. | une page moins une ligne |
+| Maj+Début / Maj+Fin | début de l'historique / écran vivant |
+| Barre de défilement à droite | clic dans la piste : une page ; poignée : à glisser |
+
+- **La vue tient** : une sortie du programme ne la déplace pas quand on a remonté (la barre s'allonge) ; ce qui est tapé pour le programme la ramène en bas ; un redimensionnement garde sa première ligne.
+- **Écran alternatif** (programmes plein écran) : pas d'historique, pas de barre ; la molette envoie trois flèches par cran, comme xterm. Un programme qui suit la souris reçoit un rapport par cran, sauf quand la vue est remontée : la molette parcourt alors l'historique.
+- **Bornes** : 2 000 lignes et 3 Mio par fenêtre (`terminal::HISTORY`, `HISTORY_BYTES`), la première atteinte. À 80 colonnes, 2 000 lignes prennent 2,6 Mio ; au-delà de 95 colonnes, les octets bornent (environ 600 lignes à 320 colonnes). Une cellule garde 64 octets d'accents combinants au plus.
+- **Effacement** : une ligne est mise à zéro (`jaspe-wipe`) quand elle part, quelle que soit la raison : historique plein, `ESC [ 3 J`, `ESC c`, fenêtre fermée. `Client::volume_locked(true)` efface l'écran, l'historique, le titre, les liens et les octets lus. `TermSession::shows_volume` (par défaut `true`) dit si la session peut montrer le volume : le journal répond `false` et reste lisible verrouillé. Limites : le texte copié dans le presse-papiers y reste, comme les glyphes déjà rastérisés et les copies de passage d'un titre ou d'une adresse de lien.
+
 **`TermSession`** ([`crates/jaspe-bureau/src/terminal/session.rs`](../crates/jaspe-bureau/src/terminal/session.rs)) — quatre appels, jamais bloquants :
 
 - `read(out, max)` : ajoute à `out` au plus `max` octets que le programme a écrits (rien s'il n'a rien écrit) ; le terminal en lit 64 Kio au plus par tour du bureau ;
@@ -214,7 +228,7 @@ pub enum DeviceEvent {
 - **Clavier** : `usage` est l'**usage HID de la page 0x07** — exactement `quartz_hid::Key::usage()`. Le pilote ne traduit rien : ni disposition, ni caractère, ni état des modificateurs. Les modificateurs sont des touches comme les autres (0xE0 à 0xE7 ; 0xE3 et 0xE7 sont la touche Silex). Un événement par transition ; **pas de répétition** à envoyer : le bureau répète lui-même une touche tenue (500 ms, puis toutes les 40 ms), par l'échéance de `wait` (2.3). Un pilote qui laisse passer la répétition du matériel (l'appui d'une touche déjà tenue, sans relâchement entre les deux) n'a rien à filtrer : chaque appui est livré, et le bureau cesse de répéter pour ce clavier dès le premier — au pire un caractère en double, une fois. Les **touches mortes** (« ^ » et « ¨ » de l'AZERTY) sont composées par le bureau : le pilote n'en sait rien.
 - **Souris** : `Motion` en pas du périphérique, positif vers la droite et vers le bas, tel qu'il le donne (pas d'accélération attendue) ; un pas déplace le pointeur d'une unité de l'interface (1.2). **Tablette** (virtio-input absolu) : `Position` avec les bornes du périphérique (`AbsRange`), le bureau ramène à l'écran.
 - **Boutons** : gauche = `Primary`, droit = `Secondary`, milieu = `Middle`. Les boutons 4 et 5 sont ignorés pour l'instant (ne pas les envoyer).
-- **Molette** : en crans ; `dy` positif = vers le bas.
+- **Molette** : en crans ; `dy` positif = vers le bas. Le bureau les traduit en pixels (`WHEEL_NOTCH`, 60 par cran, depuis 0.77.0 ; avant, un cran valait un pixel et rien ne semblait défiler). Le défilement à deux doigts d'un pavé tactile arrive par le même événement, si le pilote l'envoie.
 - **`KeyboardLost`** : quand le clavier est débranché ou que son pilote repart ; le bureau relâche tout et ferme le sélecteur.
 - **`Presence`** : au démarrage, le bureau croit le clavier et la souris là. Le pilote qui n'a **pas** trouvé son périphérique l'annonce une fois (`present: false`) ; s'il le trouve plus tard, il le dit (`present: true`). Le bas du panneau écrit alors « Sans clavier » ou « Sans souris », discrètement ; **sans souris, le curseur n'est pas dessiné** ; un clavier annoncé absent relâche tout, comme `KeyboardLost`. Beaucoup de portables n'ont pas de souris PS/2 : l'annoncer évite un curseur mort au milieu de l'écran.
 - Toute valeur est acceptée : aucun événement, même aberrant, ne fait paniquer le bureau (propriété testée sur 100 000 événements hostiles).

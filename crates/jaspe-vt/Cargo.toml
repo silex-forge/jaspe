@@ -1,12 +1,15 @@
 [package]
 name = "jaspe-vt"
-description = "Émulation de terminal pure (analyseur VT/xterm, grille, historique, curseur, modes, attributs), recopiée de rustty-vt et rendue no_std + alloc, sans dépendance"
+description = "Émulation de terminal pure (analyseur VT/xterm, grille, historique, curseur, modes, attributs), recopiée de rustty-vt et rendue no_std + alloc, sans dépendance tierce"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+[dependencies]
+jaspe-wipe = { path = "../jaspe-wipe" }
 
 [dev-dependencies]
 jaspe-testkit = { path = "../jaspe-testkit" }

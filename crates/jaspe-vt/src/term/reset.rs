@@ -34,6 +34,17 @@ impl Term {
         self.set_title(String::new());
         self.notify_if_host_modes_changed(before);
     }
+
+    /// Efface de la mémoire tout ce que le terminal a montré et lu :
+    /// écrans, historique, liens, titre, analyseur, événements et réponses en
+    /// attente. Il en sort comme neuf, à sa taille et avec ses bornes.
+    pub fn forget(&mut self) {
+        self.outbox.forget();
+        // Avant `reset`, qui réduit la table des liens à ceux qui restent.
+        self.scrollback.clear();
+        self.parser = None;
+        self.reset();
+    }
 }
 
 #[cfg(test)]
@@ -60,6 +71,25 @@ mod tests {
             1,
             "l'historique survit à RIS, CSI 3 J existe pour lui"
         );
+    }
+
+    #[test]
+    fn forgetting_leaves_a_new_terminal_of_the_same_size() {
+        let mut t = term(5, 2);
+        feed(
+            &mut t,
+            "a\r\nb\r\nc\x1b]8;;https://a.example\x07x\x1b]8;;\x07\x1b]0;T\x07\x1b[c\x1b[31",
+        );
+        t.scroll_display(1);
+        t.forget();
+        assert!(t.scrollback().is_empty() && t.links().is_empty());
+        assert_eq!(t.scrollback().bytes(), 0);
+        assert_eq!((t.text(), t.title()), (vec!["".into(), "".into()], ""));
+        assert_eq!((t.display_offset(), t.cursor()), (0, Cursor::default()));
+        assert!(t.drain_responses().is_empty());
+        // La séquence commencée est oubliée : « m » est une lettre.
+        feed(&mut t, "m");
+        assert_eq!(t.text()[0], "m");
     }
 
     #[test]

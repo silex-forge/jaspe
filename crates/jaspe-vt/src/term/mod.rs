@@ -95,6 +95,13 @@ impl Term {
         }
     }
 
+    /// Borne l'historique à `max` octets, en plus de sa borne en lignes
+    /// ([`Scrollback::limit_bytes`]).
+    pub fn limit_scrollback_bytes(&mut self, max: usize) {
+        self.scrollback.limit_bytes(max);
+        self.display_offset = self.display_offset.min(self.scrollback.len());
+    }
+
     /// Interprète des octets venus du PTY.
     pub fn input(&mut self, bytes: &[u8]) {
         let mut parser = self.parser.take().unwrap_or_default();

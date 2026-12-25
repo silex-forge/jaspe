@@ -6,7 +6,9 @@
 #   cargo test --manifest-path essais/memoire-bureau/Cargo.toml
 # Il prouve que `jaspe_bureau::session` rend `CanvasError::Memory` quand
 # l'image de l'écran ne peut pas être allouée, au lieu d'arrêter le
-# processus du bureau (manque J-6 de l'assemblage de Silex).
+# processus du bureau (manque J-6 de l'assemblage de Silex) ; et
+# `tests/effacement.rs`, qu'une fenêtre « Terminal » fermée ou verrouillée
+# ne laisse rien de son historique en mémoire.
 [package]
 name = "essai-memoire-bureau"
 version = "0.0.0"
@@ -20,3 +22,5 @@ jaspe-bureau = { path = "../../crates/jaspe-bureau" }
 jaspe-desktop = { path = "../../crates/jaspe-desktop" }
 jaspe-geom = { path = "../../crates/jaspe-geom" }
 jaspe-raster = { path = "../../crates/jaspe-raster" }
+jaspe-ui = { path = "../../crates/jaspe-ui" }
+jaspe-vt = { path = "../../crates/jaspe-vt" }

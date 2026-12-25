@@ -7,9 +7,15 @@
 //! | Frappe, Ctrl+lettre, Alt+lettre, flèches, AltGr, touches mortes | au programme, comme xterm |
 //! | Ctrl+Maj+C | copier la sélection |
 //! | Ctrl+Maj+V, clic du milieu | coller (encadré si le programme l'a demandé) |
-//! | Maj+Page précédente / suivante, molette | remonter ou redescendre l'historique |
+//! | Maj+Page précédente / suivante | remonter ou redescendre l'historique d'une page moins une ligne |
+//! | Molette, barre de défilement (clic, glisser) | de même ; trois lignes par cran |
 //! | Maj+Début / Fin | haut de l'historique / écran vivant |
 //! | Glisser, bouton principal | choisir du texte (Maj : même si le programme suit la souris) |
+//!
+//! Dans l'historique, une sortie du programme ne déplace pas la vue ; ce qui
+//! est tapé pour lui la ramène en bas. L'historique est borné ([`HISTORY`],
+//! [`HISTORY_BYTES`]) et effacé de la mémoire quand la fenêtre se ferme ou
+//! quand le volume se verrouille ([`TermSession::shows_volume`]).
 //!
 //! La fenêtre suit sa taille : chaque changement donne au programme son
 //! nouveau nombre de colonnes et de lignes. Quand le programme finit, la
@@ -26,13 +32,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use jaspe_desktop::{Client, ClientEvent, ClientRequest, Look};
-use jaspe_geom::{Fixed, Point, Rect, Scale, Size};
+use jaspe_desktop::{Client, ClientEvent, ClientRequest, Look, WHEEL_NOTCH};
+use jaspe_geom::{Fixed, PanRect, Point, Rect, Scale, Size};
 use jaspe_raster::{Canvas, Color, Surface};
 use jaspe_text::{Font, GlyphCache};
 use jaspe_theme::{Rgb, TerminalPalette, Token, app_palette, font, space, terminal_palette};
-use jaspe_ui::{Button, Clipboard, Input, Key, Mods};
+use jaspe_ui::{Button, Clipboard, Dir, DisplayList, Input, Item, Key, Mods};
 use jaspe_vt::{Attrs, Cell, CursorShape, Line, Term, TermEvent};
+use jaspe_widgets::scroll::{Extent, ScrollBar, WIDTH as BAR, bar_rect};
+use jaspe_widgets::wipe;
 
 use keys::{MouseAction, MouseButton};
 pub use session::{
@@ -44,8 +52,12 @@ pub use session::{
 pub const COLS: u32 = 80;
 /// Lignes à l'ouverture.
 pub const ROWS: u32 = 24;
-/// Lignes d'historique gardées.
+/// Lignes d'historique gardées, au plus.
 pub const HISTORY: usize = 2000;
+/// Octets d'historique gardés, au plus : les 2 000 lignes d'une fenêtre de
+/// 80 colonnes en prennent 2,6 Mio (16 octets par cellule) ; dans une fenêtre
+/// plus large que 95 colonnes, cette borne vient la première.
+pub const HISTORY_BYTES: usize = 3 << 20;
 /// Octets lus du programme par tour, au plus : un programme bavard ne
 /// fige pas le bureau, il est lu en plusieurs tours.
 pub const READ_PER_TURN: usize = 64 << 10;
@@ -56,8 +68,11 @@ const MAX_TITLE: usize = 120;
 /// Ce que la fenêtre dit quand le programme a fini.
 const ENDED: &[u8] = "\r\n\x1b[0;2m[Programme terminé]\x1b[m\x1b[?25l".as_bytes();
 
-/// Marge autour de la grille (unités).
+/// Marge autour de la grille (unités), sauf à droite.
 const PAD: u32 = space::S;
+/// Marge de droite : un écart, puis la gouttière de la barre de défilement,
+/// toujours réservée (la grille ne change pas quand la barre paraît).
+const RIGHT: u32 = space::XS + BAR.unsigned_abs();
 /// Police à chasse fixe (JetBrains Mono, charte 3.1).
 pub(crate) static MONO: &[u8] = include_bytes!("../../../../assets/fonts/JetBrainsMono[wght].ttf");
 /// Identifiants des deux graisses dans le cache de glyphes.
@@ -72,11 +87,14 @@ const CELL_W: u32 = 8;
 
 /// Zone cliente demandée : 80 × 24 cellules et la marge.
 pub(crate) const SIZE: Size = Size::new(
-    COLS * CELL_W + 2 * PAD,
+    COLS * CELL_W + PAD + RIGHT,
     ROWS * font::CODE.line_height + 2 * PAD,
 );
 /// Plus petite zone cliente : 20 × 4 cellules.
-pub(crate) const MIN: Size = Size::new(20 * CELL_W + 2 * PAD, 4 * font::CODE.line_height + 2 * PAD);
+pub(crate) const MIN: Size = Size::new(
+    20 * CELL_W + PAD + RIGHT,
+    4 * font::CODE.line_height + 2 * PAD,
+);
 
 fn int(v: u32) -> i32 {
     i32::try_from(v).unwrap_or(i32::MAX)
@@ -127,6 +145,8 @@ struct Metrics {
     /// Ligne de base depuis le haut d'une cellule.
     baseline: i32,
     pad: u32,
+    /// Marge de droite.
+    right: u32,
     px_per_em: Fixed,
     /// Épaisseur d'un trait (soulignement, curseur).
     stroke: u32,
@@ -151,6 +171,7 @@ impl Metrics {
             cell_h,
             baseline: (room / 2).saturating_add(ascent),
             pad: PAD.saturating_mul(s),
+            right: RIGHT.saturating_mul(s),
             px_per_em: Fixed::from_int(int(size)),
             stroke: s,
         }
@@ -158,16 +179,16 @@ impl Metrics {
 
     /// Colonnes et lignes qui tiennent dans `size` pixels.
     fn grid(&self, size: Size) -> GridSize {
-        let fit = |len: u32, cell: u32| {
+        let fit = |len: u32, end: u32, cell: u32| {
             let n = len
-                .saturating_sub(self.pad.saturating_mul(2))
+                .saturating_sub(self.pad.saturating_add(end))
                 .checked_div(cell)
                 .unwrap_or(0);
             u16::try_from(n.max(1)).unwrap_or(u16::MAX)
         };
         GridSize {
-            cols: fit(size.width, self.cell_w),
-            rows: fit(size.height, self.cell_h),
+            cols: fit(size.width, self.right, self.cell_w),
+            rows: fit(size.height, self.pad, self.cell_h),
         }
     }
 
@@ -224,8 +245,11 @@ pub struct Terminal {
     metrics: Option<Metrics>,
     grid: GridSize,
     drawn: Vec<Option<Drawn>>,
-    /// Décalage de la vue dessiné la dernière fois (barre de défilement).
-    drawn_offset: Option<usize>,
+    /// Taille de la zone cliente (unités).
+    size: Size,
+    bar: ScrollBar,
+    /// Barre de défilement dessinée la dernière fois.
+    drawn_bar: Option<(Extent, ScrollBar)>,
     look: Option<Look>,
     clipboard: Rc<RefCell<dyn Clipboard>>,
     focused: bool,
@@ -250,12 +274,14 @@ impl Terminal {
         clipboard: Rc<RefCell<dyn Clipboard>>,
     ) -> Option<Self> {
         let font = Font::parse(MONO).ok()?;
+        let mut term = Term::new(
+            usize::try_from(COLS).unwrap_or(80),
+            usize::try_from(ROWS).unwrap_or(24),
+            HISTORY,
+        );
+        term.limit_scrollback_bytes(HISTORY_BYTES);
         Some(Self {
-            term: Term::new(
-                usize::try_from(COLS).unwrap_or(80),
-                usize::try_from(ROWS).unwrap_or(24),
-                HISTORY,
-            ),
+            term,
             session,
             regular: font.with_weight(400),
             bold: font.with_weight(600),
@@ -263,7 +289,9 @@ impl Terminal {
             metrics: None,
             grid: GridSize::default(),
             drawn: Vec::new(),
-            drawn_offset: None,
+            size: Size::new(0, 0),
+            bar: ScrollBar::default(),
+            drawn_bar: None,
             look: None,
             clipboard,
             focused: false,
@@ -291,11 +319,14 @@ impl Terminal {
     /// Lit ce que le programme a écrit et l'interprète ; `true` si l'écran
     /// a pu changer.
     fn pump(&mut self) -> bool {
-        self.scratch.clear();
+        // Toute la place d'un tour, d'avance : en grandissant, le tampon
+        // laisserait une copie de ce que le programme écrit.
+        self.scratch.reserve_exact(READ_PER_TURN);
         self.session.read(&mut self.scratch, READ_PER_TURN);
         let mut changed = !self.scratch.is_empty();
         if changed {
             self.term.input(&self.scratch);
+            wipe(&mut self.scratch);
             // Le texte choisi a pu bouger : la sélection tombe.
             self.selection = None;
             self.selecting = false;
@@ -338,6 +369,7 @@ impl Terminal {
     fn resize(&mut self, size: Size, scale: Scale) {
         let metrics = Metrics::new(&self.regular, scale);
         self.metrics = Some(metrics);
+        self.size = size;
         let grid = metrics.grid(scale.size(size));
         if grid != self.grid {
             self.grid = grid;
@@ -464,9 +496,13 @@ impl Terminal {
         }
     }
 
-    /// Le programme veut-il la souris ? Maj la garde au terminal.
+    /// Le programme veut-il la souris ? Maj la garde au terminal, une vue
+    /// remontée dans l'historique aussi : ce qui est sous le pointeur n'est
+    /// alors pas l'écran du programme.
     fn reports_mouse(&self, mods: Mods) -> bool {
-        self.term.modes().mouse != jaspe_vt::MouseMode::None && !mods.shift
+        self.term.modes().mouse != jaspe_vt::MouseMode::None
+            && !mods.shift
+            && (self.term.display_offset() == 0 || self.term.modes().alt_screen)
     }
 
     fn report(&mut self, action: MouseAction, button: MouseButton, at: Point) {
@@ -495,6 +531,9 @@ impl Terminal {
     }
 
     fn pointer(&mut self, input: Input) {
+        if self.on_bar(input) {
+            return;
+        }
         let mods = Mods::NONE;
         match input {
             Input::PointerDown(at, Button::Primary) => {
@@ -548,26 +587,37 @@ impl Terminal {
         }
     }
 
-    /// Molette : au programme qui suit la souris ; dans l'écran alternatif
-    /// (vim, less), en flèches ; sinon, dans l'historique.
+    /// Molette : au programme qui suit la souris (un rapport par cran) ;
+    /// dans l'écran alternatif (vim, less), en flèches ; sinon, dans
+    /// l'historique.
     fn wheel(&mut self, at: Point, dy: i32) {
-        let step = int(font::CODE.line_height);
+        let reported = self.reports_mouse(Mods::NONE);
+        let step = if reported {
+            WHEEL_NOTCH
+        } else {
+            int(font::CODE.line_height)
+        };
         self.wheel = self.wheel.saturating_add(dy);
-        let lines = self.wheel.checked_div(step).unwrap_or(0);
+        let steps = self.wheel.checked_div(step).unwrap_or(0);
         self.wheel = self.wheel.checked_rem(step).unwrap_or(0);
-        if lines == 0 {
+        if steps == 0 {
             return;
         }
-        let up = lines < 0;
-        for _ in 0..lines.unsigned_abs().min(64) {
-            if self.reports_mouse(Mods::NONE) {
+        let alt = self.term.modes().alt_screen;
+        if !reported && !alt {
+            self.scroll(steps.saturating_neg());
+            return;
+        }
+        let up = steps < 0;
+        for _ in 0..steps.unsigned_abs().min(64) {
+            if reported {
                 let button = if up {
                     MouseButton::WheelUp
                 } else {
                     MouseButton::WheelDown
                 };
                 self.report(MouseAction::Press, button, at);
-            } else if self.term.modes().alt_screen {
+            } else {
                 let mut bytes = Vec::new();
                 let key = if up { Key::Up } else { Key::Down };
                 keys::key(
@@ -577,10 +627,87 @@ impl Terminal {
                     self.term.modes().app_cursor_keys,
                 );
                 self.send(&bytes);
-            } else {
-                self.scroll(if up { 1 } else { -1 });
             }
         }
+    }
+
+    /// Ce que la barre de défilement montre, en lignes.
+    fn extent(&self) -> Extent {
+        let lines = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        let view = i32::from(self.grid.rows);
+        if self.term.modes().alt_screen {
+            return Extent {
+                view,
+                content: i64::from(view),
+                offset: 0,
+            };
+        }
+        let history = self.term.scrollback().len();
+        Extent {
+            view,
+            content: lines(history).saturating_add(i64::from(view)),
+            offset: lines(history.saturating_sub(self.term.display_offset())),
+        }
+    }
+
+    /// Place de la barre (unités), au bord droit de la fenêtre.
+    fn bar_rect(&self) -> Rect {
+        bar_rect(Rect::from_origin_size(Point::ORIGIN, self.size), Dir::Ltr)
+    }
+
+    /// Met en haut de la vue la ligne `to`, comptée comme [`Extent::offset`].
+    fn show_from(&mut self, to: i64) {
+        let up = self.extent().offset.saturating_sub(to);
+        self.term
+            .scroll_display(isize::try_from(up).unwrap_or(isize::MAX));
+    }
+
+    /// Donne `input` à la barre de défilement ; `true` si elle le garde (ni
+    /// texte choisi, ni rapport au programme).
+    fn on_bar(&mut self, input: Input) -> bool {
+        let (rect, e) = (self.bar_rect(), self.extent());
+        let over = |at: Point| e.overflows() && rect.contains(at);
+        match input {
+            Input::PointerDown(at, button) if over(at) => {
+                if button == Button::Primary
+                    && let Some(to) = self.bar.press(rect, e, at)
+                {
+                    self.show_from(to);
+                }
+                true
+            }
+            Input::PointerMove(at) => {
+                if let Some(to) = self.bar.drag(rect, e, at) {
+                    self.show_from(to);
+                    return true;
+                }
+                // Un texte qu'on choisit ou un bouton tenu passe par-dessus.
+                let free = !self.selecting && self.held.is_none();
+                self.bar.hover(rect, e, free.then_some(at));
+                free && over(at)
+            }
+            Input::PointerUp(..) if self.bar.grabbed() => {
+                self.bar.release();
+                true
+            }
+            Input::PointerLeave => {
+                self.bar.hover(rect, e, None);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Efface de la mémoire ce que la fenêtre a montré : écran, historique,
+    /// titre, octets lus du programme.
+    fn forget(&mut self) {
+        self.term.forget();
+        wipe(&mut self.scratch);
+        wipe(&mut core::mem::take(&mut self.title).into_bytes());
+        self.asks.clear();
+        self.selection = None;
+        self.selecting = false;
+        self.drawn.clear();
     }
 
     /// Dessine ce qui a changé (tout si `whole`) ; rend la zone dessinée,
@@ -602,7 +729,7 @@ impl Terminal {
             canvas.fill_rect(canvas.bounds(), background);
             damage = canvas.bounds();
             self.drawn.clear();
-            self.drawn_offset = None;
+            self.drawn_bar = None;
         }
         let snap = self.term.snapshot();
         let rows = snap.lines.len();
@@ -644,62 +771,47 @@ impl Terminal {
                 *slot = Some(now);
             }
         }
-        if self.drawn_offset != Some(snap.display_offset) {
-            self.drawn_offset = Some(snap.display_offset);
-            let rect = self.draw_scrollbar(
-                &mut canvas,
-                &m,
-                snap.display_offset,
-                snap.scrollback_len,
-                background,
-                &look,
-            );
+        let bar = (self.extent(), self.bar);
+        if self.drawn_bar != Some(bar) {
+            self.drawn_bar = Some(bar);
+            let rect = self.draw_bar(&mut canvas, m.scale, bar.0, background, &look);
             damage = damage.union(&rect);
         }
         units(&damage, m.scale)
     }
 
-    /// Barre de défilement, dans la marge de droite, tant que la vue est
-    /// dans l'historique.
-    fn draw_scrollbar(
+    /// Dessine la barre de défilement, celle des autres fenêtres
+    /// ([`ScrollBar`]), si l'historique n'est pas vide ; rend sa zone, en
+    /// pixels.
+    fn draw_bar(
         &self,
         canvas: &mut Canvas<'_>,
-        m: &Metrics,
-        offset: usize,
-        history: usize,
+        scale: Scale,
+        e: Extent,
         background: Color,
         look: &Look,
     ) -> Rect {
-        let width = canvas.width();
-        let height = canvas.height();
-        let lane = Rect::from_ltrb(int(width.saturating_sub(m.pad)), 0, int(width), int(height));
-        canvas.fill_rect(lane, background);
-        if offset == 0 || history == 0 {
-            return lane;
+        let rect = self.bar_rect();
+        let mut items = DisplayList::new();
+        if e.overflows() {
+            self.bar.paint(&mut items, rect, e, Dir::Ltr);
         }
-        let rows = usize::from(self.grid.rows);
-        let total = history.saturating_add(rows).max(1);
-        let span = |n: usize| -> i32 {
-            let v = (n as u64)
-                .saturating_mul(u64::from(height))
-                .checked_div(total as u64)
-                .unwrap_or(0);
-            i32::try_from(v).unwrap_or(i32::MAX)
-        };
-        let top = span(history.saturating_sub(offset));
-        let bottom = span(history.saturating_sub(offset).saturating_add(rows))
-            .max(top.saturating_add(int(m.pad)));
-        let thumb = Rect::from_ltrb(
-            int(width
-                .saturating_sub(m.pad / 2)
-                .saturating_sub(m.stroke.saturating_mul(2))),
-            top,
-            int(width.saturating_sub(m.pad / 2)),
-            bottom,
-        );
-        let bar = color(app_palette(look.scheme, look.theme).get(Token::BordureForte));
-        canvas.fill_rect(thumb, bar);
-        lane
+        let palette = app_palette(look.scheme, look.theme);
+        canvas.set_scale(scale);
+        canvas.fill_rect(rect, background);
+        for item in items.items() {
+            match *item {
+                Item::Rect { rect, color: c } => canvas.fill_rect(rect, color(palette.get(c))),
+                Item::Pan {
+                    rect,
+                    pan,
+                    color: c,
+                } => canvas.fill_pan(&PanRect::new(rect, u32::from(pan)), color(palette.get(c))),
+                _ => {}
+            }
+        }
+        canvas.set_scale(Scale::ONE);
+        scale.rect(&rect)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -923,6 +1035,7 @@ impl Client for Terminal {
                 self.focused = false;
                 self.selecting = false;
                 self.held = None;
+                self.bar = ScrollBar::default();
             }
             ClientEvent::Input(Input::KeyDown(key, mods)) => self.key(key, mods),
             ClientEvent::Input(Input::Text(c)) => {
@@ -946,6 +1059,25 @@ impl Client for Terminal {
 
     fn request(&mut self) -> Option<ClientRequest> {
         (!self.asks.is_empty()).then(|| self.asks.remove(0))
+    }
+
+    fn volume_locked(&mut self, locked: bool, buffer: &mut Surface, look: Look) -> Rect {
+        if !locked || !self.shows_volume() {
+            return Rect::EMPTY;
+        }
+        self.forget();
+        self.draw(buffer, look, true)
+    }
+
+    fn shows_volume(&self) -> bool {
+        self.session.shows_volume()
+    }
+}
+
+/// Fenêtre fermée : rien de ce qu'elle a montré ne reste en mémoire.
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.forget();
     }
 }
 
@@ -1041,5 +1173,292 @@ mod tests {
             Rect::from_ltrb(1, 2, 5, 5)
         );
         assert_eq!(units(&Rect::EMPTY, Scale::ONE), Rect::EMPTY);
+    }
+
+    /// Ce que la fenêtre et son programme d'essai se disent.
+    #[derive(Default)]
+    struct Talk {
+        output: Vec<u8>,
+        written: Vec<u8>,
+    }
+
+    struct Program(Rc<RefCell<Talk>>);
+
+    impl TermSession for Program {
+        fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+            let mut talk = self.0.borrow_mut();
+            let n = max.min(talk.output.len());
+            out.extend(talk.output.drain(..n));
+        }
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.borrow_mut().written.extend_from_slice(bytes);
+        }
+        fn resize(&mut self, _: GridSize) {}
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// Une fenêtre seule, sans le bureau autour.
+    struct Win {
+        t: Terminal,
+        talk: Rc<RefCell<Talk>>,
+        buffer: Surface,
+        size: Size,
+    }
+
+    impl Win {
+        /// Fenêtre de 20 × 4 cellules où `lines` lignes ont défilé.
+        fn new(lines: usize) -> Self {
+            let talk = Rc::new(RefCell::new(Talk::default()));
+            let (t, _) = terminal(Box::new(Program(Rc::clone(&talk))));
+            let mut w = Self {
+                t,
+                talk,
+                buffer: Surface::new(1, 1, Color::rgb(0, 0, 0)).unwrap(),
+                size: MIN,
+            };
+            w.resize(MIN);
+            w.says(&numbered(0, lines));
+            w
+        }
+
+        fn resize(&mut self, size: Size) {
+            self.size = size;
+            self.buffer = Surface::new(size.width, size.height, Color::rgb(0, 0, 0)).unwrap();
+            self.event(ClientEvent::Resized(size));
+        }
+
+        fn event(&mut self, event: ClientEvent) -> Rect {
+            self.t.event(event, &mut self.buffer, Look::default())
+        }
+
+        fn input(&mut self, input: Input) {
+            self.event(ClientEvent::Input(input));
+        }
+
+        fn shift(&mut self, key: Key) {
+            let mods = Mods {
+                shift: true,
+                ..Mods::NONE
+            };
+            self.input(Input::KeyDown(key, mods));
+        }
+
+        fn wheel(&mut self, dy: i32) {
+            let at = Point::new(20, 20);
+            self.input(Input::Wheel { at, dx: 0, dy });
+        }
+
+        fn says(&mut self, text: &str) {
+            self.talk
+                .borrow_mut()
+                .output
+                .extend_from_slice(text.as_bytes());
+            self.t.poll(&mut self.buffer, Look::default());
+        }
+
+        fn written(&self) -> Vec<u8> {
+            core::mem::take(&mut self.talk.borrow_mut().written)
+        }
+
+        fn first(&self) -> String {
+            String::from(self.t.term.snapshot().lines[0].text().trim_end())
+        }
+
+        /// Point de la barre à `y` unités du haut.
+        fn on_bar(&self, y: i32) -> Point {
+            Point::new(int(self.size.width).saturating_sub(6), y)
+        }
+
+        /// Le filet qui borde la barre est-il là ?
+        fn bar_is_drawn(&self) -> bool {
+            let background = color(terminal_palette(Look::default().theme).background);
+            let x = int(self.size.width).saturating_sub(BAR);
+            self.buffer.pixel(x, 1) != Some(background.argb())
+        }
+    }
+
+    fn numbered(from: usize, to: usize) -> String {
+        (from..to).map(|i| std::format!("l{i}\r\n")).collect()
+    }
+
+    /// Trente lignes et la ligne du curseur : 31 en tout, 4 en vue, 27 en
+    /// historique ; la première en vue est « l27 ».
+    #[test]
+    fn shift_and_the_page_keys_walk_the_history() {
+        let mut w = Win::new(30);
+        assert_eq!(w.first(), "l27");
+        w.shift(Key::PageUp);
+        assert_eq!(w.first(), "l24", "une page moins une ligne");
+        w.shift(Key::PageUp);
+        w.shift(Key::PageDown);
+        assert_eq!(w.first(), "l24");
+        w.shift(Key::Home);
+        assert_eq!(w.first(), "l0");
+        w.shift(Key::End);
+        assert_eq!(w.first(), "l27");
+        assert!(w.written().is_empty(), "rien au programme");
+        // Sans Maj, la touche est au programme.
+        w.input(Input::KeyDown(Key::PageUp, Mods::NONE));
+        assert_eq!(w.written(), b"\x1b[5~");
+    }
+
+    #[test]
+    fn a_wheel_notch_is_three_lines() {
+        let mut w = Win::new(30);
+        w.wheel(-jaspe_desktop::WHEEL_NOTCH);
+        assert_eq!(w.first(), "l24");
+        w.wheel(jaspe_desktop::WHEEL_NOTCH);
+        assert_eq!(w.first(), "l27");
+        // Un défilement fin (moins d'une ligne à la fois) s'accumule.
+        for _ in 0..4 {
+            w.wheel(-5);
+        }
+        assert_eq!(w.first(), "l26");
+        w.wheel(i32::MIN);
+        assert_eq!(w.first(), "l0", "borné à l'historique");
+    }
+
+    #[test]
+    fn output_holds_the_view_and_a_key_brings_it_back() {
+        let mut w = Win::new(30);
+        w.shift(Key::PageUp);
+        let before = w.t.extent();
+        w.says(&numbered(30, 40));
+        assert_eq!(w.first(), "l24", "la vue tient");
+        let after = w.t.extent();
+        assert_eq!(after.offset, before.offset);
+        assert_eq!(after.content, before.content + 10, "la barre s'allonge");
+        assert_eq!(w.t.drawn_bar, Some((after, w.t.bar)), "et se redessine");
+        w.input(Input::Text('x'));
+        assert_eq!(w.first(), "l37");
+        w.says(&numbered(40, 50));
+        assert_eq!(w.first(), "l47", "en bas, la vue suit");
+    }
+
+    #[test]
+    fn the_scroll_bar_is_clicked_and_dragged() {
+        let mut w = Win::new(4);
+        w.says("\x1b[3J");
+        assert!(!w.bar_is_drawn(), "rien à défiler, pas de barre");
+        w.says(&numbered(4, 34));
+        assert!(w.bar_is_drawn());
+        let (bottom, last) = (w.first(), w.t.extent().offset);
+        let end = int(w.size.height);
+        // Dans la piste, au-dessus de la poignée : une page.
+        w.input(Input::PointerDown(w.on_bar(2), Button::Primary));
+        w.input(Input::PointerUp(w.on_bar(2), Button::Primary));
+        assert_eq!(w.t.extent().offset, last - 4);
+        w.shift(Key::End);
+        // La poignée, jusqu'en haut puis jusqu'en bas ; le pointeur peut
+        // quitter la barre.
+        w.input(Input::PointerDown(w.on_bar(end - 3), Button::Primary));
+        w.input(Input::PointerMove(Point::new(-50, -50)));
+        assert_eq!(w.t.extent().offset, 0);
+        w.input(Input::PointerMove(Point::new(5, end + 50)));
+        assert_eq!(w.first(), bottom);
+        w.input(Input::PointerUp(Point::new(5, end + 50), Button::Primary));
+        w.input(Input::PointerMove(w.on_bar(2)));
+        assert_eq!(w.first(), bottom, "relâchée, elle ne suit plus");
+        assert_eq!(w.t.selection, None, "la barre ne choisit pas de texte");
+        // Elle reste à la fenêtre quand le programme suit la souris.
+        w.says("\x1b[?1003h\x1b[?1006h");
+        w.input(Input::PointerDown(w.on_bar(2), Button::Primary));
+        w.input(Input::PointerUp(w.on_bar(2), Button::Primary));
+        w.input(Input::PointerDown(w.on_bar(2), Button::Middle));
+        assert!(w.written().is_empty());
+        assert!(w.t.extent().offset < last);
+    }
+
+    #[test]
+    fn the_alt_screen_has_no_history() {
+        let mut w = Win::new(30);
+        w.says("\x1b[?1049h");
+        assert!(!w.bar_is_drawn());
+        w.shift(Key::PageUp);
+        w.shift(Key::Home);
+        assert!(w.written().is_empty());
+        // Comme xterm : trois flèches par cran au programme plein écran.
+        w.wheel(-jaspe_desktop::WHEEL_NOTCH);
+        assert_eq!(w.written(), b"\x1b[A\x1b[A\x1b[A");
+        w.says("\x1b[?1049l");
+        assert_eq!(w.first(), "l27", "la vue n'a pas bougé dessous");
+        assert!(w.bar_is_drawn());
+    }
+
+    #[test]
+    fn a_program_that_tracks_the_mouse_gets_one_report_per_notch() {
+        let mut w = Win::new(30);
+        w.says("\x1b[?1000h\x1b[?1006h");
+        w.wheel(-jaspe_desktop::WHEEL_NOTCH);
+        assert_eq!(w.written(), b"\x1b[<64;2;1M");
+        // Dans l'historique, la souris est à la fenêtre : ce qui est sous
+        // le pointeur n'est pas l'écran du programme.
+        w.shift(Key::PageUp);
+        w.wheel(-jaspe_desktop::WHEEL_NOTCH);
+        assert_eq!(w.first(), "l21");
+        assert!(w.written().is_empty());
+    }
+
+    #[test]
+    fn a_resize_keeps_the_view() {
+        let mut w = Win::new(30);
+        w.shift(Key::PageUp);
+        w.resize(Size::new(MIN.width + 80, MIN.height + 40));
+        assert_eq!(w.first(), "l24");
+        w.resize(MIN);
+        assert_eq!(w.first(), "l24");
+    }
+
+    #[test]
+    fn locking_empties_a_shell_but_not_the_journal() {
+        let mut w = Win::new(30);
+        w.says("\x1b]0;secret.txt\x07");
+        w.shift(Key::PageUp);
+        assert!(w.t.shows_volume());
+        let drawn = w.t.volume_locked(false, &mut w.buffer, Look::default());
+        assert!(drawn.is_empty() && !w.t.term.scrollback().is_empty());
+        let drawn = w.t.volume_locked(true, &mut w.buffer, Look::default());
+        assert_eq!(drawn.size(), w.size, "toute la fenêtre est redessinée");
+        assert!(w.t.term.scrollback().is_empty());
+        assert!(w.t.term.text().iter().all(String::is_empty));
+        assert!(w.t.title.is_empty() && w.t.scratch.is_empty());
+        // Le même titre, redit après, est bien redemandé au bureau.
+        while w.t.request().is_some() {}
+        w.says("\x1b]0;secret.txt\x07");
+        assert_eq!(
+            w.t.request(),
+            Some(ClientRequest::Title(String::from("secret.txt")))
+        );
+
+        let journal = MemoryJournal::new();
+        journal.push_line("basalte");
+        let (mut t, _) = terminal(Box::new(JournalSession::new(Box::new(journal))));
+        t.event(ClientEvent::Resized(w.size), &mut w.buffer, Look::default());
+        assert!(!t.shows_volume());
+        t.volume_locked(true, &mut w.buffer, Look::default());
+        assert!(t.term.text().iter().any(|l| l == "basalte"));
+    }
+
+    /// La borne en octets tient dans une fenêtre très large, où 2 000 lignes
+    /// pèseraient 10 Mio.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "remplit 3 Mio d'historique ; sur l'hôte ; sous Miri, the_history_is_bounded_in_bytes_too (jaspe-vt) parcourt la même borne"
+    )]
+    fn the_history_of_a_wide_window_is_bounded_in_bytes() {
+        let mut w = Win::new(0);
+        w.resize(Size::new(2584, 200));
+        w.says(&numbered(0, 3000));
+        let history = w.t.term.scrollback();
+        assert!(history.bytes() <= HISTORY_BYTES);
+        assert!(history.len() > 500, "{} lignes", history.len());
+        // À l'ouverture, la borne en lignes est atteinte la première.
+        let mut w = Win::new(0);
+        w.resize(SIZE);
+        w.says(&numbered(0, 3000));
+        assert_eq!(w.t.term.scrollback().len(), HISTORY);
     }
 }

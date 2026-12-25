@@ -207,6 +207,14 @@ pub struct Parser {
     utf8: Utf8,
 }
 
+/// La dernière chaîne lue (titre, adresse) reste dans le tampon de
+/// l'analyseur : effacée avec lui.
+impl Drop for Parser {
+    fn drop(&mut self) {
+        jaspe_wipe::zero(&mut self.osc);
+    }
+}
+
 impl Default for Parser {
     fn default() -> Self {
         Self::new()
@@ -355,7 +363,9 @@ impl Parser {
                 self.utf8.need = self.utf8.need.saturating_sub(1);
                 (self.utf8.lower, self.utf8.upper) = (0x80, 0xBF);
                 if self.utf8.need == 0 {
-                    perform.print(char::from_u32(self.utf8.code).unwrap_or('\u{FFFD}'));
+                    // Le caractère ne reste pas dans l'analyseur.
+                    let code = core::mem::take(&mut self.utf8).code;
+                    perform.print(char::from_u32(code).unwrap_or('\u{FFFD}'));
                 }
                 return;
             }

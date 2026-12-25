@@ -9,7 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::cell::{Attrs, Cell};
-use crate::line::Line;
+use crate::line::{Line, move_to_capacity};
 
 /// Largeur en colonnes d'une entrée (jamais une seconde moitié de large).
 fn width_of(cell: &Cell) -> usize {
@@ -32,6 +32,16 @@ struct Logical {
     entries: Vec<Cell>,
     zerowidth: Vec<(usize, String)>,
     cursors: Vec<Option<usize>>,
+}
+
+/// Copie de passage de lignes de l'historique : effacée comme elles.
+impl Drop for Logical {
+    fn drop(&mut self) {
+        jaspe_wipe::overwrite(&mut self.entries);
+        for (_, marks) in self.zerowidth.drain(..) {
+            jaspe_wipe::wipe(&mut marks.into_bytes());
+        }
+    }
 }
 
 impl Logical {
@@ -97,8 +107,10 @@ fn used_width(line: &Line) -> usize {
 }
 
 fn append(logical: &mut Logical, line: &mut Line, row: usize, cursors: &[(usize, usize)]) {
-    if logical.entries.is_empty() {
-        logical.entries.reserve(line.len());
+    let needed = logical.entries.len() + line.len();
+    if needed > logical.entries.capacity() {
+        let capacity = needed.max(logical.entries.capacity() * 2);
+        move_to_capacity(&mut logical.entries, capacity);
     }
     let has_marks = line.has_zerowidth();
     let on_row = cursors.iter().any(|&(r, _)| r == row);
@@ -159,8 +171,8 @@ fn layout(
     // Les bandes vont à la première ligne produite, colonne inchangée.
     let mut col = 0;
     let count = logical.entries.len();
-    let mut marks = logical.zerowidth.into_iter().peekable();
-    for (k, mut cell) in logical.entries.into_iter().enumerate() {
+    let mut marks = logical.zerowidth.iter().peekable();
+    for (k, mut cell) in logical.entries.iter().copied().enumerate() {
         // Un caractère large ne tient pas dans une colonne : il y est réduit.
         let width = width_of(&cell).min(cols);
         if col + width > cols {
@@ -177,7 +189,7 @@ fn layout(
             cell.style.attrs.remove(Attrs::WIDE);
         }
         line.cells_mut()[col] = cell;
-        if marks.peek().is_some_and(|&(i, _)| i == k)
+        if marks.peek().is_some_and(|(i, _)| *i == k)
             && let Some((_, s)) = marks.next()
         {
             for ch in s.chars() {

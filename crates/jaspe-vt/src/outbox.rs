@@ -43,6 +43,16 @@ impl Outbox {
         core::mem::take(&mut self.events)
     }
 
+    /// Oublie ce qui attend ; les textes sont effacés de la mémoire.
+    pub fn forget(&mut self) {
+        for event in self.events.drain(..) {
+            if let TermEvent::Title(text) | TermEvent::SetClipboard(text) = event {
+                jaspe_wipe::wipe(&mut text.into_bytes());
+            }
+        }
+        jaspe_wipe::wipe(&mut self.responses);
+    }
+
     /// Rend et vide les réponses.
     pub fn drain_responses(&mut self) -> Vec<u8> {
         core::mem::take(&mut self.responses)

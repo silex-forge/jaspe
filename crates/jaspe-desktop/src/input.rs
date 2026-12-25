@@ -70,6 +70,11 @@ pub enum DeviceEvent {
     },
 }
 
+/// Ce qu'un cran de molette fait défiler, en pixels : trois lignes de texte
+/// du Terminal (interligne de 20). Le périphérique compte en crans
+/// ([`DeviceEvent::Wheel`]), l'interface en pixels ([`RawInput::Wheel`]).
+pub const WHEEL_NOTCH: i32 = 60;
+
 /// Périphérique d'entrée dont le bureau suit la présence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device {
@@ -312,8 +317,8 @@ impl Devices {
             }),
             DeviceEvent::Wheel { dx, dy } => one(RawInput::Wheel {
                 at: self.pointer,
-                dx,
-                dy,
+                dx: dx.saturating_mul(WHEEL_NOTCH),
+                dy: dy.saturating_mul(WHEEL_NOTCH),
             }),
             DeviceEvent::KeyboardLost
             | DeviceEvent::Presence {

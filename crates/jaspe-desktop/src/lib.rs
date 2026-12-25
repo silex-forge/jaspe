@@ -37,7 +37,7 @@ pub use desktop::{
     RenderStats, SCALE_STEP, Screen, WindowSpec, fit_scale, scale_for,
 };
 pub use input::{
-    Device, DeviceEvent, Devices, Inputs, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS,
+    Device, DeviceEvent, Devices, Inputs, Layout, REPEAT_DELAY_MS, REPEAT_INTERVAL_MS, WHEEL_NOTCH,
 };
 pub use jaspe_geom::Scale;
 pub use jaspe_gpu::CURSOR_SIDE;

@@ -36,6 +36,13 @@ pub trait TermSession {
     fn resize(&mut self, size: GridSize);
     /// Le programme a fini : plus rien à lire, rien à lui écrire.
     fn ended(&self) -> bool;
+    /// Ce que la fenêtre montre peut-il venir du volume des fichiers ? Si
+    /// oui, écran et historique sont effacés de la mémoire quand il se
+    /// verrouille ([`jaspe_desktop::Client::volume_locked`]). Par défaut :
+    /// oui, un shell lit les fichiers.
+    fn shows_volume(&self) -> bool {
+        true
+    }
 }
 
 /// Octets en attente d'une session d'écho, au plus : au-delà, ce qui est
@@ -285,6 +292,11 @@ impl TermSession for JournalSession {
     fn resize(&mut self, _size: GridSize) {}
 
     fn ended(&self) -> bool {
+        false
+    }
+
+    /// Le journal n'est pas sur le volume : il reste lisible verrouillé.
+    fn shows_volume(&self) -> bool {
         false
     }
 }

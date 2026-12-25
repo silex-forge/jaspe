@@ -15,12 +15,16 @@ use crate::tabs::TabStops;
 impl Term {
     /// Nouvelle taille en cellules. Un changement de largeur redécoupe l'écran
     /// principal et son historique (reflow) ; sinon les lignes sont seulement
-    /// complétées ou tronquées.
+    /// complétées ou tronquées. Une vue remontée dans l'historique garde sa
+    /// première ligne ; une vue en bas y reste.
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let cols = cols.max(1);
         let rows = rows.max(1);
         let template = Cell::default();
         let old_rows = self.rows();
+        // Première ligne de la vue, comptée depuis le haut de l'historique.
+        let scrolled = self.display_offset > 0;
+        let top = scrolled.then(|| self.scrollback.len().saturating_sub(self.display_offset));
         let mut reflowed_cursor = None;
         let mut reflowed_saved = None;
         if cols != self.cols() {
@@ -29,26 +33,30 @@ impl Term {
             // le curseur vivant et celui de DECSC suivent tous deux leur caractère.
             if self.modes.alt_screen {
                 let saved = self.saved_cursor.cursor;
-                reflowed_saved = self.reflow_primary(cols, rows, &[saved])[0];
+                reflowed_saved = self.reflow_primary(cols, rows, &[saved], top)[0];
             } else {
                 let cursors = [self.cursor, self.saved_cursor.cursor];
-                let moved = self.reflow_primary(cols, rows, &cursors);
+                let moved = self.reflow_primary(cols, rows, &cursors, top);
                 (reflowed_cursor, reflowed_saved) = (moved[0], moved[1]);
             }
         } else {
             self.scrollback.resize_lines(cols, template);
             if !self.modes.alt_screen && rows < old_rows {
-                self.shrink_rows_into_history(rows, template);
+                let pushed = self.shrink_rows_into_history(rows, template);
+                if scrolled {
+                    self.display_offset += pushed;
+                }
             }
             self.grid.resize(cols, rows, template);
             if !self.modes.alt_screen && rows > old_rows {
-                self.grow_rows_from_history(rows - old_rows, template);
+                let pulled = self.grow_rows_from_history(rows - old_rows, template);
+                self.display_offset = self.display_offset.saturating_sub(pulled);
             }
         }
         self.alt_grid.resize(cols, rows, template);
         self.region = ScrollRegion::full(rows);
         self.tabs = TabStops::new(cols);
-        self.display_offset = 0;
+        self.display_offset = self.display_offset.min(self.scrollback.len());
         self.cursor.clamp(cols, rows);
         self.saved_cursor.cursor.clamp(cols, rows);
         self.saved_cursor_alt.cursor.clamp(cols, rows);
@@ -65,11 +73,14 @@ impl Term {
     /// pour chaque curseur, sa nouvelle position (ligne, colonne) dans la grille.
     /// Le premier curseur (le vivant) borne les rangées reprises ; un suivant
     /// au-delà, comme un DECSC périmé, rend `None` et sera seulement borné.
+    /// `top`, la première ligne d'une vue remontée, est suivie de même : le
+    /// décalage de la vue en sort juste.
     fn reflow_primary(
         &mut self,
         cols: usize,
         rows: usize,
         cursors: &[Cursor],
+        top: Option<usize>,
     ) -> Vec<Option<(usize, usize)>> {
         let mut lines = self.scrollback.drain_all();
         let history = lines.len();
@@ -85,8 +96,10 @@ impl Term {
             .iter()
             .filter(|c| c.row < used)
             .map(|c| (history + c.row, c.col + usize::from(c.pending_wrap)))
+            .chain(top.map(|row| (row, 0)))
             .collect();
-        let (mut lines, moved) = reflow(lines, &positions, cols);
+        let (mut lines, mut moved) = reflow(lines, &positions, cols);
+        let top = top.and_then(|_| moved.pop().flatten());
         // Les curseurs hors des rangées reprises n'ont pas de position.
         let mut moved_iter = moved.into_iter();
         let moved: Vec<_> = cursors
@@ -103,6 +116,7 @@ impl Term {
         // un curseur était plus haut, il reste en haut de l'écran (l'application
         // qui l'y a mis redessine à la réception du nouveau format).
         let start = lines.len().saturating_sub(rows);
+        self.display_offset = top.map_or(0, |(row, _)| start.saturating_sub(row));
         let kept = whole_lines_start(&lines[..start], self.scrollback.max_lines());
         let mut rest = lines.split_off(start);
         self.scrollback.extend(lines.split_off(kept));
@@ -115,10 +129,11 @@ impl Term {
     }
 
     /// Avant de tronquer le bas de l'écran, pousse assez de lignes du haut dans
-    /// l'historique pour que la ligne du curseur reste visible.
-    fn shrink_rows_into_history(&mut self, rows: usize, template: Cell) {
+    /// l'historique pour que la ligne du curseur reste visible ; rend leur
+    /// nombre.
+    fn shrink_rows_into_history(&mut self, rows: usize, template: Cell) -> usize {
         if self.cursor.row < rows {
-            return;
+            return 0;
         }
         let k = self.cursor.row + 1 - rows;
         let old_bottom = self.rows() - 1;
@@ -126,14 +141,15 @@ impl Term {
         self.scrollback.extend(evicted);
         self.cursor.row -= k;
         self.saved_cursor.cursor.row = self.saved_cursor.cursor.row.saturating_sub(k);
+        k
     }
 
     /// Après agrandissement, rapatrie depuis l'historique autant de lignes que
-    /// de rangées gagnées, au-dessus du contenu existant.
-    fn grow_rows_from_history(&mut self, gained: usize, template: Cell) {
+    /// de rangées gagnées, au-dessus du contenu existant ; rend leur nombre.
+    fn grow_rows_from_history(&mut self, gained: usize, template: Cell) -> usize {
         let k = gained.min(self.scrollback.len());
         if k == 0 {
-            return;
+            return 0;
         }
         let bottom = self.rows() - 1;
         self.grid.scroll_down(0, bottom, k, template);
@@ -144,6 +160,7 @@ impl Term {
         }
         self.cursor.row += k;
         self.saved_cursor.cursor.row += k;
+        k
     }
 }
 

@@ -33,6 +33,13 @@ pub struct Snapshot {
     pub links: Arc<LinkTable>,
 }
 
+/// Le titre d'un programme peut nommer un fichier : effacé, comme les lignes.
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        jaspe_wipe::wipe(&mut core::mem::take(&mut self.title).into_bytes());
+    }
+}
+
 impl Snapshot {
     /// Adresse du lien `id`.
     pub fn link_uri(&self, id: LinkId) -> Option<&str> {

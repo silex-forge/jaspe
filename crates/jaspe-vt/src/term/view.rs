@@ -13,8 +13,12 @@ impl Term {
         self.display_offset
     }
 
-    /// Décale l'affichage vers l'historique (`delta > 0`) ou vers l'écran vivant.
+    /// Décale l'affichage vers l'historique (`delta > 0`) ou vers l'écran
+    /// vivant. Sans effet dans l'écran alternatif, qui n'a pas d'historique.
     pub fn scroll_display(&mut self, delta: isize) {
+        if self.modes.alt_screen {
+            return;
+        }
         let max = self.scrollback.len();
         let current = isize::try_from(self.display_offset).unwrap_or(isize::MAX);
         let wanted = current.saturating_add(delta).max(0);
@@ -131,13 +135,21 @@ mod tests {
         assert_eq!(visible(&t), vec!["z"]);
     }
 
+    /// L'écran alternatif n'a pas d'historique : y faire défiler ne
+    /// déplace pas, sans le montrer, la vue de l'écran principal.
     #[test]
-    fn resize_and_reset_return_display_to_bottom() {
+    fn scrolling_the_alt_screen_moves_nothing() {
         let mut t = term(3, 1);
-        feed(&mut t, "a\r\nb");
+        feed(&mut t, "a\r\nb\r\nc\x1b[?1049h");
         t.scroll_display(1);
-        t.resize(4, 1);
         assert_eq!(t.display_offset(), 0);
+        feed(&mut t, "\x1b[?1049l");
+        assert_eq!(visible(&t), vec!["c"]);
+    }
+
+    #[test]
+    fn reset_returns_display_to_bottom() {
+        let mut t = term(3, 1);
         feed(&mut t, "c\r\nd");
         t.scroll_display(1);
         feed(&mut t, "\x1bc");

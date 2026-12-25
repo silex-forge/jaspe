@@ -277,3 +277,73 @@ fn resize_and_reflow_keep_links() {
         .count();
     assert_eq!(linked, 8);
 }
+
+/// Première ligne en vue, sans blancs de fin.
+fn first_shown(t: &crate::term::Term) -> String {
+    t.snapshot().lines[0].text().trim_end().to_string()
+}
+
+/// Dix lignes « l0 » à « l9 » dans quatre rangées : six en historique.
+fn ten_lines(cols: usize) -> crate::term::Term {
+    let mut t = term(cols, 4);
+    for i in 0..10 {
+        feed(&mut t, &format!("l{i}{}", if i < 9 { "\r\n" } else { "" }));
+    }
+    assert_eq!(t.scrollback().len(), 6);
+    t
+}
+
+#[test]
+fn the_view_keeps_its_first_line_when_the_height_changes() {
+    let mut t = ten_lines(10);
+    t.scroll_display(4);
+    assert_eq!(first_shown(&t), "l2");
+    t.resize(10, 3);
+    assert_eq!(first_shown(&t), "l2", "moins de rangées");
+    t.resize(10, 5);
+    assert_eq!(first_shown(&t), "l2", "plus de rangées");
+    // Plus rien au-dessous : la vue touche l'écran vivant.
+    t.resize(10, 9);
+    assert_eq!(t.display_offset(), 0);
+}
+
+#[test]
+fn the_view_keeps_its_first_line_when_the_width_changes() {
+    let mut t = term(10, 2);
+    feed(
+        &mut t,
+        "0123456789ABCDEFGHIJ\r\nun\r\ndeux\r\ntrois\r\nquatre",
+    );
+    t.scroll_display(2);
+    assert_eq!(first_shown(&t), "un");
+    t.resize(5, 2);
+    assert_eq!(first_shown(&t), "un", "plus étroit");
+    t.resize(20, 2);
+    assert_eq!(first_shown(&t), "un", "plus large");
+    // Au milieu d'une ligne enroulée : la même suite de texte reste en vue.
+    let mut t = term(10, 2);
+    feed(&mut t, "0123456789ABCDEFGHIJ\r\nun\r\ndeux\r\ntrois");
+    t.scroll_display(2);
+    assert_eq!(first_shown(&t), "ABCDEFGHIJ");
+    t.resize(5, 2);
+    assert_eq!(first_shown(&t), "ABCDE");
+}
+
+#[test]
+fn a_view_at_the_bottom_stays_there_through_a_resize() {
+    for (cols, rows) in [(10, 2), (10, 8), (5, 4), (20, 4)] {
+        let mut t = ten_lines(10);
+        t.resize(cols, rows);
+        assert_eq!(t.display_offset(), 0, "{cols} × {rows}");
+    }
+}
+
+#[test]
+fn a_resize_under_the_alt_screen_keeps_the_scrolled_view() {
+    let mut t = ten_lines(10);
+    t.scroll_display(4);
+    feed(&mut t, "\x1b[?1049h");
+    t.resize(8, 4);
+    feed(&mut t, "\x1b[?1049l");
+    assert_eq!(first_shown(&t), "l2");
+}

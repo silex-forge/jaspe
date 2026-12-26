@@ -120,6 +120,18 @@ impl Line {
         size_of::<Self>() + self.cells.capacity() * size_of::<Cell>() + marks
     }
 
+    /// Les combinants de chaque cellule qui en porte, de gauche à droite.
+    pub fn marks(&self) -> impl Iterator<Item = &str> {
+        self.zerowidth.values().map(|m| m.0.as_str())
+    }
+
+    /// Octets des tampons de la ligne, à leur capacité : ses cellules, et le
+    /// texte des combinants, sans la table qui les range.
+    pub fn buffers(&self) -> usize {
+        let marks: usize = self.zerowidth.values().map(|m| m.0.capacity()).sum();
+        self.cells.capacity() * size_of::<Cell>() + marks
+    }
+
     /// Ce que [`Line::bytes`] rend au plus pour `cols` cellules : la ligne
     /// elle-même, ses cellules (le tampon n'a jamais plus de places que la
     /// ligne de cellules : [`Line::resize`]), et sur chacune

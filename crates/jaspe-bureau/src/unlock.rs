@@ -98,8 +98,9 @@ impl Screen {
     pub(crate) const fn sizes(self) -> (Size, Size) {
         let height = match self {
             Self::Phrase | Self::Recovery => 248_u32,
-            Self::Change => 352,
-            Self::Renew | Self::Note(_) => 336,
+            // La même fenêtre passe de l'un à l'autre.
+            Self::Change | Self::Renew => 352,
+            Self::Note(_) => 336,
             Self::Choose => 384,
             Self::Changed(Outcome::Settled) => 168,
             Self::Changed(_) | Self::NoKey => 188,
@@ -156,6 +157,8 @@ pub(crate) struct UnlockApp {
     wake: Wake,
     /// Son numéro auprès du coffre.
     owner: u32,
+    /// Le rang de l'application dont c'est la fenêtre.
+    rank: usize,
     /// Vrai tant qu'une demande attend : le bureau se réveille sans
     /// attendre un événement.
     busy: Flag,
@@ -185,6 +188,9 @@ const CUT_ACTIVATION: &str = "La protection a été interrompue et la clé de se
 /// Le service n'a ni répondu ni abandonné : aucune autre demande ne part.
 /// Une seule ligne, comme le suivant : la fenêtre a la hauteur d'une.
 const STUCK: &str = "Le service n'a pas répondu. Patientez ; si cela dure, redémarrez.";
+
+/// Une autre fenêtre montre une clé neuve, ou l'issue d'un changement.
+const UNREAD: &str = "Terminez d'abord la fenêtre qui montre le changement précédent.";
 
 /// Le service a refusé de verrouiller, puis d'ouvrir : le bureau reste fermé.
 const DEAD_END: &str = "Le service refuse de verrouiller et d'ouvrir. Redémarrez la machine.";
@@ -387,17 +393,10 @@ impl Drop for UnlockApp {
 }
 
 /// Les groupes de la clé de secours, quatre par ligne.
-pub(crate) fn key_rows(key: &[u8]) -> Vec<Vec<Vec<u8>>> {
-    let mut rows: Vec<Vec<Vec<u8>>> = Vec::new();
-    for (i, group) in key.split(|b| *b == b'-').enumerate() {
-        if i % 4 == 0 {
-            rows.push(Vec::new());
-        }
-        if let Some(row) = rows.last_mut() {
-            row.push(group.to_vec());
-        }
-    }
-    rows
+/// Sans copie : rien à effacer si la mise en page échoue.
+fn key_rows(key: &[u8]) -> Vec<Vec<&[u8]>> {
+    let groups: Vec<&[u8]> = key.split(|b| *b == b'-').collect();
+    groups.chunks(4).map(<[&[u8]]>::to_vec).collect()
 }
 
 /// Largeur de la case d'un groupe de la clé (px) : les groupes se posent
@@ -451,6 +450,7 @@ impl UnlockApp {
             settings,
             busy: Flag::new(Rc::clone(&wake.asking)),
             owner,
+            rank: UNLOCK,
             wake,
             attempted: false,
             status: None,
@@ -486,8 +486,12 @@ impl UnlockApp {
         };
         let mut app =
             Self::open(ui, keys, KeyState::Locked, wake, settings)?.ok_or(UiError::Exhausted)?;
+        app.rank = SECURITY;
         if unread.is_some() {
-            app.vault().read(app.owner);
+            app.vault().read(app.owner, SECURITY);
+        }
+        if matches!(ask, Screen::Change | Screen::Renew) {
+            app.wake.secure.set(ask);
         }
         app.screen = unread.unwrap_or(ask);
         app.rebuild(ui);
@@ -530,8 +534,13 @@ impl UnlockApp {
     fn rebuild(&mut self, ui: &mut Ui<'static, 'static>) {
         self.clear(ui);
         // Un budget épuisé laisse un écran à moitié bâti : la fenêtre se
-        // ferme par « Plus tard » ou Échap, rien n'est perdu.
-        let _ = self.build(ui);
+        // ferme par « Plus tard » ou Échap, rien n'est perdu. Une issue, que
+        // seul « Terminer » referme, est rendue : le bureau la rouvrira.
+        if self.build(ui).is_err() && self.screen.is_notice() {
+            self.clear(ui);
+            self.vault().leave(self.owner);
+            self.asks.push(ClientRequest::Close);
+        }
     }
 
     fn build(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
@@ -805,17 +814,16 @@ impl UnlockApp {
     fn show_key(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
         let root = ui.root();
         let group = stack(ui, root, Axis::Vertical, Space::Xs)?;
-        let rows = match self.vault().notice() {
+        let vault = self.wake.vault.borrow();
+        let rows = match vault.notice() {
             Some(Notice::Key(key, _)) => key_rows(key),
             _ => Vec::new(),
         };
-        for mut row in rows {
+        for row in rows {
             let line = stack(ui, group, Axis::Horizontal, Space::S)?;
-            for part in &mut row {
+            for part in row {
                 let text = core::str::from_utf8(part).unwrap_or("");
-                let id = Label::add(ui, line, text, font::CODE, Token::Texte);
-                wipe(part);
-                let id = id?;
+                let id = Label::add(ui, line, text, font::CODE, Token::Texte)?;
                 let mut style = ui.style(id)?;
                 style.width = Dim::Px(Fixed::from_int(GROUP_WIDTH));
                 ui.set_style(id, style)?;
@@ -1044,6 +1052,10 @@ impl UnlockApp {
             self.say(ui, if stuck { STUCK } else { KeysError::Busy.text() });
             return;
         }
+        if job.changes() && self.vault().notice().is_some() {
+            self.unread(ui);
+            return;
+        }
         self.job = Some(job);
         self.armed = false;
         self.busy.set(true);
@@ -1052,6 +1064,13 @@ impl UnlockApp {
             set_label(ui, id, text);
         }
         self.enable(ui, false);
+    }
+
+    /// Une issue attend d'être lue : le dit, et ramène devant la fenêtre qui
+    /// la montre.
+    fn unread(&mut self, ui: &mut Ui<'static, 'static>) {
+        self.say(ui, UNREAD);
+        self.asks.push(ClientRequest::Launch(SECURITY));
     }
 
     /// Champs et boutons actifs, ou inactifs le temps d'une demande.
@@ -1112,10 +1131,15 @@ impl UnlockApp {
                 self.send(job, KeysCall::NewRecovery(&phrase))
             }
         };
-        if let Some(settled) = settled {
-            self.wake.settled(settled, self.settings.as_ref());
-        }
-        let answer = self.vault().take(self.owner);
+        let answer = match settled {
+            Ok(settled) => {
+                if let Some(settled) = settled {
+                    self.wake.settled(settled, self.settings.as_ref());
+                }
+                self.vault().take(self.owner)
+            }
+            Err(refused) => Some(refused),
+        };
         match answer {
             Some(answer) => self.answered(ui, answer),
             None => {
@@ -1130,7 +1154,7 @@ impl UnlockApp {
         }
     }
 
-    fn send(&self, job: Job, call: KeysCall<'_>) -> Option<Settled> {
+    fn send(&self, job: Job, call: KeysCall<'_>) -> Result<Option<Settled>, Answer> {
         self.vault()
             .send(&self.keys, self.owner, job, call, self.wake.clock.get())
     }
@@ -1164,6 +1188,25 @@ impl UnlockApp {
             && self.vault().closed()
     }
 
+    /// La fenêtre « Sécurité », à la saisie, sans demande en cours.
+    fn idle_security(&self) -> bool {
+        self.rank == SECURITY
+            && matches!(self.screen, Screen::Change | Screen::Renew)
+            && !self.waiting
+            && self.job.is_none()
+            && !self.asks.contains(&ClientRequest::Close)
+    }
+
+    /// L'issue montrée se lit, puis se dit lue.
+    fn insist(&mut self, ui: &mut Ui<'static, 'static>) {
+        let text = if matches!(self.screen, Screen::Note(_)) {
+            "Cochez la case, puis terminez : la clé ne sera plus affichée."
+        } else {
+            "Lisez, puis choisissez « Terminer »."
+        };
+        self.say(ui, text);
+    }
+
     /// Ce que dit la fenêtre quand le service n'a pas répondu à temps.
     const fn silence(job: Job) -> &'static str {
         match job {
@@ -1194,19 +1237,23 @@ impl UnlockApp {
                 let screen = self.vault().notice().map(Screen::of);
                 match screen {
                     // La confirmation est une fenêtre à sa propre hauteur : la
-                    // taille d'une fenêtre ne se donne qu'à son ouverture. Si
-                    // elle est refusée, le bureau la rouvrira.
+                    // taille d'une fenêtre ne se donne qu'à son ouverture. Le
+                    // bureau l'ouvre dès que celle-ci est partie.
                     Some(Screen::Changed(_)) if !self.screen.is_notice() => {
-                        self.asks.push(ClientRequest::Launch(SECURITY));
                         self.asks.push(ClientRequest::Close);
                     }
                     Some(screen) => {
-                        self.vault().read(self.owner);
+                        self.vault().read(self.owner, self.rank);
                         self.screen = screen;
                         self.rebuild(ui);
                     }
                     None => {}
                 }
+                return;
+            }
+            Answer::Unread => {
+                self.enable(ui, true);
+                self.unread(ui);
                 return;
             }
             Answer::Overtaken => "Verrouillé entre-temps. Saisissez à nouveau.",
@@ -1360,6 +1407,25 @@ impl App for UnlockApp {
             self.asks.push(ClientRequest::Close);
             return true;
         }
+        if self.vault().nudged(self.owner) {
+            self.insist(ui);
+            return true;
+        }
+        if self.idle_security() {
+            // La fenêtre « Sécurité » est unique : une issue que personne ne
+            // montre lui revient, comme l'écran que Réglages demande.
+            if self.vault().unread() {
+                self.answered(ui, Answer::Notice);
+                return true;
+            }
+            let asked = self.wake.secure.get();
+            if asked != self.screen {
+                self.hush(ui);
+                self.screen = asked;
+                self.rebuild(ui);
+                return true;
+            }
+        }
         let Some(job) = self.job else {
             return false;
         };
@@ -1383,12 +1449,7 @@ impl App for UnlockApp {
             return false;
         }
         if self.screen.is_notice() {
-            let text = if matches!(self.screen, Screen::Note(_)) {
-                "Cochez la case, puis terminez : la clé ne sera plus affichée."
-            } else {
-                "Lisez, puis choisissez « Terminer »."
-            };
-            self.say(ui, text);
+            self.insist(ui);
             return false;
         }
         self.hush(ui);
@@ -1397,7 +1458,7 @@ impl App for UnlockApp {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -1410,7 +1471,7 @@ mod tests {
 
     /// Les polices vivent dans un `static` : atteignables à la fin, Miri
     /// n'y voit pas de fuite.
-    fn fonts() -> Fonts<'static, 'static> {
+    pub(crate) fn fonts() -> Fonts<'static, 'static> {
         static FONTS: OnceLock<(Vec<Font<'static>>, Vec<Font<'static>>)> = OnceLock::new();
         let (regular, strong) = FONTS.get_or_init(|| {
             let font = Font::parse(crate::FONT).unwrap();
@@ -1508,6 +1569,16 @@ mod tests {
         fn lock(&self) {
             let keys: Rc<RefCell<dyn Keys>> = self.keys.clone();
             self.wake.vault.borrow_mut().ask(&keys);
+        }
+
+        /// La fenêtre montre-t-elle tous les groupes de `key` ?
+        fn shows(&mut self, key: &[u8]) -> bool {
+            let mut tree = alloc::string::String::new();
+            let mut work = self.ui.default_work();
+            self.ui.frame(Size::new(520, 336), &mut work).unwrap();
+            self.ui.write_tree(&mut tree).unwrap();
+            let mut groups = core::str::from_utf8(key).unwrap().split('-');
+            matches!(self.app.screen(), Screen::Note(_)) && groups.all(|g| tree.contains(g))
         }
 
         /// La clé de secours à noter.
@@ -2001,10 +2072,8 @@ mod tests {
         assert!(b.busy());
         b.wake.clock.set(Some(5 + REPLY_DEADLINE_MS));
         assert!(b.turn());
-        assert_eq!(
-            b.asked(),
-            [ClientRequest::Launch(SECURITY), ClientRequest::Close]
-        );
+        // Elle se ferme ; le bureau ouvre la confirmation, qui attend.
+        assert_eq!(b.asked(), [ClientRequest::Close]);
         let (keys, wake) = (b.keys.clone(), b.wake.clone());
         drop(b);
         let next = security_on(keys, Screen::Change, wake);
@@ -2225,10 +2294,8 @@ mod tests {
             b.key(Key::Enter);
         }
         b.settle();
-        assert_eq!(
-            b.asked(),
-            [ClientRequest::Launch(SECURITY), ClientRequest::Close]
-        );
+        // Elle se ferme ; le bureau ouvre la confirmation, qui attend.
+        assert_eq!(b.asked(), [ClientRequest::Close]);
         assert!(b.wake.vault.borrow().unread());
     }
 
@@ -2355,10 +2422,8 @@ mod tests {
         for _ in 0..8 {
             b.turn();
         }
-        assert_eq!(
-            b.asked(),
-            [ClientRequest::Launch(SECURITY), ClientRequest::Close]
-        );
+        // Elle se ferme ; le bureau ouvre la confirmation, qui attend.
+        assert_eq!(b.asked(), [ClientRequest::Close]);
         assert!(
             b.wake.vault.borrow().unread(),
             "à lire, volume fermé ou non"
@@ -2490,10 +2555,8 @@ mod tests {
         assert_eq!(b.keys.borrow().recovery_text(), SAMPLE_RECOVERY.as_bytes());
         // La confirmation est une fenêtre neuve à sa hauteur, la fenêtre de
         // saisie se ferme (sa taille ne se donne qu'à l'ouverture).
-        assert_eq!(
-            b.asked(),
-            [ClientRequest::Launch(SECURITY), ClientRequest::Close]
-        );
+        // Elle se ferme ; le bureau ouvre la confirmation, qui attend.
+        assert_eq!(b.asked(), [ClientRequest::Close]);
         // Rien de ce qui a été tapé ne reste : chaque tampon est à zéro.
         let seen = b.app.zeroed.borrow().clone();
         assert!(!seen.is_empty());
@@ -2673,6 +2736,109 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Deux dialogues ouverts, l'un montrant une clé neuve : l'autre ne lance
+    /// ni rotation ni changement de phrase tant qu'elle n'est pas notée, dans
+    /// quelque ordre que le bureau les consulte. La clé montrée reste la
+    /// même, et aucun des deux n'attend sans fin.
+    fn a_key_is_kept(screen: Screen, first_reads_first: bool) {
+        let keys = MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY);
+        let mut a = security(keys, Screen::Renew);
+        a.type_text("pierre à feu");
+        a.key(Key::Enter);
+        a.settle();
+        let key = a.key_shown();
+        assert!(!key.is_empty());
+        let mut b = security_on(a.keys.clone(), screen, a.wake.clone());
+        let texts: &[&str] = match screen {
+            Screen::Renew => &["pierre à feu"],
+            _ => &["pierre à feu", "une phrase neuve", "une phrase neuve"],
+        };
+        for text in texts {
+            b.type_text(text);
+            b.key(Key::Enter);
+        }
+        for _ in 0..3 {
+            if first_reads_first {
+                a.turn();
+                b.turn();
+            } else {
+                b.turn();
+                a.turn();
+            }
+        }
+        assert_eq!(a.key_shown(), key, "{screen:?}");
+        assert!(a.shows(&key) && !b.shows(&key), "{screen:?}");
+        assert_eq!(a.keys.borrow().recovery_text(), key, "elle vaut encore");
+        assert!(a.keys.borrow().phrase_is("pierre à feu"));
+        assert!(said(&b).contains("Terminez d'abord"), "{}", said(&b));
+        assert!(b.app.close(&mut b.ui), "rien ne l'attend");
+        // Notée, elle laisse partir la suivante.
+        a.app.finish(&mut a.ui);
+        assert!(a.key_shown().is_empty());
+    }
+
+    #[test]
+    fn a_new_key_waiting_to_be_noted_is_never_replaced() {
+        a_key_is_kept(Screen::Renew, true);
+    }
+
+    #[test]
+    fn a_new_key_is_never_replaced_whoever_reads_first() {
+        a_key_is_kept(Screen::Renew, false);
+    }
+
+    #[test]
+    fn no_phrase_changes_while_a_new_key_waits() {
+        a_key_is_kept(Screen::Change, true);
+    }
+
+    #[test]
+    fn no_phrase_changes_while_a_new_key_waits_whoever_reads_first() {
+        a_key_is_kept(Screen::Change, false);
+    }
+
+    /// Les deux demandes validées dans le même tour, avant qu'aucune issue
+    /// n'existe : la première part, la seconde est refusée, dans les deux
+    /// ordres, et la seule clé montrée est celle qui vaut.
+    fn one_key_of_two(first_reads_first: bool) {
+        let keys = MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY);
+        let mut a = security(keys, Screen::Renew);
+        let mut b = security_on(a.keys.clone(), Screen::Renew, a.wake.clone());
+        for bench in [&mut a, &mut b] {
+            bench.type_text("pierre à feu");
+            bench.key(Key::Enter);
+        }
+        for _ in 0..4 {
+            if first_reads_first {
+                a.turn();
+                b.turn();
+            } else {
+                b.turn();
+                a.turn();
+            }
+        }
+        let (winner, loser) = if first_reads_first {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        let key = winner.keys.borrow().recovery_text().to_vec();
+        assert_eq!(winner.key_shown(), key);
+        assert!(winner.shows(&key) && !loser.shows(&key));
+        assert!(said(loser).contains("Terminez d'abord"), "{}", said(loser));
+        assert!(loser.app.close(&mut loser.ui), "rien ne l'attend");
+    }
+
+    #[test]
+    fn two_requests_in_the_same_turn_leave_one_key() {
+        one_key_of_two(true);
+    }
+
+    #[test]
+    fn two_requests_in_the_same_turn_leave_one_key_in_the_other_order() {
+        one_key_of_two(false);
     }
 
     /// Une clé neuve dont le disque n'a pas confirmé l'inscription est

@@ -73,8 +73,13 @@ pub enum FilesError {
     NoEntropy,
     /// Nom ou chemin hors des règles.
     BadName,
-    /// Le service ne répond pas, ou répond n'importe quoi.
+    /// Le service ne répond pas, ou répond n'importe quoi : rien n'a été
+    /// fait.
     Unavailable,
+    /// Un changement est parti et sa réponse n'est pas venue à temps : il a
+    /// peut-être eu lieu, en entier ou non. **Ni une réussite ni un échec.**
+    /// Une lecture sans réponse rend [`FilesError::Unavailable`].
+    Unconfirmed,
 }
 
 impl FilesError {
@@ -99,6 +104,10 @@ impl FilesError {
             }
             Self::BadName => "Nom refusé : ni vide, ni « / », ni « . », ni « .. ».",
             Self::Unavailable => "Le service de fichiers ne répond pas.",
+            Self::Unconfirmed => {
+                "Pas de réponse à temps : le changement a peut-être eu lieu. \
+                 Vérifiez avant de recommencer."
+            }
         }
     }
 }

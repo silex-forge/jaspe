@@ -49,6 +49,8 @@ pub(crate) const MIN: Size = Size::new(300, 260);
 pub(crate) const MAX_LINES: usize = 4096;
 
 const UNTITLED: &str = "Sans titre";
+/// Ni « enregistré » ni « pas enregistré » : le document reste modifié.
+const UNCONFIRMED: &str = "Enregistrement non confirmé : il a peut-être eu lieu. Vérifiez le fichier avant de recommencer.";
 const NO_SERVICE: &str = "Aucun service de fichiers : le texte reste dans cette fenêtre.";
 
 /// Un chemin que le champ attend.
@@ -486,7 +488,11 @@ impl Notes {
                 // document reste « modifié ».
                 self.dirty = true;
                 self.mark(ui);
-                self.say(ui, &format!("Pas enregistré. {}", e.text()));
+                if e == FilesError::Unconfirmed {
+                    self.say(ui, UNCONFIRMED);
+                } else {
+                    self.say(ui, &format!("Pas enregistré. {}", e.text()));
+                }
                 false
             }
         }
@@ -761,5 +767,44 @@ impl App for Notes {
 
     fn request(&mut self) -> Option<ClientRequest> {
         (!self.asks.is_empty()).then(|| self.asks.remove(0))
+    }
+}
+
+/// Une interface vide, pour les essais des applications.
+#[cfg(test)]
+pub(crate) fn bench() -> Ui<'static, 'static> {
+    let fonts = crate::unlock::tests::fonts();
+    let mut ui = Ui::new(fonts, Style::new(Kind::Stack(Axis::Vertical))).unwrap();
+    ui.set_atlas(jaspe_icons::Atlas::parse(jaspe_iconpark::ATLAS).unwrap());
+    ui
+}
+
+/// Ce que dit le texte `label`.
+#[cfg(test)]
+pub(crate) fn read(ui: &Ui<'static, 'static>, label: WidgetId) -> String {
+    let text = ui.get::<Label>(label).unwrap().text();
+    String::from(core::str::from_utf8(ui.texts().get(text).unwrap()).unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::MemoryFiles;
+
+    /// Un enregistrement sans réponse n'est dit ni fait ni manqué ; le
+    /// document reste modifié, et le suivant l'enregistre.
+    #[test]
+    fn a_save_without_an_answer_is_said_unconfirmed() {
+        let files = Rc::new(RefCell::new(MemoryFiles::new()));
+        files.borrow_mut().set_unanswered(true);
+        let mut ui = bench();
+        let mut app = Notes::open(&mut ui, Some(files.clone()), None).unwrap();
+        app.lines.push(String::from("pain"));
+        assert!(!app.store(&mut ui, "a.txt"));
+        assert_eq!(read(&ui, app.status), UNCONFIRMED);
+        assert!(app.dirty);
+        files.borrow_mut().set_unanswered(false);
+        assert!(app.store(&mut ui, "a.txt"));
+        assert!(!app.dirty && read(&ui, app.status).starts_with("Enregistré"));
     }
 }

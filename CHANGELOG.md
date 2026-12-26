@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.82.0 — 2026-12-26 · « Une clé à la fois »
+
+Sujet sensible (clé de secours neuve). Suites de la relecture de l'assemblage. Version mineure : l'interface publique s'étend, et un `match` exhaustif sur `FilesError` a un cas de plus.
+
+- **Une clé de secours neuve n'est plus jamais remplacée avant d'être notée.** Tant qu'une clé ou l'issue d'un changement attend « Terminer », aucune rotation, aucun changement de phrase, aucune protection ne part : la fenêtre qui la montre revient devant et dit quoi faire. Avant, une seconde fenêtre pouvait l'écraser, et l'une des deux attendait sans fin.
+- **Chaque issue porte un numéro et n'a qu'un lecteur** : une réponse va à la fenêtre qui l'attend, et seule la fenêtre qui montre une issue peut l'oublier. « Sécurité » n'a plus qu'une fenêtre.
+- **Une place toujours gardée** : les surfaces du système ont quatre places à elles, au-delà des 64 des applications. La clé se montre même quand toutes sont prises.
+- **Mise en page impossible** (mémoire de la fenêtre épuisée) : la fenêtre de la clé se ferme et le bureau la rouvre, au lieu de rester vide sans pouvoir se fermer. Les groupes de la clé ne sont plus copiés pour être affichés.
+- **Changement sans réponse** : Notes, Fichiers et Réglages disent qu'il a peut-être eu lieu et invitent à vérifier, sans annoncer d'échec. Notes garde le document modifié ; Fichiers relit le dossier. Nouveau : `FilesError::Unconfirmed`.
+- **Compter ce que gardent les Terminal** : `Session::held` rend lignes, cellules, combinants à leur longueur réelle et octets, sans rien donner d'autre du texte.
+
 ## 0.81.4 — 2026-12-26 · « Verrouiller, ou le dire »
 
 Sujet sensible (verrou du volume). Suites d'une relecture indépendante.

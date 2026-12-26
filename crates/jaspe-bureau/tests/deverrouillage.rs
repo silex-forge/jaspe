@@ -106,9 +106,9 @@ fn settle(session: &mut Session<'static, 'static>, bench: &mut Bench) {
 /// Rang du dialogue « Sécurité », interne au bureau.
 const SECURITY: usize = jaspe_bureau::UNLOCK + 2;
 
-/// Toutes les places prises, la confirmation d'un changement de phrase ne
-/// s'ouvre pas tout de suite : le dialogue qui l'a demandé se ferme, et le
-/// bureau l'ouvre à la place libérée.
+/// Toutes les places des applications prises, le dialogue d'un changement
+/// de phrase s'ouvre dans une place gardée au système ; il se ferme, et le
+/// bureau ouvre la confirmation.
 #[test]
 #[cfg_attr(
     miri,
@@ -116,7 +116,7 @@ const SECURITY: usize = jaspe_bureau::UNLOCK + 2;
 )]
 fn a_changed_phrase_is_confirmed_even_with_every_window_taken() {
     use jaspe_desktop::MAX_WINDOWS;
-    for others in [MAX_WINDOWS - 1, 1] {
+    for others in [MAX_WINDOWS, 1] {
         let (mut session, mut bench, keys) = desk_with(
             MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY),
             Size::new(800, 600),
@@ -777,6 +777,37 @@ fn locking_an_unprotected_volume_opens_a_window_that_says_so() {
         assert_eq!(session.windows(), before + 1, "une seule fenêtre de plus");
     }
     assert!(keys.borrow_mut().state() == Ok(KeyState::Clear));
+    if let Ok(path) = std::env::var("JASPE_CAPTURE") {
+        std::fs::write(path, pnm(&bench.display).to_binary()).unwrap();
+    }
+}
+
+/// Une clé neuve à l'écran, toutes les places des applications prises :
+/// redemander « Sécurité » ramène devant la fenêtre qui la montre, et elle
+/// dit quoi faire ; aucune autre ne s'ouvre, la clé ne change pas.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "65 fenêtres sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::a_new_key_waiting_to_be_noted_is_never_replaced parcourt le même refus"
+)]
+fn a_new_key_brings_its_window_back_instead_of_another() {
+    use jaspe_desktop::MAX_WINDOWS;
+    let (mut session, mut bench, keys) = clear();
+    session.run(&mut bench).unwrap();
+    choose(&mut session, &mut bench, PHRASE, PHRASE, true);
+    settle(&mut session, &mut bench);
+    let shown = session.desktop().seat().stack().focused().unwrap();
+    let key = keys.borrow().recovery_text().to_vec();
+    assert!(!key.is_empty());
+    for _ in 0..MAX_WINDOWS {
+        assert!(session.launch(jaspe_bureau::NOTES).unwrap().is_some());
+    }
+    assert!(session.launch(jaspe_bureau::NOTES).unwrap().is_none());
+    assert_eq!(session.launch(SECURITY).unwrap(), Some(shown));
+    settle(&mut session, &mut bench);
+    assert_eq!(session.desktop().seat().stack().focused(), Some(shown));
+    assert_eq!(session.windows(), MAX_WINDOWS + 1);
+    assert!(*keys.borrow().recovery_text() == key[..]);
     if let Ok(path) = std::env::var("JASPE_CAPTURE") {
         std::fs::write(path, pnm(&bench.display).to_binary()).unwrap();
     }

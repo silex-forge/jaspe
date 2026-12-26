@@ -1477,8 +1477,14 @@ impl SettingsApp {
             match self.try_scale(ui, &value) {
                 Ok(true) => return,
                 Ok(false) => {}
-                // Sans l'échelle d'avant, rien ne pourrait revenir.
-                Err(e) => return self.refuse(ui, def, e),
+                // Sans l'échelle d'avant, rien ne pourrait revenir : rien
+                // n'a été demandé.
+                Err(_) => {
+                    let mute = "Le service des réglages ne répond pas : rien n'est changé.";
+                    set_label(ui, self.note, mute);
+                    let _ = ui.set_hidden(self.note, false);
+                    return self.rebuild(ui, def);
+                }
             }
         }
         self.store(ui, def, &value);
@@ -1751,7 +1757,9 @@ fn refusal(e: Error) -> String {
     let why = match e {
         Error::Denied => "Réglages n'a pas le droit d'écrire ce réglage.",
         Error::Invalid(_) => "Valeur refusée par le réglage.",
-        Error::Link | Error::Malformed => "Le service des réglages ne répond pas.",
+        Error::Link | Error::Malformed => {
+            "Le service des réglages n'a pas répondu : le réglage a peut-être changé."
+        }
         _ => "Le service des réglages a refusé.",
     };
     String::from(why)
@@ -2424,7 +2432,8 @@ mod tests {
         security
             .vault
             .borrow_mut()
-            .send(&security.keys, 1, crate::vault::Job::Phrase, call, None);
+            .send(&security.keys, 1, crate::vault::Job::Phrase, call, None)
+            .unwrap();
         assert!(
             app.tick(&mut ui),
             "ouvert par la phrase : le panneau change"

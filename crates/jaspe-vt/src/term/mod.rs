@@ -113,6 +113,13 @@ impl Term {
         }
     }
 
+    /// Toutes les lignes gardées : historique, écran principal, écran
+    /// secondaire.
+    pub fn every_line(&self) -> impl Iterator<Item = &crate::Line> {
+        let past = (0..self.scrollback.len()).filter_map(|i| self.scrollback.get(i));
+        (past.chain(self.grid.lines())).chain(self.alt_grid.lines())
+    }
+
     /// Borne l'historique à `max` octets, en plus de sa borne en lignes
     /// ([`Scrollback::limit_bytes`]).
     pub fn limit_scrollback_bytes(&mut self, max: usize) {

@@ -356,6 +356,7 @@ fn every_refusal_has_its_own_sentence() {
         FilesError::NoEntropy,
         FilesError::BadName,
         FilesError::Unavailable,
+        FilesError::Unconfirmed,
     ];
     let mut texts: Vec<&str> = all.iter().map(|e| e.text()).collect();
     texts.sort_unstable();
@@ -370,6 +371,8 @@ fn every_refusal_has_its_own_sentence() {
     let no_entropy = FilesError::NoEntropy.text();
     assert!(no_entropy.contains("hasard"), "{no_entropy}");
     assert!(!no_entropy.contains("lecture seule"));
+    // Une issue inconnue n'annonce ni réussite ni échec.
+    assert!(FilesError::Unconfirmed.text().contains("peut-être"));
 }
 
 /// Un volume fermé se dit : ni « vide » ni erreur fatale ; ouvert, Échap

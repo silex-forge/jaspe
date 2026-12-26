@@ -34,7 +34,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{self, RefCell};
 
-use jaspe_desktop::{Client, ClientEvent, ClientRequest, Look, Mouse, WHEEL_LINE};
+use jaspe_desktop::{Client, ClientEvent, ClientRequest, Held, Look, Mouse, WHEEL_LINE};
 use jaspe_geom::{Fixed, PanRect, Point, Rect, Scale, Size};
 use jaspe_raster::{Canvas, Color, Surface};
 use jaspe_text::{Font, GlyphCache};
@@ -1492,6 +1492,25 @@ impl Client for Terminal {
     fn help_variant(&self) -> u8 {
         self.shows
     }
+
+    fn held(&self, marks: &mut dyn FnMut(&str)) -> Option<Held> {
+        let mut held = Held {
+            terminals: 1,
+            ..Held::default()
+        };
+        let drawn = self.drawn.iter().flatten().map(|d| &d.line);
+        for line in self.term.every_line().chain(drawn) {
+            held.lines = held.lines.saturating_add(1);
+            held.cells = held.cells.saturating_add(line.len());
+            held.bytes = held.bytes.saturating_add(line.buffers());
+            for text in line.marks() {
+                held.marked = held.marked.saturating_add(1);
+                held.mark_bytes = held.mark_bytes.saturating_add(text.len());
+                marks(text);
+            }
+        }
+        Some(held)
+    }
 }
 
 /// Fenêtre fermée : rien de ce qu'elle a montré ne reste en mémoire.
@@ -2295,6 +2314,30 @@ mod tests {
         w.says("");
         assert!(w.first().starts_with('z'));
         assert_eq!(w.t.scratch.capacity(), READ_PER_TURN);
+    }
+
+    /// Le compte de ce que la fenêtre garde : chaque ligne une fois (écrans,
+    /// historique, dernière image), chaque combinant à sa longueur, et rien
+    /// d'autre du texte.
+    #[test]
+    fn what_a_terminal_holds_is_counted_line_by_line() {
+        let mut w = Win::new(0);
+        let marks = "\u{301}\u{302}\u{303}\u{304}\u{305}\u{306}\u{307}\u{308}";
+        w.says(&std::format!("a{marks}be\u{301}"));
+        let mut seen = Vec::new();
+        let held = w.t.held(&mut |m| seen.push(String::from(m))).unwrap();
+        // Une fois dans l'écran, une fois dans la dernière image.
+        assert_eq!(seen, [marks, "\u{301}", marks, "\u{301}"]);
+        let grid = w.t.grid();
+        let lines = usize::from(grid.rows) * 3;
+        assert_eq!((held.terminals, held.lines), (1, lines));
+        assert_eq!(held.cells, lines * usize::from(grid.cols));
+        assert_eq!((held.marked, held.mark_bytes), (4, 36));
+        assert!(held.bytes >= held.cells * 16 + held.mark_bytes);
+        w.t.volume_locked(true, &mut w.buffer, Look::default());
+        let mut left = 0;
+        w.t.held(&mut |_| left += 1);
+        assert_eq!(left, 0, "verrouillé, plus rien");
     }
 
     /// Un programme qui change de titre sans arrêt n'en laisse qu'un à lire.

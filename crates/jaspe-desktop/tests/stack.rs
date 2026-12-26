@@ -114,6 +114,13 @@ fn the_stack_is_bounded_and_ids_are_generational() {
     let ids: Vec<WindowId> = (0..MAX_WINDOWS).map(|_| open(&mut s, 300, 200)).collect();
     assert_eq!(s.open(Size::new(300, 200), Size::new(0, 0)), None);
     assert_eq!(s.len(), MAX_WINDOWS);
+    // Une surface du système garde sa place : elle peut porter ce que
+    // l'utilisateur doit lire.
+    let system = s
+        .open_fixed(Size::new(300, 200), Size::new(120, 80))
+        .expect("une place gardée");
+    assert!(s.open(Size::new(300, 200), Size::new(120, 80)).is_none());
+    assert!(s.close(system));
     let gone = ids[7];
     assert!(s.close(gone));
     assert!(!s.close(gone), "déjà fermée");

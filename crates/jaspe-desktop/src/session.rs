@@ -37,6 +37,39 @@ use crate::stack::WindowId;
 /// Tours au plus pour vider les conséquences d'un événement.
 const MAX_ROUNDS: usize = 8;
 
+/// Ce que des terminaux gardent en mémoire, lignes de dessin comprises.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// Fenêtres comptées.
+    pub terminals: usize,
+    /// Lignes : écrans, historique, dernière image.
+    pub lines: usize,
+    /// Cellules de ces lignes.
+    pub cells: usize,
+    /// Celles qui portent des caractères combinants.
+    pub marked: usize,
+    /// Octets de ces combinants, à leur longueur réelle.
+    pub mark_bytes: usize,
+    /// Octets des tampons : cellules et textes de combinants, à leur
+    /// capacité. Ni la table qui les range, ni ce que l'allocateur ajoute.
+    pub bytes: usize,
+}
+
+impl Held {
+    fn add(&mut self, other: &Self) {
+        for (mine, more) in [
+            (&mut self.terminals, other.terminals),
+            (&mut self.lines, other.lines),
+            (&mut self.cells, other.cells),
+            (&mut self.marked, other.marked),
+            (&mut self.mark_bytes, other.mark_bytes),
+            (&mut self.bytes, other.bytes),
+        ] {
+            *mine = mine.saturating_add(more);
+        }
+    }
+}
+
 /// Une application, vue du bureau.
 pub trait Client {
     /// Reçoit un événement de sa fenêtre et dessine dans `buffer`, le
@@ -89,6 +122,13 @@ pub trait Client {
     /// défaut : non.
     fn shows_volume(&self) -> bool {
         false
+    }
+
+    /// Ce que l'application garde d'un terminal, compté maintenant ; `marks`
+    /// reçoit les caractères combinants de chaque cellule qui en porte, et
+    /// rien d'autre du texte. Par défaut : `None`, ce n'est pas un terminal.
+    fn held(&self, _marks: &mut dyn FnMut(&str)) -> Option<Held> {
+        None
     }
 
     /// Laquelle des aides de son application convient à ce que la fenêtre
@@ -310,6 +350,12 @@ pub trait Shell {
     /// ne rouvre les vues, d'où que vienne la demande. Par défaut : non.
     fn closed(&self) -> bool {
         false
+    }
+
+    /// L'application à montrer quand `app` est demandée : une autre, si elle
+    /// montre ce que l'utilisateur doit lire d'abord. Par défaut : `app`.
+    fn instead(&mut self, app: usize) -> usize {
+        app
     }
 
     /// Une application que le poste veut ouvrir de lui-même : une issue que
@@ -552,6 +598,19 @@ impl<'f, 'a> Session<'f, 'a> {
             return None;
         }
         self.clients.iter().find(|c| c.1 == Some(app)).map(|c| c.0)
+    }
+
+    /// Ce que les terminaux ouverts gardent ensemble ([`Client::held`]).
+    /// Parcourt toutes leurs lignes : pour un essai ou un diagnostic, pas à
+    /// chaque tour.
+    pub fn held(&self, marks: &mut dyn FnMut(&str)) -> Held {
+        let mut all = Held::default();
+        for (_, _, client) in &self.clients {
+            if let Some(one) = client.held(marks) {
+                all.add(&one);
+            }
+        }
+        all
     }
 
     /// Titre de la fenêtre `window` (barre de titre et sélecteur).
@@ -1268,6 +1327,7 @@ impl<'f, 'a> Session<'f, 'a> {
         {
             return Ok(None);
         }
+        let app = self.shell.instead(app);
         if let Some(id) = self.running(app) {
             // Instance unique déjà ouverte : elle revient.
             if uncover {

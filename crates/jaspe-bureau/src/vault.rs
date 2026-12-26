@@ -25,6 +25,11 @@ pub(crate) enum Job {
 }
 
 impl Job {
+    /// Elle laisse une issue à lire.
+    pub(crate) const fn changes(self) -> bool {
+        matches!(self, Self::Change | Self::Renew | Self::Activate)
+    }
+
     /// Sa réussite prouve que l'utilisateur a le droit d'ouvrir.
     const fn proves(self) -> bool {
         matches!(self, Self::Phrase | Self::Recovery | Self::Activate)
@@ -75,11 +80,28 @@ pub(crate) enum Answer {
     Late(Job),
     /// Il y a une issue à lire ([`Vault::notice`]).
     Notice,
+    /// Pas partie : l'issue d'une autre demande attend d'être lue.
+    Unread,
+}
+
+/// La fenêtre qui montre une issue.
+#[derive(Clone, Copy, Debug)]
+struct Reader {
+    owner: u32,
+    /// Le rang de son application.
+    rank: usize,
+    /// Le numéro de l'issue montrée.
+    issue: u64,
+    /// L'utilisateur a demandé autre chose : elle insiste.
+    nudged: bool,
 }
 
 /// Une demande partie, dont la réponse n'est pas là.
 struct Flight {
     owner: u32,
+    /// Le numéro de l'issue qu'elle laisserait : le même à l'échéance et à
+    /// la réponse tardive.
+    issue: u64,
     job: Job,
     ticket: u64,
     /// L'heure de départ, prise au premier tour qui la connaît.
@@ -106,10 +128,13 @@ pub(crate) struct Vault {
     relock: bool,
     flight: Option<Flight>,
     answer: Option<(u32, Answer)>,
-    notice: Option<Notice>,
-    /// La fenêtre qui montre l'issue.
-    reader: Option<u32>,
+    /// L'issue à lire et son numéro. Aucune demande qui en laisserait une
+    /// autre ne part avant [`Vault::acknowledge`] : une clé de secours neuve
+    /// n'est jamais remplacée.
+    notice: Option<(u64, Notice)>,
+    reader: Option<Reader>,
     owners: u32,
+    issues: u64,
 }
 
 /// Le service des clés, partagé.
@@ -220,6 +245,10 @@ impl Vault {
 
     /// Envoie la demande de la fenêtre `owner`. Sans attendre la réponse :
     /// elle vient par [`Vault::poll`]. Une seule à la fois.
+    ///
+    /// # Errors
+    /// Pas partie : [`Answer::Unread`], ou un service occupé, par une
+    /// demande ou par une réponse qu'une autre fenêtre n'a pas encore lue.
     pub(crate) fn send(
         &mut self,
         keys: &Handle,
@@ -227,23 +256,26 @@ impl Vault {
         job: Job,
         call: KeysCall<'_>,
         now: Option<u64>,
-    ) -> Option<Settled> {
-        if self.busy() {
-            self.answer = Some((owner, Answer::Refused(job, KeysError::Busy)));
-            return None;
+    ) -> Result<Option<Settled>, Answer> {
+        if job.changes() && self.notice.is_some() {
+            return Err(Answer::Unread);
+        }
+        if self.busy() || self.answer.is_some_and(|(to, _)| to != owner) {
+            return Err(Answer::Refused(job, KeysError::Busy));
         }
         // Un service encore ouvert malgré le verrou est refermé d'abord.
         self.observe(keys);
         let Ok(mut service) = keys.try_borrow_mut() else {
-            self.answer = Some((owner, Answer::Refused(job, KeysError::Busy)));
-            return None;
+            return Err(Answer::Refused(job, KeysError::Busy));
         };
         let ticket = self.lock.generation();
         if job.proves() {
             self.step(Event::Sent);
         }
+        self.issues = self.issues.saturating_add(1);
         self.flight = Some(Flight {
             owner,
+            issue: self.issues,
             job,
             ticket,
             sent: now,
@@ -260,7 +292,7 @@ impl Vault {
         };
         drop(service);
         self.close_again(keys);
-        settled
+        Ok(settled)
     }
 
     /// Relève la réponse attendue, sans attendre. Si elle a ouvert, ou pu
@@ -292,11 +324,11 @@ impl Vault {
         if !flight.late && flight.limit.is_none_or(|limit| waited < limit) {
             return None;
         }
-        let (owner, job) = (flight.owner, flight.job);
+        let (owner, job, issue) = (flight.owner, flight.job, flight.issue);
         if !core::mem::replace(&mut flight.late, true) {
             let answer = match job {
-                Job::Change => self.notify(Notice::Changed(Outcome::Unconfirmed)),
-                Job::Renew => self.notify(Notice::NoKey),
+                Job::Change => self.notify(issue, Notice::Changed(Outcome::Unconfirmed)),
+                Job::Renew => self.notify(issue, Notice::NoKey),
                 job => Answer::Late(job),
             };
             self.tell(owner, answer);
@@ -319,8 +351,8 @@ impl Vault {
         })
     }
 
-    fn notify(&mut self, notice: Notice) -> Answer {
-        self.notice = Some(notice);
+    fn notify(&mut self, issue: u64, notice: Notice) -> Answer {
+        self.notice = Some((issue, notice));
         Answer::Notice
     }
 
@@ -332,6 +364,7 @@ impl Vault {
     ) -> Option<Settled> {
         let Flight {
             owner,
+            issue,
             job,
             ticket,
             late,
@@ -352,17 +385,19 @@ impl Vault {
             self.relock = self.step(Event::Answered { ticket, reply });
         }
         let answer = match result {
-            Ok(KeysReply::Changed(outcome)) => Some(self.notify(Notice::Changed(outcome))),
-            Ok(KeysReply::Renewed(key, outcome)) => Some(self.notify(Notice::Key(key, outcome))),
+            Ok(KeysReply::Changed(outcome)) => Some(self.notify(issue, Notice::Changed(outcome))),
+            Ok(KeysReply::Renewed(key, outcome)) => {
+                Some(self.notify(issue, Notice::Key(key, outcome)))
+            }
             Ok(_) if self.closed() => Some(Answer::Overtaken),
             Ok(_) => Some(Answer::Opened),
             // Déjà dit à l'échéance.
             Err(_) if late => None,
             Err(KeysError::Busy) if job.proves() && withdrawn => Some(Answer::Overtaken),
             Err(KeysError::Lost) if job == Job::Change => {
-                Some(self.notify(Notice::Changed(Outcome::Unconfirmed)))
+                Some(self.notify(issue, Notice::Changed(Outcome::Unconfirmed)))
             }
-            Err(KeysError::Lost) if job == Job::Renew => Some(self.notify(Notice::NoKey)),
+            Err(KeysError::Lost) if job == Job::Renew => Some(self.notify(issue, Notice::NoKey)),
             Err(e) => Some(Answer::Refused(job, e)),
         };
         if let Some(answer) = answer {
@@ -375,21 +410,15 @@ impl Vault {
         })
     }
 
-    /// Ce que la fenêtre `owner` attendait, une fois. Celle qui montre une
-    /// issue apprend aussi la suivante.
+    /// Ce que la fenêtre `owner` attendait, une fois, et elle seule.
     pub(crate) fn take(&mut self, owner: u32) -> Option<Answer> {
-        let (to, answer) = self.answer?;
-        let reads = answer == Answer::Notice && self.reader == Some(owner);
-        if to != owner && !reads {
-            return None;
-        }
-        self.answer = None;
+        let (_, answer) = self.answer.take_if(|(to, _)| *to == owner)?;
         Some(answer)
     }
 
     /// L'issue à lire.
-    pub(crate) const fn notice(&self) -> Option<&Notice> {
-        self.notice.as_ref()
+    pub(crate) fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref().map(|(_, notice)| notice)
     }
 
     /// Une issue attend, et aucune fenêtre ne la montre ni ne va l'apprendre.
@@ -397,14 +426,38 @@ impl Vault {
         self.notice.is_some() && self.reader.is_none() && self.answer.is_none()
     }
 
-    /// La fenêtre `owner` montre l'issue.
-    pub(crate) const fn read(&mut self, owner: u32) {
-        self.reader = Some(owner);
+    /// La fenêtre `owner`, de l'application `rank`, montre l'issue.
+    pub(crate) fn read(&mut self, owner: u32, rank: usize) {
+        self.reader = self.notice.as_ref().map(|(issue, _)| Reader {
+            owner,
+            rank,
+            issue: *issue,
+            nudged: false,
+        });
+    }
+
+    /// L'utilisateur demande une autre opération de sécurité : l'application
+    /// dont la fenêtre montre une issue, s'il y en a une, est à ramener
+    /// devant ; elle dira quoi faire ([`Vault::nudged`]).
+    pub(crate) fn nudge(&mut self) -> Option<usize> {
+        let reader = self.reader.as_mut()?;
+        reader.nudged = true;
+        Some(reader.rank)
+    }
+
+    /// La fenêtre `owner` doit-elle insister ? Une fois par demande.
+    pub(crate) fn nudged(&mut self, owner: u32) -> bool {
+        (self.reader.as_mut())
+            .filter(|r| r.owner == owner)
+            .is_some_and(|r| core::mem::take(&mut r.nudged))
     }
 
     /// L'utilisateur a dit l'avoir lue : seul moyen de l'oublier.
     pub(crate) fn acknowledge(&mut self, owner: u32) {
-        if self.reader == Some(owner) && self.answer.is_none() {
+        // Celle qu'elle montre, pas une version plus récente jamais vue.
+        let shown = self.reader.filter(|r| r.owner == owner).map(|r| r.issue);
+        let kept = self.notice.as_ref().map(|(issue, _)| *issue);
+        if shown.is_some() && shown == kept && self.answer.is_none() {
             self.notice = None;
             self.reader = None;
         }
@@ -412,9 +465,7 @@ impl Vault {
 
     /// La fenêtre `owner` n'est plus.
     pub(crate) fn leave(&mut self, owner: u32) {
-        if self.reader == Some(owner) {
-            self.reader = None;
-        }
+        self.reader.take_if(|r| r.owner == owner);
         if let Some(flight) = self.flight.as_mut().filter(|f| f.owner == owner) {
             flight.owner = NOBODY;
         }
@@ -423,11 +474,16 @@ impl Vault {
         }
     }
 
-    /// Garde `answer` pour la fenêtre `owner`. Personne ne l'attend plus :
-    /// seule une issue compte encore, pour la fenêtre qui en montre une.
+    /// Garde `answer` pour la fenêtre `owner`. Une issue déjà montrée, dont
+    /// la réponse tardive change le texte, va à la fenêtre qui la montre.
+    /// Personne ne l'attend plus : elle est jetée, l'issue reste à lire.
     fn tell(&mut self, owner: u32, answer: Answer) {
-        let heard = owner != NOBODY || (answer == Answer::Notice && self.reader.is_some());
-        self.answer = heard.then_some((owner, answer));
+        let kept = self.notice.as_ref().map(|(issue, _)| *issue);
+        let reader = (self.reader)
+            .filter(|r| answer == Answer::Notice && Some(r.issue) == kept)
+            .map(|r| r.owner);
+        let to = reader.unwrap_or(owner);
+        self.answer = (to != NOBODY).then_some((to, answer));
     }
 }
 
@@ -471,7 +527,7 @@ impl Vault {
     /// Une clé de secours à montrer (essais de mise en page).
     pub(crate) fn sample_key(&mut self) {
         let key = crate::fake::SAMPLE_RECOVERY.as_bytes().to_vec();
-        self.notice = Some(Notice::Key(key, Outcome::Settled));
+        self.notice = Some((0, Notice::Key(key, Outcome::Settled)));
     }
 }
 
@@ -492,7 +548,48 @@ mod tests {
 
     fn unlock(vault: &mut Vault, keys: &Handle, phrase: &str) -> Option<Settled> {
         let call = KeysCall::Unlock(phrase.as_bytes());
-        vault.send(keys, 1, Job::Phrase, call, Some(0))
+        vault.send(keys, 1, Job::Phrase, call, Some(0)).unwrap()
+    }
+
+    /// Une issue que sa fenêtre n'a pas encore apprise tient déjà le coffre :
+    /// aucune demande ne la remplace, ne prend sa réponse, ni ne la rend à
+    /// une autre fenêtre ; lue, elle n'est oubliée que par celle qui la montre.
+    #[test]
+    fn an_outcome_belongs_to_its_reader_until_it_is_read() {
+        let (mut vault, keys, handle) = vault(MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY));
+        let renew = |vault: &mut Vault, owner: u32| {
+            let call = KeysCall::NewRecovery(PHRASE.as_bytes());
+            vault.send(&handle, owner, Job::Renew, call, Some(0)).err()
+        };
+        let change = |vault: &mut Vault, owner: u32| {
+            let call = KeysCall::ChangePassphrase {
+                old: PHRASE.as_bytes(),
+                new: b"une phrase neuve",
+            };
+            vault.send(&handle, owner, Job::Change, call, Some(0)).err()
+        };
+        assert_eq!(renew(&mut vault, 1), None);
+        let key = keys.borrow().recovery_text().to_vec();
+        let kept = |vault: &Vault| matches!(vault.notice(), Some(Notice::Key(k, _)) if **k == *key);
+        assert_eq!(renew(&mut vault, 2), Some(Answer::Unread));
+        assert_eq!(change(&mut vault, 2), Some(Answer::Unread));
+        assert_eq!(vault.take(2), None, "la réponse d'une autre");
+        assert_eq!(vault.take(1), Some(Answer::Notice));
+        vault.read(1, 9);
+        vault.acknowledge(2);
+        assert!(kept(&vault), "seule sa fenêtre l'oublie");
+        assert_eq!(renew(&mut vault, 2), Some(Answer::Unread));
+        assert_eq!(vault.nudge(), Some(9));
+        assert!(!vault.nudged(2) && vault.nudged(1) && !vault.nudged(1));
+        // Déverrouiller reste permis pendant qu'elle attend.
+        vault.ask(&handle);
+        unlock(&mut vault, &handle, PHRASE);
+        assert_eq!(vault.take(1), Some(Answer::Opened));
+        assert!(kept(&vault));
+        assert!(keys.borrow().phrase_is(PHRASE));
+        vault.acknowledge(1);
+        assert!(vault.notice().is_none());
+        assert_eq!(change(&mut vault, 2), None);
     }
 
     /// Une réponse qui n'est pas celle de la demande n'est jamais une
@@ -696,7 +793,9 @@ mod tests {
         vault.ask(&handle);
         assert_eq!((keys.borrow().locks, vault.view()), (0, View::Clear));
         let call = KeysCall::Activate(PHRASE.as_bytes());
-        vault.send(&handle, 1, Job::Activate, call, Some(0));
+        vault
+            .send(&handle, 1, Job::Activate, call, Some(0))
+            .unwrap();
         vault.ask(&handle);
         assert_eq!(keys.borrow().locks, 1);
         assert!(vault.closed());
@@ -710,7 +809,7 @@ mod tests {
             .with_deadline(Some(10 * POLL_MS));
         let (mut vault, _, handle) = vault(keys);
         let call = KeysCall::Unlock(PHRASE.as_bytes());
-        vault.send(&handle, 1, Job::Phrase, call, None);
+        vault.send(&handle, 1, Job::Phrase, call, None).unwrap();
         for _ in 0..9 {
             vault.poll(&handle, None);
             assert_eq!(vault.take(1), None);
@@ -753,7 +852,10 @@ mod tests {
             assert!(vault.poll(&handle, Some(now)).is_none());
             assert!(vault.busy() && vault.late());
         }
-        unlock(&mut vault, &handle, PHRASE);
+        let call = KeysCall::Unlock(PHRASE.as_bytes());
+        let refused = vault.send(&handle, 1, Job::Phrase, call, None).err();
+        let busy = Answer::Refused(Job::Phrase, KeysError::Busy);
+        assert_eq!(refused, Some(busy));
         assert_eq!(keys.borrow().waits(), 1, "aucune autre ne part");
     }
 
@@ -767,11 +869,11 @@ mod tests {
             old: PHRASE.as_bytes(),
             new: b"une phrase neuve",
         };
-        vault.send(&handle, 1, Job::Change, call, Some(0));
+        vault.send(&handle, 1, Job::Change, call, Some(0)).unwrap();
         vault.poll(&handle, Some(u64::MAX));
         assert_eq!(vault.take(1), Some(Answer::Notice));
         vault.leave(1);
-        vault.read(2);
+        vault.read(2, 9);
         vault.poll(&handle, Some(u64::MAX));
         vault.poll(&handle, Some(u64::MAX));
         // Pas encore vue : « Terminer » ne l'oublie pas.

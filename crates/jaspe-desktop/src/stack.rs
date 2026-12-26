@@ -10,6 +10,11 @@ use jaspe_ui::Dir;
 
 /// Fenêtres au plus (ce que le sélecteur sait lire).
 pub const MAX_WINDOWS: usize = 64;
+
+/// Places gardées, au-delà de [`MAX_WINDOWS`], aux surfaces du système :
+/// l'une d'elles porte parfois ce qui ne se montre qu'une fois (une clé de
+/// secours neuve).
+pub const SYSTEM_WINDOWS: usize = 4;
 /// Hauteur de la barre de titre (px), charte 6.1.
 pub const TITLE_BAR: i32 = 36;
 /// Pan d'une fenêtre (px), charte 4.2.
@@ -44,7 +49,7 @@ pub struct WindowId {
 }
 
 impl WindowId {
-    /// Rang de l'emplacement (borné par [`MAX_WINDOWS`]) : clé d'une table
+    /// Rang de l'emplacement (borné par [`MAX_WINDOWS`] + [`SYSTEM_WINDOWS`]) : clé d'une table
     /// parallèle.
     #[must_use]
     pub fn slot(self) -> usize {
@@ -312,9 +317,10 @@ impl Stack {
 
     /// Ouvre une surface du système : [`Stack::open`], puis au centre de
     /// la zone des fenêtres ; elle ne se réduit pas, ne s'agrandit pas et
-    /// ne se redimensionne pas (son bouton de fermeture reste).
+    /// ne se redimensionne pas (son bouton de fermeture reste). Elle a ses
+    /// places à elle : `None` au-delà de [`MAX_WINDOWS`] + [`SYSTEM_WINDOWS`].
     pub fn open_fixed(&mut self, size: Size, min: Size) -> Option<WindowId> {
-        let id = self.open(size, min)?;
+        let id = self.place(size, min)?;
         let area = self.area;
         let slot = self.get_mut(id)?;
         slot.fixed = true;
@@ -352,9 +358,17 @@ impl Stack {
     /// Ouvre une fenêtre de taille `size` (décorations comprises, ramenée
     /// entre `min` et la zone des fenêtres), en cascade de 32 px depuis le
     /// coin haut côté début ; elle passe devant et prend le clavier.
-    /// `None` au-delà de [`MAX_WINDOWS`].
+    /// `None` au-delà de [`MAX_WINDOWS`], surfaces du système non comptées.
     pub fn open(&mut self, size: Size, min: Size) -> Option<WindowId> {
-        if self.order.len() >= MAX_WINDOWS {
+        let ordinary = self.order.iter().filter(|id| !self.is_fixed(**id));
+        if ordinary.count() >= MAX_WINDOWS {
+            return None;
+        }
+        self.place(size, min)
+    }
+
+    fn place(&mut self, size: Size, min: Size) -> Option<WindowId> {
+        if self.order.len() >= MAX_WINDOWS.saturating_add(SYSTEM_WINDOWS) {
             return None;
         }
         // Le minimum ne dépasse ni la zone, ni ce qu'une fenêtre peut être.

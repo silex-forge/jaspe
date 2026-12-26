@@ -62,8 +62,8 @@ use jaspe_theme::AppPalette;
 use jaspe_ui::Fonts;
 
 pub use jaspe_desktop::{
-    DesktopError, DesktopTexts, Device, DeviceEvent, Layout, Look, MAX_SCALE, Platform, Preference,
-    Request, Scale, Screen, Session, Setup, Time, fit_scale, scale_for,
+    DesktopError, DesktopTexts, Device, DeviceEvent, Held, Layout, Look, MAX_SCALE, Platform,
+    Preference, Request, Scale, Screen, Session, Setup, Time, fit_scale, scale_for,
 };
 pub use jaspe_reglages::{Keeping, Settings};
 pub use jaspe_reseau::Network;

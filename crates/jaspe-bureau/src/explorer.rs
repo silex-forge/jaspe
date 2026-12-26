@@ -363,17 +363,22 @@ impl Explorer {
         }
     }
 
-    /// Dit un refus. Si c'est le service qui ne répond pas, la liste
+    /// Dit un refus, ou un changement dont l'issue est inconnue. Si c'est le
+    /// service qui ne répond pas, la liste
     /// montrée n'est plus qu'un souvenir : le dossier est relu, et ce qui
     /// ne se lit plus n'est plus montré (un dossier disparu ramène au
     /// dossier personnel).
     fn refuse(&mut self, ui: &mut Ui<'static, 'static>, error: FilesError) {
-        if error != FilesError::Unavailable {
+        if !matches!(error, FilesError::Unavailable | FilesError::Unconfirmed) {
             self.say(ui, error.text());
             return;
         }
         self.finish(ui);
         self.refresh(ui);
+        // La liste relue ne dit pas à elle seule ce qui s'est passé.
+        if error == FilesError::Unconfirmed {
+            self.say(ui, error.text());
+        }
     }
 
     /// Relit le dossier courant en gardant, s'il existe encore, le choix.
@@ -909,5 +914,43 @@ impl App for Explorer {
             ActionKind::Submitted if Some(action.id) == self.field => self.submit(ui),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::MemoryFiles;
+    use crate::notes::bench;
+
+    /// Un dossier créé, puis renommé, puis supprimé, sans réponse : la liste
+    /// relue montre ce qui est, et la phrase n'annonce ni échec ni réussite.
+    #[test]
+    fn a_change_without_an_answer_is_said_unconfirmed() {
+        let mut fs = MemoryFiles::new();
+        fs.set_unanswered(true);
+        let files = Rc::new(RefCell::new(fs));
+        let mut ui = bench();
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        let slots = (OpenSlot::default(), ClipSlot::default());
+        let mut app = Explorer::open(&mut ui, files.clone(), None, slots, &atlas).unwrap();
+        let unsure = |app: &Explorer, ui: &Ui<'static, 'static>| {
+            assert_eq!(
+                crate::notes::read(ui, app.status),
+                FilesError::Unconfirmed.text()
+            );
+        };
+        app.begin(&mut ui, Pending::NewDir);
+        let field = app.field.unwrap();
+        let text = ui.get::<TextField>(field).unwrap().text();
+        ui.set_text(field, text, b"photos").unwrap();
+        app.submit(&mut ui);
+        unsure(&app, &ui);
+        assert!(app.field.is_none(), "rien à redemander sans vérifier");
+        assert_eq!(app.entries.len(), 1, "la liste est relue");
+        app.delete(&mut ui);
+        app.delete(&mut ui);
+        unsure(&app, &ui);
+        assert!(app.entries.is_empty());
     }
 }

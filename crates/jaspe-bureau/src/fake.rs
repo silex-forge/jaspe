@@ -51,6 +51,8 @@ pub struct MemoryFiles {
     capacity: usize,
     used: usize,
     locked: bool,
+    /// Les changements se font, leur réponse se perd.
+    unanswered: bool,
 }
 
 impl Default for MemoryFiles {
@@ -74,6 +76,7 @@ impl MemoryFiles {
             capacity,
             used: 0,
             locked: false,
+            unanswered: false,
         }
     }
 
@@ -147,6 +150,19 @@ impl MemoryFiles {
     /// chaque appel répond [`FilesError::Locked`] et rien ne change.
     pub const fn set_locked(&mut self, locked: bool) {
         self.locked = locked;
+    }
+
+    /// Perd désormais la réponse des changements, qui se font quand même :
+    /// ils répondent [`FilesError::Unconfirmed`].
+    pub const fn set_unanswered(&mut self, unanswered: bool) {
+        self.unanswered = unanswered;
+    }
+
+    fn told(&self, done: Result<(), FilesError>) -> Result<(), FilesError> {
+        match done {
+            Ok(()) if self.unanswered => Err(FilesError::Unconfirmed),
+            done => done,
+        }
     }
 
     fn ready(&self) -> Result<(), FilesError> {
@@ -260,12 +276,14 @@ impl Files for MemoryFiles {
 
     fn create_file(&mut self, path: &str) -> Result<(), FilesError> {
         self.ready()?;
-        self.create(path, Node::File(Vec::new()))
+        let done = self.create(path, Node::File(Vec::new()));
+        self.told(done)
     }
 
     fn create_dir(&mut self, path: &str) -> Result<(), FilesError> {
         self.ready()?;
-        self.create(path, Node::Dir)
+        let done = self.create(path, Node::Dir);
+        self.told(done)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), FilesError> {
@@ -292,12 +310,13 @@ impl Files for MemoryFiles {
                 self.nodes.insert(new, node);
             }
         }
-        Ok(())
+        self.told(Ok(()))
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
         self.ready()?;
-        Self::write(self, path, data)
+        let done = Self::write(self, path, data);
+        self.told(done)
     }
 
     fn remove(&mut self, path: &str) -> Result<(), FilesError> {
@@ -311,7 +330,7 @@ impl Files for MemoryFiles {
         }
         self.nodes.remove(path);
         self.used = self.used.saturating_sub(cost);
-        Ok(())
+        self.told(Ok(()))
     }
 }
 

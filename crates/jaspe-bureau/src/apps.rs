@@ -304,6 +304,12 @@ impl BuiltIn {
         }
     }
 
+    /// Une réponse, des réglages à relire ou une issue à montrer attendent.
+    fn soon(&self) -> bool {
+        let vault = self.wake.vault.borrow();
+        vault.busy() || vault.unread() || self.wake.reload.get()
+    }
+
     /// Ce que les infobulles des fenêtres partagent avec le bureau.
     fn tips(&self) -> TipClock {
         TipClock {
@@ -693,6 +699,7 @@ const fn is_single(app: usize) -> bool {
         || app == SETTINGS
         || app == UNLOCK
         || app == POWER
+        || app == SECURITY
         || app == UNPROTECTED
         || app >= HELP
 }
@@ -816,7 +823,7 @@ impl Shell for BuiltIn {
         // Une demande en attente : tout de suite.
         let due = if self.wake.asking.get() > 0 {
             Some(now)
-        } else if self.wake.vault.borrow().busy() || self.wake.reload.get() {
+        } else if self.soon() {
             let soon = now.saturating_add(POLL_MS);
             earliest(earliest(second, keys), Some(soon))
         } else {
@@ -857,6 +864,15 @@ impl Shell for BuiltIn {
 
     fn closed(&self) -> bool {
         self.wake.vault.borrow().closed()
+    }
+
+    /// Une issue montrée quelque part (une clé neuve à noter) passe avant
+    /// toute autre opération de sécurité.
+    fn instead(&mut self, app: usize) -> usize {
+        if app != SECURITY {
+            return app;
+        }
+        self.wake.vault.borrow_mut().nudge().unwrap_or(app)
     }
 
     /// L'issue d'un changement que personne ne montre, ou la demande de
@@ -1496,7 +1512,7 @@ pub(crate) mod tests {
             .vault
             .borrow_mut()
             .send(&handle, 1, job, call, None);
-        assert!(settled.unwrap().opened);
+        assert!(settled.unwrap().unwrap().opened);
         assert_eq!(desk.volume_locked(true), Some(false));
         assert!(!desk.closed());
     }

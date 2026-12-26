@@ -4,6 +4,8 @@
 >
 > **Statut d'origine : conception et réservations (0.31.0).** Exigence de l'utilisateur : « prévoir transparence, flou et micro-effets 3D pour une version future de Jaspe ». Rien n'est livré : ce document dit comment ces effets entreront **sans rupture d'interface**, ce qui est déjà réservé, ce qu'ils coûteront, et comment ils se replient. Le point de vue du système (compositeur, protocole, sécurité) est dans `drafts/exigences-2026-12-11/04-effets-visuels-jaspe.md` de l'arbre de Silex ; ce document le suit sur tout ce qui touche le système et ne traite que l'interne de Jaspe.
 
+> **Depuis 0.84.0** : un moteur de rendu (Opale) peut dessiner le bureau. Un seul effet : une ombre sous les fenêtres. Bureau verrouillé, surface du système ou fenêtre protégée ouverte : le processeur dessine tout (`docs/interface-bureau.md`, « Le moteur de rendu »).
+
 ## 1. Principes
 
 1. **Le flou d'arrière-plan est calculé par le compositeur seul.** Une application ne reçoit jamais les pixels d'une autre (anti-objectif d'É6) ; elle **déclare** une région et un matériau du système (`Material::Frost`), le compositeur calcule le flou dans son propre tampon. Jaspe, côté application, ne contient donc **aucun** code de flou d'arrière-plan : seulement la déclaration.

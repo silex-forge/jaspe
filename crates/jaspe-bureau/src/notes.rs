@@ -30,6 +30,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use jaspe_desktop::ClientRequest;
+use jaspe_desktop::Exposure;
 use jaspe_geom::Size;
 use jaspe_theme::{Token, font};
 use jaspe_ui::{
@@ -722,6 +723,11 @@ impl Notes {
 }
 
 impl App for Notes {
+    /// Un document, volume ouvert ; verrouillé, rien ne sort.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
+
     fn shows_volume(&self) -> bool {
         true
     }

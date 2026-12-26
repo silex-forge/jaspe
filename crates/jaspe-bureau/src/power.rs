@@ -11,6 +11,7 @@
 use alloc::vec::Vec;
 
 use jaspe_desktop::ClientRequest;
+use jaspe_desktop::Exposure;
 use jaspe_geom::Size;
 use jaspe_theme::{Token, font};
 use jaspe_ui::{
@@ -151,6 +152,11 @@ impl Drop for PowerApp {
 }
 
 impl App for PowerApp {
+    /// Une surface du système.
+    fn exposure(&self) -> Exposure {
+        Exposure::Protected
+    }
+
     fn input(&mut self, _ui: &mut Ui<'static, 'static>, input: Input) -> bool {
         if let Input::KeyDown(Key::Escape, mods) = input
             && !(mods.ctrl || mods.alt || mods.logo)

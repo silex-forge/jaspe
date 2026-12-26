@@ -23,12 +23,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use jaspe_desktop::{ClientRequest, Look, Preference, fit_scale};
+use jaspe_desktop::{ClientRequest, EngineState, Exposure, Look, Preference, fit_scale};
 use jaspe_geom::{Fixed, Size};
 use jaspe_icons::Atlas;
 use jaspe_reglages::silex::{
-    CLOCK, DESKTOP_SCHEMA, LAYOUT, LEVEL, MOUSE, SCALE, SCHEME, SCROLL_LINES, SUPER_KEY, TERMINAL,
-    TERMINAL_SIZE, THEME,
+    ACCELERATION, CLOCK, DESKTOP_SCHEMA, LAYOUT, LEVEL, MOUSE, SCALE, SCHEME, SCROLL_LINES,
+    SUPER_KEY, TERMINAL, TERMINAL_SIZE, THEME,
 };
 use jaspe_reglages::{Error, Keeping, KeyDef, Kind, Settings, Value, contains_folded, matches};
 use jaspe_reseau::{Error as NetError, Failure, Network, Phase, Prompt, Status, Strength, Visible};
@@ -206,7 +206,7 @@ impl Category {
     fn of(key: &str) -> Option<Self> {
         match key {
             LEVEL => Some(Self::General),
-            THEME | SCHEME => Some(Self::Appearance),
+            THEME | SCHEME | ACCELERATION => Some(Self::Appearance),
             CLOCK | SUPER_KEY => Some(Self::Desktop),
             SCALE => Some(Self::Display),
             LAYOUT => Some(Self::Input),
@@ -443,6 +443,12 @@ pub(crate) struct Context {
     /// Le service des clés et la case où « Sécurité » dit quel écran le
     /// dialogue doit ouvrir.
     pub(crate) security: Option<Security>,
+    /// Où en est le moteur de rendu par carte graphique.
+    pub(crate) engine: Rc<Cell<EngineState>>,
+    /// La carte graphique dessine-t-elle, pour le bureau ?
+    pub(crate) accelerated: Rc<Cell<bool>>,
+    /// Ce réglage n'a pas pu être lu au démarrage : il est éteint.
+    pub(crate) unread: Rc<Cell<bool>>,
     /// Taille de l'écran, en pixels ; vide : inconnue.
     pub(crate) screen: Rc<Cell<Size>>,
     /// L'heure du bureau.
@@ -518,6 +524,10 @@ pub(crate) struct SettingsApp {
     controls: Vec<(WidgetId, Control)>,
     /// Les clés de la page, montrées ou cachées par le niveau.
     known: Vec<Known>,
+    /// L'état du moteur de rendu que la page montre.
+    engine: EngineState,
+    /// Elle dit que le réglage n'a pas été lu.
+    unread: bool,
     /// La révision du magasin déjà suivie.
     revision: u32,
     /// Prochaine lecture des clés illisibles ([`RETRY_MS`]).
@@ -648,6 +658,8 @@ impl SettingsApp {
         ui.set_style(panel, style)?;
         let level = context.level.get();
         let context_revision = context.revision.get();
+        let context_engine = context.engine.get();
+        let context_unread = context.unread.get();
         let mut app = Self {
             settings,
             context,
@@ -662,6 +674,8 @@ impl SettingsApp {
             shown_view: None,
             controls: Vec::new(),
             known: Vec::new(),
+            engine: context_engine,
+            unread: context_unread,
             revision: context_revision,
             retry_at: None,
             asks: Vec::new(),
@@ -692,7 +706,7 @@ impl SettingsApp {
 
     /// Remplit la barre : les catégories, ou ce que la recherche trouve.
     fn refill(&mut self, ui: &mut Ui<'static, 'static>, query: &str) {
-        self.rows = targets(query, self.level, |key| self.state(key));
+        self.rows = targets(query, self.level, self.engine, |key| self.state(key));
         let rows = self
             .rows
             .iter()
@@ -728,7 +742,7 @@ impl SettingsApp {
             // Caché à ce niveau : dire où le trouver, pas qu'il n'existe pas.
             let higher = Level::ALL
                 .into_iter()
-                .find(|l| !targets(query, *l, |_| State::Initial).is_empty());
+                .find(|l| !targets(query, *l, self.engine, |_| State::Initial).is_empty());
             let title = match higher {
                 Some(l) => format!("« {query} » : au niveau {}, dans Général", l.name()),
                 None => format!("Aucun réglage pour « {query} »"),
@@ -740,8 +754,14 @@ impl SettingsApp {
         }
     }
 
-    /// Ce que le magasin garde de `key` ; `None` : illisible.
+    /// Ce que le magasin garde de `key` ; `None` : illisible. Pour
+    /// le dessin par la carte graphique, ce que le bureau en fait.
     fn read(&self, key: &str) -> Option<Value> {
+        if key == ACCELERATION {
+            // Condamné, il ne dessine plus, quoi qu'on ait choisi.
+            let on = self.engine != EngineState::Condemned && self.context.accelerated.get();
+            return Some(Value::Bool(on));
+        }
         self.settings.try_borrow_mut().ok()?.get(key).ok()
     }
 
@@ -781,6 +801,23 @@ impl SettingsApp {
         }
         self.revision = revision;
         if self.known.iter().any(|k| self.read(k.def.id) != k.held) {
+            self.redo(ui);
+        } else {
+            self.search_again(ui);
+        }
+        true
+    }
+
+    /// Le moteur de rendu a paru, disparu ou fait défaut : ce que la page et
+    /// la recherche en disent est refait.
+    fn follow_engine(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        let (engine, unread) = (self.context.engine.get(), self.context.unread.get());
+        if (engine, unread) == (self.engine, self.unread) {
+            return false;
+        }
+        self.engine = engine;
+        self.unread = unread;
+        if self.current == Category::Appearance {
             self.redo(ui);
         } else {
             self.search_again(ui);
@@ -950,11 +987,37 @@ impl SettingsApp {
     fn appearance(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
         self.setting(ui, THEME)?;
         self.setting(ui, SCHEME)?;
+        self.acceleration(ui)?;
         self.topic(ui, "fond")?;
         if let Some(group) = self.topic(ui, "transparence")? {
             let mut work = ui.default_work();
             let id = Switch::add(ui, group, "Non", "Oui", false, &mut work)?;
             ui.set_disabled(id, true)?;
+        }
+        Ok(())
+    }
+
+    /// Le dessin par la carte graphique, et où il en est.
+    fn acceleration(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        if !is_offered(ACCELERATION, self.level, self.engine) {
+            self.hidden = self.hidden.saturating_add(1);
+            return Ok(());
+        }
+        let before = self.controls.len();
+        self.setting(ui, ACCELERATION)?;
+        if self.controls.len() == before {
+            return Ok(());
+        }
+        if matches!(self.engine, EngineState::Absent | EngineState::Condemned)
+            && let Some((id, _)) = self.controls.last()
+        {
+            ui.set_disabled(*id, true)?;
+        }
+        for said in guide::engine(self.engine, self.unread)
+            .into_iter()
+            .flatten()
+        {
+            Label::add(ui, self.panel, said, font::CORPS, Token::TexteDoux)?;
         }
         Ok(())
     }
@@ -1499,6 +1562,12 @@ impl SettingsApp {
             .map_or(Err(Error::Link), |mut s| s.set(def.id, value));
         match done {
             Ok(()) => {
+                if def.id == ACCELERATION {
+                    // Le bureau ne relit pas le magasin : c'est ici qu'il
+                    // l'apprend.
+                    self.context.accelerated.set(*value == Value::Bool(true));
+                    self.context.unread.set(false);
+                }
                 self.say_keeping(ui);
                 self.written(ui, def, value);
             }
@@ -1768,7 +1837,19 @@ fn refusal(e: Error) -> String {
 /// Les rangées de la barre pour `query` : les catégories quand elle est
 /// vide ; sinon les catégories, clés et réglages sans clé qui répondent et
 /// qui paraissent à ce niveau, dans l'état que `state` donne à chaque clé.
-fn targets(query: &str, level: Level, state: impl Fn(&str) -> State) -> Vec<Target> {
+/// Le réglage `key` est-il proposé, dans sa page comme dans la recherche ? Le
+/// dessin par la carte graphique n'a aucun effet sans moteur : le novice ne le
+/// voit pas, les autres le voient grisé, et pourquoi.
+fn is_offered(key: &str, level: Level, engine: EngineState) -> bool {
+    key != ACCELERATION || engine != EngineState::Absent || level != Level::Novice
+}
+
+fn targets(
+    query: &str,
+    level: Level,
+    engine: EngineState,
+    state: impl Fn(&str) -> State,
+) -> Vec<Target> {
     let query = query.trim();
     if query.is_empty() {
         return Category::ALL.iter().map(|c| Target::Category(*c)).collect();
@@ -1785,6 +1866,7 @@ fn targets(query: &str, level: Level, state: impl Fn(&str) -> State) -> Vec<Targ
         if let Some(c) = Category::of(def.id)
             && matches(def, query)
             && guide::visible(def.id, level, state(def.id))
+            && is_offered(def.id, level, engine)
         {
             out.push(Target::Key(c, def.id));
         }
@@ -1806,6 +1888,11 @@ impl Drop for SettingsApp {
 }
 
 impl App for SettingsApp {
+    /// Des réglages ; la phrase du Wi-Fi est dans un champ masqué.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
+
     fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
         let Input::KeyDown(key, mods) = input else {
             return false;
@@ -1977,7 +2064,7 @@ impl App for SettingsApp {
         let trial = self.follow_trial(ui);
         let sample = self.sample.as_mut().is_some_and(|s| s.follow(ui));
         let level = self.follow_level(ui);
-        let store = self.follow_store(ui);
+        let store = self.follow_store(ui) | self.follow_engine(ui);
         network | trial | sample | level | store | self.follow_volume(ui)
     }
 
@@ -2176,11 +2263,24 @@ mod tests {
             (Level::Novice, Category::Terminal),
             (Level::Intermediate, Category::Terminal),
         ];
+        // Et l'apparence, quand le moteur de rendu a quelque chose à dire.
+        let engines = [
+            EngineState::Ready,
+            EngineState::Faulty,
+            EngineState::GivenUp,
+            EngineState::Unopened,
+            EngineState::Condemned,
+        ];
+        let told = Level::ALL
+            .into_iter()
+            .flat_map(|l| engines.map(|e| (l, Category::Appearance, false, e)));
+        let quiet = EngineState::Absent;
         let pages = Level::ALL
             .into_iter()
-            .flat_map(|l| Category::ALL.map(|c| (l, c, false)))
-            .chain(longer.map(|(l, c)| (l, c, true)));
-        for (level, category, changed) in pages {
+            .flat_map(|l| Category::ALL.map(|c| (l, c, false, quiet)))
+            .chain(told)
+            .chain(longer.map(|(l, c)| (l, c, true, quiet)));
+        for (level, category, changed, engine) in pages {
             if changed {
                 let mut store = app.settings.borrow_mut();
                 for def in DESKTOP_SCHEMA.keys {
@@ -2191,6 +2291,9 @@ mod tests {
             }
             app.context.level.set(level);
             app.follow_level(&mut ui);
+            app.context.engine.set(engine);
+            app.context.unread.set(engine != EngineState::Absent);
+            app.follow_engine(&mut ui);
             app.show(&mut ui, category);
             for (sw, sh) in screens {
                 for wanted in [1u8, 2] {
@@ -2223,6 +2326,120 @@ mod tests {
             failures.len(),
             failures.iter().take(40).collect::<Vec<_>>()
         );
+    }
+
+    /// Le dessin par la carte graphique : sans moteur, le novice ne le voit
+    /// pas, les autres le voient grisé et savent pourquoi ; avec, il est à
+    /// tous les niveaux, chacun son texte.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn the_graphics_card_setting_says_when_the_machine_cannot() {
+        let shown = |level, engine| {
+            let context = at(level);
+            context.engine.set(engine);
+            let (mut ui, mut app) = open(context);
+            app.show(&mut ui, Category::Appearance);
+            let mut switches = app.controls.iter();
+            let there =
+                switches.any(|(_, c)| matches!(c, Control::Switch(d) if d.id == ACCELERATION));
+            let text = tree(&mut ui);
+            // « Transparence » a le sien, toujours grisé.
+            let grey = |l: &&str| l.contains("switch") && l.contains(" disabled");
+            let others = usize::from(text.contains("translucide"));
+            let on = text.lines().filter(grey).count() == others;
+            (there.then_some(on), text)
+        };
+        let (name, none) = ("Dessin par la carte graphique", "pas de quoi le faire");
+        let (on, text) = shown(Level::Novice, EngineState::Absent);
+        assert!(on.is_none() && !text.contains(name), "{text}");
+        for level in [Level::Intermediate, Level::Expert] {
+            let (on, text) = shown(level, EngineState::Absent);
+            assert_eq!(on, Some(false));
+            assert!(text.contains(name) && text.contains(none), "{text}");
+        }
+        for (level, words) in [
+            (Level::Novice, "Laissez-la éteinte si"),
+            (Level::Intermediate, "le processeur reprend"),
+            (Level::Expert, "moteur Opale"),
+        ] {
+            let (on, text) = shown(level, EngineState::Ready);
+            assert_eq!(on, Some(true), "{level:?}");
+            assert!(text.contains(words) && !text.contains(none), "{text}");
+            // Un moteur en défaut est dit, à tous les niveaux.
+            for (state, words) in [
+                (EngineState::Faulty, "nouvel essai se fera"),
+                (EngineState::GivenUp, "désactivez puis réactivez"),
+                (EngineState::Unopened, "n'a pas pu démarrer"),
+                (EngineState::Condemned, "jusqu'au prochain démarrage"),
+            ] {
+                let (on, text) = shown(level, state);
+                // Condamné, l'interrupteur ne peut plus rien : grisé.
+                let live = state != EngineState::Condemned;
+                assert_eq!(on, Some(live), "{level:?}, {state:?}");
+                assert!(text.contains(words), "{state:?} : {text}");
+            }
+        }
+    }
+
+    /// La page ouverte suit le moteur : elle propose le réglage quand il
+    /// paraît, et dit son défaut. La recherche ne trouve que ce que la page
+    /// montre.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn an_open_page_follows_the_engine() {
+        let context = at(Level::Novice);
+        let engine = Rc::clone(&context.engine);
+        let (mut ui, mut app) = open(context);
+        app.show(&mut ui, Category::Appearance);
+        let name = "Dessin par la carte graphique";
+        assert!(!tree(&mut ui).contains(name));
+        for (state, words) in [
+            (EngineState::Ready, name),
+            (EngineState::Faulty, "nouvel essai se fera"),
+        ] {
+            engine.set(state);
+            assert!(app.tick(&mut ui));
+            assert!(tree(&mut ui).contains(words), "{state:?}");
+            assert!(!app.tick(&mut ui), "refaite une seule fois");
+        }
+        // Choisi, mais plus lisible : l'interrupteur montre ce qui est.
+        let switch = |ui: &Ui<'static, 'static>, app: &SettingsApp| {
+            let of = |c: &Control| matches!(c, Control::Switch(d) if d.id == ACCELERATION);
+            let id = app.controls.iter().find(|(_, c)| of(c)).unwrap().0;
+            ui.get::<Switch>(id).unwrap().is_on()
+        };
+        assert!(!switch(&ui, &app), "éteint au départ");
+        let def = guide::key(ACCELERATION).unwrap();
+        let (told, unread) = (
+            Rc::clone(&app.context.accelerated),
+            Rc::clone(&app.context.unread),
+        );
+        unread.set(true);
+        assert!(app.tick(&mut ui));
+        assert!(tree(&mut ui).contains("n'a pas pu être lu"));
+        assert!(!switch(&ui, &app), "éteint, et montré éteint");
+        // Le magasin change seul : la page montre ce que le bureau fait.
+        let yes = Value::Bool(true);
+        app.settings.borrow_mut().set(ACCELERATION, &yes).unwrap();
+        app.show(&mut ui, Category::Appearance);
+        assert!(!switch(&ui, &app));
+        // L'interrupteur l'apprend au bureau.
+        app.write(&mut ui, def, yes);
+        assert!(told.get() && !unread.get());
+        app.tick(&mut ui);
+        assert!(switch(&ui, &app));
+        // Condamné : il montre Non.
+        engine.set(EngineState::Condemned);
+        assert!(app.tick(&mut ui));
+        assert!(!switch(&ui, &app));
+        let found = |level, state| {
+            targets("carte graphique", level, state, |_| State::Initial)
+                .iter()
+                .any(|t| matches!(t, Target::Key(_, key) if *key == ACCELERATION))
+        };
+        assert!(!found(Level::Novice, EngineState::Absent));
+        assert!(found(Level::Novice, EngineState::Ready));
+        assert!(found(Level::Expert, EngineState::Absent));
     }
 
     /// « À propos » montre les briques dans l'ordre de la plateforme, et
@@ -2323,7 +2540,11 @@ mod tests {
                 &["Échelle de l'interface", "Galet", "Un réglage de plus"],
                 1,
             ),
-            (Category::Appearance, &["Thème", "image de fond"], 2),
+            (
+                Category::Appearance,
+                &["Thème", "Dessin par la carte graphique", "image de fond"],
+                3,
+            ),
             (Category::Desktop, &["Heure dans le panneau"], 2),
             (
                 Category::Input,
@@ -2830,7 +3051,7 @@ mod tests {
     fn search_reaches(words: &[(&str, Category)]) {
         for &(query, category) in words {
             assert!(
-                targets(query, Level::Expert, |_| State::Initial)
+                targets(query, Level::Expert, EngineState::Ready, |_| State::Initial)
                     .iter()
                     .any(|t| t.category() == category),
                 "« {query} »"
@@ -3000,6 +3221,27 @@ mod tests {
             ActionKind::Selected(rank),
             |c| matches!(c, Control::Choices(d) if d.id == SCALE),
         );
+    }
+
+    /// Une ligne abîmée du fichier ne condamne pas l'échelle : le panneau
+    /// montre la valeur de départ, et en enregistre une autre.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn a_damaged_scale_is_repaired_from_the_panel() {
+        use jaspe_reglages::silex::{DESKTOP, SCHEMAS};
+        use jaspe_reglages::{Client, Local, Service, Store, file};
+        let (mut ui, mut app) = on_screen(Size::new(3840, 2400));
+        let mut store = Store::new(&SCHEMAS).unwrap();
+        let text = "# reglages 1\nbureau.echelle=enorme\nbureau.horloge=false\n";
+        assert_eq!(file::decode(&mut store, text.as_bytes()).rejected, 1);
+        let service = Rc::new(RefCell::new(Service::new(store, None)));
+        app.settings = Rc::new(RefCell::new(Client::new(Local::new(service, DESKTOP))));
+        app.show(&mut ui, Category::Display);
+        choose_scale(&mut ui, &mut app, 2);
+        assert_eq!(tried(&app), Some(2), "à l'essai");
+        app.tick(&mut ui);
+        app.keep_scale(&mut ui);
+        assert_eq!(held(&app, SCALE), Value::Choice("2".into()));
     }
 
     /// L'échelle à l'essai, telle que le bureau la reçoit.

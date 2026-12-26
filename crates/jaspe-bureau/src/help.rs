@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use jaspe_desktop::ClientRequest;
+use jaspe_desktop::Exposure;
 use jaspe_geom::{Fixed, Size};
 use jaspe_theme::{Token, font};
 use jaspe_ui::{
@@ -198,6 +199,7 @@ impl HelpTexts {
                 Say("Changer quelque chose", "Choisissez un sujet à gauche, puis changez ce que vous voulez à droite. L'effet est immédiat. Seule l'échelle, qui agrandit tout, se confirme : cliquez sur « Garder » dans les dix secondes, sinon l'ancienne revient."),
                 Say("Trouver", "Tapez un mot dans « Rechercher », en haut à gauche, par exemple « souris »."),
                 Say("Revenir en arrière", "Les boutons « Rétablir », au bas des pages Clavier et souris et Terminal, remettent la souris ou le Terminal comme au premier jour. Le reste ne change pas."),
+                Say("Votre phrase secrète", "Une fenêtre vous la demande sans raison ? Ne tapez rien : appuyez sur Silex + L, puis tapez-la seulement dans l'écran qui vous la demande. Si vous lisez « Rien n'a été verrouillé », vos fichiers n'ont pas de phrase : n'en tapez aucune. Cette touche marche toujours, même si l'écran vous trompe."),
             ],
             intermediate: &[
                 Table("Clavier", &[
@@ -208,6 +210,7 @@ impl HelpTexts {
                     ("Échap", "effacer la recherche"),
                 ]),
                 Say("Échelle", "Une échelle neuve se confirme dans les dix secondes, sinon l'ancienne revient."),
+                Say("Phrase secrète", "Demandée hors de propos : Silex + L d'abord, puis la taper dans l'écran qui la demande. « Rien n'a été verrouillé » : pas de phrase sur ce volume, n'en tapez aucune. Cette touche va toujours au bureau, jamais à la carte graphique."),
             ],
             expert: &[
                 Table("Clavier", &[
@@ -217,8 +220,13 @@ impl HelpTexts {
                 ]),
                 Table("Magasin", &[
                     ("Écriture", "à chaque changement, propriétaire « bureau »"),
-                    ("Valeur illisible", "ligne perdue seule, valeur de départ reprise"),
+                    ("Valeur illisible", "ligne ignorée ; la ligne valide d'avant vaut, sinon la valeur de départ"),
                     ("Sans volume", "réglages en mémoire, perdus à l'arrêt"),
+                ]),
+                Table("Phrase secrète", &[
+                    ("Faux dialogue", "possible quand la carte graphique dessine, indicateur compris"),
+                    ("Silex + L", "traité par le bureau ; l'écran de phrase est dessiné par le processeur"),
+                    ("« Rien n'a été verrouillé »", "volume sans protection : aucune phrase à saisir"),
                 ]),
             ],
         },
@@ -458,6 +466,11 @@ impl HelpApp {
 }
 
 impl App for HelpApp {
+    /// Des textes d'aide.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
+
     fn input(&mut self, _ui: &mut Ui<'static, 'static>, input: Input) -> bool {
         if let Input::KeyDown(Key::Escape, mods) = input
             && !(mods.ctrl || mods.alt || mods.logo)
@@ -548,6 +561,9 @@ mod tests {
         assert!(settings.contains("dix secondes"));
         assert!(!settings.contains("rien d'autre n'est à valider"));
         assert!(!settings.contains("remettent tout"));
+        for level in Level::ALL {
+            assert!(all(SETTINGS, level).contains("Silex + L"), "{level:?}");
+        }
     }
 
     /// Une fenêtre sans programme n'a ni commandes ni session à terminer.

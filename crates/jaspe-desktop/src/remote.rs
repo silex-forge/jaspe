@@ -11,7 +11,7 @@ use jaspe_geom::Rect;
 use jaspe_raster::Surface;
 use jaspe_wire::{Config, Event, Port, Window};
 
-use crate::desktop::Look;
+use crate::desktop::{Exposure, Look};
 use crate::seat::ClientEvent;
 use crate::session::{Client, ClientRequest};
 
@@ -85,6 +85,11 @@ impl<P: Port> RemoteClient<P> {
 }
 
 impl<P: Port> Client for RemoteClient<P> {
+    /// Un autre processus ne sait pas encore le dire : protégée.
+    fn exposure(&self) -> Exposure {
+        Exposure::Protected
+    }
+
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         if event == ClientEvent::CloseRequested {
             self.asked = self.asked.saturating_add(1);

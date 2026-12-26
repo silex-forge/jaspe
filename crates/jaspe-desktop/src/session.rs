@@ -19,6 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use jaspe_geom::{Point, Rect, Scale, Size};
+use jaspe_gpu::engine::{Engine, Residue};
 use jaspe_gpu::{Card, Output, Switch};
 use jaspe_icons::{Atlas, IconId};
 use jaspe_raster::{CanvasError, Pixels, Surface};
@@ -26,10 +27,12 @@ use jaspe_theme::{Scheme, Theme};
 use jaspe_ui::Fonts;
 use jaspe_widgets::AppList;
 
+use crate::accel::{Accel, Painter};
 use crate::desktop::{
-    Desktop, DesktopError, DesktopEvent, DesktopTexts, Look, RenderStats, Screen, WindowSpec,
-    fit_scale,
+    Desktop, DesktopError, DesktopEvent, DesktopTexts, Exposure, Look, RenderStats, Screen,
+    WindowSpec, fit_scale,
 };
+use crate::exit::Exit;
 use crate::input::{DeviceEvent, Devices, Layout};
 use crate::seat::{ClientEvent, Mode, RawInput};
 use crate::stack::WindowId;
@@ -149,6 +152,15 @@ pub trait Client {
         false
     }
 
+    /// Les pixels de la fenêtre peuvent-ils être copiés chez le moteur de
+    /// rendu ? Sans valeur par défaut : chaque application choisit.
+    /// [`Exposure::Protected`] dès qu'un secret y est, ou peut y être, montré,
+    /// saisi ou masqué, qu'elle ait le clavier ou non ; tant que c'est vrai
+    /// d'une fenêtre, rien du bureau n'est confié. Demandé après chaque appel
+    /// qui prête le tampon : la réponse parle de ce que le tampon montre
+    /// maintenant.
+    fn exposure(&self) -> Exposure;
+
     /// Le bureau peut-il fermer la fenêtre ? Lu juste après
     /// [`ClientEvent::CloseRequested`]. `false` la retient — un document
     /// non enregistré, une question posée — : la fenêtre reste, et
@@ -234,6 +246,8 @@ pub enum Preference {
     ScrollLines(u8),
     /// Boutons échangés, pour la main gauche ([`Mouse::left_handed`]).
     LeftHanded(bool),
+    /// Rendu par la carte graphique, si la machine a un moteur.
+    Accelerated(bool),
 }
 
 /// Préférences lues au plus par tour.
@@ -317,6 +331,10 @@ pub trait Shell {
     /// Taille de l'écran en pixels, à la création de la session et à chaque
     /// changement. Par défaut : rien.
     fn screen(&mut self, _pixels: Size) {}
+
+    /// Où en est le moteur de rendu ([`Platform::engine`]) ; dit quand cela
+    /// change, pour que l'utilisateur le sache. Par défaut : rien.
+    fn engine(&mut self, _state: EngineState) {}
 
     /// L'échelle demandée ne tient pas en mémoire : le bureau a gardé celle
     /// d'avant. Dit au tour même, avant que les applications ne le relèvent.
@@ -409,6 +427,18 @@ pub trait Platform {
     fn card(&mut self) -> Option<&mut dyn Card> {
         None
     }
+    /// Le moteur de rendu accéléré, s'il y en a un ; par défaut aucun. Il ne
+    /// sert qu'avec une [`Platform::card`] qui a un curseur matériel et sait
+    /// montrer ses images ([`Card::show_blob`]). Pour que le noir laissé par
+    /// un moteur mort soit bref, [`Platform::wait`] peut rendre la main dès
+    /// qu'il l'apprend.
+    fn engine(&mut self) -> Option<&mut dyn Engine> {
+        None
+    }
+    /// Ce qui arrive au moteur de rendu, pour le journal ; à
+    /// [`EngineNews::Condemned`], la plateforme devrait aussi le tuer. Par
+    /// défaut : rien.
+    fn engine_news(&mut self, _news: EngineNews) {}
 }
 
 /// Battement de la carte graphique, en millisecondes : le bureau
@@ -492,6 +522,8 @@ pub struct Session<'f, 'a> {
     /// Fenêtres des applications, avec le rang de celles que le bureau a
     /// lancées lui-même (lanceur, démarrage, [`Session::launch`]).
     clients: Vec<(WindowId, Option<usize>, Box<dyn Client>)>,
+    /// Le moteur de rendu peut servir : les applications disent ce qui sort.
+    serves: bool,
     /// Demandes au système, pas encore lues.
     requests: Vec<Request>,
     /// Lancements demandés par les applications, pas encore faits.
@@ -513,6 +545,72 @@ pub struct Session<'f, 'a> {
     wanted: Option<Scale>,
     /// Le panneau dit « mémoire pleine » jusqu'à cette heure.
     short_until: Option<u64>,
+    /// Le rendu accéléré : son droit survit à [`Session::run`].
+    accel: Accel,
+    /// Ce que le poste sait de lui ([`Shell::engine`]).
+    told: EngineState,
+}
+
+/// À qui est une fenêtre, dit au moteur de rendu : le rang de son
+/// application. Ni 0 (le système), ni le dernier (le bureau).
+fn owner(clients: &[(WindowId, Option<usize>, Box<dyn Client>)], window: WindowId) -> u32 {
+    let rank = clients.iter().find(|c| c.0 == window).and_then(|c| c.1);
+    rank.and_then(|r| u32::try_from(r).ok())
+        .map_or(u32::MAX.saturating_sub(1), |r| {
+            r.saturating_add(1).min(u32::MAX.saturating_sub(2))
+        })
+}
+
+/// Pourquoi le moteur de rendu a été laissé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineFault {
+    /// Mort, un appel a échoué, ou son offre a fini.
+    Unreachable,
+    /// Pas de réponse, ou pas d'image, à l'échéance.
+    Late,
+    /// Il a refusé une demande, ou le pilote a refusé son image.
+    Refused,
+    /// Il n'a plus de séance.
+    NoSession,
+    /// Sa carte est en faute : la séance est finie, et voici ce qui reste.
+    Device(Residue),
+    /// Une réponse impossible, ou hors de ses bornes.
+    Lied,
+    /// Pas d'accélération sur cette machine, ou une mémoire de transfert que
+    /// le protocole ne permet pas.
+    Unsupported,
+}
+
+/// Ce qui arrive au moteur de rendu ([`Platform::engine_news`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineNews {
+    /// Le processeur a repris l'écran.
+    Failed(EngineFault),
+    /// Trop d'échecs : plus d'essai avant que le réglage soit coupé puis
+    /// remis.
+    GivenUp,
+    /// Un doute sur ce que le moteur garde du bureau : plus rien ne lui est
+    /// confié avant le prochain démarrage du bureau. Pourquoi.
+    Condemned(EngineFault),
+}
+
+/// Où en est le moteur de rendu ([`Shell::engine`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineState {
+    /// La machine n'en a pas.
+    #[default]
+    Absent,
+    /// Il est là, sans faute connue.
+    Ready,
+    /// Il a fait défaut ; un autre essai viendra.
+    Faulty,
+    /// Il a trop fait défaut.
+    GivenUp,
+    /// Le dernier essai n'a pas pu ouvrir de séance : la carte a refusé, et le
+    /// protocole ne dit pas pourquoi.
+    Unopened,
+    /// Un doute sur ce qu'il garde : arrêté pour la vie de la session.
+    Condemned,
 }
 
 /// Durée (ms) de « mémoire pleine » dans le panneau.
@@ -553,6 +651,7 @@ impl<'f, 'a> Session<'f, 'a> {
             typing: None,
             shell,
             clients: Vec::new(),
+            serves: false,
             requests: Vec::new(),
             asked: Vec::new(),
             powering: false,
@@ -562,6 +661,8 @@ impl<'f, 'a> Session<'f, 'a> {
             clock_shown: true,
             wanted: None,
             short_until: None,
+            accel: Accel::new(),
+            told: EngineState::default(),
         };
         session.shell.screen(session.desktop.device());
         // Les réglages d'abord : les fenêtres du démarrage naissent sous
@@ -775,6 +876,7 @@ impl<'f, 'a> Session<'f, 'a> {
                 Preference::NaturalScroll(on) => mouse.natural = on,
                 Preference::ScrollLines(lines) => mouse.lines = lines,
                 Preference::LeftHanded(on) => mouse.left_handed = on,
+                Preference::Accelerated(on) => self.accel.allow(on),
             }
         }
         if mouse != self.devices.mouse() {
@@ -903,7 +1005,9 @@ impl<'f, 'a> Session<'f, 'a> {
         self.dispatch()
     }
 
-    /// Recompose les zones abîmées et les présente à `screen`.
+    /// Recompose les zones abîmées et les présente à `screen`. Hors de
+    /// [`Session::run`], qui ne finit pas sans avoir demandé au moteur de
+    /// rendu d'oublier : rien ne lui est alors confié.
     ///
     /// # Errors
     /// Celles de [`Desktop::render`].
@@ -919,6 +1023,25 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Celles de [`Session::feed`] et de [`Session::render`].
     pub fn run(&mut self, platform: &mut dyn Platform) -> Result<(), DesktopError> {
+        self.accel
+            .resume(&mut Exit::new(platform, &mut self.desktop));
+        let ended = self.turns(platform);
+        self.accel
+            .leave(&mut Exit::new(platform, &mut self.desktop));
+        self.tell_engine();
+        ended
+    }
+
+    /// Dit au poste où en est le moteur, s'il ne le sait pas déjà.
+    fn tell_engine(&mut self) {
+        let state = self.accel.state();
+        if state != self.told {
+            self.told = state;
+            self.shell.engine(state);
+        }
+    }
+
+    fn turns(&mut self, platform: &mut dyn Platform) -> Result<(), DesktopError> {
         let mut output = Output::new(MAX_CARD);
         loop {
             while let Some(event) = platform.next_event() {
@@ -940,6 +1063,9 @@ impl<'f, 'a> Session<'f, 'a> {
             if let Some(card) = platform.card() {
                 let switch = output.tick(card);
                 self.switched(switch, &output);
+                if switch != Switch::Stay {
+                    self.accel.doubt();
+                }
                 let beat = time.now.saturating_add(HEARTBEAT_MS);
                 deadline = Some(deadline.map_or(beat, |at| at.min(beat)));
             }
@@ -961,11 +1087,22 @@ impl<'f, 'a> Session<'f, 'a> {
             if let Some(at) = self.follow_memory(time.now)? {
                 deadline = Some(deadline.map_or(at, |d| d.min(at)));
             }
-            self.render(&mut Shown {
-                output: &mut output,
-                platform: &mut *platform,
-                size,
-            })?;
+            let able = output.hardware_cursor() && output.card() == Some(size);
+            // Avant toute image du processeur : si rien ne doit sortir, le
+            // moteur est prié d'oublier d'abord, sans être attendu.
+            self.expose(able && self.accel.is_on() && platform.engine().is_some());
+            let (clients, desktop) = (&self.clients, &mut self.desktop);
+            let owner = |window| owner(clients, window);
+            let painter = self
+                .accel
+                .turn(&mut Exit::new(platform, desktop), able, &owner)?;
+            if painter == Painter::Processor {
+                self.render(&mut Shown {
+                    output: &mut output,
+                    platform: &mut *platform,
+                    size,
+                })?;
+            }
             if let Some(card) = platform.card() {
                 let mut switch = output.finish(card);
                 if switch == Switch::Stay {
@@ -979,9 +1116,37 @@ impl<'f, 'a> Session<'f, 'a> {
                     deadline = Some(time.now);
                 }
             }
+            // L'image est présentée : le reste de ce qu'il y a à dire au moteur.
+            let mut exit = Exit::new(platform, &mut self.desktop);
+            if let Some(at) = self.accel.after(&mut exit) {
+                deadline = Some(deadline.map_or(at, |d| d.min(at)));
+            }
+            self.tell_engine();
             if !platform.wait(deadline) {
                 return Ok(());
             }
+        }
+    }
+
+    /// Dit au bureau ce que chaque application déclare de sa fenêtre, et s'il
+    /// est ouvert ; fermé, sans rien demander, si le moteur ne sert pas. Une
+    /// fenêtre sans application reste protégée.
+    fn expose(&mut self, serves: bool) {
+        self.serves = serves;
+        self.desktop
+            .set_shut(!serves || self.locked || self.shell.closed());
+        let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
+        for window in windows {
+            self.declare(window);
+        }
+    }
+
+    /// L'application vient de toucher son tampon, protégé depuis
+    /// ([`Desktop::buffer`]) : ce qu'elle en dit maintenant.
+    fn declare(&mut self, window: WindowId) {
+        let client = self.clients.iter().find(|c| c.0 == window);
+        if let Some((_, _, client)) = client.filter(|_| self.serves) {
+            self.desktop.set_exposure(window, client.exposure());
         }
     }
 
@@ -1038,6 +1203,7 @@ impl<'f, 'a> Session<'f, 'a> {
             Some(event) => client.event(event, buffer, look),
             None => client.poll(buffer, look),
         };
+        self.declare(window);
         self.gather(window);
         // Un tampon neuf est à montrer en entier, quoi qu'en dise
         // l'application.
@@ -1277,6 +1443,7 @@ impl<'f, 'a> Session<'f, 'a> {
         let look = self.desktop.look();
         let buffer = self.desktop.buffer(window)?;
         let drawn = client.volume_locked(locked, buffer, look);
+        self.declare(window);
         self.desktop.damage_client(window, drawn);
         self.gather(window);
         if locked && shows {

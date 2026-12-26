@@ -10,11 +10,11 @@ use core::cell::{Cell, RefCell};
 
 use jaspe_desktop::{Layout, Mouse, Preference, Scale, Setup};
 use jaspe_reglages::silex::{
-    CLOCK, DESKTOP, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, POINTER_ACCELERATION,
-    POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SETTINGS_APP, SUPER_KEY,
-    THEME,
+    ACCELERATION, CLOCK, DESKTOP, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED,
+    POINTER_ACCELERATION, POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SCROLL_DIRECTION, SCROLL_LINES,
+    SETTINGS_APP, SUPER_KEY, THEME,
 };
-use jaspe_reglages::{Access, Client, Local, Service, Settings, Store, Value};
+use jaspe_reglages::{Access, Client, Keeping, Local, Service, Settings, Store, Value};
 use jaspe_theme::{Scheme, Theme};
 
 use crate::guide::Level;
@@ -145,6 +145,13 @@ pub(crate) struct Follower {
     /// Avance à chaque changement du magasin, d'où qu'il vienne : « Réglages »
     /// ouvert relit alors ce qu'il montre.
     pub(crate) revision: Rc<Cell<u32>>,
+    /// La carte graphique dessine-t-elle ? Lu dans le magasin **une fois**, au
+    /// premier tour ; ensuite, seul l'interrupteur de Réglages le change.
+    pub(crate) accelerated: Rc<Cell<bool>>,
+    /// Cette lecture a échoué : éteint, et « Réglages » le dit.
+    pub(crate) unread: Rc<Cell<bool>>,
+    /// Ce que le bureau en a appris ; `None` : le magasin reste à lire.
+    told: Option<bool>,
 }
 
 impl Follower {
@@ -161,6 +168,9 @@ impl Follower {
             terminal: Rc::default(),
             level: Rc::default(),
             revision: Rc::default(),
+            accelerated: Rc::default(),
+            unread: Rc::default(),
+            told: None,
         }
     }
 
@@ -176,6 +186,25 @@ impl Follower {
             out.extend(preview.or(self.scale));
         }
         self.previewed = preview;
+        if self.told.is_none() {
+            let read = self.read_acceleration();
+            self.unread.set(read.is_none());
+            self.accelerated.set(read == Some(true));
+        }
+        let on = self.accelerated.get();
+        if on != self.told.replace(on).unwrap_or(false) {
+            out.push(Preference::Accelerated(on));
+        }
+    }
+
+    /// Le dessin accéléré, tel qu'il est gardé ; `None` : pas pu être lu là où
+    /// il l'est.
+    fn read_acceleration(&self) -> Option<bool> {
+        let mut settings = self.settings.try_borrow_mut().ok()?;
+        match (settings.keeping(), settings.get(ACCELERATION)) {
+            (Ok(Keeping::Disk | Keeping::Memory), Ok(Value::Bool(on))) => Some(on),
+            _ => None,
+        }
     }
 
     /// Ce que le magasin a changé.
@@ -196,7 +225,8 @@ impl Follower {
                     return;
                 };
                 self.subscription = Some(id);
-                for def in DESKTOP_SCHEMA.keys {
+                // Le dessin accéléré a sa propre lecture, la seule.
+                for def in DESKTOP_SCHEMA.keys.iter().filter(|d| d.id != ACCELERATION) {
                     if let Ok(value) = settings.get(def.id) {
                         changed.push((String::from(def.id), value));
                     }
@@ -256,10 +286,11 @@ mod tests {
     /// thème, un schéma, une échelle, une disposition de Jaspe.
     #[test]
     fn every_choice_of_the_desktop_schema_means_something_to_the_desktop() {
-        // Celles du Terminal et le niveau ont leur essai (`terminal/options.rs`,
-        // `guide.rs`).
+        // Celles du Terminal, le niveau et le rendu accéléré ont leur essai
+        // (`terminal/options.rs`, `guide.rs`, plus bas).
         let keys = DESKTOP_SCHEMA.keys.iter();
-        for def in keys.filter(|d| d.id != LEVEL && !TERMINAL.contains(&d.id)) {
+        let apart = [LEVEL, ACCELERATION];
+        for def in keys.filter(|d| !apart.contains(&d.id) && !TERMINAL.contains(&d.id)) {
             match def.kind {
                 Kind::Choice(choices) => {
                     for c in choices {
@@ -396,6 +427,88 @@ mod tests {
         out.clear();
         follower.changes(&mut out);
         assert_eq!(out, [Preference::Scale(None)]);
+    }
+
+    /// Le dessin accéléré est lu une fois, au premier tour : illisible, il est
+    /// éteint et c'est dit. Ensuite le magasin peut changer, tomber, revenir :
+    /// seul l'interrupteur décide.
+    #[test]
+    fn the_acceleration_is_read_once() {
+        struct Flaky(Rc<RefCell<dyn Settings>>, Keeping, bool, u32);
+        impl Settings for Flaky {
+            fn get(&mut self, key: &str) -> Result<Value, jaspe_reglages::Error> {
+                self.3 += u32::from(key == ACCELERATION);
+                if self.2 {
+                    return Err(jaspe_reglages::Error::Link);
+                }
+                self.0.borrow_mut().get(key)
+            }
+            fn set(&mut self, key: &str, value: &Value) -> Result<(), jaspe_reglages::Error> {
+                self.0.borrow_mut().set(key, value)
+            }
+            fn reset(&mut self, key: &str) -> Result<(), jaspe_reglages::Error> {
+                self.0.borrow_mut().reset(key)
+            }
+            fn subscribe(&mut self, prefix: &str) -> Result<u32, jaspe_reglages::Error> {
+                self.0.borrow_mut().subscribe(prefix)
+            }
+            fn changes(
+                &mut self,
+                id: u32,
+                out: &mut Vec<(String, Value)>,
+            ) -> Result<(), jaspe_reglages::Error> {
+                self.0.borrow_mut().changes(id, out)
+            }
+            fn keeping(&mut self) -> Result<Keeping, jaspe_reglages::Error> {
+                Ok(self.1)
+            }
+        }
+        let turn = |follower: &mut Follower| {
+            let mut out = Vec::new();
+            follower.changes(&mut out);
+            out.retain(|p| matches!(p, Preference::Accelerated(_)));
+            (out.first().copied(), follower.unread.get())
+        };
+        let (on, off) = (
+            Some(Preference::Accelerated(true)),
+            Some(Preference::Accelerated(false)),
+        );
+        for (keeping, mute, busy, starts) in [
+            (Keeping::Disk, false, false, true),
+            (Keeping::Memory, false, false, true),
+            (Keeping::DiskFailed, false, false, false),
+            (Keeping::Disk, true, false, false),
+            (Keeping::Disk, false, true, false),
+        ] {
+            let inner = fresh();
+            let set = |on| {
+                let value = Value::Bool(on);
+                inner.borrow_mut().set(ACCELERATION, &value).unwrap();
+            };
+            set(true);
+            let flaky = Rc::new(RefCell::new(Flaky(Rc::clone(&inner), keeping, mute, 0)));
+            let mut follower = Follower::new(flaky.clone());
+            let held = busy.then(|| flaky.borrow_mut());
+            let first = turn(&mut follower);
+            assert_eq!(first, (on.filter(|_| starts), !starts), "{keeping:?}");
+            drop(held);
+            let reads = flaky.borrow().3;
+            assert_eq!(reads, u32::from(!busy), "une seule lecture");
+            // Le magasin change, revient ou tombe : rien ne bouge.
+            *flaky.borrow_mut() = Flaky(Rc::clone(&inner), Keeping::Disk, false, 0);
+            for value in [false, true] {
+                set(value);
+                assert_eq!(turn(&mut follower), (None, !starts));
+            }
+            assert_eq!(flaky.borrow().3, 0, "plus aucune");
+            // L'interrupteur.
+            follower.accelerated.set(!starts);
+            let want = if starts { off } else { on };
+            assert_eq!(turn(&mut follower).0, want);
+            assert_eq!(turn(&mut follower).0, None);
+        }
+        // Au départ, personne n'a choisi : éteint, et rien à dire.
+        assert_eq!(turn(&mut Follower::new(fresh())), (None, false));
     }
 
     /// Le délai de double-clic va aux fenêtres, dès le tour suivant.

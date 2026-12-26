@@ -444,3 +444,23 @@ fn hostile_region_never_panics() {
         let _ = reg.bounds();
     }
 }
+
+/// `cover` rend le plus petit rectangle en unités qui contient les pixels
+/// demandés, coordonnées négatives comprises.
+#[test]
+fn cover_is_the_smallest_logical_rect_around_the_pixels() {
+    let mut rng = Rng::from_env(0x6e0_0008);
+    for k in 1..=3 {
+        let scale = Scale::new(k).unwrap();
+        for _ in 0..ITER / 100 {
+            let (x, y) = (rng.range_i32(-500, 500), rng.range_i32(-500, 500));
+            let px = r(x, y, x + rng.range_i32(1, 60), y + rng.range_i32(1, 60));
+            let units = scale.cover(&px);
+            assert!(scale.rect(&units).contains_rect(&px), "{px:?} × {k}");
+            // Une unité de moins d'un côté, et un pixel manque.
+            let k = i32::from(k);
+            assert!((units.x0() + 1) * k > px.x0() && (units.y0() + 1) * k > px.y0());
+            assert!((units.x1() - 1) * k < px.x1() && (units.y1() - 1) * k < px.y1());
+        }
+    }
+}

@@ -37,6 +37,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use jaspe_charts::TextPainter;
+use jaspe_desktop::Exposure;
 use jaspe_desktop::{Client, ClientEvent, ClientRequest, Look};
 use jaspe_geom::{Rect, Size};
 use jaspe_raster::Surface;
@@ -407,6 +408,11 @@ impl Monitor {
 }
 
 impl Client for Monitor {
+    /// Des mesures de la machine.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
+
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         match event {
             ClientEvent::Resized(size) => {

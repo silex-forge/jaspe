@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 use core::cell::{Cell, RefCell, RefMut};
 
 use jaspe_desktop::ClientRequest;
+use jaspe_desktop::Exposure;
 use jaspe_geom::{Fixed, Size};
 use jaspe_reglages::Settings;
 use jaspe_theme::{Token, font};
@@ -1324,6 +1325,11 @@ impl UnlockApp {
 }
 
 impl App for UnlockApp {
+    /// La phrase, la clé de secours.
+    fn exposure(&self) -> Exposure {
+        Exposure::Protected
+    }
+
     fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
         // Une touche (tenue ou non) fait de ce tour un tour occupé : il
         // n'avance pas le compteur de secours.

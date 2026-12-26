@@ -9,7 +9,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
-use jaspe_desktop::{Client, ClientEvent, ClientRequest, Launched, Look, Preference, Setup, Shell};
+use jaspe_desktop::{
+    Client, ClientEvent, ClientRequest, EngineState, Exposure, Launched, Look, Preference, Setup,
+    Shell,
+};
 use jaspe_geom::{Point, Rect, Region, Size};
 use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::Surface;
@@ -257,6 +260,8 @@ pub(crate) struct BuiltIn {
     keys_polled_at: Option<u64>,
     /// Une infobulle attend son délai : le bureau se réveille bientôt.
     tip_wait: Rc<Cell<bool>>,
+    /// Où en est le moteur de rendu par carte graphique.
+    engine: Rc<Cell<EngineState>>,
     /// Taille de l'écran, en pixels (vide : pas encore dite).
     screen: Rc<Cell<Size>>,
     /// Le prochain changement d'un curseur de « Terminal » qui clignote.
@@ -296,6 +301,7 @@ impl BuiltIn {
             wanted_at: 0,
             keys_polled_at: None,
             tip_wait: Rc::default(),
+            engine: Rc::default(),
             screen: Rc::new(Cell::new(Size::new(0, 0))),
         }
     }
@@ -426,6 +432,8 @@ impl BuiltIn {
         ui.set_icon_draw(crate::draw_logo);
         let catalog = Catalog::new(&self.assets.atlas);
         let context = settings::Context {
+            accelerated: Rc::clone(&self.follower.accelerated),
+            unread: Rc::clone(&self.follower.unread),
             about: self.services.about.clone(),
             apps: catalog
                 .rows
@@ -446,6 +454,7 @@ impl BuiltIn {
                 ask: Rc::clone(&self.wake.secure),
                 vault: Rc::clone(&self.wake.vault),
             }),
+            engine: Rc::clone(&self.engine),
             screen: Rc::clone(&self.screen),
             clock: Rc::clone(&self.clock),
             wait: Rc::clone(&self.tip_wait),
@@ -910,6 +919,11 @@ impl Shell for BuiltIn {
         self.screen.set(pixels);
     }
 
+    /// « Réglages » ouvert montre l'état neuf à son prochain tour.
+    fn engine(&mut self, state: EngineState) {
+        self.engine.set(state);
+    }
+
     fn scale_refused(&mut self) {
         self.follower.refused.set(true);
     }
@@ -922,6 +936,10 @@ impl Shell for BuiltIn {
 
 /// Ce qu'une application fait des entrées et des actions de son interface.
 pub(crate) trait App {
+    /// Ses pixels peuvent-ils être copiés chez le moteur de rendu ? Chaque
+    /// application le dit ; un champ masqué l'emporte.
+    fn exposure(&self) -> Exposure;
+
     /// Vue avant l'interface : `true` quand l'application a pris l'entrée
     /// (un raccourci), que l'interface ne voit alors pas.
     fn input(&mut self, _ui: &mut Ui<'static, 'static>, _input: Input) -> bool {
@@ -972,6 +990,10 @@ pub(crate) trait App {
 struct Still;
 
 impl App for Still {
+    /// Rien que des textes.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
     fn action(&mut self, _ui: &mut Ui<'static, 'static>, _action: Action) {}
 }
 
@@ -983,6 +1005,9 @@ struct UiClient<A> {
     icons: IconCache,
     /// Réponse de l'application à la dernière demande de fermeture.
     held: bool,
+    /// Un champ masqué est peut-être encore dans le tampon : levé seulement
+    /// par un dessin réussi de toute la fenêtre, sans lui.
+    tainted: bool,
     /// Le presse-papiers du bureau, partagé entre les applications de
     /// texte. `None` : pas de presse-papiers (les surfaces du système et
     /// tout ce qui porte un secret : jamais de copie).
@@ -1013,6 +1038,7 @@ impl<A: App> UiClient<A> {
             glyphs: GlyphCache::new(CACHE),
             icons: IconCache::new(CACHE),
             held: false,
+            tainted: false,
             clipboard: None,
             tips: Tips::default(),
             tip_clock: None,
@@ -1088,11 +1114,22 @@ impl<A: App> UiClient<A> {
     fn draw(&mut self, buffer: &mut Surface, look: Look, whole: bool) -> Rect {
         let size = buffer.logical_size();
         let mut work = self.ui.default_work();
+        #[cfg(test)]
+        if tests::STARVED.get() {
+            work = jaspe_geom::Work::new(0);
+        }
         if self.ui.frame(size, &mut work).is_err() {
             return Rect::EMPTY;
         }
+        let secret = self.holds_secret();
+        // Le champ est parti : rien de l'ancien tampon ne reste.
+        let clean = self.tainted && !secret;
+        if clean {
+            buffer.wipe();
+        }
+        self.tainted |= secret;
         let mut region: Region = self.ui.take_damage();
-        if whole {
+        if whole || clean {
             // Tampon neuf : tout est à redessiner.
             region.add(Rect::from_origin_size(Point::ORIGIN, size));
         }
@@ -1111,9 +1148,25 @@ impl<A: App> UiClient<A> {
                 .ui
                 .render(&mut canvas, Point::ORIGIN, &region, &mut res),
         };
+        if clean {
+            self.tainted = false;
+        }
         #[cfg(test)]
         tests::SEEN.set(self.ui.text_boxes());
         region.bounds()
+    }
+
+    /// Un champ masqué est dans la fenêtre, si profond soit-il et sans le
+    /// clavier.
+    fn holds_secret(&self) -> bool {
+        let mut left = alloc::vec![self.ui.root()];
+        while let Some(id) = left.pop() {
+            if self.ui.get::<SecretField>(id).is_some() {
+                return true;
+            }
+            left.extend(self.ui.children(id));
+        }
+        false
     }
 
     fn actions(&mut self) {
@@ -1188,6 +1241,15 @@ impl<A: App> Client for UiClient<A> {
         (self.ui.focused()).is_some_and(|id| self.ui.get::<SecretField>(id).is_some())
     }
 
+    /// Ce que l'application dit d'elle, sauf si un champ masqué est dans la
+    /// fenêtre, ou encore dans son tampon : protégée.
+    fn exposure(&self) -> Exposure {
+        if self.tainted || self.holds_secret() {
+            return Exposure::Protected;
+        }
+        self.app.exposure()
+    }
+
     fn may_close(&mut self) -> bool {
         !self.held
     }
@@ -1224,6 +1286,9 @@ pub(crate) mod tests {
         /// Les textes du dernier dessin d'une cliente `jaspe-ui`.
         pub(super) static SEEN: std::cell::Cell<Vec<(Rect, Rect)>> =
             const { std::cell::Cell::new(Vec::new()) };
+        /// Budget de la prochaine mise en page : épuisé d'avance.
+        pub(super) static STARVED: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
     }
     use jaspe_text::Font;
     use jaspe_ui::{Fonts, WidgetId};
@@ -1255,6 +1320,74 @@ pub(crate) mod tests {
             inner.borrow_mut().read(&mut out, 100).is_err(),
             "effacé : plus rien à coller"
         );
+    }
+
+    /// Une application qui ne fait rien.
+    struct Still;
+
+    impl App for Still {
+        /// Rien que des textes.
+        fn exposure(&self) -> Exposure {
+            Exposure::Shareable
+        }
+        fn action(&mut self, _: &mut Ui<'static, 'static>, _: Action) {}
+    }
+
+    /// Un champ secret compte dès qu'il est dans la fenêtre, si profond
+    /// soit-il et sans le clavier : le moteur de rendu ne la reçoit pas.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn a_secret_field_counts_even_without_the_keyboard() {
+        use jaspe_ui::{Axis, Group, Kind as Layout, Style};
+        let mut ui = Ui::new(
+            crate::unlock::tests::fonts(),
+            Style::new(Layout::Stack(Axis::Vertical)),
+        )
+        .unwrap();
+        let root = ui.root();
+        let inner = Style::new(Layout::Stack(Axis::Vertical));
+        let outer = ui.add(root, inner, Group::default()).unwrap();
+        let group = ui.add(outer, inner, Group::default()).unwrap();
+        let mut client = UiClient::new(ui, Still);
+        assert_eq!(client.exposure(), Exposure::Shareable);
+        SecretField::add(&mut client.ui, group, "Phrase", "").unwrap();
+        assert!(!client.typing_secret());
+        assert_eq!(client.exposure(), Exposure::Protected);
+    }
+
+    /// Le champ retiré, le tampon le montre encore tant qu'il n'a pas été
+    /// redessiné : budget épuisé ou aucun dessin, la fenêtre reste protégée.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn a_buffer_that_showed_a_secret_stays_protected_until_redrawn() {
+        use jaspe_ui::{Axis, Kind as Layout, Style};
+        let look = Look::default();
+        let size = Size::new(200, 100);
+        let blank = || Surface::new(200, 100, jaspe_raster::Color::rgb(0, 0, 0)).unwrap();
+        let bare = || {
+            let style = Style::new(Layout::Stack(Axis::Vertical));
+            let ui = Ui::new(crate::unlock::tests::fonts(), style).unwrap();
+            UiClient::new(ui, Still)
+        };
+        let (mut client, mut buffer) = (bare(), blank());
+        let root = client.ui.root();
+        let field = SecretField::add(&mut client.ui, root, "Phrase", "").unwrap();
+        client.event(ClientEvent::Resized(size), &mut buffer, look);
+        client.ui.remove(field).unwrap();
+        assert_eq!(client.exposure(), Exposure::Protected, "pas redessiné");
+        STARVED.set(true);
+        for event in [ClientEvent::Focused, ClientEvent::Resized(size)] {
+            client.event(event, &mut buffer, look);
+            assert_eq!(client.exposure(), Exposure::Protected, "budget épuisé");
+        }
+        STARVED.set(false);
+        // Une image réussie efface tout l'ancien tampon, pas ses seuls dégâts.
+        client.event(ClientEvent::Focused, &mut buffer, look);
+        assert_eq!(client.exposure(), Exposure::Shareable);
+        let mut never = blank();
+        bare().event(ClientEvent::Resized(size), &mut never, look);
+        let (seen, want) = (buffer.pixels(), never.pixels());
+        assert!((0..100).all(|y| seen.pixel_row(y) == want.pixel_row(y)));
     }
 
     #[test]

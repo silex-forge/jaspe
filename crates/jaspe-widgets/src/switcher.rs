@@ -325,6 +325,13 @@ impl Switcher {
         (self.cursor < self.len()).then_some(self.cursor)
     }
 
+    /// Choisit la fenêtre de rang `at`, si elle existe ; l'appelant redessine.
+    pub fn choose(&mut self, at: usize) {
+        if at < self.len() {
+            self.cursor = at;
+        }
+    }
+
     /// Passe à la fenêtre suivante (en boucle) ; l'appelant redessine.
     pub fn next(&mut self) {
         let n = self.len();

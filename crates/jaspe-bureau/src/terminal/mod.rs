@@ -34,6 +34,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::{self, RefCell};
 
+use jaspe_desktop::Exposure;
 use jaspe_desktop::{Client, ClientEvent, ClientRequest, Held, Look, Mouse, WHEEL_LINE};
 use jaspe_geom::{Fixed, PanRect, Point, Rect, Scale, Size};
 use jaspe_raster::{Canvas, Color, Surface};
@@ -1411,6 +1412,11 @@ fn units(r: &Rect, scale: Scale) -> Rect {
 }
 
 impl Client for Terminal {
+    /// Ce qu'un programme affiche. Une saisie sans écho n'est pas à l'écran.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
+
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         let mut whole = self.follow_options();
         match event {

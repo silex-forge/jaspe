@@ -335,6 +335,9 @@ type Log = Rc<RefCell<Vec<(ClientEvent, Scale, Size, Size)>>>;
 struct Probe(Log);
 
 impl Client for Probe {
+    fn exposure(&self) -> jaspe_desktop::Exposure {
+        jaspe_desktop::Exposure::Shareable
+    }
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, _look: Look) -> Rect {
         self.0.borrow_mut().push((
             event,

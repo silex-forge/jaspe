@@ -18,6 +18,9 @@ pub const SCALE: &str = "bureau.echelle";
 pub const LAYOUT: &str = "bureau.clavier";
 /// L'heure dans le panneau.
 pub const CLOCK: &str = "bureau.horloge";
+/// La carte graphique dessine le bureau, si la machine sait le faire. Éteint
+/// au départ : lui confier le bureau est un choix.
+pub const ACCELERATION: &str = "bureau.rendu-accelere";
 /// La touche Silex seule ouvre le lanceur.
 pub const SUPER_KEY: &str = "bureau.touche-silex";
 /// Vitesse du pointeur, en pour cent (50 à 300 : hors de là, il ne se
@@ -180,6 +183,13 @@ pub static DESKTOP_SCHEMA: Schema = Schema {
             keywords: &["accent", "couleur", "teinte", "apparence"],
         },
         KeyDef {
+            id: ACCELERATION,
+            kind: Kind::Bool,
+            initial: Initial::Bool(false),
+            label: label("reglages-acceleration", "Dessin par la carte graphique"),
+            keywords: &["ombres", "effets", "accélération", "opale", "gpu"],
+        },
+        KeyDef {
             id: SCALE,
             kind: Kind::Choice(SCALES),
             initial: Initial::Choice("auto"),
@@ -319,7 +329,7 @@ mod tests {
     fn the_desktop_schema_is_valid_and_settings_may_write_it() {
         let mut store = Store::new(&SCHEMAS).unwrap();
         store.grant(SETTINGS_APP, DESKTOP, Access::Write).unwrap();
-        let keys = [THEME, SCHEME, SCALE, LAYOUT, CLOCK, SUPER_KEY];
+        let keys = [THEME, SCHEME, ACCELERATION, SCALE, LAYOUT, CLOCK, SUPER_KEY];
         for key in keys.into_iter().chain(MOUSE).chain(TERMINAL) {
             let value = store.get(SETTINGS_APP, key).unwrap();
             assert_eq!(store.set(SETTINGS_APP, key, value), Ok(false), "{key}");
@@ -328,6 +338,13 @@ mod tests {
             store.set(SETTINGS_APP, THEME, Value::Choice("clair".into())),
             Ok(true)
         );
+    }
+
+    /// Confier le bureau à la carte graphique est un choix, jamais un départ.
+    #[test]
+    fn the_acceleration_starts_off() {
+        let store = Store::new(&SCHEMAS).unwrap();
+        assert_eq!(store.get(DESKTOP, ACCELERATION), Ok(Value::Bool(false)));
     }
 
     /// Une vitesse qui rendrait le pointeur inutilisable est refusée.

@@ -31,6 +31,7 @@ use jaspe_widgets::{
 use crate::chrome::{PANEL_BUTTON, PanelApp, PanelPower, PanelText, TitleBar, clip};
 use crate::input::Device;
 use crate::scene::{LayerId, Tracker};
+use crate::seat::Chrome;
 use crate::seat::{ClientEvent, Event, MAX_EVENTS, Mode, RawInput, Seat};
 use crate::stack::{MAX_WINDOWS, STRATE, TITLE_BAR, WINDOW_PAN, WindowId};
 
@@ -411,6 +412,19 @@ impl Images for Previews<'_> {
     }
 }
 
+/// Ce qu'une surface permet : sortir vers le moteur de rendu, ou non. Rien
+/// n'est supposé : une application le dit ([`crate::Client::exposure`]), et
+/// une fenêtre dont personne n'a rien dit est protégée.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Exposure {
+    /// Un secret y est, ou pourrait y être : tant qu'elle existe, elle ou une
+    /// image d'elle, le bureau entier reste au processeur.
+    #[default]
+    Protected,
+    /// Ses pixels peuvent être copiés chez le moteur de rendu.
+    Shareable,
+}
+
 /// Aperçu d'une fenêtre : l'image de sa zone cliente réduite pour tenir
 /// dans la case du sélecteur, centrée sur un fond `fill`. Une image fixe,
 /// prise une fois : au plus proche voisin, sans lissage, en pixels (la case
@@ -478,6 +492,8 @@ struct Frame<'f, 'a> {
     least: Option<Surface>,
     /// Son bouton dans le panneau.
     button: WidgetId,
+    /// Dit par son application ; protégée tant que rien n'est dit.
+    exposure: Exposure,
 }
 
 /// Le bureau.
@@ -535,6 +551,11 @@ pub struct Desktop<'f, 'a> {
     switcher_stale: bool,
     /// Leurs aperçus, pris à l'ouverture du sélecteur.
     previews: Vec<Surface>,
+    /// L'un d'eux a été pris d'une fenêtre protégée : il le reste, quoi que
+    /// devienne cette fenêtre.
+    tainted: bool,
+    /// Rien ne sort : verrouillé, ou personne n'a dit le contraire.
+    shut: bool,
     /// Surface montrée par-dessus le bureau au dernier passage.
     shown: Mode,
     /// Dernière surface ouverte : elle reçoit encore ce que le poste lui
@@ -756,6 +777,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
             switching: Vec::new(),
             switcher_stale: false,
             previews: Vec::new(),
+            tainted: false,
+            shut: true,
             shown: Mode::Normal,
             overlay: Mode::Normal,
             back,
@@ -1226,6 +1249,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             buffer,
             least: None,
             button,
+            exposure: Exposure::default(),
         })
     }
 
@@ -1246,6 +1270,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 frame.buffer.wipe();
             }
             *place = None;
+        }
+        if self.shown == Mode::Switcher {
+            // Son aperçu et son titre partent avec elle.
+            self.rebuild_switcher()?;
         }
         self.pump()
     }
@@ -1302,7 +1330,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// Tampon de la zone cliente de la fenêtre, à sa taille courante : un
     /// tampon d'une autre taille est remplacé (rempli de `surface`).
     /// L'application y dessine puis déclare ce qu'elle a changé
-    /// ([`Desktop::damage_client`]).
+    /// ([`Desktop::damage_client`]). Prêté, il est protégé ([`Exposure`])
+    /// jusqu'à ce que l'application dise de nouveau ce qu'il montre.
     ///
     /// Si l'image à la taille courante ne tient pas en mémoire en laissant
     /// [`SPARE_BYTES`], la fenêtre garde sa taille d'avant (si l'échelle a
@@ -1324,6 +1353,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let fill = self.color(Token::Surface);
         let scale = self.scale;
         let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
+        f.exposure = Exposure::Protected;
         if f.buffer.logical_size() != size || f.buffer.scale() != scale {
             let before = (f.buffer.logical_size(), f.buffer.scale());
             let least = f.least.take();
@@ -1359,21 +1389,70 @@ impl<'f, 'a> Desktop<'f, 'a> {
         Ok(&mut f.buffer)
     }
 
+    /// Dit si quelque chose peut sortir vers le moteur de rendu ; rien,
+    /// tant que ce n'est pas dit.
+    pub(crate) const fn set_shut(&mut self, shut: bool) {
+        self.shut = shut;
+    }
+
+    /// Ce que l'application de `id` dit de sa fenêtre.
+    pub(crate) fn set_exposure(&mut self, id: WindowId, exposure: Exposure) {
+        let frame = self.frames.get_mut(id.slot()).and_then(Option::as_mut);
+        if let Some(f) = frame.filter(|f| f.id == id) {
+            f.exposure = exposure;
+        }
+    }
+
+    /// Ce que permet une couche. Chacune est nommée : une sorte nouvelle ne
+    /// se compile pas sans choix.
+    pub(crate) fn exposure_of(&self, id: LayerId) -> Exposure {
+        match id {
+            LayerId::Window(w) => self.frame(w).map_or(Exposure::Protected, |f| f.exposure),
+            // Le bureau entier composé, aperçus compris.
+            LayerId::Switcher if !self.may_show_previews() => Exposure::Protected,
+            LayerId::Switcher | LayerId::Wallpaper | LayerId::Launcher | LayerId::Panel => {
+                Exposure::Shareable
+            }
+            LayerId::Cursor => Exposure::Protected,
+        }
+    }
+
+    /// Les aperçus peuvent-ils sortir ? Jugé à la sortie, sur chaque fenêtre
+    /// source : partie, ou protégée depuis, son aperçu est protégé. Et un
+    /// aperçu pris pendant qu'elle l'était le reste, quoi qu'elle devienne :
+    /// ses pixels sont ceux d'alors.
+    fn may_show_previews(&self) -> bool {
+        let shared = |w: &WindowId| self.exposure_of(LayerId::Window(*w)) == Exposure::Shareable;
+        !self.tainted && (self.previews.is_empty() || self.switching.iter().all(shared))
+    }
+
+    /// Le bureau peut-il confier sa scène, à cet instant ? Non dès qu'une
+    /// surface protégée existe, montrée, réduite ou en aperçu : le panneau et
+    /// le sélecteur en parlent.
+    pub(crate) fn may_leave(&self) -> bool {
+        !self.shut
+            && self.may_show_previews()
+            && !self.shows_system()
+            && (self.frames.iter().flatten()).all(|f| f.exposure == Exposure::Shareable)
+    }
+
     /// L'application a redessiné `rect` (en unités de l'interface, dans sa
     /// zone cliente).
     pub fn damage_client(&mut self, id: WindowId, rect: Rect) {
-        if let Some(client) = self.seat.stack().client_rect(id)
-            && !self.seat.stack().is_minimized(id)
-        {
-            let on_screen = rect.translate(client.x0(), client.y0()).intersect(&client);
+        let stack = self.seat.stack();
+        let (Some(client), Some(window)) = (stack.client_rect(id), stack.rect(id)) else {
+            return;
+        };
+        let on_screen = rect.translate(client.x0(), client.y0()).intersect(&client);
+        if !stack.is_minimized(id) {
             self.damage.add(on_screen);
-            if let Some(window) = self.seat.stack().rect(id) {
-                self.scene.changed(
-                    LayerId::Window(id),
-                    on_screen.translate(window.x0().saturating_neg(), window.y0().saturating_neg()),
-                );
-            }
         }
+        // Réduite, sa couche change quand même : elle peut être restaurée
+        // avant la prochaine description.
+        self.scene.changed(
+            LayerId::Window(id),
+            on_screen.translate(window.x0().saturating_neg(), window.y0().saturating_neg()),
+        );
     }
 
     /// Tout l'écran est à recomposer.
@@ -1628,6 +1707,27 @@ impl<'f, 'a> Desktop<'f, 'a> {
         Ok(())
     }
 
+    /// Refait le sélecteur ouvert, sur la même fenêtre si elle est encore là.
+    fn rebuild_switcher(&mut self) -> Result<(), DesktopError> {
+        let chosen = self
+            .switcher
+            .get::<Switcher>(self.switcher_id)
+            .and_then(Switcher::chosen)
+            .and_then(|at| self.switching.get(at))
+            .copied();
+        self.build_switcher()?;
+        let at = self.switching.iter().position(|w| Some(*w) == chosen);
+        if let Some(at) = at {
+            self.switcher
+                .update::<Switcher, _>(self.switcher_id, |s, _| {
+                    s.choose(at);
+                    (Reply::RELAYOUT, ())
+                })?;
+        }
+        self.damage_all();
+        Ok(())
+    }
+
     /// Fige la liste des fenêtres du sélecteur et prend leurs aperçus.
     fn build_switcher(&mut self) -> Result<(), DesktopError> {
         self.wipe_previews();
@@ -1649,6 +1749,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
             .filter_map(|w| Some((*w, preview(&self.frame(*w)?.buffer, fill)?)))
             .collect();
         self.switching = shown.iter().map(|s| s.0).collect();
+        // Lu à l'instant de la copie : tout prêt du tampon a remis la fenêtre
+        // à « protégée » jusqu'à la déclaration qui suit.
+        self.tainted = (self.switching.iter())
+            .any(|w| self.exposure_of(LayerId::Window(*w)) != Exposure::Shareable);
         let rows = self
             .switching
             .iter()
@@ -1675,6 +1779,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             p.wipe();
         }
         self.previews.clear();
+        self.tainted = false;
     }
 
     /// Le volume vient de se verrouiller : la fenêtre `id` reprend son nom
@@ -1921,6 +2026,164 @@ impl<'f, 'a> Desktop<'f, 'a> {
         damage
     }
 
+    /// Peint la zone `zone` (pixels, repère de la couche) de la couche `id`
+    /// **seule**, et en donne les rangées à `out` : opaques, ou transparentes
+    /// (0) hors de la forme d'une fenêtre. Le tampon arrière sert de
+    /// brouillon : l'écran entier est à recomposer ensuite.
+    ///
+    /// `false`, et rien n'est donné : la couche n'est plus là, n'a plus la
+    /// taille `size`, ou la zone sort d'elle ou du brouillon.
+    pub(crate) fn paint_layer(
+        &mut self,
+        id: LayerId,
+        size: Size,
+        zone: Rect,
+        out: &mut dyn FnMut(u32, &[u32]),
+    ) -> bool {
+        let layer = self.layer_rect(id);
+        let whole = Rect::from_origin_size(Point::ORIGIN, size);
+        if layer.is_none_or(|r| r.size() != size) || zone.is_empty() || !whole.contains_rect(&zone)
+        {
+            return false;
+        }
+        self.damage_all();
+        let origin = layer.map_or(Point::ORIGIN, |r| r.origin());
+        let LayerId::Window(window) = id else {
+            // Une couche à la taille de l'écran, ou qui y tient : peinte à
+            // sa place.
+            let at = zone.translate(origin.x, origin.y);
+            self.paint_flat(id, self.scale.cover(&at));
+            return self.read_back(at, |_| None, out);
+        };
+        let (Some(rect), Some(client)) = (
+            self.seat.stack().rect(window),
+            self.seat.stack().client_rect(window),
+        ) else {
+            return false;
+        };
+        // La zone, ramenée au coin du brouillon.
+        let part = self.scale.cover(&zone);
+        let (dx, dy) = (
+            rect.x0().saturating_add(part.x0()).saturating_neg(),
+            rect.y0().saturating_add(part.y0()).saturating_neg(),
+        );
+        let place = Placed {
+            rect: rect.translate(dx, dy),
+            client: client.translate(dx, dy),
+            chrome: self.seat.chrome(window),
+        };
+        let Some(f) = self
+            .frames
+            .get(window.slot())
+            .and_then(Option::as_ref)
+            .filter(|f| f.id == window)
+        else {
+            return false;
+        };
+        let mut res = Resources {
+            palette: self.palette,
+            glyphs: &mut self.glyphs,
+            icons: &mut self.icons,
+        };
+        let draft = Rect::from_origin_size(Point::ORIGIN, part.size());
+        paint_window(
+            &mut self.back.canvas(),
+            &mut res,
+            f,
+            place,
+            self.look,
+            draft,
+        );
+        let shape = self.scale.pan_rect(&PanRect::new(place.rect, WINDOW_PAN));
+        let strate = shape.translate(0, self.scale.point(Point::new(0, STRATE)).y);
+        let corner = self.scale.point(part.origin());
+        let at = zone.translate(corner.x.saturating_neg(), corner.y.saturating_neg());
+        // Hors de la fenêtre et de sa strate, rien : ce que l'application a
+        // écrit n'en décide pas.
+        self.read_back(
+            at,
+            |y| {
+                Some(match (shape.row_span(y), strate.row_span(y)) {
+                    (Some(a), Some(b)) => (a.x0.min(b.x0), a.x1.max(b.x1)),
+                    (Some(a), None) | (None, Some(a)) => (a.x0, a.x1),
+                    (None, None) => (0, 0),
+                })
+            },
+            out,
+        )
+    }
+
+    /// Donne à `out` les rangées de la zone `at` du brouillon ; `solid` dit
+    /// où une rangée est pleine (`None` : partout).
+    fn read_back(
+        &self,
+        at: Rect,
+        solid: impl Fn(i32) -> Option<(i32, i32)>,
+        out: &mut dyn FnMut(u32, &[u32]),
+    ) -> bool {
+        let pixels = self.back.pixels();
+        if !pixels.bounds().contains_rect(&at) {
+            return false;
+        }
+        let index = |v: i32| usize::try_from(v).unwrap_or(0);
+        let mut line = Vec::with_capacity(index(px(at.width())));
+        for (row, y) in (0..).zip(at.y0()..at.y1()) {
+            let Some(part) = u32::try_from(y)
+                .ok()
+                .and_then(|y| pixels.pixel_row(y))
+                .and_then(|r| r.get(index(at.x0())..index(at.x1())))
+            else {
+                return false;
+            };
+            let solid = solid(y);
+            line.clear();
+            line.extend(part.iter().zip(at.x0()..).map(|(p, x)| {
+                if solid.is_none_or(|(x0, x1)| x >= x0 && x < x1) {
+                    p | 0xFF00_0000
+                } else {
+                    0
+                }
+            }));
+            out(row, &line);
+        }
+        true
+    }
+
+    /// Peint `d` d'une couche pleine à sa place dans le brouillon.
+    fn paint_flat(&mut self, id: LayerId, d: Rect) {
+        if id == LayerId::Switcher {
+            // Un bandeau posé sur le bureau, panneau compris : la couche est
+            // le bureau entier, tel que le processeur le compose.
+            self.compose(d);
+            self.paint_margin();
+            return;
+        }
+        let screen = self.seat.screen();
+        let mut canvas = self.back.canvas();
+        let mut res = Resources {
+            palette: self.palette,
+            glyphs: &mut self.glyphs,
+            icons: &mut self.icons,
+        };
+        canvas.set_clip(PanRect::plain(d));
+        match id {
+            LayerId::Wallpaper => {
+                wallpaper(&mut canvas, screen, self.look.dir, d, &self.palette);
+            }
+            LayerId::Launcher => {
+                let area = self.seat.stack().area();
+                render_ui(&self.launcher, &mut canvas, area, d, &mut res, None);
+            }
+            LayerId::Panel => {
+                let rect = self.seat.panel_rect();
+                paint_panel(&self.panel, &mut canvas, rect, self.look.dir, d, &mut res);
+            }
+            LayerId::Switcher | LayerId::Window(_) | LayerId::Cursor => {}
+        }
+        // Le brouillon a pu porter autre chose dans la bande hors échelle.
+        self.paint_margin();
+    }
+
     /// Recompose la zone `d` du tampon arrière, du fond vers le dessus.
     fn compose(&mut self, d: Rect) {
         let palette = self.palette;
@@ -1929,7 +2192,6 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let stack = self.seat.stack();
         let area = stack.area();
         let panel_rect = self.seat.panel_rect();
-        let scale = self.scale;
         let mut canvas = self.back.canvas();
         let mut res = Resources {
             palette,
@@ -1953,87 +2215,25 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 ) else {
                     continue;
                 };
-                let foot = Rect::from_ltrb(
-                    rect.x0(),
-                    rect.y0(),
-                    rect.x1(),
-                    rect.y1().saturating_add(STRATE),
-                );
-                if stack.is_minimized(id) || !foot.intersects(&d) {
+                if stack.is_minimized(id) || !window_foot(rect).intersects(&d) {
                     continue;
                 }
-                let shape = PanRect::new(rect, WINDOW_PAN);
-                canvas.set_clip(PanRect::plain(d));
-                canvas.fill_strate(
-                    &shape,
-                    u32::try_from(STRATE).unwrap_or(0),
-                    color(Token::Strate),
-                );
-                canvas.fill_pan(&shape, color(Token::Surface));
-                // Barre de titre : la forme de la fenêtre, sur 36 px.
-                let bar = Rect::from_ltrb(
-                    rect.x0(),
-                    rect.y0(),
-                    rect.x1(),
-                    rect.y0().saturating_add(TITLE_BAR),
-                );
-                let bar_d = bar.intersect(&d);
-                if !bar_d.is_empty() {
-                    canvas.set_clip(PanRect::plain(bar_d));
-                    canvas.fill_pan(&shape, color(Token::Systeme));
-                }
-                // Pixels de l'application, rognés aux pans de la fenêtre.
-                let have = Rect::from_origin_size(client.origin(), f.buffer.logical_size())
-                    .intersect(&client)
-                    .intersect(&d);
-                // Un tampon d'une autre échelle (elle vient de changer)
-                // attend que l'application l'ait refait.
-                if !have.is_empty() && f.buffer.scale() == scale {
-                    canvas.set_clip(shape);
-                    let part =
-                        have.translate(client.x0().saturating_neg(), client.y0().saturating_neg());
-                    canvas.blit(
-                        &f.buffer.pixels(),
-                        scale.rect(&part),
-                        scale.point(have.origin()),
-                    );
-                }
-                render_ui(&f.ui, &mut canvas, bar, d, &mut res, None);
-                canvas.set_clip(PanRect::plain(d));
-                if self.seat.chrome(id).is_some_and(|c| c.fixed) {
-                    // Surface du système : cadre de 2 px, signé par le
-                    // compositeur (charte, principe 3).
-                    let frame = system_palette(self.look.scheme, self.look.theme).cadre_systeme;
-                    canvas.stroke_pan(&shape, 2, Color::from_argb(frame.argb()));
-                } else {
-                    canvas.stroke_pan(&shape, 1, color(Token::Bordure));
-                }
-                // Arête de la fenêtre active : 2 px `encre` en haut.
-                if self.seat.chrome(id).is_some_and(|c| c.active && !c.fixed) {
-                    let edge = Rect::from_ltrb(
-                        rect.x0(),
-                        rect.y0(),
-                        rect.x1(),
-                        rect.y0().saturating_add(2),
-                    )
-                    .intersect(&d);
-                    if !edge.is_empty() {
-                        canvas.set_clip(PanRect::plain(edge));
-                        canvas.fill_pan(&shape, color(Token::Encre));
-                    }
-                }
+                let place = Placed {
+                    rect,
+                    client,
+                    chrome: self.seat.chrome(id),
+                };
+                paint_window(&mut canvas, &mut res, f, place, self.look, d);
             }
         }
-        render_ui(&self.panel, &mut canvas, panel_rect, d, &mut res, None);
-        // Filet du panneau, côté fin.
-        let x = match self.look.dir {
-            Dir::Ltr => panel_rect.x1().saturating_sub(1),
-            Dir::Rtl => panel_rect.x0(),
-        };
         canvas.set_clip(PanRect::plain(d));
-        canvas.fill_rect(
-            Rect::from_ltrb(x, panel_rect.y0(), x.saturating_add(1), panel_rect.y1()),
-            color(Token::Bordure),
+        paint_panel(
+            &self.panel,
+            &mut canvas,
+            panel_rect,
+            self.look.dir,
+            d,
+            &mut res,
         );
         if self.shown == Mode::Switcher {
             let whole = Rect::from_origin_size(Point::ORIGIN, screen);
@@ -2067,6 +2267,119 @@ impl<'f, 'a> Desktop<'f, 'a> {
             }
         }
         canvas.reset_clip();
+    }
+}
+
+/// Peint le panneau, et son filet côté fin.
+fn paint_panel(
+    panel: &Ui<'_, '_>,
+    canvas: &mut Canvas<'_>,
+    rect: Rect,
+    dir: Dir,
+    d: Rect,
+    res: &mut Resources<'_>,
+) {
+    render_ui(panel, canvas, rect, d, res, None);
+    let x = match dir {
+        Dir::Ltr => rect.x1().saturating_sub(1),
+        Dir::Rtl => rect.x0(),
+    };
+    canvas.set_clip(PanRect::plain(d));
+    canvas.fill_rect(
+        Rect::from_ltrb(x, rect.y0(), x.saturating_add(1), rect.y1()),
+        Color::from_argb(res.palette.get(Token::Bordure).argb()),
+    );
+}
+
+/// Où une fenêtre est peinte, et son état.
+#[derive(Clone, Copy)]
+struct Placed {
+    rect: Rect,
+    client: Rect,
+    chrome: Option<Chrome>,
+}
+
+/// Ce qu'une fenêtre couvre, strate comprise.
+const fn window_foot(rect: Rect) -> Rect {
+    Rect::from_ltrb(
+        rect.x0(),
+        rect.y0(),
+        rect.x1(),
+        rect.y1().saturating_add(STRATE),
+    )
+}
+
+/// Peint la fenêtre `f` à sa place, dans `d` : strate, forme, barre de
+/// titre, pixels de l'application, contour.
+fn paint_window(
+    canvas: &mut Canvas<'_>,
+    res: &mut Resources<'_>,
+    f: &Frame<'_, '_>,
+    place: Placed,
+    look: Look,
+    d: Rect,
+) {
+    let Placed {
+        rect,
+        client,
+        chrome,
+    } = place;
+    let palette = res.palette;
+    let color = |t: Token| Color::from_argb(palette.get(t).argb());
+    let scale = canvas.scale();
+    let shape = PanRect::new(rect, WINDOW_PAN);
+    canvas.set_clip(PanRect::plain(d));
+    canvas.fill_strate(
+        &shape,
+        u32::try_from(STRATE).unwrap_or(0),
+        color(Token::Strate),
+    );
+    canvas.fill_pan(&shape, color(Token::Surface));
+    // Barre de titre : la forme de la fenêtre, sur 36 px.
+    let bar = Rect::from_ltrb(
+        rect.x0(),
+        rect.y0(),
+        rect.x1(),
+        rect.y0().saturating_add(TITLE_BAR),
+    );
+    let bar_d = bar.intersect(&d);
+    if !bar_d.is_empty() {
+        canvas.set_clip(PanRect::plain(bar_d));
+        canvas.fill_pan(&shape, color(Token::Systeme));
+    }
+    // Pixels de l'application, rognés aux pans de la fenêtre.
+    let have = Rect::from_origin_size(client.origin(), f.buffer.logical_size())
+        .intersect(&client)
+        .intersect(&d);
+    // Un tampon d'une autre échelle (elle vient de changer) attend que
+    // l'application l'ait refait.
+    if !have.is_empty() && f.buffer.scale() == scale {
+        canvas.set_clip(shape);
+        let part = have.translate(client.x0().saturating_neg(), client.y0().saturating_neg());
+        canvas.blit(
+            &f.buffer.pixels(),
+            scale.rect(&part),
+            scale.point(have.origin()),
+        );
+    }
+    render_ui(&f.ui, canvas, bar, d, res, None);
+    canvas.set_clip(PanRect::plain(d));
+    if chrome.is_some_and(|c| c.fixed) {
+        // Surface du système : cadre de 2 px, signé par le compositeur
+        // (charte, principe 3).
+        let frame = system_palette(look.scheme, look.theme).cadre_systeme;
+        canvas.stroke_pan(&shape, 2, Color::from_argb(frame.argb()));
+    } else {
+        canvas.stroke_pan(&shape, 1, color(Token::Bordure));
+    }
+    // Arête de la fenêtre active : 2 px `encre` en haut.
+    if chrome.is_some_and(|c| c.active && !c.fixed) {
+        let edge = Rect::from_ltrb(rect.x0(), rect.y0(), rect.x1(), rect.y0().saturating_add(2))
+            .intersect(&d);
+        if !edge.is_empty() {
+            canvas.set_clip(PanRect::plain(edge));
+            canvas.fill_pan(&shape, color(Token::Encre));
+        }
     }
 }
 

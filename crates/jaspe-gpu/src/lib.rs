@@ -12,11 +12,12 @@
 //!   (définition changée, pilote relancé), et revenir au tampon du
 //!   micrologiciel quand la carte se tait, puis la reprendre quand elle
 //!   répond de nouveau ;
-//! - un faux pilote pour les essais ([`fake::FakeCard`]).
+//! - la voie vers un moteur de rendu accéléré ([`engine`]), facultatif ;
+//! - un faux pilote et un faux moteur pour les essais ([`fake::FakeCard`],
+//!   [`fake_engine::FakeEngine`]).
 //!
-//! Le rendu reste sur processeur et opaque : la carte ne fait que
-//! montrer l'image qu'on lui donne. Aucun effet n'existe sans rendu
-//! accéléré.
+//! Sans moteur, le rendu est sur processeur et opaque : la carte ne fait
+//! que montrer l'image qu'on lui donne, sans aucun effet.
 //!
 //! Chaque décision rend un [`Switch`] : rester, passer à la carte (tout
 //! redessiner à sa taille) ou revenir au micrologiciel (tout redessiner).
@@ -25,12 +26,16 @@
 
 extern crate alloc;
 
+pub mod engine;
 pub mod fake;
+pub mod fake_engine;
 
 use alloc::vec::Vec;
 
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_raster::Pixels;
+
+use crate::engine::BlobFault;
 
 /// Capacité : une image de balayage.
 pub const CAP_SCANOUT: u64 = 1;
@@ -92,6 +97,17 @@ pub trait Card {
     /// # Errors
     /// [`Fault`].
     fn present(&mut self, rects: &[Rect]) -> Result<(), Fault>;
+
+    /// Montre l'image `resource` du moteur de rendu à la place de l'image de
+    /// balayage : les zones `rects` seulement, ou tout si aucune. Une
+    /// présentation ordinaire ([`Card::present`]) ramène l'image de balayage
+    /// **entière**. Par défaut : aucune image de moteur.
+    ///
+    /// # Errors
+    /// [`BlobFault`].
+    fn show_blob(&mut self, _resource: u32, _rects: &[Rect]) -> Result<(), BlobFault> {
+        Err(BlobFault::Gone)
+    }
 
     /// Donne la forme du curseur (`image`, [`CURSOR_SIDE`]²
     /// pixels `0xAARRGGBB`, point actif `hot`) et le montre.

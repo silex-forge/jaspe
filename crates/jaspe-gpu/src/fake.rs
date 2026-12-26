@@ -3,11 +3,15 @@
 //! définition, meurt et renaît sur commande, comme le pilote virtio-gpu
 //! de Quartz.
 
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use jaspe_geom::{Point, Rect, Size};
 
+use crate::engine::BlobFault;
+use crate::fake_engine::{Offers, PRESENTED, SHOWN};
 use crate::{CAP_CURSOR, CAP_SCANOUT, CURSOR_SIDE, Card, Fault, Offer};
 
 /// Ce que le faux pilote a reçu.
@@ -49,6 +53,10 @@ pub struct FakeCard {
     /// Meurt à cette présentation (comptée depuis 1), sans répondre.
     die_at: Option<u32>,
     calls: Calls,
+    /// Ce qu'un moteur de rendu lui offre.
+    offers: Option<Rc<RefCell<Offers>>>,
+    /// L'écran montre une image du moteur.
+    blob: bool,
 }
 
 impl FakeCard {
@@ -74,6 +82,8 @@ impl FakeCard {
             cursor_shown: false,
             die_at: None,
             calls: Calls::default(),
+            offers: None,
+            blob: false,
         }
     }
 
@@ -82,6 +92,33 @@ impl FakeCard {
     pub const fn without_cursor(mut self) -> Self {
         self.caps &= !CAP_CURSOR;
         self
+    }
+
+    /// Montre aussi les images de ce moteur.
+    #[must_use]
+    pub fn with_engine(mut self, offers: Rc<RefCell<Offers>>) -> Self {
+        self.offers = Some(offers);
+        self
+    }
+
+    /// L'écran montre-t-il une image du moteur ?
+    #[must_use]
+    pub const fn shows_engine(&self) -> bool {
+        self.blob
+    }
+
+    /// Le moteur mort ou la séance fermée, son image quitte l'écran : noir.
+    pub fn follow_engine(&mut self) {
+        if self.blob && self.offers.as_ref().is_none_or(|o| !o.borrow().open) {
+            self.blob = false;
+            self.shown.fill(0);
+        }
+    }
+
+    fn trace(&self, event: u64) {
+        if let Some(offers) = &self.offers {
+            offers.borrow_mut().trace.push(event);
+        }
     }
 
     /// Ce que l'écran montre, rangée par rangée.
@@ -221,6 +258,10 @@ impl Card for FakeCard {
         }
         let mode = self.holder()?;
         self.calls.presents += 1;
+        self.trace(PRESENTED);
+        if core::mem::take(&mut self.blob) {
+            self.shown.copy_from_slice(&self.lent);
+        }
         let width = mode.width as usize;
         for rect in rects {
             let (x0, x1) = (clamp(rect.x0(), mode.width), clamp(rect.x1(), mode.width));
@@ -231,6 +272,40 @@ impl Card for FakeCard {
             }
             self.calls.pixels += (x1.saturating_sub(x0) * y1.saturating_sub(y0)) as u64;
         }
+        Ok(())
+    }
+
+    fn show_blob(&mut self, resource: u32, rects: &[Rect]) -> Result<(), BlobFault> {
+        self.follow_engine();
+        let mode = self.holder().map_err(BlobFault::Card)?;
+        let Some(offers) = &self.offers else {
+            return Err(BlobFault::Gone);
+        };
+        let offers = Rc::clone(offers);
+        let mut offers = offers.borrow_mut();
+        offers.clock += offers.show_cost;
+        if !offers.open {
+            return Err(BlobFault::Gone);
+        }
+        let Some(image) = offers.images.get(&resource) else {
+            return Err(BlobFault::Taken);
+        };
+        let whole = [Rect::from_origin_size(Point::ORIGIN, mode)];
+        let rects = if rects.is_empty() || !self.blob {
+            &whole
+        } else {
+            rects
+        };
+        let width = mode.width as usize;
+        for rect in rects {
+            let (x0, x1) = (clamp(rect.x0(), mode.width), clamp(rect.x1(), mode.width));
+            for y in clamp(rect.y0(), mode.height)..clamp(rect.y1(), mode.height) {
+                let row = y * width;
+                self.shown[row + x0..row + x1].copy_from_slice(&image[row + x0..row + x1]);
+            }
+        }
+        self.blob = true;
+        offers.trace.push(SHOWN);
         Ok(())
     }
 

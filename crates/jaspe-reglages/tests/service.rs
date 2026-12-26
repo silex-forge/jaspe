@@ -7,7 +7,7 @@ use std::rc::Rc;
 use jaspe_reglages::wire::{self, Request};
 use jaspe_reglages::{
     Access, Backend, BackendError, Client, Error, Initial, Keeping, KeyDef, Kind, Label, Link,
-    LinkError, Schema, Service, Settings, Store, Value,
+    LinkError, Local, Schema, Service, Settings, Store, Value,
 };
 
 static DESK: Schema = Schema {
@@ -600,4 +600,32 @@ fn forgetting_drops_pending_choices_and_leaves_memory_only_settings_alone() {
     m.set("bureau.nom", &Value::Text("Local".into())).unwrap();
     mem.borrow_mut().forget();
     assert_eq!(m.get("bureau.nom"), Ok(Value::Text("Local".into())));
+}
+
+/// Un choix fait volume fermé, puis une relecture refusée en entier : rien ne
+/// se perd, ni la valeur, ni ce qui reste à écrire.
+#[test]
+fn a_deferred_choice_survives_a_refused_reading() {
+    let disk = Shared::default();
+    disk.0.borrow_mut().broken_read = true;
+    let service = Service::new(store(), Some(Box::new(disk.clone())));
+    assert_eq!(service.keeping(), Keeping::DiskFailed);
+    let mut c = Client::new(Local::new(Rc::new(RefCell::new(service)), "bureau"));
+    c.set("bureau.horloge", &Value::Bool(false)).unwrap();
+    for bad in ["# reglages 1\nbureau.horloge=peut-etre\n", "n'importe quoi"] {
+        {
+            let mut d = disk.0.borrow_mut();
+            d.broken_read = false;
+            d.bytes = Some(bad.as_bytes().to_vec());
+        }
+        c.reload().unwrap();
+        assert_eq!(c.get("bureau.horloge"), Ok(Value::Bool(false)), "{bad}");
+        assert_eq!(disk.0.borrow().bytes.as_deref(), Some(bad.as_bytes()));
+    }
+    disk.0.borrow_mut().bytes = Some(b"# reglages 1\nbureau.nom=Quartz\n".to_vec());
+    assert_eq!(c.reload(), Ok(Keeping::Disk));
+    assert_eq!(c.get("bureau.horloge"), Ok(Value::Bool(false)));
+    let text = disk.0.borrow().bytes.clone().unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("bureau.horloge=false") && text.contains("bureau.nom=Quartz"));
 }

@@ -95,13 +95,7 @@ impl Desktop<'_, '_> {
         let mut layers = Vec::with_capacity(parts.len());
         let mut seen = Vec::with_capacity(parts.len());
         for (id, logical, chrome) in parts {
-            // Une couche qui peut déborder garde son rectangle entier : le
-            // moteur la découpe. Celles de l'écran emportent la bande que
-            // l'échelle laisse hors du bureau.
-            let rect = match id {
-                LayerId::Window(_) | LayerId::Cursor => self.scale().rect(&logical),
-                _ => self.device_rect(logical),
-            };
+            let rect = self.placed(id, logical);
             let key = Key {
                 size: logical.size(),
                 chrome,
@@ -145,6 +139,31 @@ impl Desktop<'_, '_> {
         self.scene.pending.clear();
         self.damage_all();
         Ok(layers)
+    }
+
+    /// Où est cette couche, en pixels de l'écran. Une couche qui peut
+    /// déborder garde son rectangle entier : le moteur la découpe. Celles de
+    /// l'écran emportent la bande que l'échelle laisse hors du bureau.
+    fn placed(&self, id: LayerId, logical: Rect) -> Rect {
+        match id {
+            LayerId::Window(_) | LayerId::Cursor => self.scale().rect(&logical),
+            _ => self.device_rect(logical),
+        }
+    }
+
+    /// La place de la couche `id`, si elle est montrée.
+    pub(crate) fn layer_rect(&self, id: LayerId) -> Option<Rect> {
+        self.layer_parts()
+            .into_iter()
+            .find(|(l, ..)| *l == id)
+            .map(|(_, logical, _)| self.placed(id, logical))
+    }
+
+    /// Une surface du système est ouverte, même réduite.
+    pub(crate) fn shows_system(&self) -> bool {
+        let seat = self.seat();
+        let mut open = seat.stack().order().iter();
+        open.any(|id| seat.chrome(*id).is_some_and(|c| c.fixed))
     }
 
     /// Les couches à montrer : identité, rectangle en unités de l'interface

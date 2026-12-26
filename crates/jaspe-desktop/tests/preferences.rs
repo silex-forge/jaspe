@@ -23,6 +23,9 @@ type Seen = Rc<RefCell<Vec<(ClientEvent, Look)>>>;
 struct Witness(Seen);
 
 impl Client for Witness {
+    fn exposure(&self) -> jaspe_desktop::Exposure {
+        jaspe_desktop::Exposure::Shareable
+    }
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         self.0.borrow_mut().push((event, look));
         buffer.bounds()

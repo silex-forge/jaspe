@@ -19,10 +19,11 @@
 use alloc::format;
 use alloc::string::String;
 
+use jaspe_desktop::EngineState;
 use jaspe_reglages::silex::{
-    CLOCK, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, LEVEL, POINTER_ACCELERATION,
-    POINTER_SPEED, SCALE, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SUPER_KEY, TERMINAL_BLINK,
-    TERMINAL_COLORS, TERMINAL_CURSOR, TERMINAL_FOLLOW_KEYS, TERMINAL_FOLLOW_OUTPUT,
+    ACCELERATION, CLOCK, DESKTOP_SCHEMA, DOUBLE_CLICK, LAYOUT, LEFT_HANDED, LEVEL,
+    POINTER_ACCELERATION, POINTER_SPEED, SCALE, SCHEME, SCROLL_DIRECTION, SCROLL_LINES, SUPER_KEY,
+    TERMINAL_BLINK, TERMINAL_COLORS, TERMINAL_CURSOR, TERMINAL_FOLLOW_KEYS, TERMINAL_FOLLOW_OUTPUT,
     TERMINAL_HISTORY, TERMINAL_SIZE, THEME,
 };
 use jaspe_reglages::{Initial, KeyDef, Kind, Value};
@@ -209,6 +210,13 @@ static TOPICS: &[Topic] = &[
         "L'accent des boutons choisis, du focus et des icônes.",
         "accent, focus, sélection, icônes",
     ),
+    all(
+        ACCELERATION,
+        "",
+        "La carte graphique dessine le bureau et ajoute une ombre sous les fenêtres. Laissez-la éteinte si l'affichage vous paraît étrange.",
+        "Une ombre sous les fenêtres. Si la carte graphique ne répond plus, le processeur reprend le dessin.",
+        "moteur Opale ; processeur si verrouillé, si un secret est à l'écran, ou si le moteur dépasse 200 ms pour une image ; éteint au départ, lu au démarrage du bureau ; une copie de chaque fenêtre chez le moteur",
+    ),
     usual(
         "fond",
         "Fond d'écran",
@@ -218,7 +226,7 @@ static TOPICS: &[Topic] = &[
     advanced(
         "transparence",
         "Transparence et flou",
-        "rendu par carte graphique requis ; rendu sur le processeur : opaque",
+        "aucune surface translucide ; ombre des fenêtres seulement, dessinée par la carte graphique",
     ),
     // Bureau et lanceur
     all(
@@ -441,9 +449,9 @@ static TOPICS: &[Topic] = &[
     all(
         "chiffrement-ouvert",
         "Chiffrement des fichiers",
-        "Verrouillez quand vous quittez la machine (touches Silex + L). La clé de secours ouvre vos fichiers si vous oubliez la phrase : notez-la sur papier.",
-        "Silex + L verrouille à tout moment. Une phrase neuve garde la clé de secours ; une clé neuve annule l'ancienne.",
-        "verrouiller : Silex + L ; phrase changée : clé de secours conservée ; clé neuve : ancienne révoquée",
+        "Verrouillez avec Silex + L quand vous quittez la machine, et avant de taper une phrase secrète demandée sans raison ; si l'écran répond « Rien n'a été verrouillé », ne la tapez pas. La clé de secours ouvre vos fichiers si vous oubliez la phrase : notez-la sur papier.",
+        "Phrase inattendue ? Silex + L ; rien de verrouillé : ne tapez rien. Clé de secours neuve : l'ancienne est annulée.",
+        "verrouiller : Silex + L, traité par le bureau, pas par la carte graphique ; d'abord cela si une phrase est demandée hors verrouillage, et ne rien saisir si « Rien n'a été verrouillé » ; phrase changée : clé de secours conservée ; clé neuve : ancienne révoquée",
     ),
     all(
         "chiffrement-demande",
@@ -547,6 +555,37 @@ pub(crate) struct Shown {
 /// La clé `id` du magasin.
 pub(crate) fn key(id: &str) -> Option<&'static KeyDef> {
     DESKTOP_SCHEMA.keys.iter().find(|d| d.id == id)
+}
+
+/// Ce que la page dit du moteur de rendu, et d'un réglage qui n'a pas pu être
+/// lu.
+pub(crate) const fn engine(state: EngineState, unread: bool) -> [Option<&'static str>; 2] {
+    let said = match state {
+        EngineState::Ready => None,
+        EngineState::Absent => {
+            Some("Cette machine n'a pas de quoi le faire : le processeur dessine.")
+        }
+        EngineState::Faulty => Some(
+            "La carte graphique n'a pas répondu comme prévu : le processeur dessine. Un nouvel essai se fera tout seul.",
+        ),
+        EngineState::GivenUp => Some(
+            "La carte graphique n'a pas répondu comme prévu, plusieurs fois : le processeur dessine. Pour réessayer, désactivez puis réactivez ce réglage.",
+        ),
+        EngineState::Unopened => {
+            Some("Le dessin par la carte graphique n'a pas pu démarrer : le processeur dessine.")
+        }
+        EngineState::Condemned => Some(
+            "Le dessin par la carte graphique est arrêté jusqu'au prochain démarrage. La carte peut avoir gardé des images du bureau : rien ne permet de le savoir, ni de garantir qu'un redémarrage les efface.",
+        ),
+    };
+    let off = if unread {
+        Some(
+            "Ce réglage n'a pas pu être lu au démarrage : par prudence, le processeur dessine. Pour l'allumer, utilisez l'interrupteur.",
+        )
+    } else {
+        None
+    };
+    [said, off]
 }
 
 /// Où en est une clé, telle que la page la montre.

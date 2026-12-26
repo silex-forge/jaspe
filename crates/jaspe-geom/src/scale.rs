@@ -82,6 +82,19 @@ impl Scale {
         )
     }
 
+    /// Le plus petit rectangle en unités dont l'image couvre `r`, en pixels.
+    #[must_use]
+    pub const fn cover(self, r: &Rect) -> Rect {
+        let k = self.0 as i32;
+        let up = k.saturating_sub(1);
+        Rect::from_ltrb(
+            r.x0().div_euclid(k),
+            r.y0().div_euclid(k),
+            r.x1().saturating_add(up).div_euclid(k),
+            r.y1().saturating_add(up).div_euclid(k),
+        )
+    }
+
     /// Rectangle à pans mis à l'échelle (le pan aussi).
     #[must_use]
     pub const fn pan_rect(self, r: &PanRect) -> PanRect {

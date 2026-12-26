@@ -630,3 +630,42 @@ jaspe-bureau --test=deverrouillage powering_off_warns_about_a_first_key
 jaspe-bureau --test=deverrouillage a_refused_power_off_keeps_the_key_and_warns_again
 # Ignoré sous Miri seulement — chaque appel, chaque objet et chaque panne d'un arbre, 344 s sous Miri ; sur l'hôte ; sous Miri, ops::tests::a_substituted_file_is_never_lost et ops::tests::nothing_is_lost_on_a_service_that_cannot_create_whole parcourent les mêmes chemins
 jaspe-bureau --lib ops::tests::a_substituted_piece_of_a_tree_is_never_lost
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=accel the_engine_shows_the_image_of_the_processor
+jaspe-desktop --test=accel an_idle_desktop_only_keeps_its_session
+jaspe-desktop --test=accel whatever_the_engine_does_the_desktop_goes_on
+jaspe-desktop --test=accel an_engine_dead_at_rest_is_noticed_at_the_next_beat
+jaspe-desktop --test=accel nothing_is_entrusted_while_locked_or_secret
+jaspe-desktop --test=accel the_engine_is_left_alone_when_it_must_not_serve
+jaspe-desktop --test=accel a_full_card_and_a_new_screen_size_are_survived
+jaspe-desktop --test=accel nothing_new_is_not_believed_after_a_change
+jaspe-desktop --test=accel a_slow_engine_that_always_answers_does_not_hold_the_screen
+jaspe-desktop --test=accel a_preview_outlives_no_secret_window
+jaspe-desktop --test=accel the_lock_never_waits_for_the_engine
+jaspe-desktop --test=accel a_late_image_is_replaced_before_the_engine_hears_of_it
+jaspe-desktop --test=accel a_preview_of_a_passing_secret_stays
+jaspe-desktop --test=accel a_death_while_forgetting_condemns
+jaspe-desktop --test=accel a_turn_that_ends_on_an_image_keeps_it
+jaspe-desktop --test=accel a_doubt_at_the_very_end_condemns_too
+jaspe-desktop --test=accel every_stop_forgets_presents_then_closes
+jaspe-desktop --test=accel a_condemnation_outlives_the_loop
+jaspe-desktop --test=accel the_last_failure_is_a_stop
+jaspe-desktop --test=accel a_card_that_opens_no_more_is_said_and_not_condemned
+jaspe-desktop --test=accel an_engine_that_comes_back_at_once_was_still_lost
+jaspe-desktop --test=accel leaving_the_loop_forgets_first
+jaspe-desktop --test=accel an_impossible_answer_condemns_however_late
+jaspe-desktop --test=accel what_a_device_refusal_leaves_decides_of_the_engine
+jaspe-desktop --test=accel a_session_is_wiped_before_it_is_closed
+jaspe-desktop --test=accel a_missing_engine_is_not_a_dead_one
+jaspe-desktop --test=accel a_presentation_that_ends_late_is_a_missed_image
+jaspe-desktop --test=accel a_dead_engine_does_not_keep_the_desktop_awake
+jaspe-desktop --test=accel the_lock_drops_an_opening
+jaspe-desktop --test=accel a_failed_call_is_not_a_proof_of_death
+jaspe-desktop --test=accel what_changes_in_a_minimized_window_is_not_lost
+jaspe-desktop --test=accel the_setting_goes_off_and_on_and_a_closed_window_frees_its_surface
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib apps::tests::a_secret_field_counts_even_without_the_keyboard
+jaspe-bureau --lib apps::tests::a_buffer_that_showed_a_secret_stays_protected_until_redrawn
+jaspe-bureau --lib settings::tests::the_graphics_card_setting_says_when_the_machine_cannot
+jaspe-bureau --lib settings::tests::an_open_page_follows_the_engine
+jaspe-bureau --lib settings::tests::a_damaged_scale_is_repaired_from_the_panel

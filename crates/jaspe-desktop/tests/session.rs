@@ -67,6 +67,9 @@ struct Probe {
 }
 
 impl Client for Probe {
+    fn exposure(&self) -> jaspe_desktop::Exposure {
+        jaspe_desktop::Exposure::Shareable
+    }
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, _look: Look) -> Rect {
         self.log.borrow_mut().push((self.app, event));
         match event {
@@ -866,6 +869,9 @@ fn a_single_instance_application_comes_back_instead_of_opening_twice() {
 fn a_new_buffer_is_shown_whatever_the_application_says() {
     struct Quiet;
     impl Client for Quiet {
+        fn exposure(&self) -> jaspe_desktop::Exposure {
+            jaspe_desktop::Exposure::Shareable
+        }
         fn event(&mut self, event: ClientEvent, buffer: &mut Surface, _look: Look) -> Rect {
             if matches!(event, ClientEvent::Resized(_)) {
                 let all = buffer.bounds();

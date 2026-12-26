@@ -300,6 +300,9 @@ fn a_window_and_its_image_have_one_size() {
 struct Asks(bool);
 
 impl Client for Asks {
+    fn exposure(&self) -> jaspe_desktop::Exposure {
+        jaspe_desktop::Exposure::Shareable
+    }
     fn event(&mut self, _: ClientEvent, _: &mut Surface, _: Look) -> Rect {
         Rect::EMPTY
     }

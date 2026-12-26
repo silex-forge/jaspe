@@ -26,6 +26,7 @@ use core::cell::RefCell;
 use core::fmt::Write as _;
 
 use jaspe_desktop::ClientRequest;
+use jaspe_desktop::Exposure;
 use jaspe_geom::Size;
 use jaspe_icons::{Atlas, IconId};
 use jaspe_theme::{Token, font};
@@ -822,6 +823,11 @@ impl Explorer {
 }
 
 impl App for Explorer {
+    /// Des noms de fichiers, volume ouvert ; verrouillé, rien ne sort.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
+
     fn shows_volume(&self) -> bool {
         true
     }

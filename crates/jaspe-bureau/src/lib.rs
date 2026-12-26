@@ -54,7 +54,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use jaspe_geom::Point;
+use jaspe_geom::{Point, Rect, Size};
 use jaspe_icons::{Atlas, IconId, IconSize, draw_planes};
 use jaspe_raster::{Canvas, Color};
 use jaspe_text::Font;
@@ -124,12 +124,18 @@ fn draw_logo(
 ) {
     let scale = canvas.scale();
     let side = scale.length(size.px());
+    // Hors du rognage, un logo n'est pas teint pour rien.
+    let at = scale.point(origin);
+    let area = Rect::from_origin_size(at, Size::new(side, side));
+    if !area.intersects(&canvas.clip().rect) {
+        return;
+    }
     if let Some(logo) = LOGOS
         .iter()
         .find(|l| IconId::of(l.name) == icon && l.side == side)
     {
         let colors: Vec<Color> = logo.colors.iter().map(|c| Color::from_argb(*c)).collect();
-        draw_planes(canvas, scale.point(origin), logo.side, logo.planes, &colors);
+        draw_planes(canvas, at, logo.side, logo.planes, &colors);
     }
 }
 

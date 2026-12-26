@@ -322,17 +322,18 @@ pub struct Time {
 pub trait Screen {
     /// Taille de l'écran, en pixels.
     fn size(&self) -> Size;
-    /// Recopie la zone `rect` de `frame` au même endroit de l'écran.
-    fn present(&mut self, frame: &Pixels<'_>, rect: Rect);
+    /// Montre une image : recopie les zones `rects` de `frame` au même
+    /// endroit de l'écran. Un appel par image, jamais plus.
+    fn present(&mut self, frame: &Pixels<'_>, rects: &[Rect]);
 }
 ```
 
 ### 2.1 Sortie : `Screen::present`
 
-- `frame` est le tampon arrière du bureau, **de la taille de l'écran entier, en pixels**, quelle que soit l'échelle (1.2) ; `rect` est la zone à recopier, en pixels elle aussi, toujours dans l'écran, jamais vide. Hors de `rect`, l'écran ne doit pas être touché.
+- `frame` est le tampon arrière du bureau, **de la taille de l'écran entier, en pixels**, quelle que soit l'échelle (1.2) ; `rects` sont les zones à recopier, en pixels elles aussi, toujours dans l'écran, jamais vides, de 1 à 16. Le reste de `frame` est à jour aussi : une plateforme peut recopier plus, jamais moins.
 - Format de `frame` (`jaspe_raster::Pixels`) : `frame.width()`, `frame.height()` et `frame.pixel_row(y)`, qui rend les `width` pixels de la rangée `y` (de gauche à droite, origine en haut à gauche), chacun un `u32` **`0xAARRGGBB`**. L'alpha vaut toujours `0xFF` : le bureau est opaque.
-- Vers un tampon de balayage : pour chaque `y` de `rect`, prendre `frame.pixel_row(y)`, y découper `rect.x0()..rect.x1()`, convertir chaque pixel par `quartz_fb::Format::encode(argb)` et l'écrire à `y * stride_écran + x`. Avec un format 32 bits X8R8G8B8 (celui de GOP et de QEMU), c'est une copie de rangée.
-- `present` est appelé une fois par zone abîmée et par tour ; il y a au plus 16 zones. Un tour sans rien d'abîmé n'appelle pas `present`.
+- Vers un tampon de balayage : pour chaque `rect` de `rects` et chaque `y` de `rect`, prendre `frame.pixel_row(y)`, y découper `rect.x0()..rect.x1()`, convertir chaque pixel par `quartz_fb::Format::encode(argb)` et l'écrire à `y * stride_écran + x`. Avec un format 32 bits X8R8G8B8 (celui de GOP et de QEMU), c'est une copie de rangée.
+- **Une image, un appel (0.86.0)** : l'image est composée en entier, puis `present` reçoit d'un coup toutes ses zones. Un appel au pilote peut coûter bien plus que la peinture, et deux appels laisseraient voir une image à moitié faite. À la plateforme de choisir : un seul lot qui porte la liste, ou, si elle ne sait pas grouper, un seul rectangle, leur englobant. Un tour sans rien d'abîmé n'appelle pas `present`. Avec une carte graphique (`Platform::card`), le bureau écrit les zones dans son image puis appelle `Card::present` une fois, avec leur liste, à la fin du tour.
 - Pas de synchronisation verticale demandée pour l'instant.
 
 ### 2.2 Entrée : `DeviceEvent`
@@ -432,6 +433,14 @@ Rien à faire côté plateforme, sinon annoncer la souris absente (`Presence`, 2
 - **Applications dans d'autres processus** : aujourd'hui les applications (`Notes`, `À propos`) sont des `Client` du processus du bureau. Le protocole d'affichage fournira un `Client` qui parle à un autre processus par mémoire partagée ; `Shell::launch` sera alors rendu par Géode. Ni `Platform` ni `Screen` ne changeront.
 - Échelles fractionnaires (125 %, 150 %) : la charte les exclut (4.1). Échelle par écran.
 - Curseur matériel, plusieurs écrans, changement de mode d'écran à chaud (`Session::resize` existe côté bureau), presse-papiers du système (le terminal en a un en mémoire, partagé entre ses fenêtres), glisser-déposer. Touches de fonction autres que F2, et Insert (absentes de `jaspe_ui::Key` : le terminal ne peut pas les envoyer). Touches mortes : seuls l'accent circonflexe et le tréma de l'AZERTY (ni « ~ » ni « ` » en AltGr, qui tapent leur caractère).
+
+## Ce que le processeur ne peint pas (0.86.0)
+
+- **Ce qui est caché** : une zone est découpée par ce qui la couvre. Le panneau et l'intérieur des fenêtres sont opaques ; dessous, ni fond ni fenêtre n'est peint. Les pans et la strate d'une fenêtre, eux, laissent voir le dessous. Sous 4 096 unités d'aire, une découpe coûterait plus que de peindre : elle n'est pas faite.
+- **Ce que l'application couvre** : sous les pixels d'une fenêtre, son aplat de fond n'est plus posé.
+- **Ce qui a seulement bougé** : quand le Terminal défile, à la molette ou à la sortie, les rangées déjà dessinées sont déplacées dans l'image de la fenêtre, et seules les nouvelles sont dessinées. Une rangée ne dessine que chez elle : un accent plus haut qu'elle est coupé au lieu de laisser une trace sur la voisine.
+
+`cargo run --release -p jaspe-mesure-peinture` mesure huit scènes en 1 360 × 768 et en 3 840 × 2 160 et donne l'empreinte de la dernière image et le nombre d'appels à `present` par image : un, jamais plus. `check.sh` juge chaque scène contre sa propre borne et échoue sur un recul net. L'unité est une recopie de pixels qui ne doit rien à Jaspe : elle suit la machine, pas le code.
 
 ## L'écran en couches (0.76.0)
 

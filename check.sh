@@ -137,6 +137,10 @@ if [[ "$MODE" != "--miri-only" ]]; then
     step "cargo test"
     cargo test --workspace
 
+    # Des rapports de durées, qui n'ont de sens qu'en optimisé.
+    step "cargo test --release -p jaspe-mesure-peinture (recul de la peinture)"
+    cargo test --release -p jaspe-mesure-peinture
+
     # La palette système (`cadre_systeme`) n'existe que sous la fonctionnalité
     # `system` : on la teste à part, sans l'activer pour le reste de l'espace.
     step "cargo test -p jaspe-theme --features system"

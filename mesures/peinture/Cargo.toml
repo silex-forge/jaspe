@@ -1,0 +1,18 @@
+[package]
+name = "jaspe-mesure-peinture"
+description = "Banc des temps de peinture du bureau de Jaspe, sur l'hôte"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+jaspe-bureau = { path = "../../crates/jaspe-bureau" }
+jaspe-desktop = { path = "../../crates/jaspe-desktop" }
+jaspe-geom = { path = "../../crates/jaspe-geom" }
+jaspe-raster = { path = "../../crates/jaspe-raster" }
+jaspe-theme = { path = "../../crates/jaspe-theme" }
+jaspe-ui = { path = "../../crates/jaspe-ui" }
+
+[lints]
+workspace = true

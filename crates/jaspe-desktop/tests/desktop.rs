@@ -54,16 +54,17 @@ fn full(d: &mut Desktop<'_, '_>) -> Surface {
 /// Écran qui compte ce qu'on lui présente.
 struct Counting {
     surface: Surface,
-    presented: Vec<Rect>,
+    /// Un élément par appel.
+    presented: Vec<Vec<Rect>>,
 }
 
 impl Screen for Counting {
     fn size(&self) -> Size {
         self.surface.size()
     }
-    fn present(&mut self, frame: &Pixels<'_>, rect: Rect) {
-        self.presented.push(rect);
-        self.surface.present(frame, rect);
+    fn present(&mut self, frame: &Pixels<'_>, rects: &[Rect]) {
+        self.presented.push(rects.to_vec());
+        self.surface.present(frame, rects);
     }
 }
 
@@ -85,6 +86,8 @@ fn the_first_render_presents_everything_then_nothing() {
         u64::from(SCREEN.width) * u64::from(SCREEN.height)
     );
     assert!(s.surface.data().iter().all(|p| *p != 0xFF00_FF00));
+    // Une image, un appel.
+    assert_eq!(s.presented, [[Rect::from_ltrb(0, 0, 1280, 720)]]);
     // Le panneau côté début, le fond du bureau ailleurs.
     let l = light();
     assert_eq!(s.surface.pixel(4, 700), Some(token(l, Token::Systeme)));

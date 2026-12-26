@@ -463,13 +463,15 @@ impl Screen for Shown<'_> {
         self.size
     }
 
-    fn present(&mut self, frame: &Pixels<'_>, rect: Rect) {
+    fn present(&mut self, frame: &Pixels<'_>, rects: &[Rect]) {
+        // La carte ne présente qu'à la fin du tour, toutes les zones d'un
+        // coup ([`Output::finish`]).
         if let Some(card) = self.platform.card()
-            && self.output.write(card, frame, rect)
+            && rects.iter().all(|r| self.output.write(card, frame, *r))
         {
             return;
         }
-        self.platform.screen().present(frame, rect);
+        self.platform.screen().present(frame, rects);
     }
 }
 

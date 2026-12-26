@@ -424,6 +424,8 @@ jaspe-bureau --lib apps::tests::notes_leaves_no_line_in_its_text_store_and_makes
 jaspe-desktop --test=session an_ordinary_application_cannot_launch_a_system_surface
 # Ignoré sous Miri seulement — recompose un écran de 2560 × 1600 ; sur l'hôte ; sous Miri, jaspe-raster a_wiped_surface_holds_only_zeros parcourt l'effacement du tampon
 jaspe-desktop --test=desktop a_replaced_or_closed_window_buffer_is_wiped_first
+# Ignoré sous Miri seulement — dix-huit fenêtres dessinées en entier et comparées, plus de dix minutes ; sur l'hôte ; sous Miri, a_line_of_output_draws_a_few_rows_not_the_screen déplace les mêmes rangées
+jaspe-bureau --lib terminal::tests::scrolling_moves_what_is_drawn_and_shows_the_same
 # Réduit sous Miri — antérieur à la règle du 2026-12-23 (on ne réduit jamais ce qu'un essai couvre pour tenir un plafond : on le scinde) ; les nouveaux ne passent plus
 réduit crates/jaspe-atlas/tests/atlas.rs 4
 réduit crates/jaspe-boot/tests/boot.rs 4

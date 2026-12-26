@@ -137,6 +137,23 @@ impl Rect {
         !self.intersect(other).is_empty()
     }
 
+    /// Ce qui reste de `self` sans `hole` : quatre morceaux disjoints au plus,
+    /// dessus, gauche, droite, dessous, les absents vides. Leur réunion est
+    /// exactement `self` privé de `hole`.
+    #[must_use]
+    pub fn without(&self, hole: &Self) -> [Self; 4] {
+        let h = self.intersect(hole);
+        if h.is_empty() {
+            return [*self, Self::EMPTY, Self::EMPTY, Self::EMPTY];
+        }
+        [
+            Self::from_ltrb(self.x0, self.y0, self.x1, h.y0),
+            Self::from_ltrb(self.x0, h.y0, h.x0, h.y1),
+            Self::from_ltrb(h.x1, h.y0, self.x1, h.y1),
+            Self::from_ltrb(self.x0, h.y1, self.x1, self.y1),
+        ]
+    }
+
     /// Plus petit rectangle contenant les deux (le vide est neutre).
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {

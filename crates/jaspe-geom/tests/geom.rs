@@ -29,6 +29,29 @@ fn hostile_rect(rng: &mut Rng) -> Rect {
 // ---------------------------------------------------------------- Rect
 
 #[test]
+fn what_remains_without_a_hole_is_exact_and_disjoint() {
+    let mut rng = Rng::from_env(0x6e0_0860);
+    for _ in 0..ITER {
+        let (a, hole) = (small_rect(&mut rng), small_rect(&mut rng));
+        let parts = a.without(&hole);
+        for y in a.y0() - 1..=a.y1() {
+            for x in a.x0() - 1..=a.x1() {
+                let p = Point::new(x, y);
+                let n = parts.iter().filter(|r| r.contains(p)).count();
+                let want = usize::from(a.contains(p) && !hole.contains(p));
+                assert_eq!(n, want, "{a:?} sans {hole:?} en {p:?}");
+            }
+        }
+        // Bornes hostiles : ni débordement, ni morceau hors du rectangle.
+        let (a, hole) = (hostile_rect(&mut rng), hostile_rect(&mut rng));
+        for part in a.without(&hole) {
+            assert!(part.is_empty() || part.intersect(&a) == part);
+            assert!(!part.intersects(&hole));
+        }
+    }
+}
+
+#[test]
 fn empty_rects_are_canonical() {
     assert!(Rect::EMPTY.is_empty());
     assert_eq!(r(5, 5, 5, 10), Rect::EMPTY);

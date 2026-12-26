@@ -548,3 +548,40 @@ fn a_wiped_surface_holds_only_zeros() {
     s.wipe();
     assert!(s.data().iter().all(|p| *p == 0));
 }
+
+#[test]
+fn moved_rows_match_a_copy_made_apart() {
+    let mut rng = Rng::from_env(0x7a5_0860);
+    for _ in 0..60 {
+        let (w, h) = (17_i32, 13_i32);
+        let mut s = Surface::new(17, 13, Color::rgb(0, 0, 0)).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                let c = Color::rgb(x as u8, y as u8, 7);
+                s.canvas().fill_rect(Rect::from_ltrb(x, y, x + 1, y + 1), c);
+            }
+        }
+        let before = s.data().to_vec();
+        let (rect, dy) = if rng.range_i32(0, 4) == 0 {
+            (hostile_rect(&mut rng), rng.hostile_i32())
+        } else {
+            let (x, y) = (rng.range_i32(-3, w), rng.range_i32(-3, h));
+            let (dx, dh) = (rng.range_i32(0, 20), rng.range_i32(0, 16));
+            (Rect::from_ltrb(x, y, x + dx, y + dh), rng.range_i32(-h, h))
+        };
+        s.canvas().move_rows(rect, dy);
+        for y in 0..h {
+            for x in 0..w {
+                let from = i64::from(y) - i64::from(dy);
+                let moved =
+                    (0..i64::from(h)).contains(&from) && rect.contains(Point::new(x, from as i32));
+                let from = if moved { from as i32 } else { y };
+                assert_eq!(
+                    s.data()[(y * w + x) as usize],
+                    before[(from * w + x) as usize],
+                    "{rect:?} de {dy} en ({x}, {y})"
+                );
+            }
+        }
+    }
+}

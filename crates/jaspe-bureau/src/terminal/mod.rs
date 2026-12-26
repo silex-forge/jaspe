@@ -1047,6 +1047,59 @@ impl Terminal {
         self.drawn.clear();
     }
 
+    /// La vue a défilé : déplace les pixels des rangées déjà dessinées plutôt
+    /// que de les redessiner, et rend la zone déplacée. `first` : la première
+    /// ligne en vue.
+    fn follow_scroll(
+        &mut self,
+        canvas: &mut Canvas<'_>,
+        m: &Metrics,
+        first: usize,
+    ) -> Option<Rect> {
+        let rows = self.drawn.len();
+        let was = |row: usize| self.drawn.get(row).and_then(Option::as_ref);
+        let same = |old: usize, new: usize| {
+            was(old).map(|d| &d.line) == self.text_line(first.saturating_add(new))
+        };
+        // Une rangée changée qui montre quelque chose dit d'où elle vient
+        // (une rangée vide viendrait de partout) : la première, ou la
+        // dernière quand la première n'était pas en vue.
+        let changed = |row: &usize| {
+            !same(*row, *row)
+                && self
+                    .text_line(first.saturating_add(*row))
+                    .is_some_and(|l| l.cells().iter().any(|c| c.c != ' '))
+        };
+        let source = |probe: usize| {
+            let from = (0..rows).find(|&old| same(old, probe))?;
+            Some((probe, from))
+        };
+        let (probe, from) = (0..rows)
+            .find(changed)
+            .and_then(source)
+            .or_else(|| (0..rows).rfind(changed).and_then(source))?;
+        // Le bloc déplacé : les rangées `old` qui restent dans la vue.
+        let (up, by) = (from > probe, from.abs_diff(probe));
+        let kept = rows.saturating_sub(by);
+        let block = if up { by } else { 0 };
+        let cols = was(from)?.line.len();
+        let size = |n: usize, side: u32| side.saturating_mul(u32::try_from(n).unwrap_or(0));
+        let area = Rect::from_origin_size(
+            m.origin(0, block),
+            Size::new(size(cols, m.cell_w), size(kept, m.cell_h)),
+        );
+        let dy = m.origin(0, probe).y.saturating_sub(m.origin(0, from).y);
+        canvas.move_rows(area, dy);
+        if up {
+            self.drawn.rotate_left(by);
+            self.drawn.iter_mut().skip(kept).for_each(|d| *d = None);
+        } else {
+            self.drawn.rotate_right(by);
+            self.drawn.iter_mut().take(by).for_each(|d| *d = None);
+        }
+        Some(area.translate(0, dy))
+    }
+
     /// Dessine ce qui a changé (tout si `whole`) ; rend la zone dessinée,
     /// en unités.
     fn draw(&mut self, buffer: &mut Surface, look: Look, whole: bool) -> Rect {
@@ -1087,6 +1140,9 @@ impl Terminal {
             under.row.saturating_add(self.term.display_offset())
         };
         let shown = lit && self.term.modes().cursor_visible;
+        if let Some(moved) = self.follow_scroll(&mut canvas, &m, first) {
+            damage = damage.union(&moved);
+        }
         for row in 0..rows {
             let cursor = (shown && under_row == row).then_some((
                 under.col,
@@ -1226,6 +1282,11 @@ impl Terminal {
                 m.cell_h,
             ),
         );
+        #[cfg(test)]
+        tests::ROWS.set(tests::ROWS.get().saturating_add(1));
+        // Une rangée ne dépend que de sa ligne : un signe plus haut qu'elle
+        // ne déborde pas sur la voisine.
+        canvas.set_clip(jaspe_geom::PanRect::plain(row_rect));
         canvas.fill_rect(row_rect, color(palette.background));
         for col in 0..cols {
             let cell = *line.get(col);
@@ -1330,6 +1391,7 @@ impl Terminal {
                 }
             }
         }
+        canvas.reset_clip();
         row_rect
     }
 
@@ -1758,8 +1820,64 @@ mod tests {
         }
     }
 
+    std::thread_local! {
+        /// Rangées dessinées depuis le début de l'essai.
+        pub(super) static ROWS: cell::Cell<usize> = const { cell::Cell::new(0) };
+    }
+
     fn numbered(from: usize, to: usize) -> String {
         (from..to).map(|i| std::format!("l{i}\r\n")).collect()
+    }
+
+    /// Ce que la fenêtre montre est ce qu'un dessin complet montrerait.
+    fn shows_the_truth(w: &mut Win, when: &str) {
+        let shown = w.buffer.data().to_vec();
+        let mut fresh = Surface::new(w.size.width, w.size.height, Color::rgb(0, 0, 0)).unwrap();
+        w.t.draw(&mut fresh, Look::default(), true);
+        assert!(shown == fresh.data(), "{when}");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "dix-huit fenêtres dessinées en entier et comparées, plus de dix minutes ; sur l'hôte ; sous Miri, a_line_of_output_draws_a_few_rows_not_the_screen déplace les mêmes rangées"
+    )]
+    fn scrolling_moves_what_is_drawn_and_shows_the_same() {
+        let mut w = Win::new(12);
+        w.resize(Size::new(MIN.width, MIN.height * 2));
+        w.says(
+            "\u{1b}[41mrouge\u{1b}[0m \u{c9}t\u{e9} g\u{334}\r\n\r\n\u{1b}[7minverse\u{1b}[0m\r\n",
+        );
+        shows_the_truth(&mut w, "sortie colorée");
+        for dy in [-1, -2, 1, -40, 40, -3] {
+            w.wheel(dy);
+            shows_the_truth(&mut w, "molette");
+        }
+        w.input(Input::KeyDown(Key::Char('a'), Mods::NONE));
+        shows_the_truth(&mut w, "frappe sous la vue");
+        w.says("trois\r\nlignes\r\nde plus\r\n");
+        shows_the_truth(&mut w, "sortie");
+        w.says("\u{1b}[2;5r\u{1b}[5;1H\n\n\u{1b}[r");
+        shows_the_truth(&mut w, "région qui défile");
+        w.says("m\u{ea}me\r\nm\u{ea}me\r\nm\u{ea}me\r\n");
+        shows_the_truth(&mut w, "lignes pareilles");
+    }
+
+    #[test]
+    fn a_line_of_output_draws_a_few_rows_not_the_screen() {
+        let mut w = Win::new(40);
+        w.resize(Size::new(MIN.width, MIN.height * 4));
+        w.says("avant\r\n");
+        let rows = usize::from(w.t.grid().rows);
+        assert!(rows > 8, "{rows}");
+        ROWS.set(0);
+        w.says("une ligne\r\n");
+        assert!(ROWS.get() <= 3, "{} rangées sur {rows}", ROWS.get());
+        for dy in [-1, -1, 1] {
+            ROWS.set(0);
+            w.wheel(dy);
+            assert!(ROWS.get() <= 5, "{} rangées sur {rows}", ROWS.get());
+        }
     }
 
     /// Trente lignes et la ligne du curseur : 31 en tout, 4 en vue, 27 en

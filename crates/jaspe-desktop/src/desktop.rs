@@ -169,9 +169,14 @@ fn smaller_image(
 pub trait Screen {
     /// Taille de l'écran, en pixels.
     fn size(&self) -> Size;
-    /// Recopie la zone `rect` de `frame` (le tampon arrière, de la taille
-    /// de l'écran) au même endroit de l'écran.
-    fn present(&mut self, frame: &Pixels<'_>, rect: Rect);
+    /// Montre une image : recopie les zones `rects` de `frame` (le tampon
+    /// arrière, de la taille de l'écran) au même endroit de l'écran.
+    ///
+    /// **Un appel par image, jamais plus**, avec toutes ses zones
+    /// ([`jaspe_geom::Region::MAX_RECTS`] au plus, au moins une) et l'image
+    /// finie : à la plateforme de les présenter d'un seul lot, ou, si elle
+    /// ne sait pas grouper, leur englobant.
+    fn present(&mut self, frame: &Pixels<'_>, rects: &[Rect]);
 }
 
 impl Screen for Surface {
@@ -179,8 +184,10 @@ impl Screen for Surface {
         Size::new(self.width(), self.height())
     }
 
-    fn present(&mut self, frame: &Pixels<'_>, rect: Rect) {
-        self.canvas().blit(frame, rect, rect.origin());
+    fn present(&mut self, frame: &Pixels<'_>, rects: &[Rect]) {
+        for rect in rects {
+            self.canvas().blit(frame, *rect, rect.origin());
+        }
     }
 }
 
@@ -1946,8 +1953,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
         Ok(())
     }
 
-    /// Recompose les zones abîmées dans le tampon arrière et les présente
-    /// à `screen`. Sans rien d'abîmé, rien n'est écrit.
+    /// Recompose les zones abîmées dans le tampon arrière, puis les présente
+    /// à `screen` en un seul appel. Sans rien d'abîmé, rien n'est écrit.
     ///
     /// # Errors
     /// [`DesktopError::Ui`] si une interface du bureau épuise son budget.
@@ -1958,12 +1965,16 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.scene.rendered();
         damage.clip(&whole);
         let mut stats = RenderStats::default();
-        for d in damage.rects() {
+        let mut shown = [Rect::EMPTY; Region::MAX_RECTS];
+        for (d, shown) in damage.rects().iter().zip(&mut shown) {
             self.compose(*d);
-            let shown = self.device_rect(*d);
-            screen.present(&self.back.pixels(), shown);
+            *shown = self.device_rect(*d);
             stats.rects = stats.rects.saturating_add(1);
             stats.pixels = stats.pixels.saturating_add(shown.area());
+        }
+        let shown = shown.get(..stats.rects).unwrap_or_default();
+        if !shown.is_empty() {
+            screen.present(&self.back.pixels(), shown);
         }
         Ok(stats)
     }
@@ -2226,27 +2237,14 @@ impl<'f, 'a> Desktop<'f, 'a> {
             // Le lanceur couvre toute la zone des fenêtres, opaque.
             render_ui(&self.launcher, &mut canvas, area, d, &mut res, None);
         } else {
-            wallpaper(&mut canvas, screen, self.look.dir, d, &palette);
-            for &id in stack.order() {
-                let (Some(rect), Some(client), Some(f)) = (
-                    stack.rect(id),
-                    stack.client_rect(id),
-                    self.frames
-                        .get(id.slot())
-                        .and_then(Option::as_ref)
-                        .filter(|f| f.id == id),
-                ) else {
-                    continue;
-                };
-                if stack.is_minimized(id) || !window_foot(rect).intersects(&d) {
-                    continue;
-                }
-                let place = Placed {
-                    rect,
-                    client,
-                    chrome: self.seat.chrome(id),
-                };
-                paint_window(&mut canvas, &mut res, f, place, self.look, d);
+            // Le panneau, opaque, cache le reste.
+            let below = Below {
+                seat: &self.seat,
+                frames: &self.frames,
+                look: self.look,
+            };
+            for part in d.without(&panel_rect) {
+                below.paint(&mut canvas, &mut res, stack.order(), part);
             }
         }
         canvas.set_clip(PanRect::plain(d));
@@ -2290,6 +2288,68 @@ impl<'f, 'a> Desktop<'f, 'a> {
             }
         }
         canvas.reset_clip();
+    }
+}
+
+/// Aire, en unités, à partir de laquelle ce qu'une fenêtre cache n'est pas
+/// peint : en dessous, découper coûte plus que peindre.
+const HIDDEN_AREA: u64 = 4096;
+
+/// Ce qui est sous le panneau : les fenêtres et le fond.
+struct Below<'a, 'f, 't> {
+    seat: &'a Seat,
+    frames: &'a [Option<Frame<'f, 't>>],
+    look: Look,
+}
+
+impl Below<'_, '_, '_> {
+    /// Peint dans `d` le fond et les fenêtres `order`, du fond vers le dessus,
+    /// sans peindre ce qu'une fenêtre plus haute cache. Le travail est borné
+    /// par la surface : chaque découpe en retire [`HIDDEN_AREA`] au moins.
+    fn paint(&self, canvas: &mut Canvas<'_>, res: &mut Resources<'_>, order: &[WindowId], d: Rect) {
+        if d.is_empty() {
+            return;
+        }
+        let Some((&id, rest)) = order.split_last() else {
+            wallpaper(canvas, self.seat.screen(), self.look.dir, d, &res.palette);
+            return;
+        };
+        let stack = self.seat.stack();
+        let shown = stack
+            .rect(id)
+            .filter(|r| !stack.is_minimized(id) && window_foot(*r).intersects(&d));
+        let (Some(rect), Some(client), Some(f)) = (
+            shown,
+            stack.client_rect(id),
+            self.frames
+                .get(id.slot())
+                .and_then(Option::as_ref)
+                .filter(|f| f.id == id),
+        ) else {
+            self.paint(canvas, res, rest, d);
+            return;
+        };
+        // Entre ses pans, une fenêtre est opaque sur toute sa largeur.
+        let pan = i32::try_from(WINDOW_PAN).unwrap_or(0);
+        let core = Rect::from_ltrb(
+            rect.x0(),
+            rect.y0().saturating_add(pan),
+            rect.x1(),
+            rect.y1().saturating_sub(pan),
+        );
+        if core.intersect(&d).area() < HIDDEN_AREA {
+            self.paint(canvas, res, rest, d);
+        } else {
+            for part in d.without(&core) {
+                self.paint(canvas, res, rest, part);
+            }
+        }
+        let place = Placed {
+            rect,
+            client,
+            chrome: self.seat.chrome(id),
+        };
+        paint_window(canvas, res, f, place, self.look, d);
     }
 }
 
@@ -2357,7 +2417,6 @@ fn paint_window(
         u32::try_from(STRATE).unwrap_or(0),
         color(Token::Strate),
     );
-    canvas.fill_pan(&shape, color(Token::Surface));
     // Barre de titre : la forme de la fenêtre, sur 36 px.
     let bar = Rect::from_ltrb(
         rect.x0(),
@@ -2365,18 +2424,31 @@ fn paint_window(
         rect.x1(),
         rect.y0().saturating_add(TITLE_BAR),
     );
+    // Pixels de l'application. Un tampon d'une autre échelle (elle vient de
+    // changer) attend que l'application l'ait refait.
+    let have = if f.buffer.scale() == scale {
+        Rect::from_origin_size(client.origin(), f.buffer.logical_size())
+            .intersect(&client)
+            .intersect(&d)
+    } else {
+        Rect::EMPTY
+    };
+    // Chaque pixel une fois : la barre, puis ce que l'application ne couvre pas.
+    let [_, _, _, body] = d.without(&bar);
     let bar_d = bar.intersect(&d);
     if !bar_d.is_empty() {
         canvas.set_clip(PanRect::plain(bar_d));
         canvas.fill_pan(&shape, color(Token::Systeme));
     }
-    // Pixels de l'application, rognés aux pans de la fenêtre.
-    let have = Rect::from_origin_size(client.origin(), f.buffer.logical_size())
-        .intersect(&client)
-        .intersect(&d);
-    // Un tampon d'une autre échelle (elle vient de changer) attend que
-    // l'application l'ait refait.
-    if !have.is_empty() && f.buffer.scale() == scale {
+    let body = if bar_d.is_empty() { d } else { body };
+    for part in body.without(&have) {
+        if part.intersects(&rect) {
+            canvas.set_clip(PanRect::plain(part));
+            canvas.fill_pan(&shape, color(Token::Surface));
+        }
+    }
+    // Rognés aux pans de la fenêtre.
+    if !have.is_empty() {
         canvas.set_clip(shape);
         let part = have.translate(client.x0().saturating_neg(), client.y0().saturating_neg());
         canvas.blit(

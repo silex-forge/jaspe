@@ -2,6 +2,30 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.86.0 — 2026-12-27 · « Ne peindre que ce qui se voit »
+
+Le bureau dessine la même chose, plus vite. Mesuré sur la machine de travail, un seul fil, durée médiane d'une image :
+
+| Scène | 1360 × 768 | 3840 × 2160 |
+|---|---|---|
+| redessin complet | 0,77 → 0,74 ms | 7,37 → 6,04 ms |
+| fenêtre déplacée | 0,43 → 0,30 ms | 3,57 → 2,46 ms |
+| liste défilée | 0,22 → 0,15 ms | 1,29 → 0,85 ms |
+| historique du terminal | 0,76 → 0,23 ms | 4,04 → 2,42 ms |
+| sortie du terminal | 0,75 → 0,20 ms | 3,96 → 2,33 ms |
+| ouverture du lanceur | 0,55 → 0,55 ms | 6,06 → 6,17 ms |
+| frappe dans une note | 0,025 → 0,017 ms | 0,10 → 0,061 ms |
+| survol du panneau | 0,007 → 0,005 ms | 0,022 → 0,014 ms |
+
+- **Ce qui est caché n'est plus peint** : ni le fond ni les fenêtres sous le panneau ou sous une autre fenêtre, ni l'aplat d'une fenêtre sous les pixels de son application.
+- **Le Terminal défile en déplaçant son image** : seules les rangées nouvelles sont dessinées, à la molette comme à la sortie d'un programme.
+- **Une image, un appel à l'écran. L'interface publique change** : `Screen::present` reçoit la liste des zones refaites (`&[Rect]`) au lieu d'une zone, une seule fois par image, une fois l'image finie. Avant, il était appelé une fois par zone, jusqu'à 16. Avec une carte graphique, `Card::present` n'était déjà appelé qu'une fois ; un essai le garde.
+- Un logo hors de la zone à repeindre n'est plus teint pour rien.
+- **Corrigé** : dans le Terminal, un signe plus haut que sa rangée débordait sur la voisine et pouvait y laisser une trace. Il est coupé.
+- `mesures/peinture` : le banc, et un essai qui juge chaque scène contre sa propre borne, à la médiane, et échoue sur un recul net. Il échoue bien si le Terminal redessine toutes ses rangées. Il compte aussi les appels à l'écran.
+- Nouveau : `Rect::without`, `Canvas::move_rows`.
+- **Limites** : l'ouverture du lanceur, qui couvre tout, ne gagne rien. Un redessin complet en 3 840 × 2 160 reste borné par la vitesse de la mémoire. L'image d'une fenêtre déplacée ou défilée est recopiée en entier à l'écran.
+
 ## 0.85.0 — 2026-12-26 · « Remplir, puis dessiner »
 
 Sujet sensible (ce qui sort du bureau). L'interface publique ne change pas. Sans moteur, rien ne change à l'écran.

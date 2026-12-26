@@ -205,9 +205,9 @@ impl Screen for Recorder {
     fn size(&self) -> Size {
         self.size
     }
-    fn present(&mut self, frame: &Pixels<'_>, rect: Rect) {
+    fn present(&mut self, frame: &Pixels<'_>, rects: &[Rect]) {
         self.frames.push(Size::new(frame.width(), frame.height()));
-        self.rects.push(rect);
+        self.rects.extend_from_slice(rects);
     }
 }
 

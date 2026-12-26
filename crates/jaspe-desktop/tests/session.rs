@@ -1123,6 +1123,43 @@ fn the_desktop_moves_to_the_card_with_a_hardware_cursor() {
     );
 }
 
+/// Une image, une présentation : quel que soit le nombre de zones refaites
+/// (le bouton-logo quitté et l'heure, aux deux bouts du panneau, puis le lanceur), la carte
+/// n'est appelée qu'une fois par tour.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la conduite de la carte et tests/curseur.rs Desktop::pointer"
+)]
+fn the_card_is_called_once_per_image() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session(&env, &log);
+    let mut bench = Bench::new(vec![DeviceEvent::Motion { dx: -610, dy: -330 }]);
+    bench.card = Some(FakeCard::new(Some(SCREEN)));
+    bench.time.day = Some(43_199);
+    bench.turns = 5;
+    bench.script = |bench, wait| {
+        let presents = bench.card.as_ref().unwrap().calls().presents;
+        assert!(presents <= wait, "{presents} présentations en {wait} tours");
+        bench.time.day = Some(43_199 + 60 * wait);
+        bench.events = match wait {
+            1 => vec![DeviceEvent::Motion { dx: 400, dy: 100 }],
+            2 => [true, false]
+                .map(|pressed| DeviceEvent::Key {
+                    usage: 0xE3,
+                    pressed,
+                })
+                .to_vec(),
+            _ => Vec::new(),
+        };
+    };
+    s.run(&mut bench).unwrap();
+    let card = bench.card.as_ref().unwrap();
+    assert!(card.calls().presents >= 3, "{:?}", card.calls());
+    assert!(card.screen() == whole_at(&mut s, SCREEN).data());
+}
+
 /// Sans carte (le pilote répond « rien »), le bureau présente à l'écran
 /// du micrologiciel, curseur dessiné, comme avant.
 #[test]

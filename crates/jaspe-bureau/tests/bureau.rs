@@ -71,19 +71,22 @@ impl Screen for Scanout {
     fn size(&self) -> jaspe_geom::Size {
         self.size
     }
-    fn present(&mut self, frame: &jaspe_raster::Pixels<'_>, rect: jaspe_geom::Rect) {
+    fn present(&mut self, frame: &jaspe_raster::Pixels<'_>, rects: &[jaspe_geom::Rect]) {
         assert_eq!(
             (frame.width(), frame.height()),
             (self.size.width, self.size.height)
         );
-        assert!(!rect.is_empty() && frame.bounds().contains_rect(&rect));
-        for y in rect.y0()..rect.y1() {
-            let row = frame.pixel_row(y as u32).unwrap();
-            let (x0, x1) = (rect.x0() as usize, rect.x1() as usize);
-            let at = y as usize * self.stride;
-            self.memory[at + x0..at + x1].copy_from_slice(&row[x0..x1]);
+        assert!(!rects.is_empty());
+        for rect in rects {
+            assert!(!rect.is_empty() && frame.bounds().contains_rect(rect));
+            for y in rect.y0()..rect.y1() {
+                let row = frame.pixel_row(y as u32).unwrap();
+                let (x0, x1) = (rect.x0() as usize, rect.x1() as usize);
+                let at = y as usize * self.stride;
+                self.memory[at + x0..at + x1].copy_from_slice(&row[x0..x1]);
+            }
+            self.presented += rect.area();
         }
-        self.presented += rect.area();
     }
 }
 

@@ -412,6 +412,31 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Déplace de `dy` pixels vers le bas (vers le haut si négatif) ce que
+    /// montre `rect`, en pixels de la surface et sans égard au rognage ; ce
+    /// qui viendrait du dehors ou y tomberait est ignoré. L'ancienne place,
+    /// là où rien n'arrive, garde ses pixels : à l'appelant de la repeindre.
+    #[allow(clippy::cast_sign_loss)]
+    pub fn move_rows(&mut self, rect: Rect, dy: i32) {
+        let bounds = self.bounds();
+        let to = rect.intersect(&bounds).translate(0, dy).intersect(&bounds);
+        let Some(s) = Span::new(to.x0(), to.x1()) else {
+            return;
+        };
+        let mut copy = |y: i32| {
+            let from = (y.saturating_sub(dy) as usize).saturating_mul(self.stride);
+            let from = from.saturating_add(s.x0 as usize)..from.saturating_add(s.x1 as usize);
+            let to = (y as usize).saturating_mul(self.stride);
+            self.px.copy_within(from, to.saturating_add(s.x0 as usize));
+        };
+        // Jamais une rangée déjà recouverte ne sert de source.
+        if dy < 0 {
+            (to.y0()..to.y1()).for_each(&mut copy);
+        } else {
+            (to.y0()..to.y1()).rev().for_each(&mut copy);
+        }
+    }
+
     /// Copie de bloc : la partie `src_rect` de `src` posée avec son coin
     /// haut gauche en `at`, dans le rognage (pixels opaques recopiés).
     pub fn blit(&mut self, src: &Pixels<'_>, src_rect: Rect, at: Point) {

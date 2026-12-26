@@ -2,6 +2,22 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.85.0 — 2026-12-26 · « Remplir, puis dessiner »
+
+Sujet sensible (ce qui sort du bureau). L'interface publique ne change pas. Sans moteur, rien ne change à l'écran.
+
+- **Les images de la carte graphique peuvent enfin paraître.** Premier essai avec Opale : aucune ne paraissait. Les 200 ms d'une image couvraient aussi la copie de toutes les surfaces, qui prend de 0,3 à 3,6 s, et chaque échec effaçait tout. Essayé depuis avec Opale, avant les dernières corrections de cette version : les images paraissent, en 1360 × 768 comme en 3840 × 2160.
+- **Le processeur dessine tant que le moteur n'a pas tout** : première image, fenêtre neuve ou d'une autre taille, lanceur, sélecteur, grand changement. Pendant ce temps, chaque tour est au processeur. La copie avance après son image, par tranches de 1 Mio.
+- **L'échéance de 200 ms** vaut pour la scène et le dessin, et pour les petites copies qui les précèdent : 1 Mio, et 80 ms d'après la durée des dernières. Toute image manquée compte.
+- **Fermer une fenêtre n'arrête rien** quand tout est confié : sa surface seule est oubliée, avant toute autre copie. Pendant un remplissage, une fenêtre fermée ou protégée l'arrête, comme un verrouillage : tout est oublié, le processeur présente, puis un remplissage neuf repart. Seize fois de suite sans qu'aucun aboutisse ; ensuite le processeur garde l'écran, et c'est dit dans Réglages. Le sélecteur (Alt + Tab), qui porte l'image de toutes les fenêtres, suit la même règle.
+- **Travail par tour** : aucun appel ne part plus de 8 ms après le début de chacune des deux moitiés d'un tour. Avec des appels de 23 ms, comme mesuré, cela fait 62 ms d'appels au plus dans un tour ordinaire, 46 ms pour un arrêt ; peindre une tranche et présenter s'y ajoutent.
+- **Une image manquée ne fait plus rien oublier** : le processeur la dessine, le moteur garde ses surfaces. L'oubli reste à l'arrêt, au doute, aux refus et aux bornes passées.
+- **Une copie lente n'est plus un échec** : elle se fait derrière le processeur. Bornes : 2 s par demande (250 ms avant), 30 s sans qu'une image du moteur paraisse à temps ; au-delà, échec compté et dit dans Réglages. Une demande expirée n'est pas envoyée.
+- **Un remplissage partiel est un contenu confié** : verrou, secret, réglage coupé, mort du moteur ou réponse impossible, mêmes règles et même ordre qu'avant.
+- Copier vers le moteur ne force plus le processeur à recomposer tout l'écran.
+- Le faux moteur (`jaspe_gpu::fake_engine`) sait prendre du temps : `work`, `Offers::now`.
+- **Limites** : un changement survenu pendant une image attend la suivante, soit deux échéances. Un contenu qui change sans cesse plus vite que la copie reste au processeur, puis l'accélération est abandonnée, et c'est dit ; par à-coups, l'ombre disparaît puis revient. Ouvrir le lanceur la fait aussi disparaître, plusieurs secondes en 3840 × 2160. Il faut Quartz 0.41.0 au moins : avant, chaque séance entamait pour de bon la réserve du pilote.
+
 ## 0.84.0 — 2026-12-26 · « La scène confiée »
 
 Sujet sensible (ce qui sort du bureau). **L'interface publique change** : `Client::exposure` est obligatoire, et `Preference` gagne une valeur. Sans moteur, le dessin du bureau est le même ; seule la page Apparence de Réglages change.

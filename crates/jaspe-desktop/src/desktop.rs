@@ -1426,6 +1426,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
         !self.tainted && (self.previews.is_empty() || self.switching.iter().all(shared))
     }
 
+    pub(crate) const fn is_shut(&self) -> bool {
+        self.shut
+    }
+
     /// Le bureau peut-il confier sa scène, à cet instant ? Non dès qu'une
     /// surface protégée existe, montrée, réduite ou en aperçu : le panneau et
     /// le sélecteur en parlent.
@@ -1672,6 +1676,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
             return Ok(());
         }
         self.shown = mode;
+        // Rouverts, ils ne montrent plus la même chose.
+        self.scene.renew(LayerId::Launcher);
+        self.scene.renew(LayerId::Switcher);
         if mode != Mode::Normal {
             self.overlay = mode;
         }
@@ -1948,8 +1955,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.pump()?;
         let whole = Rect::from_origin_size(Point::ORIGIN, self.seat.screen());
         let mut damage = self.gather_damage();
-        // L'écran est peint ici : la prochaine description repart de tout.
-        self.scene.forget();
+        self.scene.rendered();
         damage.clip(&whole);
         let mut stats = RenderStats::default();
         for d in damage.rects() {
@@ -1978,35 +1984,34 @@ impl<'f, 'a> Desktop<'f, 'a> {
         // Ce que chaque interface a redessiné, à sa place sur l'écran.
         let mut damage = core::mem::take(&mut self.damage);
         let tracker = &mut self.scene;
-        let mut gather = |ui: &mut Ui<'_, '_>, at: Point, layer: LayerId| {
+        let mut gather = |ui: &mut Ui<'_, '_>, at: Option<Point>, layer: LayerId| {
             for r in ui.take_damage().rects() {
                 tracker.changed(layer, *r);
-                damage.add(r.translate(at.x, at.y));
+                if let Some(at) = at {
+                    damage.add(r.translate(at.x, at.y));
+                }
             }
         };
         gather(
             &mut self.panel,
-            self.seat.panel_rect().origin(),
+            Some(self.seat.panel_rect().origin()),
             LayerId::Panel,
         );
         match self.shown {
             Mode::Normal => {}
             Mode::Launcher => gather(
                 &mut self.launcher,
-                self.seat.stack().area().origin(),
+                Some(self.seat.stack().area().origin()),
                 LayerId::Launcher,
             ),
-            Mode::Switcher => gather(&mut self.switcher, Point::ORIGIN, LayerId::Switcher),
+            Mode::Switcher => gather(&mut self.switcher, Some(Point::ORIGIN), LayerId::Switcher),
         }
         for f in self.frames.iter_mut().flatten() {
-            if let Some(r) = self.seat.stack().rect(f.id)
-                && !self.seat.stack().is_minimized(f.id)
-            {
-                gather(&mut f.ui, r.origin(), LayerId::Window(f.id));
-            } else {
-                // Réduite : ce qu'elle redessine attendra son retour.
-                let _ = f.ui.take_damage();
-            }
+            let stack = self.seat.stack();
+            // Réduite, elle ne change rien à l'écran, mais sa couche change :
+            // elle peut revenir avant la prochaine description.
+            let at = stack.rect(f.id).filter(|_| !stack.is_minimized(f.id));
+            gather(&mut f.ui, at.map(|r| r.origin()), LayerId::Window(f.id));
         }
         for r in self.seat.take_damage().rects() {
             damage.add(*r);
@@ -2026,10 +2031,23 @@ impl<'f, 'a> Desktop<'f, 'a> {
         damage
     }
 
+    /// Range ce qui a changé par couche ; le processeur, lui, garde tout ce
+    /// qu'il a à repeindre.
+    pub(crate) fn sort_damage(&mut self) {
+        self.damage = self.gather_damage();
+    }
+
+    /// Le brouillon a servi : la zone `d` du tampon arrière est recomposée.
+    fn mend(&mut self, d: Rect) {
+        let screen = Rect::from_origin_size(Point::ORIGIN, self.seat.screen());
+        self.compose(d.intersect(&screen));
+    }
+
     /// Peint la zone `zone` (pixels, repère de la couche) de la couche `id`
     /// **seule**, et en donne les rangées à `out` : opaques, ou transparentes
     /// (0) hors de la forme d'une fenêtre. Le tampon arrière sert de
-    /// brouillon : l'écran entier est à recomposer ensuite.
+    /// brouillon, recomposé ensuite : ce que le processeur a à repeindre ne
+    /// change pas.
     ///
     /// `false`, et rien n'est donné : la couche n'est plus là, n'a plus la
     /// taille `size`, ou la zone sort d'elle ou du brouillon.
@@ -2046,14 +2064,17 @@ impl<'f, 'a> Desktop<'f, 'a> {
         {
             return false;
         }
-        self.damage_all();
+        self.note_painted(id);
         let origin = layer.map_or(Point::ORIGIN, |r| r.origin());
         let LayerId::Window(window) = id else {
             // Une couche à la taille de l'écran, ou qui y tient : peinte à
             // sa place.
             let at = zone.translate(origin.x, origin.y);
-            self.paint_flat(id, self.scale.cover(&at));
-            return self.read_back(at, |_| None, out);
+            let draft = self.scale.cover(&at);
+            self.paint_flat(id, draft);
+            let read = self.read_back(at, |_| None, out);
+            self.mend(draft);
+            return read;
         };
         let (Some(rect), Some(client)) = (
             self.seat.stack().rect(window),
@@ -2100,7 +2121,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let at = zone.translate(corner.x.saturating_neg(), corner.y.saturating_neg());
         // Hors de la fenêtre et de sa strate, rien : ce que l'application a
         // écrit n'en décide pas.
-        self.read_back(
+        let read = self.read_back(
             at,
             |y| {
                 Some(match (shape.row_span(y), strate.row_span(y)) {
@@ -2110,7 +2131,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 })
             },
             out,
-        )
+        );
+        self.mend(draft);
+        read
     }
 
     /// Donne à `out` les rangées de la zone `at` du brouillon ; `solid` dit

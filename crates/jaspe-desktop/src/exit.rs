@@ -14,7 +14,7 @@ use jaspe_geom::{Rect, Size};
 use jaspe_gpu::engine::{Ask, BlobFault, SceneLayer, Unreachable};
 
 use crate::session::{EngineNews, Platform};
-use crate::{Desktop, DesktopError, Exposure, Layer, LayerId};
+use crate::{Desktop, DesktopError, Exposure, Layer, LayerId, WindowId};
 
 pub(crate) struct Exit<'x, 'f, 'a> {
     platform: &'x mut (dyn Platform + 'x),
@@ -42,8 +42,23 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
         self.desktop.may_leave()
     }
 
+    /// Verrouillé, ou pas encore ouvert : aucune fenêtre n'y est pour rien.
+    pub(crate) const fn is_shut(&self) -> bool {
+        self.desktop.is_shut()
+    }
+
     pub(crate) fn layers(&mut self) -> Result<Vec<Layer>, DesktopError> {
-        self.desktop.layers()
+        self.desktop.describe()
+    }
+
+    /// Le moteur tient, ou non, les couches décrites.
+    pub(crate) const fn follow(&mut self, on: bool) {
+        self.desktop.scene.followed = on;
+    }
+
+    /// Cette fenêtre est-elle encore ouverte ?
+    pub(crate) fn has(&self, id: WindowId) -> bool {
+        self.desktop.seat().stack().rect(id).is_some()
     }
 
     /// Le moteur est-il là, et vivant pour ce que la plateforme en sait ?
@@ -72,20 +87,20 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
         self.platform.engine().ok_or(Unreachable)?.outcome()
     }
 
-    /// Copie dans le transfert la zone `zone` de la couche `id`. `false` :
-    /// refusé, ou la couche n'est plus celle qui a été décrite.
-    pub(crate) fn pixels(&mut self, id: LayerId, size: Size, zone: Rect) -> bool {
+    /// Copie dans le transfert la zone `zone` de la couche `id`, et dit de
+    /// quelles fenêtres viennent ces pixels. Rien : refusé, ou la couche n'est
+    /// plus celle qui a été décrite.
+    pub(crate) fn pixels(&mut self, id: LayerId, size: Size, zone: Rect) -> Option<Vec<WindowId>> {
         if !self.is_open() || self.desktop.exposure_of(id) != Exposure::Shareable {
-            return false;
+            return None;
         }
-        let Some(engine) = self.platform.engine() else {
-            return false;
-        };
+        let engine = self.platform.engine()?;
         let width = usize::try_from(zone.width()).unwrap_or(0);
-        self.desktop.paint_layer(id, size, zone, &mut |row, line| {
+        let painted = self.desktop.paint_layer(id, size, zone, &mut |row, line| {
             let row = usize::try_from(row).unwrap_or(usize::MAX);
             engine.write(row.saturating_mul(width), line);
-        })
+        });
+        painted.then(|| self.desktop.sources(id))
     }
 
     /// Écrit la scène dans le transfert.
@@ -108,8 +123,10 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
         }
     }
 
-    /// Montre une image du moteur : c'est le pilote qui juge la ressource.
+    /// Montre une image du moteur : c'est le pilote qui juge la ressource. La
+    /// prochaine image du processeur repeindra tout l'écran.
     pub(crate) fn show(&mut self, resource: u32, zones: &[Rect]) -> Result<(), BlobFault> {
+        self.desktop.damage_all();
         self.platform
             .card()
             .map_or(Err(BlobFault::Gone), |c| c.show_blob(resource, zones))

@@ -215,7 +215,7 @@ static TOPICS: &[Topic] = &[
         "",
         "La carte graphique dessine le bureau et ajoute une ombre sous les fenêtres. Laissez-la éteinte si l'affichage vous paraît étrange.",
         "Une ombre sous les fenêtres. Si la carte graphique ne répond plus, le processeur reprend le dessin.",
-        "moteur Opale ; processeur si verrouillé, si un secret est à l'écran, ou si le moteur dépasse 200 ms pour une image ; éteint au départ, lu au démarrage du bureau ; une copie de chaque fenêtre chez le moteur",
+        "moteur Opale ; processeur si verrouillé, si un secret est à l'écran, si le moteur n'a pas encore tout reçu, ou s'il dépasse 200 ms pour une image ; éteint au départ, lu au démarrage du bureau ; une copie de chaque fenêtre chez le moteur",
     ),
     usual(
         "fond",

@@ -60,6 +60,9 @@ pub(crate) struct Tracker {
     seen: Vec<(LayerId, Key)>,
     /// Zones changées, en unités de l'interface, dans le repère de la couche.
     pending: Vec<(LayerId, Region)>,
+    /// Un moteur tient les couches décrites : ce qui change s'ajoute même
+    /// quand le processeur dessine.
+    pub(crate) followed: bool,
 }
 
 impl Tracker {
@@ -74,10 +77,24 @@ impl Tracker {
         }
     }
 
-    /// Tout repartira de zéro.
-    pub(crate) fn forget(&mut self) {
-        self.seen.clear();
-        self.pending.clear();
+    /// Le processeur a dessiné. Sans moteur à tenir au courant, tout
+    /// repartira de zéro.
+    pub(crate) fn rendered(&mut self) {
+        if !self.followed {
+            self.seen.clear();
+            self.pending.clear();
+        }
+    }
+
+    /// Cette couche sera à redire en entier.
+    pub(crate) fn renew(&mut self, id: LayerId) {
+        self.seen.retain(|(l, _)| *l != id);
+    }
+
+    /// La couche est peinte maintenant, avec cet état-là : si la description
+    /// en a dit un autre, elle est à redire en entier, même revenue au premier.
+    fn painted(&mut self, id: LayerId, key: Key) {
+        self.seen.retain(|(l, k)| *l != id || *k == key);
     }
 }
 
@@ -89,19 +106,22 @@ impl Desktop<'_, '_> {
     /// # Errors
     /// Celles de [`Desktop::render`].
     pub fn layers(&mut self) -> Result<Vec<Layer>, DesktopError> {
+        let layers = self.describe()?;
+        self.damage_all();
+        Ok(layers)
+    }
+
+    /// [`Desktop::layers`], sans rien prendre au processeur : ce qu'il a à
+    /// repeindre reste noté.
+    pub(crate) fn describe(&mut self) -> Result<Vec<Layer>, DesktopError> {
         self.pump()?;
-        let _ = self.gather_damage();
+        self.sort_damage();
         let parts = self.layer_parts();
         let mut layers = Vec::with_capacity(parts.len());
         let mut seen = Vec::with_capacity(parts.len());
         for (id, logical, chrome) in parts {
             let rect = self.placed(id, logical);
-            let key = Key {
-                size: logical.size(),
-                chrome,
-                look: self.look(),
-                scale: self.scale(),
-            };
+            let key = self.key(logical, chrome);
             let whole = Rect::from_origin_size(Point::ORIGIN, rect.size());
             let known = self.scene.seen.iter().any(|(l, k)| *l == id && *k == key);
             let damage = if known {
@@ -137,8 +157,27 @@ impl Desktop<'_, '_> {
         }
         self.scene.seen = seen;
         self.scene.pending.clear();
-        self.damage_all();
         Ok(layers)
+    }
+
+    const fn key(&self, logical: Rect, chrome: Option<Chrome>) -> Key {
+        Key {
+            size: logical.size(),
+            chrome,
+            look: self.look(),
+            scale: self.scale(),
+        }
+    }
+
+    /// La couche `id` va être peinte telle qu'elle est à cet instant. Le
+    /// sélecteur porte toutes les autres.
+    pub(crate) fn note_painted(&mut self, id: LayerId) {
+        for (layer, logical, chrome) in self.layer_parts() {
+            if layer == id || id == LayerId::Switcher {
+                let key = self.key(logical, chrome);
+                self.scene.painted(layer, key);
+            }
+        }
     }
 
     /// Où est cette couche, en pixels de l'écran. Une couche qui peut
@@ -157,6 +196,17 @@ impl Desktop<'_, '_> {
             .into_iter()
             .find(|(l, ..)| *l == id)
             .map(|(_, logical, _)| self.placed(id, logical))
+    }
+
+    /// **Le seul endroit** qui dit de quelles fenêtres cette couche, peinte à
+    /// l'instant, porte des pixels : elle ne leur survit pas.
+    pub(crate) fn sources(&self, id: LayerId) -> Vec<WindowId> {
+        match id {
+            LayerId::Window(w) => alloc::vec![w],
+            // Le bureau entier composé, et les aperçus.
+            LayerId::Switcher => self.seat().stack().order().to_vec(),
+            LayerId::Wallpaper | LayerId::Panel | LayerId::Launcher | LayerId::Cursor => Vec::new(),
+        }
     }
 
     /// Une surface du système est ouverte, même réduite.

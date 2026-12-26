@@ -3,13 +3,18 @@
 //! Le rendu sur processeur est le chemin par défaut. Un tour du bureau a deux
 //! moitiés : [`Accel::turn`] dit qui fait l'image, puis, l'image du processeur
 //! présentée s'il y en a une, [`Accel::after`] fait le reste de la conversation
-//! avec le moteur. Trois règles :
+//! avec le moteur. Quatre règles :
 //!
 //! - **ce qui sort** passe par [`Exit`], fermé par défaut ;
-//! - **le bureau tient l'heure** : une image a une échéance, comptée depuis
-//!   que l'écran a été décrit, et vérifiée avant chaque étape et après chaque
-//!   réponse. Échue, ou à un défaut sans gravité, le processeur recompose tout
-//!   **sans un appel de plus au moteur** : l'oubli est demandé après ;
+//! - **remplir n'est pas dessiner** : tant que le moteur n'a pas toutes les
+//!   surfaces, le processeur dessine. Le remplissage avance après son image,
+//!   par tranches ([`Accel::fill`]), sans échéance d'image. Un remplissage
+//!   partiel est un contenu confié comme un autre ;
+//! - **le bureau tient l'heure** : une image, scène et dessin, a une échéance,
+//!   comptée depuis que l'écran a été décrit, et vérifiée avant chaque étape
+//!   et après chaque réponse. Échue, le processeur recompose tout **sans un
+//!   appel de plus au moteur**, qui garde ce qu'il a ([`Accel::miss`]) ; à un
+//!   défaut sans gravité aussi, mais l'oubli est demandé après ;
 //! - **rien n'est cru** : [`Ask::judge`] borne chaque réponse, et « rien de
 //!   neuf » ne vaut que si Jaspe n'a lui-même rien confié de neuf depuis la
 //!   dernière image montrée ([`Frame::entrusted`]).
@@ -32,34 +37,55 @@ use crate::exit::Exit;
 use crate::session::{EngineFault, EngineNews, EngineState};
 use crate::{DesktopError, Layer, LayerId, WindowId};
 
-/// Le temps du moteur pour une image, depuis que l'écran a été décrit. Le
-/// reste, jusqu'à la visée de 250 ms, est au processeur, dont la composition
-/// n'a pas de borne : une visée, pas une garantie.
-const FRAME_MS: u64 = 200;
-/// Le travail de chacune des deux moitiés d'un tour, au plus, au dernier appel
-/// près.
+// Les temps, du plus court au plus long. Sous Silex, un appel borné à 5 ms a
+// pris jusqu'à 23 ms, et une copie environ 25 ms par Mio : une surface de
+// 3840 × 2160 prend presque une seconde, un premier remplissage plusieurs.
+
+/// Relance d'un moteur qui n'a pas fini.
+const POLL_MS: u64 = 4;
+/// Le travail de chacune des deux moitiés d'un tour, au plus, au dernier pas
+/// près : un appel, et une tranche ([`SLICE`]) à peindre.
 const TURN_MS: u64 = 8;
+/// Le temps du moteur pour une image, depuis que l'écran a été décrit : scène
+/// et dessin, précédés au plus de quelques petites copies ([`COPIES_MS`]).
+/// Le reste,
+/// jusqu'à la visée de 250 ms, est au processeur, dont la composition n'a pas
+/// de borne : une visée, pas une garantie.
+const FRAME_MS: u64 = 200;
+/// Ce que ces copies peuvent en prendre, d'après la durée des dernières. Avec
+/// plus, plus d'une tranche ou une surface neuve, le processeur dessine
+/// d'abord : une copie lente ne fait pas manquer l'image.
+const COPIES_MS: u64 = 80;
+/// Battement où la dernière image est redemandée au pilote.
+const BEAT_MS: u64 = crate::HEARTBEAT_MS;
+/// Premier repos après un échec ; quatre fois plus long à chaque suivant.
+const REST_MS: u64 = 1000;
+/// Une demande quand l'écran n'attend rien, copie d'une tranche comprise. Le
+/// moteur s'en donne trois pour une copie.
+const ASK_MS: u64 = 2000;
 /// L'ouverture d'une séance, au plus tard : le processeur dessine pendant ce
 /// temps.
 const OPEN_MS: u64 = 5000;
-/// Les autres demandes où l'écran n'attend rien.
-const ASK_MS: u64 = 250;
 /// L'oubli, au plus tard : ensuite la séance est fermée, et le bureau le dit.
 const WIPE_MS: u64 = 5000;
-/// Relance d'un moteur qui n'a pas fini.
-const POLL_MS: u64 = 4;
-/// Battement où la dernière image est redemandée au pilote.
-const BEAT_MS: u64 = crate::HEARTBEAT_MS;
 /// Rien à dire au moteur depuis ce temps : lui dire qu'on est là.
 const KEEP_MS: u64 = 10_000;
-/// Premier repos après un échec ; quatre fois plus long à chaque suivant.
-const REST_MS: u64 = 1000;
 /// Repos quand la carte n'a plus de place : l'écran n'y perd rien.
 const FULL_MS: u64 = 16_000;
-/// Échecs au plus : ensuite, le processeur jusqu'à nouvel ordre.
-const MAX_FAILURES: u32 = 5;
+/// Sans qu'une image du moteur paraisse, remplissages répétés compris, au plus :
+/// au-delà, c'est un échec. Mesuré : moins de 4 s en 3840 × 2160.
+const FILL_MS: u64 = 30_000;
 /// Ce temps sans échec, depuis la fin du dernier repos, efface ceux d'avant.
 const HEALTHY_MS: u64 = 60_000;
+/// Échecs au plus : ensuite, le processeur jusqu'à nouvel ordre.
+const MAX_FAILURES: u32 = 5;
+/// Remplissages arrêtés de suite par une fenêtre fermée ou protégée, au plus :
+/// ensuite, le processeur, et c'est dit. Un remplissage qui aboutit, ou le
+/// réglage coupé puis remis, efface le compte.
+const MAX_CUTS: u32 = 16;
+
+/// Octets peints et copiés d'un coup, au plus : une tranche.
+const SLICE: u64 = 1 << 20;
 
 /// Ombre d'une fenêtre (valeurs du bureau d'essai d'Opale).
 const WINDOW_SHADOW: Shadow = Shadow {
@@ -111,7 +137,10 @@ enum Step {
 /// Ce qu'une description de l'écran a donné.
 enum Described {
     Same,
-    New,
+    /// Tout est confié, ou presque : une image, avec son échéance.
+    Image,
+    /// Des surfaces manquent au moteur : le processeur dessine.
+    Fill,
     /// Cette scène dépasse ce que le moteur peut porter.
     Unfit,
 }
@@ -121,7 +150,9 @@ enum Described {
 enum Work {
     Create(Texture),
     Fill(Texture, Rect),
-    Forget(Texture),
+    /// La scène du moteur, sans les couches dont la surface va être oubliée.
+    Trim,
+    Forget(u32),
 }
 
 /// La surface d'une couche chez le moteur.
@@ -154,11 +185,23 @@ fn bytes(size: Size) -> u64 {
 struct Frame {
     textures: Vec<Texture>,
     work: VecDeque<Work>,
-    /// Surfaces remplacées ou en trop, à oublier après la scène.
-    old: Vec<Texture>,
+    /// De quelles fenêtres une surface, par son numéro, porte des pixels,
+    /// copie préparée comprise : relevé à chaque peinture
+    /// ([`Desktop::sources`]).
+    ///
+    /// [`Desktop::sources`]: crate::Desktop::sources
+    sources: Vec<(u32, WindowId)>,
+    /// Un remplissage est en cours : une surface neuve, ou plus de [`SLICE`] à
+    /// copier. Moins est du régime établi, même derrière le processeur.
+    filling: bool,
+    /// Surfaces dont une copie n'a pas pu se faire : à remplacer.
+    spoiled: Vec<u32>,
+    /// La scène que le moteur a.
     scene: Vec<SceneLayer>,
-    /// Le moteur a déjà cette scène.
-    described: bool,
+    /// Celle qui lui est demandée.
+    sent: Vec<SceneLayer>,
+    /// Celle de la dernière description.
+    next: Vec<SceneLayer>,
     /// Ce qui est sous le sélecteur ouvert.
     under: Vec<(LayerId, Rect)>,
     /// Numéro du dernier changement visible confié.
@@ -167,18 +210,24 @@ struct Frame {
     seen: u64,
     /// Un changement qui se voit peut-être (une ombre) : à redessiner.
     maybe: bool,
-    /// Ce que l'image change à l'écran.
+    /// Ce que l'image change à l'écran, depuis la dernière montrée.
     zone: Rect,
-    /// Son échéance.
+    /// Son échéance. Absente : l'écran est au processeur, et ce qui est en
+    /// cours se finit derrière lui.
     late: Option<u64>,
+    /// La fin du remplissage, au plus tard : elle ne recule pas tant qu'aucune
+    /// image n'a été montrée, si souvent qu'il recommence.
+    until: Option<u64>,
+    /// Le dessin demandé peut répondre « rien de neuf ».
+    quiet: bool,
     /// Une image du moteur est à l'écran.
     shown: bool,
     /// Image à acquitter : génération, montrée ou laissée.
     owed: Option<(u32, bool)>,
     /// La dernière image a été laissée.
     left: bool,
-    /// Du contenu a pu sortir depuis le dernier oubli : l'écran attend cette
-    /// image, et un oubli est dû.
+    /// Du contenu a pu sortir depuis le dernier oubli, même en partie : un
+    /// oubli est dû.
     trusted: bool,
 }
 
@@ -202,14 +251,21 @@ pub(crate) struct Accel {
     frame: Frame,
     /// Dernier numéro donné, à une couche ou à une surface.
     number: u32,
+    /// Durée d'une copie, de la demande à l'issue : la dernière, ou les trois
+    /// quarts de ce qui était retenu si c'est plus.
+    copy: u64,
     /// Plus petite génération que la prochaine image peut porter.
     floor: u32,
     /// Ressource de la dernière image montrée.
     on_screen: u32,
     beat: u64,
     keep: u64,
+    /// Le signe de vie en cours : sa réponse, au plus tard.
+    sign: Option<u64>,
     failures: u32,
     rest: u64,
+    /// Remplissages arrêtés de suite par une fenêtre fermée ou protégée.
+    cuts: u32,
     /// L'arrêt est demandé : l'oubli, puis la fermeture.
     closing: bool,
     /// À dire à la plateforme, l'image présentée.
@@ -232,12 +288,15 @@ impl Accel {
             left: 0,
             frame: Frame::default(),
             number: 0,
+            copy: 0,
             floor: 1,
             on_screen: 0,
             beat: 0,
             keep: 0,
+            sign: None,
             failures: 0,
             rest: 0,
+            cuts: 0,
             closing: false,
             news: Vec::new(),
             state: EngineState::Absent,
@@ -263,6 +322,7 @@ impl Accel {
             };
             self.failures = 0;
             self.rest = 0;
+            self.cuts = 0;
             if self.state != EngineState::Absent {
                 self.state = EngineState::Ready;
             }
@@ -293,6 +353,26 @@ impl Accel {
         able: bool,
         owner: &dyn Fn(WindowId) -> u32,
     ) -> Result<Painter, DesktopError> {
+        let painter = self.painter(exit, able, owner)?;
+        if painter == Painter::Processor {
+            // Son image couvre celle du moteur, qui est donc « laissée » : il
+            // en refera une, même si rien d'autre ne change.
+            self.frame.shown = false;
+            self.frame.left = false;
+            if let Some((_, shown)) = &mut self.frame.owed {
+                *shown = false;
+            }
+        }
+        exit.follow(self.frame.trusted);
+        Ok(painter)
+    }
+
+    fn painter(
+        &mut self,
+        exit: &mut Exit<'_, '_, '_>,
+        able: bool,
+        owner: &dyn Fn(WindowId) -> u32,
+    ) -> Result<Painter, DesktopError> {
         let now = exit.now();
         if !exit.is_there() {
             self.lost(exit, now);
@@ -306,26 +386,42 @@ impl Accel {
                 self.state = EngineState::Ready;
             }
         }
+        let closed = self.frame.sources.iter().any(|(_, w)| !exit.has(*w));
+        let secret = !exit.is_open() && !exit.is_shut();
+        if self.frame.filling && (closed || secret) {
+            self.cut();
+            self.stop(exit, now);
+            return Ok(Painter::Processor);
+        }
         if !able || !self.is_on() || !exit.is_open() || self.size != exit.screen() {
             self.stop(exit, now);
             return Ok(Painter::Processor);
         }
-        let ready = match self.phase {
-            Phase::Idle => self.lent && now >= self.rest,
-            Phase::Making => true,
-            Phase::Asked => self.frame.late.is_some(),
-            Phase::Closed => false,
-        };
-        if !ready {
-            return Ok(Painter::Processor);
-        }
-        Ok(match self.advance(exit, owner, now)? {
-            Ok(painter) => painter,
-            Err(fault) => {
-                self.fail(exit, fault);
-                Painter::Processor
+        let step = match self.phase {
+            // Une fenêtre fermée quitte le moteur même pendant un repos.
+            Phase::Idle if self.lent && (now >= self.rest || closed) => {
+                match self.describe(exit, owner, now)? {
+                    Described::Image => self.compose(exit, now),
+                    Described::Fill => Ok(Painter::Processor),
+                    // La description a fermé la porte.
+                    Described::Unfit if !exit.is_open() => {
+                        self.stop(exit, now);
+                        Ok(Painter::Processor)
+                    }
+                    Described::Unfit => {
+                        self.pause(exit, now, REST_MS);
+                        Ok(Painter::Processor)
+                    }
+                    Described::Same => self.beat(exit, now).map(|()| Painter::Engine),
+                }
             }
-        })
+            Phase::Making | Phase::Asked => self.compose(exit, now),
+            Phase::Idle | Phase::Closed => Ok(Painter::Processor),
+        };
+        Ok(step.unwrap_or_else(|fault| {
+            self.fail(exit, fault);
+            Painter::Processor
+        }))
     }
 
     /// La plateforme n'a plus de moteur, ou le sait mort.
@@ -371,6 +467,18 @@ impl Accel {
         }
     }
 
+    /// Une fenêtre s'est fermée, ou protégée, en plein remplissage : pas
+    /// d'exception à l'arrêt, puis tout recommence. Ce n'est pas un échec, mais
+    /// il y a une borne.
+    fn cut(&mut self) {
+        self.cuts = self.cuts.saturating_add(1);
+        if self.cuts > MAX_CUTS && self.failures < MAX_FAILURES {
+            self.failures = MAX_FAILURES;
+            self.state = EngineState::GivenUp;
+            self.news.push(EngineNews::GivenUp);
+        }
+    }
+
     /// La suite de la conversation, une fois l'image de ce tour présentée :
     /// ouvrir, prêter, oublier, fermer, garder. Quand revenir au plus tard.
     pub(crate) fn after(&mut self, exit: &mut Exit<'_, '_, '_>) -> Option<u64> {
@@ -395,6 +503,7 @@ impl Accel {
         } else {
             self.lost(exit, now);
         }
+        exit.follow(false);
         self.report(exit);
     }
 
@@ -429,7 +538,7 @@ impl Accel {
                     }
                 }
                 Phase::Idle => self.keep_alive(exit, now).map(|()| Step::Wait),
-                Phase::Asked if self.frame.late.is_none() => self.exchange(exit),
+                Phase::Making | Phase::Asked if self.frame.late.is_none() => self.fill(exit, now),
                 _ => Ok(Step::Wait),
             };
             match step {
@@ -443,56 +552,66 @@ impl Accel {
         }
     }
 
+    /// Un pas derrière l'image du processeur : la suite du remplissage, ou la
+    /// fin d'une demande que l'écran n'attend plus.
+    fn fill(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) -> Result<Step, EngineFault> {
+        let asked = self.phase == Phase::Asked;
+        if asked && (self.taken || !self.ask.entrusts()) {
+            return self.exchange(exit);
+        }
+        if !exit.is_open() {
+            // Le tour suivant commence par l'arrêt.
+            return Ok(Step::Wait);
+        }
+        if asked {
+            self.exchange(exit)
+        } else {
+            self.next(exit, now)
+        }
+    }
+
+    /// Le remplissage a passé sa borne, ou la demande en cours la sienne : une
+    /// image, elle, a son échéance.
+    fn is_over(&self, now: u64) -> bool {
+        let asked = self.phase == Phase::Asked && self.frame.late.is_none();
+        self.frame.until.is_some_and(|by| now >= by) || (asked && now >= self.deadline)
+    }
+
     fn may_try(&self, exit: &Exit<'_, '_, '_>) -> bool {
         self.is_on() && self.failures < MAX_FAILURES && exit.is_open()
     }
 
     /// Avance l'image tant que le moteur répond, que le tour dure et que
-    /// l'échéance tient.
-    fn advance(
-        &mut self,
-        exit: &mut Exit<'_, '_, '_>,
-        owner: &dyn Fn(WindowId) -> u32,
-        start: u64,
-    ) -> Result<Result<Painter, EngineFault>, DesktopError> {
-        loop {
+    /// l'échéance tient. Sans échéance, il n'y a pas d'image en route : l'écran
+    /// est au processeur, et rien n'est demandé ici ([`Accel::fill`]).
+    fn compose(&mut self, exit: &mut Exit<'_, '_, '_>, start: u64) -> Result<Painter, EngineFault> {
+        while let Some(late) = self.frame.late {
             let now = exit.now();
-            if self.is_late(now) {
-                self.give_up(exit, now);
-                return Ok(Ok(Painter::Processor));
+            if now >= late {
+                self.miss(exit, now);
+                return Ok(Painter::Processor);
             }
             if now.saturating_sub(start) >= TURN_MS {
-                // Une image se prépare, ou vient d'être montrée.
-                return Ok(Ok(Painter::Engine));
+                // Tout est confié : l'écran attend cette image.
+                return Ok(Painter::Engine);
             }
-            let step = match self.phase {
-                Phase::Idle => match self.describe(exit, owner, now)? {
-                    Described::New => Ok(Step::Done),
-                    // La description a fermé la porte.
-                    Described::Unfit if !exit.is_open() => {
-                        self.stop(exit, now);
-                        Ok(Step::Yield)
-                    }
-                    Described::Unfit => {
-                        self.pause(exit, now, REST_MS);
-                        Ok(Step::Yield)
-                    }
-                    Described::Same => {
-                        let alive = self.beat(exit, now);
-                        return Ok(alive.map(|()| Painter::Engine));
-                    }
-                },
-                Phase::Making => self.next(exit, now),
-                Phase::Asked => self.exchange(exit),
-                Phase::Closed => Ok(Step::Yield),
+            let step = if self.phase == Phase::Making {
+                self.next(exit, now)?
+            } else {
+                self.exchange(exit)?
             };
             match step {
-                Ok(Step::Done) => {}
-                Ok(Step::Wait) => return Ok(Ok(Painter::Engine)),
-                Ok(Step::Yield) => return Ok(Ok(Painter::Processor)),
-                Err(fault) => return Ok(Err(fault)),
+                Step::Done => {}
+                Step::Wait => return Ok(Painter::Engine),
+                Step::Yield => return Ok(Painter::Processor),
             }
         }
+        // Montrée, ou rendue au processeur en route.
+        Ok(if self.phase == Phase::Idle && self.frame.shown {
+            Painter::Engine
+        } else {
+            Painter::Processor
+        })
     }
 
     fn is_late(&self, now: u64) -> bool {
@@ -523,37 +642,53 @@ impl Accel {
         self.taken = false;
         self.deadline = now.saturating_add(within);
         self.keep = now.saturating_add(KEEP_MS);
+        self.sign = None;
     }
 
     /// Envoie la demande en cours, ou en lit l'issue : un appel.
+    /// Rien ne part une fois la borne passée.
     fn exchange(&mut self, exit: &mut Exit<'_, '_, '_>) -> Result<Step, EngineFault> {
+        let now = exit.now();
+        if self.is_over(now) {
+            return Err(EngineFault::Late);
+        }
+        if let Ask::Update { number, .. } = self.ask
+            && !self.taken
+            && self.is_spoiled(exit, number)
+        {
+            // Préparée pour une fenêtre fermée depuis : elle ne part pas, et
+            // l'image, à qui elle manque, est au processeur.
+            exit.wipe();
+            self.behind(now);
+            self.phase = Phase::Making;
+            return Ok(Step::Done);
+        }
         let answer = if self.taken {
             exit.outcome()?
         } else {
             exit.send(self.ask)?
         };
         let now = exit.now();
-        let outcome = answer.map(|words| self.judge(self.ask, words, self.taken));
+        let before = self.taken;
+        let outcome = answer.map(|words| self.judge(self.ask, words, before));
+        match outcome {
+            // Prise, même trop tard : elle ne se demande pas deux fois.
+            Some(Outcome::Pending) => self.taken = true,
+            // Rien n'a changé : la même demande est à refaire.
+            Some(Outcome::Busy) => self.taken = false,
+            _ => {}
+        }
         if let Some(Outcome::Lie | Outcome::Device(Residue::Mapped)) = outcome {
             // Un doute ne vieillit pas.
+        } else if self.is_over(now) {
+            return Err(EngineFault::Late);
         } else if self.is_late(now) {
             // Trop tard, quoi qu'il ait dit.
             return Ok(Step::Done);
-        } else if self.frame.late.is_none() && now >= self.deadline {
-            return Err(EngineFault::Late);
         }
         match outcome {
-            Some(Outcome::Pending) if !self.taken => {
-                self.taken = true;
-                Ok(Step::Done)
-            }
-            None | Some(Outcome::Pending | Outcome::Busy) => {
-                if outcome == Some(Outcome::Busy) {
-                    // Rien n'a changé : la même demande est à refaire.
-                    self.taken = false;
-                }
-                Ok(Step::Wait)
-            }
+            Some(Outcome::Pending) if !before => Ok(Step::Done),
+            None | Some(Outcome::Pending | Outcome::Busy) => Ok(Step::Wait),
             Some(Outcome::Done(words)) => self.done(exit, words, now).map(|()| Step::Done),
             Some(Outcome::Full) => {
                 // Une limite normale de la carte, pas une panne.
@@ -578,7 +713,7 @@ impl Accel {
             Ask::Draw(_) => match Image::of(words, self.floor) {
                 Ok(Some(image)) => image.generation < u32::MAX,
                 // « Rien de neuf » : Jaspe sait s'il a confié du neuf.
-                Ok(None) => !self.frame.left && self.frame.entrusted == self.frame.seen,
+                Ok(None) => self.frame.quiet,
                 Err(_) => false,
             },
             _ => true,
@@ -619,9 +754,7 @@ impl Accel {
             Ask::Close => self.close(exit),
             Ask::Scene(_) => {
                 self.phase = Phase::Making;
-                self.frame.described = true;
-                let old = self.frame.old.drain(..).map(Work::Forget);
-                self.frame.work.extend(old);
+                self.frame.scene = core::mem::take(&mut self.frame.sent);
             }
             Ask::Draw(_) => {
                 self.phase = Phase::Making;
@@ -631,7 +764,12 @@ impl Accel {
                 self.left = words[0];
                 self.phase = Phase::Making;
             }
-            Ask::Update { .. } | Ask::Keep => self.phase = Phase::Making,
+            Ask::Update { .. } => {
+                self.phase = Phase::Making;
+                let took = now.saturating_add(ASK_MS).saturating_sub(self.deadline);
+                self.copy = took.max(self.copy.saturating_mul(3) / 4);
+            }
+            Ask::Keep => self.phase = Phase::Making,
         }
         Ok(())
     }
@@ -645,10 +783,21 @@ impl Accel {
     ) -> Result<(), EngineFault> {
         let frame = &mut self.frame;
         let Some(image) = Image::of(words, self.floor).map_err(|_| EngineFault::Lied)? else {
-            self.settle();
+            if frame.late.is_some() {
+                self.settle();
+            } else {
+                // L'image d'avant est couverte et déjà acquittée : rien ne la
+                // ramène. Repartir de zéro, sans échec.
+                self.pause(exit, now, 0);
+            }
             return Ok(());
         };
         self.floor = image.generation.saturating_add(1);
+        if frame.late.is_none() {
+            // Trop tard : le processeur a l'écran.
+            frame.owed = Some((image.generation, false));
+            return Ok(());
+        }
         // La zone du moteur n'est pas crue seule : ce que Jaspe sait changé
         // y est toujours.
         let screen = Rect::from_origin_size(Point::ORIGIN, self.size);
@@ -670,6 +819,9 @@ impl Accel {
                 // Finie après l'échéance, la présentation ne l'annule pas : le
                 // tour verra l'image manquée.
                 let shown = exit.now();
+                if self.is_over(shown) {
+                    return Err(EngineFault::Late);
+                }
                 if !self.is_late(shown) {
                     self.settle();
                 }
@@ -689,6 +841,7 @@ impl Accel {
     /// L'écran est à jour.
     fn settle(&mut self) {
         self.frame.late = None;
+        self.frame.until = None;
         self.frame.maybe = false;
         self.frame.zone = Rect::default();
         self.phase = Phase::Idle;
@@ -717,14 +870,23 @@ impl Accel {
         if now < self.keep {
             return Ok(());
         }
+        let now = exit.now();
+        let by = *self.sign.get_or_insert(now.saturating_add(ASK_MS));
+        if now >= by {
+            return Err(EngineFault::Late);
+        }
         let answer = exit.send(Ask::Keep)?;
+        let late = exit.now() >= by;
         match answer.map(|words| self.judge(Ask::Keep, words, false)) {
+            // Un doute ne vieillit pas.
+            Some(doubt @ (Outcome::Lie | Outcome::Device(Residue::Mapped))) => Err(doubt.into()),
+            _ if late => Err(EngineFault::Late),
             Some(Outcome::Done(_)) => {
                 self.keep = now.saturating_add(KEEP_MS);
+                self.sign = None;
                 Ok(())
             }
-            None | Some(Outcome::Busy) if now < self.keep.saturating_add(ASK_MS) => Ok(()),
-            None | Some(Outcome::Busy) => Err(EngineFault::Late),
+            None | Some(Outcome::Busy) => Ok(()),
             Some(refusal) => Err(EngineFault::from(refusal)),
         }
     }
@@ -752,7 +914,7 @@ impl Accel {
             let size = l.rect.size();
             let known = before.iter().find(|t| t.layer == l.id);
             let texture = match known {
-                Some(t) if t.size == size => *t,
+                Some(t) if t.size == size && !self.is_spoiled(exit, t.number) => *t,
                 _ => {
                     let id = known.map_or_else(|| self.fresh(), |t| t.id);
                     let t = Texture {
@@ -771,10 +933,14 @@ impl Accel {
                 }
             };
             let whole = [Rect::from_origin_size(Point::ORIGIN, size)];
-            let changed = if known == Some(&texture) {
-                l.damage.as_slice()
-            } else {
+            // Chaque copie est un appel : petites, une seule les couvre.
+            let around = [(l.damage.iter()).fold(Rect::default(), |all, d| all.union(d))];
+            let changed = if known != Some(&texture) {
                 &whole
+            } else if bytes(around[0].size()) <= SLICE && !around[0].is_empty() {
+                &around
+            } else {
+                l.damage.as_slice()
             };
             for d in changed {
                 zone = zone.union(&d.translate(l.rect.x0(), l.rect.y0()).intersect(&screen));
@@ -789,44 +955,69 @@ impl Accel {
             });
             self.frame.textures.push(texture);
         }
-        let kept = &self.frame.textures;
-        let gone = before.iter().filter(|t| !kept.contains(t));
-        self.frame.old.extend(gone.copied());
+        // Avant toute copie, ce qui ne sert plus : la scène sans lui, puis son
+        // oubli.
+        let frame = &mut self.frame;
+        for t in before.iter().filter(|t| !frame.textures.contains(t)) {
+            frame.work.push_front(Work::Forget(t.number));
+        }
+        if matches!(frame.work.front(), Some(Work::Forget(_))) {
+            frame.work.push_front(Work::Trim);
+        }
+        let held = |n: u32| frame.textures.iter().any(|t| t.number == n);
+        frame.sources.retain(|(n, _)| held(*n));
+        frame.spoiled.clear();
         if !self.fits(&layers) {
             return Ok(Described::Unfit);
         }
-        self.frame.described = scene == self.frame.scene;
         let mut wide = zone;
-        if !self.frame.described {
-            for layer in changes(&self.frame.scene, &scene) {
-                zone = zone.union(&layer.rect.intersect(&screen));
-                wide = wide.union(&layer.footprint().intersect(&screen));
-            }
-            self.frame.scene = scene;
+        for layer in changes(&self.frame.scene, &scene) {
+            zone = zone.union(&layer.rect.intersect(&screen));
+            wide = wide.union(&layer.footprint().intersect(&screen));
         }
-        if !self.frame.shown {
-            zone = screen;
-        }
-        if self.frame.described && self.frame.work.is_empty() && self.frame.shown {
+        let frame = &mut self.frame;
+        frame.next = scene;
+        if frame.next == frame.scene && frame.work.is_empty() && frame.shown {
             return Ok(Described::Same);
         }
-        if !zone.is_empty() {
-            self.frame.entrusted = self.frame.entrusted.saturating_add(1);
+        if !frame.shown {
+            zone = screen;
         }
-        self.frame.zone = wide.union(&zone);
-        self.frame.maybe = !self.frame.zone.is_empty();
-        self.frame.trusted = true;
-        self.frame.late = Some(now.saturating_add(FRAME_MS));
+        if !zone.is_empty() {
+            frame.entrusted = frame.entrusted.saturating_add(1);
+        }
+        frame.zone = frame.zone.union(&wide).union(&zone);
+        frame.maybe = !frame.zone.is_empty();
+        frame.trusted = true;
+        let forgets = matches!(frame.work.front(), Some(Work::Trim));
+        let (mut copies, mut copied) = (0_u64, 0_u64);
+        for w in &frame.work {
+            let more = match w {
+                Work::Trim | Work::Forget(_) => continue,
+                Work::Create(_) => u64::MAX,
+                Work::Fill(_, zone) => bytes(zone.size()),
+            };
+            copies = copies.saturating_add(1);
+            copied = copied.saturating_add(more);
+        }
+        frame.filling = copied > SLICE;
+        let short = copies.saturating_mul(self.copy) <= COPIES_MS;
+        let quick = !frame.filling && short && !forgets;
+        self.behind(now);
         self.phase = Phase::Making;
-        Ok(Described::New)
+        if !quick {
+            return Ok(Described::Fill);
+        }
+        self.frame.late = Some(now.saturating_add(FRAME_MS));
+        Ok(Described::Image)
     }
 
-    /// Cette scène tient-elle dans ce que le moteur a annoncé, surfaces
-    /// remplacées comprises ?
+    /// Cette scène tient-elle dans ce que le moteur a annoncé ? Les surfaces
+    /// remplacées seront oubliées avant.
     fn fits(&self, layers: &[Layer]) -> bool {
         let side = |v: u32| (1..=MAX_SIDE).contains(&v);
         let weight = |all: bool| {
-            let held = self.frame.textures.iter().chain(&self.frame.old);
+            let held = self.frame.textures.iter();
             held.filter(|t| all || t.owner != OWNER_SYSTEM)
                 .fold(0_u64, |sum, t| sum.saturating_add(t.bytes()))
         };
@@ -838,8 +1029,7 @@ impl Accel {
                 && side(size.width)
                 && side(size.height)
                 && bytes(size) <= self.limits.surface
-        }) && count(false).saturating_add(self.frame.old.len())
-            <= places.saturating_sub(SYSTEM_PLACES)
+        }) && count(false) <= places.saturating_sub(SYSTEM_PLACES)
             && layers.len() <= usize::try_from(self.limits.layers).unwrap_or(0)
             && count(true) <= SYSTEM_PLACES
             && weight(false) <= self.limits.ordinary()
@@ -888,7 +1078,8 @@ impl Accel {
     fn tiles(&mut self, texture: Texture, zone: Rect, room: usize) {
         let slack = u32::from(crate::MAX_SCALE).saturating_mul(2);
         let side = |v: u32| v.saturating_sub(slack).max(1);
-        let words = u32::try_from(room).unwrap_or(u32::MAX).max(1);
+        let slice = u32::try_from(SLICE / 4).unwrap_or(u32::MAX);
+        let words = u32::try_from(room).unwrap_or(u32::MAX).clamp(1, slice);
         let width = zone.width().min(side(self.size.width)).min(words).max(1);
         let rows = words.checked_div(width).unwrap_or(1).max(1);
         let height = side(self.size.height).min(rows);
@@ -916,33 +1107,92 @@ impl Accel {
                 size: t.size,
             },
             Some(Work::Fill(t, zone)) => {
-                if !exit.pixels(t.layer, t.size, zone) {
-                    // La fenêtre a changé pendant l'image : le processeur la
-                    // montre, le moteur repart de zéro.
-                    self.pause(exit, now, REST_MS);
-                    return Ok(Step::Yield);
+                let painted = if self.is_spoiled(exit, t.number) {
+                    None
+                } else {
+                    exit.pixels(t.layer, t.size, zone)
+                };
+                let Some(sources) = painted else {
+                    // Fermée, d'une autre taille, ou cachée : la prochaine
+                    // description oubliera ou refera sa surface.
+                    self.frame.spoiled.push(t.number);
+                    self.behind(now);
+                    return Ok(Step::Done);
+                };
+                for w in sources {
+                    if !self.frame.sources.contains(&(t.number, w)) {
+                        self.frame.sources.push((t.number, w));
+                    }
                 }
                 Ask::Update {
                     number: t.number,
                     zone,
                 }
             }
-            Some(Work::Forget(t)) => Ask::Forget(t.number),
-            None if !self.frame.described => {
-                if !exit.scene(&self.frame.scene) {
-                    return Err(EngineFault::Unsupported);
+            Some(Work::Trim) => {
+                let held = |l: &&SceneLayer| {
+                    let mut kept = self.frame.textures.iter();
+                    kept.any(|t| t.number == l.surface)
+                };
+                let kept = self.frame.scene.iter().filter(held).copied().collect();
+                self.describe_as(exit, kept)?
+            }
+            Some(Work::Forget(number)) => Ask::Forget(number),
+            None if self.frame.late.is_none() => {
+                // Tout est parti : l'écran est à décrire de nouveau, et
+                // l'image ne demandera que ce qui a changé depuis.
+                self.phase = Phase::Idle;
+                // Des copies manquent ? Il n'a pas abouti.
+                if core::mem::take(&mut self.frame.filling) && self.frame.spoiled.is_empty() {
+                    self.cuts = 0;
                 }
-                Ask::Scene(self.frame.scene.len())
+                return Ok(Step::Done);
+            }
+            None if self.frame.next != self.frame.scene => {
+                let next = self.frame.next.clone();
+                self.describe_as(exit, next)?
             }
             // Rien de cela n'est à l'écran : pas d'image à demander.
             None if !self.frame.maybe && !self.frame.left => {
                 self.settle();
                 return Ok(Step::Done);
             }
-            None => Ask::Draw(self.frame.owed.take()),
+            None => {
+                let frame = &mut self.frame;
+                frame.quiet = frame.shown && !frame.left && frame.entrusted == frame.seen;
+                Ask::Draw(frame.owed.take())
+            }
         };
-        self.ask(ask, now, FRAME_MS);
+        self.ask(ask, now, ASK_MS);
         Ok(Step::Done)
+    }
+
+    /// Écrit cette scène, à demander.
+    fn describe_as(
+        &mut self,
+        exit: &mut Exit<'_, '_, '_>,
+        scene: Vec<SceneLayer>,
+    ) -> Result<Ask, EngineFault> {
+        if !exit.scene(&scene) {
+            return Err(EngineFault::Unsupported);
+        }
+        self.frame.sent = scene;
+        Ok(Ask::Scene(self.frame.sent.len()))
+    }
+
+    /// Cette surface ne peut plus servir : une copie manque, ou une fenêtre dont
+    /// elle porte des pixels s'est fermée.
+    fn is_spoiled(&self, exit: &Exit<'_, '_, '_>, number: u32) -> bool {
+        let mut sources = self.frame.sources.iter();
+        self.frame.spoiled.contains(&number) || sources.any(|(n, w)| *n == number && !exit.has(*w))
+    }
+
+    /// Ce qui reste à faire se fera derrière l'image du processeur.
+    const fn behind(&mut self, now: u64) {
+        self.frame.late = None;
+        if self.frame.until.is_none() {
+            self.frame.until = Some(now.saturating_add(FILL_MS));
+        }
     }
 
     /// Efface le transfert et demande au moteur de tout oublier ; le
@@ -962,14 +1212,20 @@ impl Accel {
             self.frame = Frame::default();
             self.phase = Phase::Idle;
         }
-        self.rest = now.saturating_add(rest);
+        self.rest = self.rest.max(now.saturating_add(rest));
     }
 
-    /// Une image manquée : le processeur dessine dans ce tour, l'oubli sera
-    /// demandé après.
-    fn give_up(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) {
+    /// Une image manquée, petites copies comprises : elle est au processeur, et
+    /// c'est un échec. Le moteur garde ce qu'il a, et finit derrière. Le
+    /// dernier échec est un arrêt.
+    fn miss(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) {
+        self.behind(now);
         self.count(EngineFault::Late, now);
-        self.forget(exit, now);
+        // Le repos n'est pas du remplissage.
+        self.frame.until = Some(self.rest.saturating_add(FILL_MS));
+        if self.failures >= MAX_FAILURES {
+            self.stop(exit, now);
+        }
     }
 
     /// Après un échec sans doute : l'oubli partira après l'image. Au dernier,

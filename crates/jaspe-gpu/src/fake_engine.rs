@@ -25,6 +25,10 @@ pub struct Offers {
     pub(crate) open: bool,
     /// Temps pris par les appels, en millisecondes ([`FakeEngine::pace`]).
     pub clock: u64,
+    /// L'heure du banc d'essai, hors appels ; avec `clock`, celle du moteur.
+    pub now: u64,
+    /// L'heure de chaque demande envoyée, avant l'appel : son code, l'heure.
+    pub sent: Vec<(u64, u64)>,
     /// Appels au moteur, tous comptés.
     pub calls: usize,
     /// Millisecondes que le pilote met à montrer une image du moteur.
@@ -50,6 +54,8 @@ pub enum Trouble {
     Mute,
     /// L'issue ne vient qu'après tant de relances.
     Slow(u32),
+    /// Il prend la demande, mais l'appel dure tant de millisecondes.
+    Hold(u64),
     /// Il refuse aussitôt : état et motif.
     Refuse(u64, u64),
     /// Il rend pour issue ces mots, et n'a rien fait.
@@ -72,6 +78,11 @@ pub struct FakeEngine {
     /// Octets de surfaces annoncés à l'ouverture.
     announced: u64,
     pace: u64,
+    /// Millisecondes par Mio copié, et par image dessinée.
+    copy: u64,
+    draw: u64,
+    /// L'heure où l'issue en cours sera là.
+    ready: u64,
     surfaces: BTreeMap<u32, Texture>,
     scene: Vec<[u32; LAYER_WORDS]>,
     fresh: bool,
@@ -85,6 +96,8 @@ pub struct FakeEngine {
     told: bool,
     mute: bool,
     trouble: Option<(u64, u32, Trouble)>,
+    /// Il se dit occupé à toute demande de cette sorte.
+    busy: Option<u64>,
     counts: BTreeMap<u64, u32>,
     /// Toute couleur jamais écrite dans le transfert.
     received: BTreeSet<u32>,
@@ -120,6 +133,9 @@ impl FakeEngine {
             budget: usize::MAX,
             announced: 0,
             pace: 0,
+            copy: 0,
+            draw: 0,
+            ready: 0,
             surfaces: BTreeMap::new(),
             scene: Vec::new(),
             fresh: false,
@@ -131,6 +147,7 @@ impl FakeEngine {
             told: false,
             mute: false,
             trouble: None,
+            busy: None,
             counts: BTreeMap::new(),
             received: BTreeSet::new(),
         }
@@ -147,6 +164,11 @@ impl FakeEngine {
         self.trouble = Some((op, self.asked(op) + nth, trouble));
     }
 
+    /// Désormais, il se dit occupé à toute demande `op`.
+    pub const fn busy(&mut self, op: u64) {
+        self.busy = Some(op);
+    }
+
     /// Il ne tient plus que tant de pixels de surfaces.
     pub const fn limit(&mut self, pixels: usize) {
         self.budget = pixels;
@@ -155,6 +177,18 @@ impl FakeEngine {
     /// Chaque appel prend `ms` millisecondes, sans jamais manquer.
     pub const fn pace(&mut self, ms: u64) {
         self.pace = ms;
+    }
+
+    /// Copier prend `copy` millisecondes par Mio, dessiner `draw` : l'issue
+    /// ne vient qu'ensuite, à l'heure de [`Offers::now`] et des appels.
+    pub const fn work(&mut self, copy: u64, draw: u64) {
+        self.copy = copy;
+        self.draw = draw;
+    }
+
+    fn time(&self) -> u64 {
+        let offers = self.offers.borrow();
+        offers.now + offers.clock
     }
 
     /// Demandes `op` reçues.
@@ -193,6 +227,12 @@ impl FakeEngine {
     #[must_use]
     pub fn received(&self, pixel: u32) -> bool {
         self.received.contains(&pixel)
+    }
+
+    /// Une surface tient-elle encore cette couleur ?
+    #[must_use]
+    pub fn holds(&self, pixel: u32) -> bool {
+        self.surfaces.values().any(|s| s.pixels.contains(&pixel))
     }
 
     /// Oublie les couleurs reçues.
@@ -448,6 +488,8 @@ impl FakeEngine {
 
 impl Engine for FakeEngine {
     fn send(&mut self, words: [u64; 4], joined: Joined) -> Result<Option<[u64; 4]>, Unreachable> {
+        let now = self.time();
+        self.offers.borrow_mut().sent.push((words[0], now));
         self.call();
         if self.dead {
             // L'appel échoue, et la plateforme va voir pourquoi.
@@ -459,9 +501,16 @@ impl Engine for FakeEngine {
         if self.mute {
             return Ok(None);
         }
+        let now = self.time();
+        if now < self.ready && !matches!(op, OP_WIPE | OP_CLOSE) {
+            return Ok(Some([STATUS_BUSY, 0, 0, 0]));
+        }
         let count = self.counts.entry(op).or_insert(0);
         *count += 1;
         let count = *count;
+        if self.busy == Some(op) {
+            return Ok(Some([STATUS_BUSY, 0, 0, 0]));
+        }
         let trouble = match self.trouble {
             Some((at, nth, trouble)) if (at, nth) == (op, count) => {
                 self.trouble = None;
@@ -489,6 +538,7 @@ impl Engine for FakeEngine {
             }
             Some(Trouble::Mute) => self.mute = true,
             Some(Trouble::Slow(n)) => self.late = n,
+            Some(Trouble::Hold(ms)) => self.offers.borrow_mut().clock += ms,
             None => {}
         }
         let done = self.act(words, joined);
@@ -503,6 +553,13 @@ impl Engine for FakeEngine {
             return Ok(Some(done));
         }
         self.outcome = Some(done);
+        let cost = match op {
+            OP_UPDATE => (unpack(words[2]).area() * 4 * self.copy).div_ceil(1 << 20),
+            OP_DRAW => self.draw,
+            _ => 0,
+        };
+        // Un oubli attend la fin de la demande en cours.
+        self.ready = self.ready.max(now) + cost;
         Ok(Some([STATUS_PENDING, 0, 0, 0]))
     }
 
@@ -514,6 +571,9 @@ impl Engine for FakeEngine {
             return Err(Unreachable);
         }
         if self.mute {
+            return Ok(None);
+        }
+        if self.time() < self.ready {
             return Ok(None);
         }
         if self.late > 0 {

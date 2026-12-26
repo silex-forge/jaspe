@@ -71,6 +71,10 @@ pub(crate) const POWER: usize = 8;
 /// hors du lanceur, ouvert par « Réglages › Sécurité », surface du système.
 pub(crate) const SECURITY: usize = 9;
 
+/// Rang de l'avis « Rien n'a été verrouillé » (volume sans protection) : hors
+/// du lanceur, ouvert par Silex + L, surface du système.
+pub(crate) const UNPROTECTED: usize = 10;
+
 /// Rang de l'aide de l'application 0 : celle de l'application `app` est à
 /// `HELP + app`. Hors du lanceur, ouverte par le « ? » de sa barre de titre.
 const HELP: usize = 16;
@@ -271,13 +275,13 @@ impl BuiltIn {
     pub(crate) fn new(assets: Assets, mut services: Services, setup: &Setup) -> Self {
         let settings = prefs::or_in_memory(services.settings.take(), setup);
         let clock: monitor::Clock = Rc::default();
+        let follower = Follower::new(Rc::clone(&settings));
         Self {
             assets,
             spawn: services.terminal.take().map(|s| Rc::new(RefCell::new(s))),
             services,
             slot: Rc::new(RefCell::new(None)),
             clip: ClipSlot::default(),
-            follower: Follower::new(Rc::clone(&settings)),
             settings,
             clipboard: Rc::new(RefCell::new(MemoryClipboard::default())),
             clock: Rc::clone(&clock),
@@ -287,8 +291,10 @@ impl BuiltIn {
             },
             wake: unlock::Wake {
                 clock,
+                level: Rc::clone(&follower.level),
                 ..unlock::Wake::default()
             },
+            follower,
             watchers: Rc::new(Cell::new(0)),
             prompt: false,
             wanted_at: 0,
@@ -493,7 +499,9 @@ impl BuiltIn {
     /// « Terminal », devant le programme de la plateforme, ou le journal,
     /// ou une session d'écho.
     fn terminal(&mut self) -> Option<Launched> {
-        let program = self.spawn.as_ref().and_then(|s| (s.borrow_mut())());
+        // Bureau fermé, rien ne se lance, quoi que dise le service.
+        let spawn = self.spawn.as_ref().filter(|_| !self.closed());
+        let program = spawn.and_then(|s| (s.borrow_mut())());
         // Sans programme, la fenêtre dit ce qu'elle montre.
         let name = if program.is_none() && self.services.journal.is_some() {
             "Journal du système"
@@ -561,13 +569,17 @@ impl BuiltIn {
 
     /// Le dialogue « Sécurité » (changer la phrase, clé de secours neuve),
     /// surface du système, sur un volume ouvert ; ou l'issue à lire.
-    fn security(&self) -> Option<Launched> {
-        let keys = Rc::clone(self.services.keys.as_ref()?);
+    fn security(&self, ask: unlock::Screen) -> Option<Launched> {
+        let keys = self.services.keys.as_ref();
+        let keys = keys.map_or_else(
+            || Rc::new(RefCell::new(crate::keys::NoKeys)) as _,
+            Rc::clone,
+        );
         let mut ui = self.system_ui().ok()?;
         let app = UnlockApp::open_security(
             &mut ui,
             keys,
-            self.wake.secure.get(),
+            ask,
             self.wake.clone(),
             Some(Rc::clone(&self.settings)),
         )
@@ -681,12 +693,13 @@ const fn is_single(app: usize) -> bool {
         || app == SETTINGS
         || app == UNLOCK
         || app == POWER
+        || app == UNPROTECTED
         || app >= HELP
 }
 
 /// Les rangs des surfaces du système.
 const fn is_system(app: usize) -> bool {
-    app == UNLOCK || app == POWER || app == SECURITY
+    matches!(app, UNLOCK | POWER | SECURITY | UNPROTECTED)
 }
 
 /// Qui peut en lancer quel autre : une surface du système (phrase, sécurité,
@@ -713,7 +726,8 @@ impl Shell for BuiltIn {
             MONITOR => self.monitor(),
             UNLOCK => self.unlock(),
             POWER => self.power(),
-            SECURITY => self.security(),
+            SECURITY => self.security(self.wake.secure.get()),
+            UNPROTECTED => self.security(unlock::Screen::Unprotected),
             _ => self.help_window(app.checked_sub(HELP)?),
         }
     }
@@ -833,11 +847,12 @@ impl Shell for BuiltIn {
     }
 
     /// Ferme le volume, quoi que réponde le service, puis demande la phrase.
+    /// Sans protection, rien ne se ferme, et une fenêtre le dit.
     fn lock(&mut self) -> Option<usize> {
-        let keys = self.services.keys.as_ref()?;
-        let mut vault = self.wake.vault.borrow_mut();
-        vault.ask(keys);
-        vault.closed().then_some(UNLOCK)
+        if let Some(keys) = &self.services.keys {
+            self.wake.vault.borrow_mut().ask(keys);
+        }
+        Some(if self.closed() { UNLOCK } else { UNPROTECTED })
     }
 
     fn closed(&self) -> bool {
@@ -1168,8 +1183,8 @@ pub(crate) mod tests {
     /// la phrase et la sécurité (pas l'arrêt) ; le système ouvre le système.
     #[test]
     fn only_the_system_and_settings_may_launch_system_surfaces() {
-        use super::{FILES, NOTES, POWER, SECURITY, SETTINGS, UNLOCK, may_launch};
-        for app in [UNLOCK, POWER, SECURITY] {
+        use super::{FILES, NOTES, POWER, SECURITY, SETTINGS, UNLOCK, UNPROTECTED, may_launch};
+        for app in [UNLOCK, POWER, SECURITY, UNPROTECTED] {
             assert!(!may_launch(Some(FILES), app), "Fichiers ne le peut pas");
             assert!(!may_launch(Some(NOTES), app), "Notes ne le peut pas");
             assert!(!may_launch(None, app), "un inconnu non plus");
@@ -1286,7 +1301,7 @@ pub(crate) mod tests {
         ];
         let mut failures = std::collections::BTreeSet::new();
         let mut shown = 0usize;
-        for app in 0..=SECURITY {
+        for app in 0..=UNPROTECTED {
             if app == TERMINAL || app == MONITOR {
                 continue;
             }
@@ -1354,8 +1369,8 @@ pub(crate) mod tests {
         let mut built_in = built_in();
         let mut failures = std::collections::BTreeSet::new();
         let look = Look::default();
-        for app in (0..=SECURITY).chain([help::JOURNAL, help::ECHO]) {
-            let expected = (app <= MONITOR || app > SECURITY) && app != ABOUT;
+        for app in (0..=UNPROTECTED).chain([help::JOURNAL, help::ECHO]) {
+            let expected = (app <= MONITOR || app > UNPROTECTED) && app != ABOUT;
             assert_eq!(built_in.help(app, 0).is_some(), expected, "{app}");
             let Some(rank) = built_in.help(app, 0) else {
                 assert!(built_in.launch(HELP + app).is_none());
@@ -1432,7 +1447,7 @@ pub(crate) mod tests {
         }))));
         assert_eq!(built_in.launch(TERMINAL).unwrap().client.help_variant(), 0);
         // Aucun numéro ne mène ailleurs que dans les aides.
-        for app in 0..=SECURITY {
+        for app in 0..=UNPROTECTED {
             for variant in 0..=u8::MAX {
                 if let Some(rank) = built_in.help(app, variant) {
                     assert!(rank >= HELP && !is_system(rank), "{app}, {variant}");
@@ -1453,7 +1468,6 @@ pub(crate) mod tests {
         use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
         let keys = Rc::new(RefCell::new(MemoryKeys::unlocked("silex", SAMPLE_RECOVERY)));
         let mut desk = built_in();
-        assert_eq!(desk.lock(), None, "aucun service : rien à fermer");
         desk.services.keys = Some(keys.clone());
         assert_eq!(desk.volume_locked(true), Some(false));
         keys.borrow_mut()
@@ -1485,6 +1499,53 @@ pub(crate) mod tests {
         assert!(settled.unwrap().opened);
         assert_eq!(desk.volume_locked(true), Some(false));
         assert!(!desk.closed());
+    }
+
+    /// Un volume sans protection, ou sans service des clés, ne se verrouille
+    /// pas : rien ne se ferme, et la fenêtre « Sécurité » le dit.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, vault::tests::a_volume_in_clear_is_not_locked_unless_it_is_being_protected parcourt le même refus"
+    )]
+    fn locking_an_unprotected_volume_closes_nothing_and_says_so() {
+        for clear in [true, false] {
+            let mut desk = built_in();
+            if clear {
+                desk.services.keys = Some(Rc::new(RefCell::new(crate::fake::MemoryKeys::clear())));
+            }
+            assert_eq!(desk.lock(), Some(UNPROTECTED));
+            assert!(!desk.closed());
+            assert_eq!(desk.launch(UNPROTECTED).unwrap().app, "Sécurité");
+            assert_ne!(desk.volume_locked(true), Some(true));
+        }
+    }
+
+    /// Bureau fermé : aucun programme ne se lance, même si le service dit
+    /// encore le volume ouvert.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de lock.rs et de vault.rs parcourent tout le verrou"
+    )]
+    fn a_closed_desktop_starts_no_program() {
+        use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
+        let mut keys = MemoryKeys::unlocked("silex", SAMPLE_RECOVERY);
+        keys.refuse_lock(Some(crate::KeysError::Denied));
+        let started = Rc::new(Cell::new(0_u32));
+        let mut desk = built_in();
+        desk.services.keys = Some(Rc::new(RefCell::new(keys)));
+        let count = Rc::clone(&started);
+        let spawn: crate::SpawnProgram = Box::new(move || {
+            count.set(count.get().saturating_add(1));
+            None
+        });
+        desk.spawn = Some(Rc::new(RefCell::new(spawn)));
+        assert!(desk.terminal().is_some());
+        assert_eq!(started.get(), 1);
+        assert_eq!(desk.lock(), Some(UNLOCK));
+        assert!(desk.terminal().is_some());
+        assert_eq!(started.get(), 1, "bureau fermé");
     }
 
     fn built_in() -> BuiltIn {

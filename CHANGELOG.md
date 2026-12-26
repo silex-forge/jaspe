@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.81.4 — 2026-12-26 · « Verrouiller, ou le dire »
+
+Sujet sensible (verrou du volume). Suites d'une relecture indépendante.
+
+- **Verrouiller pendant qu'une phrase se vérifie** : le service des clés l'apprend toujours. La phrase pas encore prise est retirée ; si elle a ouvert le volume trop tard, ou si sa réponse s'est perdue, il est refermé dans le même tour. Avant, le bureau se fiait à un état gardé en mémoire et le volume restait ouvert jusqu'au relevé suivant.
+- **Volume sans protection** : Silex + L ne tue plus les programmes en silence. Rien ne se ferme, et une fenêtre dit « Rien n'a été verrouillé », pourquoi, et comment protéger ses fichiers ; aux trois niveaux.
+- **Bureau fermé** : aucun programme de Terminal ne se lance, même si le service dit encore le volume ouvert.
+- **Contrat de `Keys` précisé** (`docs/interface-bureau.md`) : `lock` retire la demande pas encore prise, est idempotent, et suit aussitôt celle qui l'est ; c'est la preuve, et non `state`, qui est refusée tant que des shells vivent.
+
 ## 0.81.3 — 2026-12-26 · « Miri à l'heure »
 
 Rien ne change pour l'utilisateur : seuls des essais et leur répartition bougent.

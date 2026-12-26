@@ -627,7 +627,7 @@ impl crate::keys::Keys for MemoryKeys {
         if let Some(e) = self.lock_refusal {
             return Err(e);
         }
-        if !self.is_open() {
+        if self.state == crate::keys::KeyState::Clear {
             return Err(crate::keys::KeysError::Denied);
         }
         self.state = crate::keys::KeyState::Locked;

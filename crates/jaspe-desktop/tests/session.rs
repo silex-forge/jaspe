@@ -38,6 +38,8 @@ std::thread_local! {
     /// Ce que le poste a su, dans l'ordre : questions urgentes (« ? »), avis
     /// du bureau (« locked »), ouvertures de fenêtre (« launch n »).
     static CLOSED: Cell<bool> = const { Cell::new(false) };
+    /// Le poste n'a rien à verrouiller, et le dit.
+    static NOTHING: Cell<bool> = const { Cell::new(false) };
     static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -173,7 +175,7 @@ impl Shell for Probes {
     /// l'application 0.
     fn lock(&mut self) -> Option<usize> {
         TRACE.with(|t| t.borrow_mut().push(String::from("lock")));
-        CLOSED.with(Cell::get).then_some(0)
+        (CLOSED.with(Cell::get) || NOTHING.with(Cell::get)).then_some(0)
     }
 
     fn closed(&self) -> bool {
@@ -1475,6 +1477,27 @@ fn a_named_application_may_lock_but_never_unlock() {
     assert_eq!(locks(), [(5, true)]);
     tap(&mut s, 0x18); // « u »
     assert_eq!(locks(), []);
+}
+
+/// Le poste n'a rien à verrouiller et ouvre de quoi le dire : les vues
+/// restent, d'où que vienne la demande.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn a_lock_with_nothing_to_lock_empties_no_view() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_at(&env, &log, &[], None, None, Some(2));
+    s.launch(5).unwrap();
+    locks();
+    trace();
+    NOTHING.with(|n| n.set(true));
+    tap(&mut s, 0x0F); // « l »
+    NOTHING.with(|n| n.set(false));
+    assert_eq!(locks(), []);
+    assert!(trace().contains(&String::from("launch 0")), "il le dit");
 }
 
 /// Une application ordinaire ne peut pas faire surgir une surface du

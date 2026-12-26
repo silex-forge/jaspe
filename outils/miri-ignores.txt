@@ -603,3 +603,11 @@ jaspe-bureau --lib terminal::tests::a_copy_is_bounded
 jaspe-bureau --lib settings::tests::a_scale_the_desktop_cannot_show_is_never_kept
 # Ignoré sous Miri seulement — bureau complet, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::a_silent_service_is_told_apart_from_a_stuck_one et a_service_that_refuses_both_ways_is_named parcourent les mêmes textes
 jaspe-bureau --test=deverrouillage the_dead_ends_of_the_service_are_told_in_full
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session a_lock_with_nothing_to_lock_empties_no_view
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, vault::tests::a_volume_in_clear_is_not_locked_unless_it_is_being_protected parcourt le même refus
+jaspe-bureau --lib apps::tests::locking_an_unprotected_volume_closes_nothing_and_says_so
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, les essais de lock.rs et de vault.rs parcourent tout le verrou
+jaspe-bureau --lib apps::tests::a_closed_desktop_starts_no_program
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::the_unprotected_screen_says_so_at_every_level trace le même écran
+jaspe-bureau --test=deverrouillage locking_an_unprotected_volume_opens_a_window_that_says_so

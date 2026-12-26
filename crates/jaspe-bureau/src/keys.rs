@@ -220,7 +220,11 @@ pub trait Keys {
     /// rend `Locked`, les fichiers répondent « verrouillé ». Par défaut :
     /// le service ne le fait pas. Permis **pendant une demande en vol**
     /// ([`Keys::start`]), dont la réponse viendra quand même par
-    /// [`Keys::poll`].
+    /// [`Keys::poll`] : une phrase ou une clé pas encore prise est
+    /// **retirée** et répond [`KeysError::Busy`] ; prise, le verrouillage est
+    /// exécuté juste après elle. Appelé même si `state` rend déjà `Locked`
+    /// (une lecture gardée est peut-être en retard) : idempotent. Jamais sur
+    /// un volume en clair, sauf pendant sa première protection.
     ///
     /// # Errors
     /// Quelle que soit l'erreur, le bureau ferme ses vues et ne les rouvre
@@ -288,5 +292,26 @@ pub trait Keys {
     /// session la relève, que la fenêtre qui a demandé soit là ou non.
     fn poll(&mut self) -> Option<Result<KeysReply, KeysError>> {
         None
+    }
+}
+
+/// Aucun service des clés : il n'apprend rien et refuse tout.
+pub(crate) struct NoKeys;
+
+impl Keys for NoKeys {
+    fn state(&mut self) -> Result<KeyState, KeysError> {
+        Err(KeysError::Busy)
+    }
+
+    fn unlock(&mut self, _: &[u8]) -> Result<(), KeysError> {
+        Err(KeysError::Denied)
+    }
+
+    fn unlock_with_recovery(&mut self, _: &[u8]) -> Result<(), KeysError> {
+        Err(KeysError::Denied)
+    }
+
+    fn activate(&mut self, _: &[u8]) -> Result<Vec<u8>, KeysError> {
+        Err(KeysError::Denied)
     }
 }

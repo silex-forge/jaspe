@@ -211,28 +211,31 @@ Le bureau (`BuiltIn`) tient un automate de quatre états, et les vues comme les 
 
 Un compteur, la **génération**, avance à chaque verrouillage demandé, quoi qu'en dise le service, et à chaque fermeture que le bureau découvre. Une preuve (phrase, clé de secours, première protection) part au numéro de la génération courante ; sa réponse n'ouvre que si ce numéro est encore le bon, et si `Keys::state` rend alors `Unlocked`. Une réponse plus ancienne n'ouvre rien.
 
-| État | Verrouiller | Service : verrouillé | Service : ouvert | Service : en clair | Service muet | Preuve courante acceptée | Toute autre réponse |
-|---|---|---|---|---|---|---|---|
-| **Ouvert** | Demandé + ! | Constaté + | Ouvert | Ouvert | Indisponible + | Ouvert | Ouvert |
-| **Demandé** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Demandé | Ouvert | Demandé |
-| **Constaté** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Constaté |
-| **Indisponible** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Indisponible |
+| État | Verrouiller | Service : verrouillé | Service : ouvert | Service : en clair | Service muet | Preuve courante, volume ouvert | Preuve trop tardive, ou perdue | Toute autre réponse |
+|---|---|---|---|---|---|---|---|---|
+| **Ouvert** | Demandé + ! | Constaté + | Ouvert | Ouvert | Indisponible + | Ouvert | Ouvert | Ouvert |
+| **Demandé** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Demandé | Ouvert | Demandé + ! | Demandé |
+| **Constaté** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Demandé + ! | Constaté |
+| **Indisponible** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Demandé + ! | Indisponible |
 
-`+` : la génération avance. `!` : l'automate demande un verrouillage ; le bureau appelle `Keys::lock`, sauf si `Keys::state` rend déjà `Locked`. ¹ Une preuve courante est en vol : rien ne change, sa réponse dira. ² Une preuve est en vol : rien ne change. « Toute autre réponse » : refusée, d'une génération passée, en double, ou sans demande. Le départ d'une preuve ne change pas l'état : elle remplace celle qui était en vol, et une réponse à son numéro, ou son abandon, la retire. `KeysError::Busy` de `state` n'apprend rien.
+`+` : la génération avance. `!` : l'automate demande un verrouillage ; le bureau appelle `Keys::lock` dans le même tour, même si `Keys::state` rend déjà `Locked` : ce peut être une lecture gardée, plus vieille que la preuve en vol (0.81.4). ¹ Une preuve courante est en vol : rien ne change, sa réponse dira. ² Une preuve est en vol : rien ne change. « Trop tardive, ou perdue » : la réponse de la preuve en vol, acceptée sans être de la génération courante ou sans que le volume soit dit ouvert, perdue (`KeysError::Lost`) ou abandonnée ; elle a pu ouvrir le volume. « Toute autre réponse » : refusée, en double, ou sans demande. Le départ d'une preuve ne change pas l'état : elle remplace celle qui était en vol, et une réponse à son numéro, ou son abandon, la retire. `KeysError::Busy` de `state` n'apprend rien.
 
 **Ce que les essais couvrent.** De l'automate pur (`lock.rs`) :
 
-- `every_state_meets_every_event_as_the_table_says` lit cette table et joue ses 156 transitions : quatre états, trois classes de preuve en vol (aucune, de la génération courante, d'une passée), treize événements ;
-- `no_sequence_opens_without_a_proof_sent_since_the_last_lock` joue les suites de douze événements au plus depuis le départ, à une équivalence près (même état, mêmes preuves, mêmes écarts de génération). Alphabet : verrouiller, départ d'une preuve, les quatre états du service, et la réponse, acceptée ou non, des trois dernières preuves, perdue, doublée ou dans le désordre. Les plus anciennes ne comptent pas : l'automate n'attend que la dernière.
+- `every_state_meets_every_event_as_the_table_says` lit cette table et joue ses 252 transitions : quatre états, trois classes de preuve en vol (aucune, de la génération courante, d'une passée), vingt et un événements ;
+- `no_sequence_opens_without_a_proof_sent_since_the_last_lock` joue les suites de douze événements au plus depuis le départ, à une équivalence près (même état, mêmes preuves, mêmes écarts de génération). Alphabet : verrouiller, départ d'une preuve, les quatre états du service, et la réponse, à ses quatre issues, des trois dernières preuves, doublée ou dans le désordre. Les plus anciennes ne comptent pas : l'automate n'attend que la dernière.
 
 Au-delà de douze événements, rien n'est joué. L'intégration (`vault.rs`, fenêtres, session, service) n'est essayée que par des scénarios choisis : service muet, revenu, qui refuse, lent, qui ne répond jamais, fenêtre fermée avant la réponse, verrouillage au clavier pendant une opération. Leur combinaison avec l'automate n'est pas parcourue.
 
-- **Verrouiller à tout instant** : Silex + L (`DesktopEvent::Lock`), quoi qu'il y ait à l'écran, surface du système, lanceur et sélecteur compris. Pendant une demande aux clés, « Annuler » ou « Plus tard » devient « Verrouiller ». Réglages demande la même chose par `ClientRequest::VolumeLocked(true)`. Tout passe par `Shell::lock(&mut self) -> Option<usize>`, qui rend l'application à ouvrir ensuite (la phrase).
+- **Verrouiller à tout instant** : Silex + L (`DesktopEvent::Lock`), quoi qu'il y ait à l'écran, surface du système, lanceur et sélecteur compris. Pendant une demande aux clés, « Annuler » ou « Plus tard » devient « Verrouiller ». Réglages demande la même chose par `ClientRequest::VolumeLocked(true)`. Tout passe par `Shell::lock(&mut self) -> Option<usize>`, qui rend l'application à ouvrir ensuite (la phrase, ou, sans rien fermer, l'avis qu'il n'y a rien à verrouiller).
+- **Verrouiller pendant qu'une phrase est en vol** (0.81.4) : `Keys::lock` part toujours. La phrase pas encore prise est retirée ; celle qui l'est déjà et qui ouvre est suivie d'un second `Keys::lock`, dans le tour où le bureau l'apprend. Entre les deux, seul le service peut fermer l'intervalle : voir son contrat plus bas. Aucune vue ne se rouvre.
+- **Volume sans protection** (0.81.4) : Silex + L ne ferme rien, n'appelle pas `Keys::lock`, n'arrête aucun shell, et ouvre « Rien n'a été verrouillé » (« Ce volume n'est pas protégé : rien n'est chiffré »), écrit aux trois niveaux, avec « Protéger mes fichiers… ». De même sans service des clés, sans ce bouton. Pourquoi ne pas fermer les vues : sans phrase à demander, n'importe qui les rouvrirait ; l'écran vide ferait croire à une protection qui n'existe pas, et les programmes en cours seraient perdus pour rien. Pendant une première protection, en vol, le verrouillage a lieu.
+- **Bureau fermé, aucun programme ne se lance** (0.81.4), même si le service dit encore le volume ouvert : le Terminal s'ouvre vide et attend la phrase.
 - `Shell::closed(&self) -> bool` : tant que c'est vrai, rien ne rouvre les vues, pas même `Session::volume_locked(false)`.
 - **Aucune attente dans la boucle.** La demande en vol appartient à la session : relevée à chaque tour (50 ms), fenêtre ou non. Sans horloge, l'échéance se compte en tours de 50 ms.
 - **L'issue d'un changement** (phrase, clé de secours neuve) appartient aussi à la session : elle reste jusqu'à « Terminer ». Échap et la croix ne l'écartent pas ; une fenêtre refusée est retentée toutes les 250 ms (`Shell::wanted`). « Terminer » ne rouvre jamais le volume.
 
-**Ce que le service des clés doit garantir.** Verrouiller à tout instant **dépend d'un `Keys` qui n'attend jamais**, fourni par l'assemblage : ces six méthodes sont appelées dans la boucle du bureau, et Jaspe ne peut ni les interrompre ni vérifier qu'elles rendent la main. Avec un `Keys` qui attend, Silex + L attend aussi. Signatures attendues :
+**Ce que le service des clés doit garantir.** Verrouiller à tout instant **dépend d'un `Keys` qui n'attend jamais**, fourni par l'assemblage : ces six méthodes sont appelées dans la boucle du bureau, et Jaspe ne peut ni les interrompre ni vérifier qu'elles rendent la main. Avec un `Keys` qui attend, Silex + L attend aussi. De même pour tout autre service appelé dans la boucle (fichiers, réglages) : un appel qui attend le disque retarde le verrouillage d'autant, et son échéance est à la charge de l'assemblage. Signatures attendues :
 
 ```rust
 fn state(&mut self) -> Result<KeyState, KeysError>;
@@ -244,8 +247,8 @@ fn abandon(&mut self) -> bool;
 ```
 
 - `start` : l'assemblage **doit** écrire la sienne. Celle par défaut appelle la méthode synchrone : une dérivation de clé ou une rotation y arrêterait tout le bureau.
-- `lock` est accepté pendant une demande en vol, sans en attendre la fin. Il est redemandé à chaque relevé tant que `state` rend `Unlocked` : il doit être idempotent.
-- `state` rend `Locked` tant que les shells ne sont pas vérifiés morts. Une réponse « fait » à un déverrouillage n'est rendue qu'une fois que `state` rend `Unlocked` ; sinon elle ne vaut rien et la phrase est redemandée.
+- `lock` est accepté pendant une demande en vol, sans en attendre la fin. Une phrase ou une clé pas encore prise est retirée et répond `Busy` ; si elle est déjà prise, le verrouillage est exécuté juste après elle, avant toute autre demande : c'est ce qui ferme l'intervalle où le volume serait ouvert après « Verrouiller ». Il est redemandé à chaque relevé tant que `state` rend `Unlocked`, et parfois quand il rend `Locked` : il doit être idempotent.
+- `state` rend l'état du volume, tel quel. Tant que les shells d'avant le verrouillage ne sont pas vérifiés morts, c'est la **preuve** que le service refuse, quoi que dise `state`. Une réponse « fait » à un déverrouillage n'est rendue qu'une fois que `state` rend `Unlocked` ; sinon elle ne vaut rien et la phrase est redemandée.
 - Un volume rouvert sans passer par le dialogue (outil, autre session) est **reverrouillé** : le bureau n'a pas vu de preuve. C'est un choix : un outil qui ouvre le volume ne le fait pas pendant qu'un bureau tourne.
 - Un déverrouillage est accepté même si `state` rend encore `Unlocked` (verrouillage refusé juste avant). Un service qui refuse les deux laisse le bureau fermé ; le dialogue le dit et conseille de redémarrer.
 - `deadline` : attente permise, en millisecondes, lue juste avant `start` ; `None`, sans limite ; `Some(60_000)` par défaut.

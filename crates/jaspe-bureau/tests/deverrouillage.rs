@@ -753,3 +753,31 @@ fn the_security_dialog_matches_its_digests_in_both_sizes_and_both_themes() {
         }
     }
 }
+
+/// Silex + L sur un volume sans protection : aucune fenêtre ne se ferme, et
+/// celle qui s'ouvre dit que rien n'a été verrouillé ; le service n'a rien
+/// reçu.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::the_unprotected_screen_says_so_at_every_level trace le même écran"
+)]
+fn locking_an_unprotected_volume_opens_a_window_that_says_so() {
+    let size = Size::new(1360, 768);
+    let (mut session, mut bench, keys) = desk_with(MemoryKeys::clear(), size, 1, Theme::Light);
+    session.run(&mut bench).unwrap();
+    bench.tap(ESCAPE);
+    settle(&mut session, &mut bench);
+    session.launch(jaspe_bureau::NOTES).unwrap();
+    settle(&mut session, &mut bench);
+    let before = session.windows();
+    for _ in 0..2 {
+        bench.chord(&[0xE3], 0x0F); // Silex + L
+        settle(&mut session, &mut bench);
+        assert_eq!(session.windows(), before + 1, "une seule fenêtre de plus");
+    }
+    assert!(keys.borrow_mut().state() == Ok(KeyState::Clear));
+    if let Ok(path) = std::env::var("JASPE_CAPTURE") {
+        std::fs::write(path, pnm(&bench.display).to_binary()).unwrap();
+    }
+}

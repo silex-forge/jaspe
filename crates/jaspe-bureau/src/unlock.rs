@@ -31,6 +31,7 @@ use jaspe_widgets::{
 };
 
 use crate::apps::{App, SECURITY, UNLOCK};
+use crate::guide::{Level, Levels};
 use crate::keys::{KeyState, Keys, KeysCall, KeysError, Outcome};
 use crate::monitor::Clock;
 use crate::vault::{Answer, Job, Notice, Settled, Vault, View};
@@ -61,7 +62,19 @@ pub(crate) enum Screen {
     Changed(Outcome),
     /// Une clé de secours a peut-être été tirée, sans qu'on puisse la montrer.
     NoKey,
+    /// Verrouillage demandé sur un volume sans protection : rien n'a été fait.
+    Unprotected,
 }
+
+/// Le corps de [`Screen::Unprotected`].
+const UNPROTECTED: Levels<&str> = Levels {
+    novice: "Ce volume n'est pas protégé : rien n'est chiffré. Toute personne devant \
+             cette machine peut lire vos fichiers. Ne la laissez pas sans surveillance.",
+    intermediate: "Ce volume n'est pas protégé : rien n'est chiffré. \
+                   Vos fenêtres et vos programmes restent ouverts.",
+    expert: "Ce volume n'est pas protégé : rien n'est chiffré. \
+             Aucune clé à oublier, aucun shell fermé.",
+};
 
 impl Screen {
     /// L'écran qui montre `notice`.
@@ -90,6 +103,7 @@ impl Screen {
             Self::Choose => 384,
             Self::Changed(Outcome::Settled) => 168,
             Self::Changed(_) | Self::NoKey => 188,
+            Self::Unprotected => 208,
         };
         (
             Size::new(WIDTH, height),
@@ -223,6 +237,8 @@ pub(crate) struct Wake {
     pub(crate) vault: Rc<RefCell<Vault>>,
     /// L'heure du bureau, posée à chaque tour.
     pub(crate) clock: Clock,
+    /// Le niveau de maîtrise réglé.
+    pub(crate) level: Rc<Cell<Level>>,
     /// L'écran que « Réglages › Sécurité » demande au dialogue « Sécurité ».
     pub(crate) secure: Rc<Cell<Screen>>,
     /// Les réglages n'ont pas pu se relire à l'ouverture du volume (ils
@@ -461,6 +477,8 @@ impl UnlockApp {
             vault.observe(&keys);
             let notice = vault.notice().filter(|_| vault.unread());
             match (notice.map(Screen::of), ask) {
+                (_, Screen::Unprotected) if vault.unprotected() => None,
+                (_, Screen::Unprotected) => return Ok(None),
                 (Some(screen), _) => Some(screen),
                 (None, Screen::Change | Screen::Renew) if vault.view() == View::Open => None,
                 _ => return Ok(None),
@@ -576,6 +594,10 @@ impl UnlockApp {
                 "Le service n'a pas répondu. L'ancienne clé ne vaut peut-être plus : \
                  ouvrez par la phrase, puis demandez-en une neuve.",
             ),
+            Screen::Unprotected => (
+                "Rien n'a été verrouillé",
+                UNPROTECTED.at(self.wake.level.get()),
+            ),
         };
         Label::add(ui, root, title, font::ENTETE, Token::Texte)?;
         Label::add(ui, root, body, font::CORPS, Token::TexteDoux)?;
@@ -670,7 +692,7 @@ impl UnlockApp {
                 Control::Secret,
                 true,
             )?),
-            Screen::Changed(_) | Screen::NoKey => None,
+            Screen::Changed(_) | Screen::NoKey | Screen::Unprotected => None,
             Screen::Note(_) => {
                 self.show_key(ui)?;
                 let noted = CheckBox::add(ui, root, "J'ai noté la clé de secours", false)?;
@@ -686,6 +708,7 @@ impl UnlockApp {
             Screen::Note(_) | Screen::Changed(_) | Screen::NoKey => (Control::Finish, "Terminer"),
             Screen::Change => (Control::Submit, "Changer la phrase"),
             Screen::Renew => (Control::Submit, "Obtenir une nouvelle clé"),
+            Screen::Unprotected => (Control::Later, self.later()),
         };
         // Ce qui efface le volume n'a pas l'air d'une validation anodine.
         let kind = if self.screen == Screen::Choose {
@@ -700,7 +723,14 @@ impl UnlockApp {
         {
             ui.set_disabled(main, true)?;
         }
-        if !self.screen.is_notice() {
+        if self.screen == Screen::Unprotected {
+            // Sans service des clés, il n'y a rien à proposer.
+            if self.vault().view() == View::Clear {
+                let text = "Protéger mes fichiers…";
+                let protect = Button::add(ui, row, text, ButtonKind::Normal, false)?;
+                self.controls.push((protect, Control::Submit));
+            }
+        } else if !self.screen.is_notice() {
             let later = Button::add(ui, row, self.later(), ButtonKind::Normal, false)?;
             self.controls.push((later, Control::Later));
         }
@@ -715,14 +745,15 @@ impl UnlockApp {
             | Screen::Change
             | Screen::Renew
             | Screen::Changed(_)
-            | Screen::NoKey => None,
+            | Screen::NoKey
+            | Screen::Unprotected => None,
         };
         if let Some(other) = other {
             let switch = Button::add(ui, root, other, ButtonKind::Normal, true)?;
             self.controls.push((switch, Control::Switch));
         }
-        let focus = focus
-            .or_else(|| matches!(self.screen, Screen::Changed(_) | Screen::NoKey).then_some(main));
+        // Un écran sans champ : Entrée ferme.
+        let focus = focus.or(Some(main));
         if let Some(first) = focus {
             let mut work = ui.default_work();
             ui.set_focus(Some(first), true, &mut work)?;
@@ -874,6 +905,10 @@ impl UnlockApp {
                 } else {
                     self.queue(ui, Job::Renew, "Vérification…");
                 }
+            }
+            Screen::Unprotected => {
+                self.asks.push(ClientRequest::Launch(UNLOCK));
+                self.asks.push(ClientRequest::Close);
             }
             Screen::Note(_) | Screen::Changed(_) | Screen::NoKey => {}
         }
@@ -1104,6 +1139,8 @@ impl UnlockApp {
     const fn later(&self) -> &'static str {
         if matches!(self.screen, Screen::Change | Screen::Renew) {
             "Annuler"
+        } else if matches!(self.screen, Screen::Unprotected) {
+            "Fermer"
         } else {
             "Plus tard"
         }
@@ -2569,6 +2606,34 @@ mod tests {
     #[test]
     fn the_note_screen_opens_at_the_height_of_its_content() {
         fits(Screen::Note(Outcome::Settled));
+    }
+
+    /// Le refus de verrouiller tient dans sa fenêtre aux trois niveaux, et y
+    /// dit la même vérité ; de là, on peut protéger ses fichiers.
+    #[test]
+    fn the_unprotected_screen_says_so_at_every_level() {
+        let wake = Wake::default();
+        let keys: Rc<RefCell<dyn Keys>> = Rc::new(RefCell::new(MemoryKeys::clear()));
+        wake.vault.borrow_mut().ask(&keys);
+        let keys = Rc::new(RefCell::new(MemoryKeys::clear()));
+        let mut b = security_on(keys, Screen::Unprotected, wake);
+        for level in [Level::Novice, Level::Intermediate, Level::Expert] {
+            b.wake.level.set(level);
+            let content = content_height(&mut b, Screen::Unprotected);
+            let height = Screen::Unprotected.sizes().0.height;
+            let spare = height.checked_sub(content.saturating_add(24)).unwrap();
+            assert!(spare <= 40, "{level:?} : {spare} px de vide");
+            let said = words(&b);
+            assert!(said.contains("Rien n'a été verrouillé"), "{said}");
+            assert!(said.contains("n'est pas protégé : rien n'est chiffré"));
+        }
+        b.press(Control::Submit);
+        assert_eq!(
+            b.asked(),
+            [ClientRequest::Launch(UNLOCK), ClientRequest::Close]
+        );
+        b.press(Control::Later);
+        assert_eq!(b.asked(), [ClientRequest::Close]);
     }
 
     #[test]

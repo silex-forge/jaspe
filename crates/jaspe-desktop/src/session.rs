@@ -299,7 +299,8 @@ pub trait Shell {
     /// Verrouiller **maintenant** : Silex + L, une application qui en a le
     /// droit ([`Shell::may_lock`]), ou l'hôte ([`Session::volume_locked`]).
     /// Au retour, [`Shell::closed`] dit si le poste tient le volume pour
-    /// fermé. Rend l'application à ouvrir ensuite (la demande de phrase).
+    /// fermé. Rend l'application à ouvrir ensuite : la demande de phrase,
+    /// ou, le poste restant ouvert, celle qui dit que rien n'est protégé.
     /// Ne doit pas attendre. Par défaut : rien à verrouiller.
     fn lock(&mut self) -> Option<usize> {
         None
@@ -1126,10 +1127,11 @@ impl<'f, 'a> Session<'f, 'a> {
 
     /// « Verrouiller maintenant » : le poste ferme, les vues se vident dans ce
     /// tour, puis la demande de phrase s'ouvre. `sure` : les vues se vident
-    /// même si le poste n'avait rien à verrouiller.
+    /// même si le poste ne sait rien verrouiller ; pas s'il ouvre de quoi dire
+    /// que rien n'est protégé.
     fn lock(&mut self, sure: bool) -> Result<(), DesktopError> {
         let prompt = self.shell.lock();
-        let told = if sure || self.shell.closed() {
+        let told = if self.shell.closed() || (sure && prompt.is_none()) {
             self.tell_volumes(true)
         } else {
             Ok(())

@@ -12,7 +12,7 @@ use core::cell::RefCell;
 use jaspe_widgets::wipe;
 
 use crate::keys::{KeyState, Keys, KeysCall, KeysError, KeysReply, Outcome, Started};
-use crate::lock::{Event, Lock, Phase, Seen};
+use crate::lock::{Event, Lock, Phase, Reply, Seen};
 
 /// Une demande au service des clés.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +66,8 @@ pub(crate) enum View {
 pub(crate) enum Answer {
     /// Le volume est ouvert : rien d'autre à dire.
     Opened,
-    /// Acceptée, mais le volume est fermé : verrouillé pendant la demande.
+    /// Acceptée ou retirée, mais le volume est fermé : verrouillé pendant la
+    /// demande.
     Overtaken,
     /// Refusée.
     Refused(Job, KeysError),
@@ -101,6 +102,8 @@ pub(crate) struct Vault {
     state: Option<Result<KeyState, KeysError>>,
     /// Le refus du dernier verrouillage, s'il a été refusé.
     refused: Option<KeysError>,
+    /// Une réponse oblige à reverrouiller le service, dans ce tour.
+    relock: bool,
     flight: Option<Flight>,
     answer: Option<(u32, Answer)>,
     notice: Option<Notice>,
@@ -155,9 +158,23 @@ impl Vault {
         relock
     }
 
+    /// Rien ne protège le volume, pour autant qu'on le sache.
+    pub(crate) const fn unprotected(&self) -> bool {
+        matches!(self.view(), View::Clear) || (self.state.is_none() && !self.closed())
+    }
+
     /// « Verrouiller maintenant », d'où que cela vienne. Les vues sont
-    /// fermées au retour, quoi que réponde le service.
+    /// fermées au retour, quoi que réponde le service. Sur un volume en clair
+    /// (et sans protection en cours), rien ne se ferme et le service n'est pas
+    /// appelé : le verrou serait feint, et des programmes mourraient pour rien.
     pub(crate) fn ask(&mut self, keys: &Handle) {
+        if !self.busy() {
+            let state = keys.try_borrow_mut().map(|mut k| k.state());
+            if let Ok(clear @ Ok(KeyState::Clear)) = state {
+                self.see(clear);
+                return;
+            }
+        }
         self.step(Event::Ask);
         self.push(keys);
     }
@@ -185,16 +202,15 @@ impl Vault {
         self.step(Event::Saw(seen))
     }
 
-    /// Demande le verrouillage au service, et constate s'il peut.
+    /// Demande le verrouillage au service, et constate s'il peut. Toujours :
+    /// l'état qu'il rend est peut-être une lecture gardée, plus vieille qu'une
+    /// preuve en vol, que seul `lock` retire.
     fn push(&mut self, keys: &Handle) {
         let Ok(mut keys) = keys.try_borrow_mut() else {
             self.refused = Some(KeysError::Busy);
             return;
         };
-        self.refused = match keys.state() {
-            Ok(KeyState::Locked) => None,
-            _ => keys.lock().err(),
-        };
+        self.refused = keys.lock().err();
         let state = keys.state();
         // Toujours ouvert : redemandé au prochain relevé, pas ici.
         if state != Ok(KeyState::Unlocked) {
@@ -235,17 +251,33 @@ impl Vault {
             limit: service.deadline(&call),
             late: false,
         });
-        match service.start(call) {
+        let settled = match service.start(call) {
             Started::Done(result) => {
                 let state = service.state();
                 self.settle(result, state)
             }
             Started::Waiting => None,
+        };
+        drop(service);
+        self.close_again(keys);
+        settled
+    }
+
+    /// Relève la réponse attendue, sans attendre. Si elle a ouvert, ou pu
+    /// ouvrir, un volume tenu pour fermé, il est refermé avant le retour.
+    pub(crate) fn poll(&mut self, keys: &Handle, now: Option<u64>) -> Option<Settled> {
+        let settled = self.receive(keys, now);
+        self.close_again(keys);
+        settled
+    }
+
+    fn close_again(&mut self, keys: &Handle) {
+        if core::mem::take(&mut self.relock) {
+            self.push(keys);
         }
     }
 
-    /// Relève la réponse attendue, sans attendre.
-    pub(crate) fn poll(&mut self, keys: &Handle, now: Option<u64>) -> Option<Settled> {
+    fn receive(&mut self, keys: &Handle, now: Option<u64>) -> Option<Settled> {
         let flight = self.flight.as_mut()?;
         let mut service = keys.try_borrow_mut().ok()?;
         if let Some(result) = service.poll() {
@@ -277,8 +309,8 @@ impl Vault {
     fn forget(&mut self) -> Option<Settled> {
         let Flight { job, ticket, .. } = self.flight.take()?;
         if job.proves() {
-            let opened = false;
-            self.step(Event::Answered { ticket, opened });
+            let reply = Reply::Lost;
+            self.relock = self.step(Event::Answered { ticket, reply });
         }
         Some(Settled {
             job,
@@ -307,10 +339,17 @@ impl Vault {
         } = self.flight.take()?;
         let raw = result.as_ref().map(drop).map_err(|e| *e);
         let result = result.and_then(|reply| answer(job, reply));
+        // Retirée par un verrouillage : le service rend « occupé ».
+        let withdrawn = ticket != self.lock.generation();
         if job.proves() {
-            // Acceptée, mais le volume n'est pas ouvert : verrouillé depuis.
-            let opened = result.is_ok() && state == Ok(KeyState::Unlocked);
-            self.step(Event::Answered { ticket, opened });
+            let reply = match result {
+                Ok(_) if state == Ok(KeyState::Unlocked) => Reply::Opened,
+                // Verrouillé depuis, ou une lecture gardée.
+                Ok(_) => Reply::Accepted,
+                Err(KeysError::Lost) => Reply::Lost,
+                Err(_) => Reply::Refused,
+            };
+            self.relock = self.step(Event::Answered { ticket, reply });
         }
         let answer = match result {
             Ok(KeysReply::Changed(outcome)) => Some(self.notify(Notice::Changed(outcome))),
@@ -319,6 +358,7 @@ impl Vault {
             Ok(_) => Some(Answer::Opened),
             // Déjà dit à l'échéance.
             Err(_) if late => None,
+            Err(KeysError::Busy) if job.proves() && withdrawn => Some(Answer::Overtaken),
             Err(KeysError::Lost) if job == Job::Change => {
                 Some(self.notify(Notice::Changed(Outcome::Unconfirmed)))
             }
@@ -517,6 +557,149 @@ mod tests {
         keys.borrow_mut().set_dead(false);
         vault.observe(&handle);
         assert!(vault.closed() && !keys.borrow().is_unlocked());
+    }
+
+    /// Le service de l'assemblage : l'état est la dernière lecture gardée,
+    /// une demande attend d'être prise, `lock` retire celle qui ne l'est pas.
+    /// Au pire, il ne sait refermer que ce qui est ouvert à cet instant.
+    #[derive(Default)]
+    struct Boxed {
+        read: Option<KeyState>,
+        open: bool,
+        waiting: bool,
+        taken: bool,
+        reply: Option<Result<KeysReply, KeysError>>,
+        locks: usize,
+    }
+
+    impl Boxed {
+        fn take(&mut self) {
+            self.taken = core::mem::take(&mut self.waiting);
+        }
+
+        /// Le service a fini ; `told` : la réponse arrive.
+        fn finish(&mut self, told: bool) {
+            if core::mem::take(&mut self.taken) {
+                self.open = true;
+                self.reply = told.then_some(Ok(KeysReply::Done));
+            }
+        }
+    }
+
+    impl Keys for Boxed {
+        fn state(&mut self) -> Result<KeyState, KeysError> {
+            Ok(self.read.unwrap_or(KeyState::Locked))
+        }
+        fn unlock(&mut self, _: &[u8]) -> Result<(), KeysError> {
+            Err(KeysError::Denied)
+        }
+        fn unlock_with_recovery(&mut self, _: &[u8]) -> Result<(), KeysError> {
+            Err(KeysError::Denied)
+        }
+        fn activate(&mut self, _: &[u8]) -> Result<Vec<u8>, KeysError> {
+            Err(KeysError::Denied)
+        }
+        fn lock(&mut self) -> Result<(), KeysError> {
+            self.locks = self.locks.saturating_add(1);
+            self.open = false;
+            if core::mem::take(&mut self.waiting) {
+                self.reply = Some(Err(KeysError::Busy));
+            }
+            Ok(())
+        }
+        fn start(&mut self, _: KeysCall<'_>) -> Started {
+            self.waiting = true;
+            Started::Waiting
+        }
+        fn deadline(&self, _: &KeysCall<'_>) -> Option<u64> {
+            Some(1_000)
+        }
+        fn abandon(&mut self) -> bool {
+            self.waiting = false;
+            true
+        }
+        fn poll(&mut self) -> Option<Result<KeysReply, KeysError>> {
+            self.reply.take()
+        }
+    }
+
+    fn boxed() -> (Vault, Rc<RefCell<Boxed>>, Handle) {
+        let keys = Rc::new(RefCell::new(Boxed::default()));
+        let handle: Handle = keys.clone();
+        let mut vault = Vault::default();
+        vault.observe(&handle);
+        assert!(unlock(&mut vault, &handle, PHRASE).is_none());
+        (vault, keys, handle)
+    }
+
+    /// Verrouiller pendant qu'une phrase est en vol : pas encore prise, le
+    /// service l'apprend et elle est retirée, même si son état gardé disait
+    /// déjà « verrouillé ».
+    #[test]
+    fn a_lock_withdraws_a_phrase_not_taken_yet() {
+        let (mut vault, keys, handle) = boxed();
+        vault.ask(&handle);
+        assert_eq!(keys.borrow().locks, 1, "le service l'apprend");
+        keys.borrow_mut().take();
+        keys.borrow_mut().finish(true);
+        assert!(!keys.borrow().open, "la phrase n'est jamais prise");
+        assert!(!vault.poll(&handle, Some(1)).unwrap().opened);
+        assert_eq!(vault.take(1), Some(Answer::Overtaken));
+        assert!(vault.closed());
+    }
+
+    /// Déjà prise, elle ouvre après le verrouillage : le volume est refermé
+    /// dans le tour qui l'apprend, quoi que dise l'état gardé.
+    #[test]
+    fn a_phrase_that_opens_after_the_lock_is_locked_again_in_the_same_turn() {
+        for read in [KeyState::Locked, KeyState::Unlocked] {
+            let (mut vault, keys, handle) = boxed();
+            keys.borrow_mut().take();
+            vault.ask(&handle);
+            keys.borrow_mut().finish(true);
+            keys.borrow_mut().read = Some(read);
+            assert!(!vault.poll(&handle, Some(1)).unwrap().opened);
+            assert!(!keys.borrow().open, "{read:?}");
+            assert!(vault.closed());
+            assert_eq!(vault.take(1), Some(Answer::Overtaken));
+        }
+    }
+
+    /// Abandonnée, ou sa réponse perdue, elle a pu ouvrir : refermé dans le
+    /// même tour aussi.
+    #[test]
+    fn a_phrase_without_an_answer_is_locked_again_in_the_same_turn() {
+        for lost in [true, false] {
+            let (mut vault, keys, handle) = boxed();
+            keys.borrow_mut().take();
+            keys.borrow_mut().finish(false);
+            if lost {
+                keys.borrow_mut().reply = Some(Err(KeysError::Lost));
+            }
+            let now = if lost { 1 } else { 1_000 };
+            assert!(!vault.poll(&handle, Some(now)).unwrap().opened);
+            assert!(!keys.borrow().open && vault.closed(), "perdue : {lost}");
+        }
+    }
+
+    /// Rien à verrouiller sur un volume en clair : le service n'est pas
+    /// appelé (il tuerait les shells), rien ne se ferme. Une protection en
+    /// cours, elle, se verrouille.
+    #[test]
+    fn a_volume_in_clear_is_not_locked_unless_it_is_being_protected() {
+        let keys = Rc::new(RefCell::new(Boxed {
+            read: Some(KeyState::Clear),
+            ..Boxed::default()
+        }));
+        let handle: Handle = keys.clone();
+        let mut vault = Vault::default();
+        vault.ask(&handle);
+        assert_eq!((keys.borrow().locks, vault.view()), (0, View::Clear));
+        let call = KeysCall::Activate(PHRASE.as_bytes());
+        vault.send(&handle, 1, Job::Activate, call, Some(0));
+        vault.ask(&handle);
+        assert_eq!(keys.borrow().locks, 1);
+        assert!(vault.closed());
     }
 
     /// Sans horloge, l'échéance se compte en tours.

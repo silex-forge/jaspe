@@ -32,6 +32,18 @@ pub(crate) enum Seen {
     Silent,
 }
 
+/// Ce qu'une preuve est devenue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Reply {
+    /// Acceptée, et le volume est ouvert.
+    Opened,
+    /// Acceptée, mais le volume n'est pas dit ouvert.
+    Accepted,
+    Refused,
+    /// Aucune réponse ne viendra : elle a pu ouvrir.
+    Lost,
+}
+
 /// Ce qui arrive au verrou.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Event {
@@ -41,9 +53,8 @@ pub(crate) enum Event {
     Saw(Seen),
     /// Une preuve part au service, au numéro de la génération courante.
     Sent,
-    /// La réponse de la preuve partie à la génération `ticket` ; `opened` :
-    /// acceptée, et le volume est bien ouvert.
-    Answered { ticket: u64, opened: bool },
+    /// L'issue de la preuve partie à la génération `ticket`.
+    Answered { ticket: u64, reply: Reply },
 }
 
 /// Le verrou.
@@ -87,24 +98,22 @@ impl Lock {
                 let proof = Some(self.generation);
                 (Self { proof, ..self }, false)
             }
-            (phase, Event::Answered { ticket, opened }) => {
-                if self.proof != Some(ticket) {
-                    return (self, false);
-                }
-                let phase = if opened && ticket == self.generation {
-                    Phase::Open
-                } else {
-                    phase
+            (_, Event::Answered { ticket, .. }) if self.proof != Some(ticket) => (self, false),
+            (phase, Event::Answered { ticket, reply }) => {
+                let lock = Self {
+                    proof: None,
+                    ..self
                 };
-                let proof = None;
-                (
-                    Self {
-                        phase,
-                        proof,
-                        ..self
-                    },
-                    false,
-                )
+                match (phase, reply) {
+                    (_, Reply::Opened) if ticket == self.generation => {
+                        let phase = Phase::Open;
+                        (Self { phase, ..lock }, false)
+                    }
+                    (Phase::Open, _) | (_, Reply::Refused) => (lock, false),
+                    // Elle a ouvert, ou a pu ouvrir, un volume tenu pour
+                    // fermé : le service est reverrouillé.
+                    _ => (lock.close(Phase::Asked), true),
+                }
             }
             // Ouvert : tout ce qui ne dit pas « ouvert » ferme.
             (Phase::Open, Event::Saw(Seen::Clear | Seen::Unlocked)) => (self, false),
@@ -137,10 +146,10 @@ mod tests {
     /// La table de `docs/interface-bureau.md`, au caractère près. `+` : la
     /// génération avance ; `!` : le service est reverrouillé.
     const TABLE: [&str; 4] = [
-        "| **Ouvert** | Demandé + ! | Constaté + | Ouvert | Ouvert | Indisponible + | Ouvert | Ouvert |",
-        "| **Demandé** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Demandé | Ouvert | Demandé |",
-        "| **Constaté** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Constaté |",
-        "| **Indisponible** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Indisponible |",
+        "| **Ouvert** | Demandé + ! | Constaté + | Ouvert | Ouvert | Indisponible + | Ouvert | Ouvert | Ouvert |",
+        "| **Demandé** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Demandé | Ouvert | Demandé + ! | Demandé |",
+        "| **Constaté** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Demandé + ! | Constaté |",
+        "| **Indisponible** | Demandé + ! | Constaté | Demandé + ! ¹ | Ouvert ² | Indisponible | Ouvert | Demandé + ! | Indisponible |",
     ];
 
     const PHASES: [(Phase, &str); 4] = [
@@ -150,8 +159,10 @@ mod tests {
         (Phase::Silent, "Indisponible"),
     ];
 
+    const REPLIES: [Reply; 4] = [Reply::Opened, Reply::Accepted, Reply::Refused, Reply::Lost];
+
     /// Quatre phases, trois classes de preuve en vol (aucune, de la génération
-    /// courante, d'une passée), treize événements : la table fait foi.
+    /// courante, d'une passée), vingt et un événements : la table fait foi.
     #[test]
     fn every_state_meets_every_event_as_the_table_says() {
         const NOW: u64 = 5;
@@ -192,12 +203,14 @@ mod tests {
                 check(Event::Saw(Seen::Clear), 4);
                 check(Event::Saw(Seen::Silent), 5);
                 for ticket in [NOW - 2, NOW - 1, NOW, NOW + 1] {
-                    for opened in [false, true] {
-                        let proven = opened && ticket == NOW && proof == Some(NOW);
-                        check(
-                            Event::Answered { ticket, opened },
-                            if proven { 6 } else { 7 },
-                        );
+                    for reply in REPLIES {
+                        let column = match reply {
+                            _ if proof != Some(ticket) => 8,
+                            Reply::Opened if ticket == NOW => 6,
+                            Reply::Refused => 8,
+                            _ => 7,
+                        };
+                        check(Event::Answered { ticket, reply }, column);
                     }
                 }
                 let (next, relock) = lock.on(Event::Sent);
@@ -205,7 +218,7 @@ mod tests {
                 assert_eq!((next.phase, next.generation), (phase, NOW));
             }
         }
-        assert_eq!(played, 4 * 3 * 13);
+        assert_eq!(played, 4 * 3 * 21);
         let doc = include_str!("../../../docs/interface-bureau.md");
         for row in TABLE {
             assert!(doc.contains(row), "la documentation ne dit pas : {row}");
@@ -214,7 +227,7 @@ mod tests {
 
     /// Toutes les suites de douze événements au plus, depuis l'état de
     /// départ. **Alphabet**, complet pour l'automate : `Ask`, `Sent`, les
-    /// quatre `Saw`, et `Answered`, acceptée ou refusée, de chacune des trois
+    /// quatre `Saw`, et `Answered`, aux quatre issues, de chacune des trois
     /// dernières preuves parties, autant de fois qu'on veut (perdue, doublée,
     /// en retard, dans le désordre).
     ///
@@ -226,7 +239,8 @@ mod tests {
     ///
     /// **Propriété** : on ne rouvre que par une preuve partie après le dernier
     /// verrouillage, ou parce que le service dit le volume sans protection
-    /// alors qu'aucune preuve n'est en vol.
+    /// alors qu'aucune preuve n'est en vol ; et une preuve qui a pu ouvrir
+    /// sans rouvrir les vues fait toujours reverrouiller le service.
     ///
     /// Ce n'est que l'automate pur : ni les suites plus longues, ni le
     /// [`Vault`](crate::vault), le service et la session, que des scénarios
@@ -263,13 +277,13 @@ mod tests {
                     Event::Saw(Seen::Silent),
                 ];
                 for (ticket, _) in sent {
-                    for opened in [false, true] {
+                    for reply in REPLIES {
                         let ticket = *ticket;
-                        events.push(Event::Answered { ticket, opened });
+                        events.push(Event::Answered { ticket, reply });
                     }
                 }
                 for event in events {
-                    let (after, _) = lock.on(event);
+                    let (after, relock) = lock.on(event);
                     let mut sent = sent.clone();
                     if after.generation != lock.generation || event == Event::Ask {
                         sent.iter_mut().for_each(|s| s.1 = true);
@@ -281,13 +295,20 @@ mod tests {
                         assert!(after.closed() || !lock.closed() || lock.proof.is_none());
                     } else if lock.closed() && !after.closed() {
                         opened = true;
-                        let Event::Answered { ticket, opened } = event else {
+                        let Event::Answered { ticket, reply } = event else {
                             panic!("{lock:?} ouvert par {event:?}");
                         };
                         assert!(
-                            opened && sent.contains(&(ticket, false)),
+                            reply == Reply::Opened && sent.contains(&(ticket, false)),
                             "{lock:?} {event:?}"
                         );
+                    }
+                    if let Event::Answered { ticket, reply } = event
+                        && lock.proof == Some(ticket)
+                        && reply != Reply::Refused
+                        && lock.closed()
+                    {
+                        assert!(relock || !after.closed(), "{lock:?} {event:?}");
                     }
                     if event == Event::Sent {
                         sent.push((lock.generation, false));

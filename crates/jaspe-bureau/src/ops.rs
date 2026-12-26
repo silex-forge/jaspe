@@ -36,6 +36,9 @@ pub(crate) enum CopyError {
     /// Plus de [`MAX_COPY_ITEMS`] entrées, ou un dossier de plus de
     /// [`MAX_ENTRIES`].
     TooMany,
+    /// La copie a échoué, pour cette raison, et ce qu'elle avait créé n'est
+    /// peut-être pas entièrement retiré.
+    Leftover(&'static str),
 }
 
 impl From<FilesError> for CopyError {
@@ -52,6 +55,7 @@ impl CopyError {
             Self::Inside => "Un dossier ne va pas dans lui-même.",
             Self::TooBig => "Un fichier est trop gros pour être copié ici (4 Mio au plus).",
             Self::TooMany => "Trop d'éléments à copier d'un coup (4 096 au plus).",
+            Self::Leftover(_) => "Un reste de la copie a pu demeurer : vérifiez.",
         }
     }
 }
@@ -224,7 +228,8 @@ fn read_all(files: &mut dyn Files, path: &str, size: u64) -> Result<Vec<u8>, Cop
 }
 
 /// Copie `from` (fichier ou dossier, avec tout ce qu'il contient) en `to`,
-/// qui ne doit pas exister. Un échec défait ce qui a été créé.
+/// qui ne doit pas exister. Un échec défait ce qui a été créé, ou dit qu'un
+/// reste a pu demeurer ([`CopyError::Leftover`]).
 ///
 /// # Errors
 /// [`CopyError`].
@@ -233,14 +238,19 @@ pub(crate) fn copy_tree(files: &mut dyn Files, from: &str, to: &str) -> Result<(
         return Err(CopyError::Inside);
     }
     let mut made: Vec<String> = Vec::new();
-    let result = copy_into(files, from, to, &mut made);
-    if result.is_err() {
-        // Du plus profond au plus haut ; ce qui ne se retire pas reste.
+    copy_into(files, from, to, &mut made).map_err(|cause| {
+        // Du plus profond au plus haut ; ce qui ne se retire pas reste, et
+        // cela se dit.
+        let mut left = false;
         for path in made.iter().rev() {
-            let _ = files.remove(path);
+            left |= !matches!(files.remove(path), Ok(()) | Err(FilesError::NotFound));
         }
-    }
-    result
+        if left {
+            CopyError::Leftover(cause.text())
+        } else {
+            cause
+        }
+    })
 }
 
 fn copy_into(
@@ -294,7 +304,7 @@ pub(crate) fn parent(path: &str) -> &str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fake::MemoryFiles;
 
@@ -392,6 +402,24 @@ mod tests {
         assert_eq!(fs.stat("a/sous/a"), Err(FilesError::NotFound));
     }
 
+    /// Le nettoyage d'une copie manquée reste sans réponse, ou est refusé :
+    /// un reste a pu demeurer, et cela se dit avec la cause.
+    #[test]
+    fn a_cleanup_that_may_have_failed_is_told() {
+        for error in [FilesError::Unconfirmed, FilesError::Unavailable] {
+            let mut small = Limited::new(tree(), 3);
+            small.cleanup = Some(error);
+            let err = copy_tree(&mut small, "a", "b/a").unwrap_err();
+            let cause = FilesError::QuotaExceeded.text();
+            assert_eq!(err, CopyError::Leftover(cause));
+        }
+        // Rien n'était là : rien ne reste.
+        let mut small = Limited::new(tree(), 3);
+        small.cleanup = Some(FilesError::NotFound);
+        let err = copy_tree(&mut small, "a", "b/a").unwrap_err();
+        assert_eq!(err, CopyError::Files(FilesError::QuotaExceeded));
+    }
+
     #[test]
     fn a_failed_copy_leaves_nothing_behind() {
         // Place juste assez pour le dossier et un fichier, pas pour la fin.
@@ -433,14 +461,20 @@ mod tests {
 
     /// Service qui accepte `left` créations ou écritures, puis dit que la
     /// part est épuisée.
-    struct Limited {
+    pub(crate) struct Limited {
         inner: MemoryFiles,
         left: usize,
+        /// Ce que répond toute suppression, sans rien supprimer.
+        pub(crate) cleanup: Option<FilesError>,
     }
 
     impl Limited {
-        fn new(inner: MemoryFiles, left: usize) -> Self {
-            Self { inner, left }
+        pub(crate) fn new(inner: MemoryFiles, left: usize) -> Self {
+            Self {
+                inner,
+                left,
+                cleanup: None,
+            }
         }
         fn spend(&mut self) -> Result<(), FilesError> {
             self.left = self.left.checked_sub(1).ok_or(FilesError::QuotaExceeded)?;
@@ -478,7 +512,7 @@ mod tests {
             self.inner.rename(from, to)
         }
         fn remove(&mut self, path: &str) -> Result<(), FilesError> {
-            self.inner.remove(path)
+            self.cleanup.map_or_else(|| self.inner.remove(path), Err)
         }
     }
 }

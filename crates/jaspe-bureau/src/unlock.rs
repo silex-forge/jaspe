@@ -1577,8 +1577,18 @@ pub(crate) mod tests {
             let mut work = self.ui.default_work();
             self.ui.frame(Size::new(520, 336), &mut work).unwrap();
             self.ui.write_tree(&mut tree).unwrap();
-            let mut groups = core::str::from_utf8(key).unwrap().split('-');
-            matches!(self.app.screen(), Screen::Note(_)) && groups.all(|g| tree.contains(g))
+            // Les seize groupes, dans l'ordre où ils se lisent, rien d'autre.
+            let shown: Vec<&str> = (tree.lines())
+                .filter_map(|l| {
+                    l.trim_start_matches("ui-tree:")
+                        .trim()
+                        .strip_prefix("label \"")
+                })
+                .filter_map(|l| l.split('"').next())
+                .filter(|l| l.len() == 4 && l.chars().all(|c| c.is_ascii_hexdigit()))
+                .collect();
+            let groups: Vec<&str> = core::str::from_utf8(key).unwrap().split('-').collect();
+            matches!(self.app.screen(), Screen::Note(_)) && groups.len() == 16 && shown == groups
         }
 
         /// La clé de secours à noter.
@@ -2797,6 +2807,40 @@ pub(crate) mod tests {
     #[test]
     fn no_phrase_changes_while_a_new_key_waits_whoever_reads_first() {
         a_key_is_kept(Screen::Change, false);
+    }
+
+    /// La fenêtre de la clé détruite : la suivante montre la même clé. Deux
+    /// clés demandées et notées à la suite : chacune est montrée.
+    #[test]
+    fn a_key_survives_its_window_and_the_next_one_follows() {
+        let keys = MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY);
+        let ask = |b: &mut Bench| {
+            b.type_text("pierre à feu");
+            b.key(Key::Enter);
+            b.settle();
+        };
+        let mut a = security(keys, Screen::Renew);
+        ask(&mut a);
+        let first = a.key_shown();
+        assert!(!first.is_empty());
+        let (keys, wake) = (a.keys.clone(), a.wake.clone());
+        drop(a);
+        assert!(wake.vault.borrow().unread());
+        let mut b = security_on(keys.clone(), Screen::Renew, wake.clone());
+        assert!(b.shows(&first));
+        b.app.finish(&mut b.ui);
+        drop(b);
+        assert!(wake.vault.borrow().notice().is_none());
+        // Le volume d'essai rend toujours la même clé neuve : on remet
+        // l'ancienne pour voir la suivante partir.
+        let fresh = MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY);
+        *keys.borrow_mut() = fresh;
+        let mut c = security_on(keys.clone(), Screen::Renew, wake.clone());
+        ask(&mut c);
+        assert_ne!(keys.borrow().recovery_text(), SAMPLE_RECOVERY.as_bytes());
+        assert!(c.shows(keys.borrow().recovery_text()));
+        c.app.finish(&mut c.ui);
+        assert!(wake.vault.borrow().notice().is_none());
     }
 
     /// Les deux demandes validées dans le même tour, avant qu'aucune issue

@@ -236,6 +236,35 @@ fn the_phrase_window_empties_the_files_views_and_the_phrase_brings_them_back() {
     );
 }
 
+/// Un enregistrement sans réponse, puis le verrouillage : la fenêtre dit
+/// qu'il n'est pas confirmé, jamais « non enregistré ».
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; sous Miri, notes::tests::a_save_without_an_answer_is_said_unconfirmed parcourt les mêmes phrases"
+)]
+fn an_unconfirmed_save_is_not_called_unsaved_once_locked() {
+    let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+    let mut session = session(&fs, &[NOTES]);
+    let mut bench = Bench::sized(SMALL);
+    bench.type_text("pain");
+    bench.tap(ENTER);
+    fs.borrow_mut().set_unanswered(true);
+    bench.chord(&[CTRL], S);
+    bench.type_text("a.txt");
+    bench.tap(ENTER);
+    session.run(&mut bench).unwrap();
+    session.volume_locked(true).unwrap();
+    session.run(&mut bench).unwrap();
+    if let Ok(path) = std::env::var("JASPE_CAPTURE") {
+        std::fs::write(path, pnm(&bench.display).to_binary()).unwrap();
+    }
+    assert_digest(
+        "verrouille_notes_non_confirme_800x600_sombre",
+        &pnm(&bench.display),
+    );
+}
+
 /// Les fenêtres verrouillées, dessinées sur l'écran du portable et sur un
 /// écran 2560 × 1600 à l'échelle 2, en clair et en sombre : « Fichiers » et
 /// « Notes » (texte non enregistré gardé) ne montrent que leur bandeau.

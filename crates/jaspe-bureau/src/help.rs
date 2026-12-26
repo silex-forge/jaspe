@@ -125,7 +125,7 @@ impl HelpTexts {
                 ]),
                 Table("Bornes", &[
                     ("Lignes", "4 096 par document"),
-                    ("Verrouillage", "enregistré : fermé, à rouvrir ; non enregistré : gardé en mémoire, caché"),
+                    ("Verrouillage", "enregistré : fermé, à rouvrir ; non enregistré ou non confirmé : gardé en mémoire, caché"),
                 ]),
             ],
         },
@@ -542,7 +542,7 @@ mod tests {
     /// ni au clavier ni au reste.
     #[test]
     fn the_help_promises_only_what_is_true() {
-        assert!(all(NOTES, Level::Expert).contains("non enregistré : gardé en mémoire"));
+        assert!(all(NOTES, Level::Expert).contains("non confirmé : gardé en mémoire"));
         let settings = all(SETTINGS, Level::Novice);
         assert!(settings.contains("dix secondes"));
         assert!(!settings.contains("rien d'autre n'est à valider"));

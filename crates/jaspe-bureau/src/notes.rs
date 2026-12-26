@@ -49,7 +49,7 @@ pub(crate) const MIN: Size = Size::new(300, 260);
 pub(crate) const MAX_LINES: usize = 4096;
 
 const UNTITLED: &str = "Sans titre";
-/// Ni « enregistré » ni « pas enregistré » : le document reste modifié.
+/// Ni « enregistré » ni « pas enregistré » ([`Kept::Unsure`]).
 const UNCONFIRMED: &str = "Enregistrement non confirmé : il a peut-être eu lieu. Vérifiez le fichier avant de recommencer.";
 const NO_SERVICE: &str = "Aucun service de fichiers : le texte reste dans cette fenêtre.";
 
@@ -82,6 +82,45 @@ enum After {
     Open,
 }
 
+/// Où en est le document par rapport à son fichier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kept {
+    /// Le fichier porte ce texte.
+    Saved,
+    /// Le texte a changé depuis son fichier.
+    Changed,
+    /// Écrit sans réponse : le fichier porte peut-être ce texte. Reste vrai
+    /// jusqu'à un enregistrement réussi ou une modification.
+    Unsure,
+}
+
+impl Kept {
+    /// La marque à côté du nom.
+    const fn mark(self) -> &'static str {
+        match self {
+            Self::Saved => "",
+            Self::Changed => " (modifié)",
+            Self::Unsure => " (non confirmé)",
+        }
+    }
+
+    /// Ce qui se lit à la place du texte, volume verrouillé (deux rangées :
+    /// la fenêtre est étroite).
+    const fn locked(self) -> &'static [&'static str] {
+        match self {
+            Self::Saved => &[],
+            Self::Changed => &[
+                "Votre texte non enregistré est gardé",
+                "en mémoire ; il revient au déverrouillage.",
+            ],
+            Self::Unsure => &[
+                "L'enregistrement n'est pas confirmé. Votre texte",
+                "est gardé en mémoire ; il revient au déverrouillage.",
+            ],
+        }
+    }
+}
+
 /// Le bloc-notes d'une fenêtre.
 pub(crate) struct Notes {
     files: Option<Rc<RefCell<dyn Files>>>,
@@ -103,8 +142,7 @@ pub(crate) struct Notes {
     lines: Vec<String>,
     /// Fichier du document.
     path: Option<String>,
-    /// Le document a changé depuis son fichier.
-    dirty: bool,
+    kept: Kept,
     mode: Mode,
     after: Option<After>,
     /// Titre de la fenêtre, tel que demandé au bureau.
@@ -112,16 +150,9 @@ pub(crate) struct Notes {
     /// Demandes au bureau, la plus ancienne en tête.
     asks: Vec<ClientRequest>,
     /// Le volume est verrouillé : le document n'est plus montré (sa mémoire
-    /// n'est gardée que s'il est modifié et pas enregistré).
+    /// n'est gardée que s'il est à enregistrer).
     locked: bool,
 }
-
-/// Ce que dit « Notes » d'un texte non enregistré quand le volume se
-/// verrouille (deux rangées : la fenêtre est étroite).
-const KEPT: [&str; 2] = [
-    "Votre texte non enregistré est gardé",
-    "en mémoire ; il revient au déverrouillage.",
-];
 
 /// Les lignes du document sont mises à zéro quand la fenêtre tombe.
 impl Drop for Notes {
@@ -187,7 +218,7 @@ impl Notes {
             status,
             lines: Vec::new(),
             path: None,
-            dirty: false,
+            kept: Kept::Saved,
             mode: Mode::Write,
             after: None,
             title: String::new(),
@@ -222,21 +253,21 @@ impl Notes {
         self.mark(ui);
     }
 
-    /// Le nom du document et la marque « (modifié) », dans la fenêtre et
+    /// Le nom du document et la marque de [`Kept::mark`], dans la fenêtre et
     /// dans son titre.
     fn mark(&mut self, ui: &mut Ui<'static, 'static>) {
         // Verrouillé : ni nom de fichier ni titre ne sont montrés.
         if self.locked {
             return;
         }
-        let mark = if self.dirty { " (modifié)" } else { "" };
+        let mark = self.kept.mark();
         let name = format!("{}{mark}", self.path.as_deref().unwrap_or(UNTITLED));
         set_label(ui, self.name, &name);
         // Dans la barre de titre, le nom du fichier sans son dossier ; un
         // document neuf et intact n'a pas de titre.
         let title = match &self.path {
             Some(path) => format!("{}{mark}", path.rsplit('/').next().unwrap_or(path)),
-            None if self.dirty => format!("{UNTITLED}{mark}"),
+            None if self.dirty() => format!("{UNTITLED}{mark}"),
             None => String::new(),
         };
         if title != self.title {
@@ -245,9 +276,14 @@ impl Notes {
         }
     }
 
+    /// Un texte à ne pas perdre : modifié, ou peut-être pas enregistré.
+    fn dirty(&self) -> bool {
+        self.kept != Kept::Saved
+    }
+
     /// Le document change : il est « modifié ».
     fn touch(&mut self, ui: &mut Ui<'static, 'static>, chosen: Option<usize>) {
-        self.dirty = true;
+        self.kept = Kept::Changed;
         self.show(ui, chosen);
     }
 
@@ -370,9 +406,15 @@ impl Notes {
         self.retool(ui, Mode::Confirm, "");
         self.say(
             ui,
-            match after {
-                After::Close => "Texte modifié : l'enregistrer avant de fermer ?",
-                After::Open => "Texte modifié : l'enregistrer avant d'en ouvrir un autre ?",
+            match (self.kept, after) {
+                (Kept::Unsure, After::Close) => {
+                    "Enregistrement non confirmé : enregistrer avant de fermer ?"
+                }
+                (Kept::Unsure, After::Open) => {
+                    "Enregistrement non confirmé : enregistrer avant d'en ouvrir un autre ?"
+                }
+                (_, After::Close) => "Texte modifié : l'enregistrer avant de fermer ?",
+                (_, After::Open) => "Texte modifié : l'enregistrer avant d'en ouvrir un autre ?",
             },
         );
     }
@@ -403,7 +445,7 @@ impl Notes {
 
     /// Ctrl+O ou l'outil : un texte modifié pose d'abord la question.
     fn open_other(&mut self, ui: &mut Ui<'static, 'static>) {
-        if self.dirty {
+        if self.dirty() {
             self.confirm(ui, After::Open);
         } else {
             self.after = None;
@@ -414,7 +456,7 @@ impl Notes {
     /// Le bureau veut fermer la fenêtre : `true` s'il n'y a rien à
     /// perdre ; sinon la question se pose et la fenêtre reste.
     pub(crate) fn closing(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
-        if !self.dirty {
+        if !self.dirty() {
             return true;
         }
         self.confirm(ui, After::Close);
@@ -457,7 +499,7 @@ impl Notes {
         }
         self.lines = text.lines().map(|l| l.replace('\t', "    ")).collect();
         self.path = Some(String::from(path));
-        self.dirty = false;
+        self.kept = Kept::Saved;
         self.show(ui, None);
         self.say(ui, &format!("« {path} » ouvert."));
         true
@@ -478,15 +520,20 @@ impl Notes {
         match self.with(|f| f.write(path, text.as_bytes())) {
             Ok(()) => {
                 self.path = Some(String::from(path));
-                self.dirty = false;
+                self.kept = Kept::Saved;
                 self.mark(ui);
                 self.say(ui, &format!("Enregistré dans « {path} »."));
                 true
             }
             Err(e) => {
                 // Le fichier peut être absent, vide ou inchangé : le
-                // document reste « modifié ».
-                self.dirty = true;
+                // document reste à enregistrer. Un refus ne tranche pas
+                // l'enregistrement incertain d'avant.
+                if e == FilesError::Unconfirmed {
+                    self.kept = Kept::Unsure;
+                } else if self.kept == Kept::Saved {
+                    self.kept = Kept::Changed;
+                }
                 self.mark(ui);
                 if e == FilesError::Unconfirmed {
                     self.say(ui, UNCONFIRMED);
@@ -615,14 +662,19 @@ impl Notes {
 }
 
 impl Notes {
+    /// Ce que la liste montre, volume verrouillé.
+    fn banner(&self) -> impl Iterator<Item = &'static str> {
+        core::iter::once(LOCKED).chain(self.kept.locked().iter().copied())
+    }
+
     /// Le volume se verrouille. Un document intact est effacé de la mémoire
-    /// (son chemin reste, pour le rouvrir). Un document modifié et pas
-    /// enregistré reste en mémoire, sans être montré : le bureau ne peut ni
+    /// (son chemin reste, pour le rouvrir). Un document modifié, ou
+    /// dont l'enregistrement n'est pas confirmé, reste en mémoire, sans être montré : le bureau ne peut ni
     /// l'enregistrer (le volume est fermé) ni le perdre sans le dire. Dans
     /// les deux cas le nom du fichier et le titre de la fenêtre disparaissent,
     /// la rangée du bas n'a plus de champ, et un bandeau le dit.
     fn forget(&mut self, ui: &mut Ui<'static, 'static>) {
-        if !self.dirty {
+        if !self.dirty() {
             for line in &mut self.lines {
                 wipe_string(line);
             }
@@ -636,10 +688,8 @@ impl Notes {
         (self.field, self.ok, self.choices) = (None, None, None);
         self.mode = Mode::Write;
         self.after = None;
-        let mut rows = alloc::vec![(String::from(LOCKED), None)];
-        if self.dirty {
-            rows.extend(KEPT.map(|line| (String::from(line), None)));
-        }
+        let rows = (self.banner()).map(|line| (String::from(line), None));
+        let rows = rows.collect();
         let _ = ui.update::<List, _>(self.list, |list, texts| {
             list.set_model(texts, Box::new(Rows { rows, icons: false }));
             list.select(None);
@@ -657,13 +707,16 @@ impl Notes {
     /// document intact est relu de son fichier.
     fn reopen(&mut self, ui: &mut Ui<'static, 'static>) {
         self.retool(ui, Mode::Write, "");
-        match (self.dirty, self.path.clone()) {
+        match (self.dirty(), self.path.clone()) {
             (false, Some(path)) => {
                 if !self.load(ui, &path) {
                     self.show(ui, None);
                 }
             }
             _ => self.show(ui, None),
+        }
+        if self.kept == Kept::Unsure {
+            self.say(ui, UNCONFIRMED);
         }
     }
 }
@@ -786,6 +839,17 @@ pub(crate) fn read(ui: &Ui<'static, 'static>, label: WidgetId) -> String {
     String::from(core::str::from_utf8(ui.texts().get(text).unwrap()).unwrap())
 }
 
+/// Tout ce que la fenêtre montre.
+#[cfg(test)]
+pub(crate) fn tree(ui: &mut Ui<'static, 'static>) -> String {
+    let mut work = ui.default_work();
+    ui.frame(jaspe_geom::Size::new(480, 360), &mut work)
+        .unwrap();
+    let mut out = String::new();
+    ui.write_tree(&mut out).unwrap();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,9 +866,36 @@ mod tests {
         app.lines.push(String::from("pain"));
         assert!(!app.store(&mut ui, "a.txt"));
         assert_eq!(read(&ui, app.status), UNCONFIRMED);
-        assert!(app.dirty);
+        assert!(app.dirty());
+        // Verrouillé puis rouvert : toujours ni fait ni manqué.
+        assert!(app.volume_locked(&mut ui, true));
+        let hidden = tree(&mut ui);
+        let banner = |app: &Notes| app.banner().collect::<Vec<_>>().join(" ");
+        assert_eq!(app.lines, ["pain"]);
+        assert!(!banner(&app).contains("non enregistré"));
+        assert!(banner(&app).contains("n'est pas confirmé"));
+        assert!(!hidden.contains("pain") && !hidden.contains("a.txt"));
+        assert!(app.volume_locked(&mut ui, false));
+        assert_eq!(read(&ui, app.status), UNCONFIRMED);
+        assert_eq!(app.lines, ["pain"]);
+        // Fermer pose la question, sans parler d'un texte modifié.
+        assert!(!app.closing(&mut ui));
+        assert!(read(&ui, app.status).contains("non confirmé"));
+        app.cancel(&mut ui);
+        // Un refus franc ne tranche pas l'enregistrement d'avant.
+        files.borrow_mut().set_locked(true);
+        assert!(!app.store(&mut ui, "a.txt"));
+        files.borrow_mut().set_locked(false);
+        app.volume_locked(&mut ui, true);
+        assert!(!banner(&app).contains("non enregistré"));
+        app.volume_locked(&mut ui, false);
+        // Modifié depuis, le texte n'est pas enregistré : cela se dit.
+        app.touch(&mut ui, None);
+        app.volume_locked(&mut ui, true);
+        assert!(banner(&app).contains("non enregistré"));
+        app.volume_locked(&mut ui, false);
         files.borrow_mut().set_unanswered(false);
         assert!(app.store(&mut ui, "a.txt"));
-        assert!(!app.dirty && read(&ui, app.status).starts_with("Enregistré"));
+        assert!(!app.dirty() && read(&ui, app.status).starts_with("Enregistré"));
     }
 }

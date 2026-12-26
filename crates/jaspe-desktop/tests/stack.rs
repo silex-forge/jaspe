@@ -3,8 +3,8 @@
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 use jaspe_desktop::{
-    CASCADE, FrameButton, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE, STRATE, Stack, TITLE_BAR,
-    WindowId, Zone,
+    CASCADE, FrameButton, Grip, KEEP, MAX_SIDE, MAX_WINDOWS, MIN_SIZE, STRATE, SYSTEM_WINDOWS,
+    Stack, TITLE_BAR, WindowId, Zone,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_testkit::Rng;
@@ -116,11 +116,23 @@ fn the_stack_is_bounded_and_ids_are_generational() {
     assert_eq!(s.len(), MAX_WINDOWS);
     // Une surface du système garde sa place : elle peut porter ce que
     // l'utilisateur doit lire.
-    let system = s
-        .open_fixed(Size::new(300, 200), Size::new(120, 80))
-        .expect("une place gardée");
+    let fixed = |s: &mut Stack| s.open_fixed(Size::new(300, 200), Size::new(120, 80));
+    let system: Vec<WindowId> = (0..SYSTEM_WINDOWS)
+        .map(|_| fixed(&mut s).expect("une place gardée"))
+        .collect();
+    assert_eq!(s.len(), MAX_WINDOWS + SYSTEM_WINDOWS);
+    assert!(fixed(&mut s).is_none());
     assert!(s.open(Size::new(300, 200), Size::new(120, 80)).is_none());
-    assert!(s.close(system));
+    // L'une détruite, sa place sert de nouveau à une surface du système, et
+    // à elle seule.
+    assert!(s.close(system[1]));
+    assert!(s.open(Size::new(300, 200), Size::new(120, 80)).is_none());
+    let again = fixed(&mut s).expect("la place rendue");
+    assert_eq!(again.slot(), system[1].slot());
+    assert_ne!(again, system[1]);
+    for id in [system[0], again, system[2], system[3]] {
+        assert!(s.close(id));
+    }
     let gone = ids[7];
     assert!(s.close(gone));
     assert!(!s.close(gone), "déjà fermée");

@@ -664,6 +664,10 @@ impl Explorer {
                 }
             }
             Err(CopyError::Files(e)) => self.refuse(ui, e),
+            Err(e @ CopyError::Leftover(cause)) => {
+                self.refresh(ui);
+                self.say(ui, &format!("{cause} {}", e.text()));
+            }
             Err(e) => self.say(ui, e.text()),
         }
     }
@@ -952,5 +956,31 @@ mod tests {
         app.delete(&mut ui);
         unsure(&app, &ui);
         assert!(app.entries.is_empty());
+    }
+
+    /// Une copie manquée dont le nettoyage reste sans réponse : la cause et
+    /// le reste possible se lisent, et le dossier est relu.
+    #[test]
+    fn a_copy_that_may_leave_something_says_so_and_reads_again() {
+        let mut fs = MemoryFiles::new();
+        fs.create_dir("photos").unwrap();
+        fs.write("photos/a", b"a").unwrap();
+        let mut fs = crate::ops::tests::Limited::new(fs, 1);
+        fs.cleanup = Some(FilesError::Unconfirmed);
+        let mut ui = bench();
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        let clip = Clip {
+            cut: false,
+            path: String::from("photos"),
+        };
+        let slots = (OpenSlot::default(), Rc::new(RefCell::new(Some(clip))));
+        let files = Rc::new(RefCell::new(fs));
+        let mut app = Explorer::open(&mut ui, files, None, slots, &atlas).unwrap();
+        assert_eq!(app.entries.len(), 1);
+        app.paste(&mut ui);
+        let said = crate::notes::read(&ui, app.status);
+        assert!(said.contains(FilesError::QuotaExceeded.text()), "{said}");
+        assert!(said.contains("reste"), "{said}");
+        assert_eq!(app.entries.len(), 2, "le reste est dans la liste");
     }
 }

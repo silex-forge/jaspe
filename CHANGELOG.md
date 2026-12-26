@@ -2,6 +2,14 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.82.1 — 2026-12-26 · « Ni fait ni manqué »
+
+Suites de la relecture de 0.82.0. L'interface publique ne change pas.
+
+- **Notes, enregistrement sans réponse** : l'incertitude est retenue jusqu'à un enregistrement réussi ou une modification. Le titre dit « (non confirmé) » ; volume verrouillé, la fenêtre dit que l'enregistrement n'est pas confirmé et que le texte est gardé, au lieu de « non enregistré » ; fermer ou ouvrir un autre fichier le rappelle.
+- **Fichiers, copie manquée** : si ce que la copie avait créé n'a peut-être pas été entièrement retiré, la cause s'affiche avec « Un reste de la copie a pu demeurer : vérifiez. », et le dossier est relu.
+- **Essais** : les seize groupes de la clé comparés dans leur ordre, les quatre places du système occupées puis reprises, la fenêtre d'une clé détruite puis rouverte, deux clés notées à la suite.
+
 ## 0.82.0 — 2026-12-26 · « Une clé à la fois »
 
 Sujet sensible (clé de secours neuve). Suites de la relecture de l'assemblage. Version mineure : l'interface publique s'étend, et un `match` exhaustif sur `FilesError` a un cas de plus.

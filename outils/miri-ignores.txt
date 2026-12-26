@@ -613,3 +613,5 @@ jaspe-bureau --lib apps::tests::a_closed_desktop_starts_no_program
 jaspe-bureau --test=deverrouillage locking_an_unprotected_volume_opens_a_window_that_says_so
 # Ignoré sous Miri seulement — 65 fenêtres sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::a_new_key_waiting_to_be_noted_is_never_replaced parcourt le même refus
 jaspe-bureau --test=deverrouillage a_new_key_brings_its_window_back_instead_of_another
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, comparé à une image ; sur l'hôte ; sous Miri, notes::tests::a_save_without_an_answer_is_said_unconfirmed parcourt les mêmes phrases
+jaspe-bureau --test=verrouillage an_unconfirmed_save_is_not_called_unsaved_once_locked

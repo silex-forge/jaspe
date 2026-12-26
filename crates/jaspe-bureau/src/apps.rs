@@ -251,9 +251,6 @@ pub(crate) struct BuiltIn {
     /// le bureau : demandes en attente (réveil tout de suite), réponses
     /// attendues (relevées toutes les 50 ms) et l'heure.
     wake: unlock::Wake,
-    /// La demande de phrase est à ouvrir : le service des clés, muet, est
-    /// revenu, et le volume est resté fermé.
-    prompt: bool,
     /// Heure (ms) où une fenêtre voulue par le bureau peut être retentée.
     wanted_at: u64,
     /// Heure (ms) du dernier relevé de l'état des clés.
@@ -296,7 +293,6 @@ impl BuiltIn {
             },
             follower,
             watchers: Rc::new(Cell::new(0)),
-            prompt: false,
             wanted_at: 0,
             keys_polled_at: None,
             tip_wait: Rc::default(),
@@ -847,8 +843,11 @@ impl Shell for BuiltIn {
             vault.observe(keys);
             self.keys_polled_at = Some(now);
             // Le service revient, le volume reste fermé : la phrase se demande.
-            self.prompt |= matches!(before, View::Silent(_))
-                && matches!(vault.view(), View::Asked(_) | View::Locked);
+            if matches!(before, View::Silent(_))
+                && matches!(vault.view(), View::Asked(_) | View::Locked)
+            {
+                self.wake.prompt.set(true);
+            }
         }
         Some(vault.closed())
     }
@@ -866,20 +865,20 @@ impl Shell for BuiltIn {
         self.wake.vault.borrow().closed()
     }
 
-    /// Une issue montrée quelque part (une clé neuve à noter) passe avant
-    /// toute autre opération de sécurité.
+    /// « Sécurité » redemandée : une issue à lire (une clé neuve à noter)
+    /// passe avant toute autre opération, dans sa fenêtre, qui est unique.
     fn instead(&mut self, app: usize) -> usize {
-        if app != SECURITY {
-            return app;
+        if app == SECURITY {
+            self.wake.vault.borrow_mut().nudge();
         }
-        self.wake.vault.borrow_mut().nudge().unwrap_or(app)
+        app
     }
 
     /// L'issue d'un changement que personne ne montre, ou la demande de
     /// phrase quand le service revient. Refusée (plus de place, plus de
     /// mémoire), l'issue est retentée au relevé suivant.
     fn wanted(&mut self) -> Option<usize> {
-        if core::mem::take(&mut self.prompt) {
+        if self.wake.prompt.take() {
             return Some(UNLOCK);
         }
         let now = self.clock.get().unwrap_or(0);

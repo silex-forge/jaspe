@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.82.2 — 2026-12-26 · « Verrouillé, la clé se cache »
+
+Sujet sensible (contournement du verrou). Suites de deux relectures. L'interface publique ne change pas.
+
+- **Une clé de secours neuve ne se lit plus sur un bureau verrouillé.** Verrouiller recouvrait seulement la fenêtre qui la montrait : Échap la découvrait, et elle ouvre le volume. Elle quitte maintenant l'écran dans le tour du verrouillage, fenêtre fermée et image effacée ; le coffre la garde et ne la rend à personne tant que le volume est fermé. Une clé qui arrive après le verrouillage attend aussi.
+- **Elle revient d'elle-même après la phrase**, identique, jusqu'à « Terminer ». La fenêtre le dit avant qu'on verrouille, aux trois niveaux, et prévient qu'éteindre la machine la perd.
+- **Première protection** : la clé s'affiche dans la fenêtre « Clé de secours », comme après une rotation, et non plus dans « Déverrouillage », qui reste libre pour la phrase.
+- **Essais** : la même histoire jouée avec deux clés différentes ; aucune image du bureau verrouillé ne dépend de la clé (Échap, Alt + Tab, lanceur, aide, croix), après une rotation, après une première protection, et toutes les fenêtres prises.
+
 ## 0.82.1 — 2026-12-26 · « Ni fait ni manqué »
 
 Suites de la relecture de 0.82.0. L'interface publique ne change pas.

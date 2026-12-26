@@ -88,8 +88,6 @@ pub(crate) enum Answer {
 #[derive(Clone, Copy, Debug)]
 struct Reader {
     owner: u32,
-    /// Le rang de son application.
-    rank: usize,
     /// Le numéro de l'issue montrée.
     issue: u64,
     /// L'utilisateur a demandé autre chose : elle insiste.
@@ -416,33 +414,41 @@ impl Vault {
         Some(answer)
     }
 
-    /// L'issue à lire.
+    /// L'issue à lire, si elle peut être montrée. **Le seul accès à une clé
+    /// neuve** : volume fermé, elle n'est rendue à personne ; elle revient
+    /// quand une phrase de la génération courante l'a rouvert.
     pub(crate) fn notice(&self) -> Option<&Notice> {
-        self.notice.as_ref().map(|(_, notice)| notice)
+        let (_, notice) = self.notice.as_ref()?;
+        let hidden = matches!(notice, Notice::Key(..)) && self.closed();
+        (!hidden).then_some(notice)
+    }
+
+    /// Une issue attend, montrable ou non : rien ne doit la remplacer.
+    pub(crate) const fn holds_notice(&self) -> bool {
+        self.notice.is_some()
     }
 
     /// Une issue attend, et aucune fenêtre ne la montre ni ne va l'apprendre.
-    pub(crate) const fn unread(&self) -> bool {
-        self.notice.is_some() && self.reader.is_none() && self.answer.is_none()
+    pub(crate) fn unread(&self) -> bool {
+        self.notice().is_some() && self.reader.is_none() && self.answer.is_none()
     }
 
-    /// La fenêtre `owner`, de l'application `rank`, montre l'issue.
-    pub(crate) fn read(&mut self, owner: u32, rank: usize) {
+    /// La fenêtre `owner` montre l'issue.
+    pub(crate) fn read(&mut self, owner: u32) {
         self.reader = self.notice.as_ref().map(|(issue, _)| Reader {
             owner,
-            rank,
             issue: *issue,
             nudged: false,
         });
     }
 
-    /// L'utilisateur demande une autre opération de sécurité : l'application
-    /// dont la fenêtre montre une issue, s'il y en a une, est à ramener
-    /// devant ; elle dira quoi faire ([`Vault::nudged`]).
-    pub(crate) fn nudge(&mut self) -> Option<usize> {
-        let reader = self.reader.as_mut()?;
-        reader.nudged = true;
-        Some(reader.rank)
+    /// L'utilisateur demande une autre opération de sécurité : la fenêtre qui
+    /// montre une issue, s'il y en a une, dira quoi faire
+    /// ([`Vault::nudged`]).
+    pub(crate) const fn nudge(&mut self) {
+        if let Some(reader) = self.reader.as_mut() {
+            reader.nudged = true;
+        }
     }
 
     /// La fenêtre `owner` doit-elle insister ? Une fois par demande.
@@ -575,11 +581,11 @@ mod tests {
         assert_eq!(change(&mut vault, 2), Some(Answer::Unread));
         assert_eq!(vault.take(2), None, "la réponse d'une autre");
         assert_eq!(vault.take(1), Some(Answer::Notice));
-        vault.read(1, 9);
+        vault.read(1);
         vault.acknowledge(2);
         assert!(kept(&vault), "seule sa fenêtre l'oublie");
         assert_eq!(renew(&mut vault, 2), Some(Answer::Unread));
-        assert_eq!(vault.nudge(), Some(9));
+        vault.nudge();
         assert!(!vault.nudged(2) && vault.nudged(1) && !vault.nudged(1));
         // Déverrouiller reste permis pendant qu'elle attend.
         vault.ask(&handle);
@@ -873,7 +879,7 @@ mod tests {
         vault.poll(&handle, Some(u64::MAX));
         assert_eq!(vault.take(1), Some(Answer::Notice));
         vault.leave(1);
-        vault.read(2, 9);
+        vault.read(2);
         vault.poll(&handle, Some(u64::MAX));
         vault.poll(&handle, Some(u64::MAX));
         // Pas encore vue : « Terminer » ne l'oublie pas.

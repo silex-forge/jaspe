@@ -11,7 +11,8 @@ use std::rc::Rc;
 
 use common::{Bench, pnm, setup_for};
 use jaspe_bureau::fake::{MemoryKeys, SAMPLE_RECOVERY};
-use jaspe_bureau::{KeyState, Keys, KeysError, Scale, Services, Session};
+use jaspe_bureau::{KeyState, Keys, KeysError, Outcome, Scale, Services, Session};
+use jaspe_desktop::FrameButton;
 use jaspe_geom::Size;
 use jaspe_testkit::assert_digest;
 use jaspe_theme::Theme;
@@ -99,8 +100,10 @@ fn choose(
 }
 
 fn settle(session: &mut Session<'static, 'static>, bench: &mut Bench) {
-    session.run(bench).unwrap();
-    session.run(bench).unwrap();
+    // Le troisième : une issue s'ouvre dans sa propre fenêtre.
+    for _ in 0..3 {
+        session.run(bench).unwrap();
+    }
 }
 
 /// Rang du dialogue « Sécurité », interne au bureau.
@@ -811,4 +814,214 @@ fn a_new_key_brings_its_window_back_instead_of_another() {
     if let Ok(path) = std::env::var("JASPE_CAPTURE") {
         std::fs::write(path, pnm(&bench.display).to_binary()).unwrap();
     }
+}
+
+/// Un service des clés dont la clé neuve est celle qu'on lui donne : ce qui
+/// change d'une clé à l'autre, à l'écran, vient de la clé.
+struct Keyed {
+    inner: MemoryKeys,
+    fresh: &'static str,
+}
+
+impl Keys for Keyed {
+    fn state(&mut self) -> Result<KeyState, KeysError> {
+        self.inner.state()
+    }
+    fn unlock(&mut self, phrase: &[u8]) -> Result<(), KeysError> {
+        self.inner.unlock(phrase)
+    }
+    fn unlock_with_recovery(&mut self, key: &[u8]) -> Result<(), KeysError> {
+        self.inner.unlock_with_recovery(key)
+    }
+    fn activate(&mut self, phrase: &[u8]) -> Result<Vec<u8>, KeysError> {
+        self.inner.activate(phrase)?;
+        Ok(self.fresh.as_bytes().to_vec())
+    }
+    fn new_recovery(&mut self, phrase: &[u8]) -> Result<(Vec<u8>, Outcome), KeysError> {
+        let (_, outcome) = self.inner.new_recovery(phrase)?;
+        Ok((self.fresh.as_bytes().to_vec(), outcome))
+    }
+    fn lock(&mut self) -> Result<(), KeysError> {
+        self.inner.lock()
+    }
+}
+
+fn click(bench: &mut Bench, x: i32, y: i32) {
+    bench.point_at(jaspe_geom::Point::new(x, y));
+    bench.button(true);
+    bench.button(false);
+}
+
+const SUPER: u8 = 0xE3;
+const ALT: u8 = 0xE2;
+const L: u8 = 0x0F;
+const H: u8 = 0x0B;
+
+/// Ce que l'écran a montré d'une clé neuve jusqu'à « Terminer », avec un
+/// verrouillage au milieu.
+struct Story {
+    /// La clé affichée, puis revenue après la phrase.
+    shown: [Vec<u32>; 2],
+    /// Chaque image du bureau verrouillé.
+    locked: Vec<Vec<u32>>,
+    /// L'image d'après « Terminer ».
+    done: Vec<u32>,
+}
+
+/// `rotation` : par Réglages › Sécurité ; sinon, première protection.
+/// `crowd` : fenêtres de Notes ouvertes pendant que la clé est affichée ; la
+/// confirmation d'arrêt s'ouvre alors aussi.
+fn story(fresh: &'static str, rotation: bool, crowd: usize) -> Story {
+    let screen = Size::new(1360, 768);
+    let inner = if rotation {
+        MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY)
+    } else {
+        MemoryKeys::clear()
+    };
+    let mut setup = setup_for(screen, Theme::Dark);
+    setup.autostart = &[];
+    let services = Services {
+        keys: Some(Rc::new(RefCell::new(Keyed { inner, fresh }))),
+        ..Services::default()
+    };
+    let mut session = jaspe_bureau::session_with(setup, services).unwrap();
+    let mut bench = Bench::sized(screen);
+    // Le temps passe : ce que le bureau rouvre de lui-même a son délai.
+    let turn = |session: &mut Session<'static, 'static>, bench: &mut Bench| {
+        for _ in 0..4 {
+            bench.time.now = bench.time.now.saturating_add(300);
+            session.run(bench).unwrap();
+        }
+        bench.display.data().to_vec()
+    };
+    turn(&mut session, &mut bench);
+    if rotation {
+        session.launch(jaspe_bureau::SETTINGS).unwrap().unwrap();
+        turn(&mut session, &mut bench);
+        click(&mut bench, 158, 410);
+        turn(&mut session, &mut bench);
+        click(&mut bench, 597, 248);
+        turn(&mut session, &mut bench);
+        bench.type_text(PHRASE);
+        bench.tap(ENTER);
+    } else {
+        choose(&mut session, &mut bench, PHRASE, PHRASE, true);
+    }
+    let first = turn(&mut session, &mut bench);
+    if crowd > 0 {
+        for _ in 0..crowd {
+            session.launch(jaspe_bureau::NOTES).unwrap();
+        }
+        session.launch(jaspe_bureau::UNLOCK + 1).unwrap().unwrap();
+        turn(&mut session, &mut bench);
+    }
+    let held = session.windows();
+    // Verrouillé : chaque image compte, celle du tour même comprise, puis
+    // tout ce qu'un passant peut toucher.
+    let mut locked = Vec::new();
+    bench.chord(&[SUPER], L);
+    session.run(&mut bench).unwrap();
+    locked.push(bench.display.data().to_vec());
+    assert_eq!(session.windows(), held, "la clé part, la phrase vient");
+    for (hold, key) in [
+        (None, ESCAPE),
+        (Some(ALT), TAB),
+        (None, ENTER),
+        (Some(SUPER), H),
+        (None, ESCAPE),
+        (None, SUPER),
+        (None, ESCAPE),
+        (None, SPACE),
+        (None, ESCAPE),
+        (Some(SUPER), L),
+    ] {
+        match hold {
+            Some(held) => bench.chord(&[held], key),
+            None => bench.tap(key),
+        }
+        locked.push(turn(&mut session, &mut bench));
+    }
+    // La croix du dialogue de phrase, puis de nouveau la phrase.
+    let front = session.desktop().seat().stack().focused().unwrap();
+    let cross = session
+        .desktop()
+        .seat()
+        .stack()
+        .button_rect(front, FrameButton::Close);
+    let cross = cross.unwrap();
+    click(&mut bench, cross.x0() + 8, cross.y0() + 8);
+    locked.push(turn(&mut session, &mut bench));
+    bench.chord(&[SUPER], L);
+    locked.push(turn(&mut session, &mut bench));
+    // La phrase : la clé revient d'elle-même.
+    enter(&mut session, &mut bench, PHRASE);
+    let again = turn(&mut session, &mut bench);
+    if let Ok(path) = std::env::var("JASPE_CAPTURE") {
+        std::fs::write(path, pnm(&bench.display).to_binary()).unwrap();
+    }
+    // Notée, « Terminer » : elle ne revient plus, même après un verrou.
+    bench.tap(SPACE);
+    tab(&mut bench, 1);
+    bench.tap(ENTER);
+    turn(&mut session, &mut bench);
+    bench.chord(&[SUPER], L);
+    turn(&mut session, &mut bench);
+    enter(&mut session, &mut bench, PHRASE);
+    let done = turn(&mut session, &mut bench);
+    Story {
+        shown: [first, again],
+        locked,
+        done,
+    }
+}
+
+/// Deux clés, la même histoire : tout ce qui diffère à l'écran vient de la
+/// clé. Elle s'affiche, revient après la phrase, et **aucun pixel** du bureau
+/// verrouillé n'en dépend, ni après « Terminer ».
+fn no_locked_pixel_tells_the_key(rotation: bool, crowd: usize) {
+    let a = story(
+        "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9-0123-4567-89AB-CDEF-FEDC-BA98-7654-3210",
+        rotation,
+        crowd,
+    );
+    let b = story(
+        "7777-1111-EEEE-4444-0000-8888-2222-9999-AAAA-3333-CCCC-5555-BBBB-6666-DDDD-FFFF",
+        rotation,
+        crowd,
+    );
+    for (i, (a, b)) in a.shown.iter().zip(&b.shown).enumerate() {
+        assert!(a != b, "la clé est affichée ({i})");
+    }
+    assert_eq!(a.locked.len(), b.locked.len());
+    for (i, (a, b)) in a.locked.iter().zip(&b.locked).enumerate() {
+        assert!(a == b, "image verrouillée {i} : elle dépend de la clé");
+    }
+    assert!(a.done == b.done, "« Terminer » l'a effacée");
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::a_locked_desktop_takes_the_key_away parcourt la même règle"
+)]
+fn a_locked_screen_never_shows_a_renewed_key() {
+    no_locked_pixel_tells_the_key(true, 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::a_locked_desktop_takes_the_key_away parcourt la même règle"
+)]
+fn a_locked_screen_never_shows_the_first_key() {
+    no_locked_pixel_tells_the_key(false, 0);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "66 fenêtres sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::a_locked_desktop_takes_the_key_away parcourt la même règle"
+)]
+fn a_locked_screen_never_shows_the_first_key_with_every_window_taken() {
+    no_locked_pixel_tells_the_key(false, jaspe_desktop::MAX_WINDOWS);
 }

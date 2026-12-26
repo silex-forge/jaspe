@@ -110,7 +110,8 @@ pub trait Client {
     /// (l'application ne montre rien du volume).
     ///
     /// Ne doit ni bloquer ni poser de question : le verrouillage n'attend
-    /// personne.
+    /// personne. Un [`ClientRequest::Close`] demandé ici ferme la fenêtre
+    /// dans le même tour, son tampon effacé.
     fn volume_locked(&mut self, _locked: bool, _buffer: &mut Surface, _look: Look) -> Rect {
         Rect::EMPTY
     }
@@ -1020,12 +1021,6 @@ impl<'f, 'a> Session<'f, 'a> {
 
     /// Un tour de l'application de `window` : `event`, ou rien de neuf.
     fn turn(&mut self, window: WindowId, event: Option<ClientEvent>) -> Result<(), DesktopError> {
-        let rank = self
-            .clients
-            .iter()
-            .find(|c| c.0 == window)
-            .and_then(|c| c.1);
-        let trusted = rank.is_some_and(|a| self.shell.system(a));
         let Some((_, _, client)) = self.clients.iter_mut().find(|c| c.0 == window) else {
             return Ok(());
         };
@@ -1043,6 +1038,26 @@ impl<'f, 'a> Session<'f, 'a> {
             Some(event) => client.event(event, buffer, look),
             None => client.poll(buffer, look),
         };
+        self.gather(window);
+        // Un tampon neuf est à montrer en entier, quoi qu'en dise
+        // l'application.
+        let damage = if matches!(event, Some(ClientEvent::Resized(_))) {
+            whole
+        } else {
+            drawn
+        };
+        self.desktop.damage_client(window, damage);
+        Ok(())
+    }
+
+    /// Range ce que l'application de `window` demande au bureau, selon ses
+    /// droits.
+    fn gather(&mut self, window: WindowId) {
+        let Some((_, rank, client)) = self.clients.iter_mut().find(|c| c.0 == window) else {
+            return;
+        };
+        let rank = *rank;
+        let trusted = rank.is_some_and(|a| self.shell.system(a));
         let mut asked = Vec::new();
         for _ in 0..MAX_ASKED {
             match client.request() {
@@ -1076,15 +1091,6 @@ impl<'f, 'a> Session<'f, 'a> {
                 | ClientRequest::VolumeLocked(_) => {}
             }
         }
-        // Un tampon neuf est à montrer en entier, quoi qu'en dise
-        // l'application.
-        let damage = if matches!(event, Some(ClientEvent::Resized(_))) {
-            whole
-        } else {
-            drawn
-        };
-        self.desktop.damage_client(window, damage);
-        Ok(())
     }
 
     /// Ce que le bureau demande : événements des applications, fermetures,
@@ -1240,6 +1246,15 @@ impl<'f, 'a> Session<'f, 'a> {
                 failed = Some(e);
             }
         }
+        // Une fenêtre qui n'a plus rien à montrer part maintenant, avant que
+        // la demande de phrase ne s'ouvre ou qu'une image ne soit montrée.
+        for window in core::mem::take(&mut self.closing) {
+            if let Err(e) = self.close(window)
+                && failed.is_none()
+            {
+                failed = Some(e);
+            }
+        }
         if locked {
             // Les aperçus du sélecteur portaient ces contenus : refaits (ou
             // effacés) dans ce tour, l'écran entier est recomposé.
@@ -1263,6 +1278,7 @@ impl<'f, 'a> Session<'f, 'a> {
         let buffer = self.desktop.buffer(window)?;
         let drawn = client.volume_locked(locked, buffer, look);
         self.desktop.damage_client(window, drawn);
+        self.gather(window);
         if locked && shows {
             // Dans le même tour : sans attendre que le client le demande.
             self.desktop.forget_window_title(window)?;

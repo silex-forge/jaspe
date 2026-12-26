@@ -291,6 +291,10 @@ impl Files for Refusing {
         self.spend()?;
         self.inner.create_file(path)
     }
+    fn create_with(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+        self.spend()?;
+        self.inner.create_with(path, data)
+    }
     fn create_dir(&mut self, path: &str) -> Result<(), FilesError> {
         self.spend()?;
         self.inner.create_dir(path)
@@ -305,13 +309,13 @@ impl Files for Refusing {
 }
 
 /// Quota épuisé ou volume en lecture seule en pleine copie : l'explorateur
-/// survit, défait ce qu'il a commencé, et le dit.
+/// survit, le nom voulu n'apparaît pas, et ce qui est resté se dit.
 #[test]
 #[cfg_attr(
     miri,
     ignore = "bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, ops::tests parcourt les copies, les noms de copie et l'historique"
 )]
-fn a_refused_copy_is_undone_and_the_explorer_lives() {
+fn a_refused_copy_never_shows_half_done_and_the_explorer_lives() {
     for (error, left) in [
         (FilesError::QuotaExceeded, 2),
         (FilesError::ReadOnly, 0),
@@ -335,6 +339,12 @@ fn a_refused_copy_is_undone_and_the_explorer_lives() {
             Err(FilesError::NotFound),
             "{error:?}"
         );
+        let work = svc.borrow_mut().stat("images/copie incomplète 0");
+        assert_eq!(work.is_ok(), left > 0, "{error:?}");
+        if let Ok(dir) = std::env::var("JASPE_SHOTS") {
+            let path = format!("{dir}/copie_{error:?}.ppm");
+            std::fs::write(path, pnm(&bench.display).to_binary()).unwrap();
+        }
         assert_eq!(session.windows(), 1);
     }
 }

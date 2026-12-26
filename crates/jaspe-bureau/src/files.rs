@@ -158,13 +158,37 @@ pub trait Files {
     /// [`FilesError::Full`], ou tout autre refus du service.
     fn create_file(&mut self, path: &str) -> Result<(), FilesError>;
 
+    /// Crée le fichier `path` avec le contenu `data`, d'un coup, **sans
+    /// jamais remplacer** : un nom déjà pris, même à l'instant, est refusé et
+    /// rien de ce qu'il désigne ne change. C'est au service de le garantir :
+    /// un [`Files::stat`] suivi d'un [`Files::write`] ne suffit pas, un autre
+    /// programme peut passer entre les deux.
+    ///
+    /// Après un refus, sauf [`FilesError::Unconfirmed`], rien n'a été créé.
+    ///
+    /// Par défaut : refusé. Rien dans ce trait ne permet de le faire sans
+    /// risque, un fichier créé vide puis écrit pouvant être celui d'un autre
+    /// entre les deux.
+    ///
+    /// # Errors
+    /// [`FilesError::Exists`], [`FilesError::Unavailable`] (par défaut), ou
+    /// celles de [`Files::write`].
+    fn create_with(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+        let _ = (path, data);
+        Err(FilesError::Unavailable)
+    }
+
     /// Crée le dossier vide `path`.
     ///
     /// # Errors
     /// Celles de [`Files::create_file`].
     fn create_dir(&mut self, path: &str) -> Result<(), FilesError>;
 
-    /// Renomme ou déplace `from` en `to`, sans rien écraser.
+    /// Renomme ou déplace `from` en `to`, sans rien écraser : si `to` est
+    /// pris au moment où le service renomme, il refuse. Regarder d'abord,
+    /// renommer ensuite, ne suffit pas. Un dossier dont un descendant aurait un
+    /// chemin de plus de [`MAX_PATH`] octets est refusé de même
+    /// ([`FilesError::BadName`]).
     ///
     /// # Errors
     /// [`FilesError::NotFound`], [`FilesError::Exists`], ou tout autre

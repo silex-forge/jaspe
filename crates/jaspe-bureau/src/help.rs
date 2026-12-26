@@ -168,6 +168,7 @@ impl HelpTexts {
                     ("Dossier", "1 024 entrées"),
                     ("Déplacement", "renommage, sans borne de taille"),
                     ("Nom pris", "copie : « (copie) » ; déplacement : refus"),
+                    ("Copie manquée", "reste sous « copie incomplète N », jamais supprimée d'office"),
                 ]),
             ],
         },

@@ -39,7 +39,7 @@ use crate::files::{
     FileKind, Files, FilesError, MAX_ENTRIES, Meta, join, read_start, size_text, split, text_of,
     valid_name,
 };
-use crate::ops::{CopyError, History, copy_tree, free_name, is_hidden, is_inside, parent};
+use crate::ops::{CopyError, Failed, History, Left, copy_to, is_hidden, is_inside, parent};
 
 /// Zone cliente que « Fichiers » demande.
 pub(crate) const SIZE: Size = Size::new(480, 400);
@@ -625,7 +625,7 @@ impl Explorer {
     }
 
     /// Ctrl+V : déplace ou copie ce qui a été retenu dans le dossier
-    /// montré. Rien n'est jamais écrasé ; un échec défait la copie.
+    /// montré. Rien n'est jamais écrasé ni supprimé.
     fn paste(&mut self, ui: &mut Ui<'static, 'static>) {
         if self.view.is_some() {
             self.say(ui, READING);
@@ -643,7 +643,7 @@ impl Explorer {
             return;
         }
         let outcome = if clip.cut {
-            self.move_here(&clip.path, &dir, &name)
+            (self.move_here(&clip.path, &dir, &name)).map_err(Failed::from)
         } else {
             self.copy_here(&clip.path, &dir, &name)
         };
@@ -663,12 +663,13 @@ impl Explorer {
                     Err(e) => self.refuse(ui, e),
                 }
             }
-            Err(CopyError::Files(e)) => self.refuse(ui, e),
-            Err(e @ CopyError::Leftover(cause)) => {
-                self.refresh(ui);
-                self.say(ui, &format!("{cause} {}", e.text()));
+            Err(failed) => {
+                // Ce qui reste d'une copie manquée se voit dans la liste.
+                if failed.left != Left::Nothing || matches!(failed.cause, CopyError::Files(_)) {
+                    self.refresh(ui);
+                }
+                self.say(ui, &failed.text());
             }
-            Err(e) => self.say(ui, e.text()),
         }
     }
 
@@ -684,15 +685,12 @@ impl Explorer {
 
     /// Copie `from` dans `dir`, sous `name` ou, s'il est pris, sous un nom
     /// de copie.
-    fn copy_here(&self, from: &str, dir: &str, name: &str) -> Result<String, CopyError> {
-        let new = self.with(|f| free_name(f, dir, name))?;
-        let to = join(dir, &new)?;
+    fn copy_here(&self, from: &str, dir: &str, name: &str) -> Result<String, Failed> {
         let mut files = self
             .files
             .try_borrow_mut()
-            .map_err(|_| CopyError::Files(FilesError::Unavailable))?;
-        copy_tree(&mut *files, from, &to)?;
-        Ok(new)
+            .map_err(|_| FilesError::Unavailable)?;
+        copy_to(&mut *files, from, dir, name)
     }
 
     /// Entrée : ouvre le dossier choisi, lit le fichier choisi.
@@ -958,15 +956,14 @@ mod tests {
         assert!(app.entries.is_empty());
     }
 
-    /// Une copie manquée dont le nettoyage reste sans réponse : la cause et
-    /// le reste possible se lisent, et le dossier est relu.
+    /// Une copie manquée : la cause et l'endroit où elle est restée se
+    /// lisent, et la liste relue la montre.
     #[test]
-    fn a_copy_that_may_leave_something_says_so_and_reads_again() {
+    fn a_failed_copy_says_where_it_was_left_and_reads_again() {
         let mut fs = MemoryFiles::new();
         fs.create_dir("photos").unwrap();
         fs.write("photos/a", b"a").unwrap();
-        let mut fs = crate::ops::tests::Limited::new(fs, 1);
-        fs.cleanup = Some(FilesError::Unconfirmed);
+        let fs = crate::ops::tests::Limited::new(fs, 1);
         let mut ui = bench();
         let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
         let clip = Clip {
@@ -980,7 +977,7 @@ mod tests {
         app.paste(&mut ui);
         let said = crate::notes::read(&ui, app.status);
         assert!(said.contains(FilesError::QuotaExceeded.text()), "{said}");
-        assert!(said.contains("reste"), "{said}");
-        assert_eq!(app.entries.len(), 2, "le reste est dans la liste");
+        assert!(said.contains("laissée dans « copie incomplète 0 »"));
+        assert!(app.entries.iter().any(|e| e.name == "copie incomplète 0"));
     }
 }

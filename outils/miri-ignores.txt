@@ -349,7 +349,7 @@ jaspe-bureau --test=explorateur copy_and_paste_make_a_copy_beside_or_elsewhere
 jaspe-bureau --test=explorateur cut_and_paste_move_without_overwriting
 jaspe-bureau --test=explorateur alt_arrows_walk_the_history
 jaspe-bureau --test=explorateur hidden_files_are_shown_on_demand
-jaspe-bureau --test=explorateur a_refused_copy_is_undone_and_the_explorer_lives
+jaspe-bureau --test=explorateur a_refused_copy_never_shows_half_done_and_the_explorer_lives
 # Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (jaspe-desktop) parcourt la même composition
 jaspe-bureau --test=explorateur the_explorer_is_drawn_on_both_screens
 # Ignoré sous Miri seulement — bureau complet en 1360 × 768 et 2560 × 1600, comparé à des images ; sur l'hôte ; sous Miri, jaspe-ui et jaspe-widgets parcourent l'infobulle
@@ -628,3 +628,5 @@ jaspe-bureau --test=deverrouillage powering_off_warns_about_a_renewed_key
 jaspe-bureau --test=deverrouillage powering_off_warns_about_a_first_key
 # Ignoré sous Miri seulement — bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question parcourt la même règle
 jaspe-bureau --test=deverrouillage a_refused_power_off_keeps_the_key_and_warns_again
+# Ignoré sous Miri seulement — chaque appel, chaque objet et chaque panne d'un arbre, 344 s sous Miri ; sur l'hôte ; sous Miri, ops::tests::a_substituted_file_is_never_lost et ops::tests::nothing_is_lost_on_a_service_that_cannot_create_whole parcourent les mêmes chemins
+jaspe-bureau --lib ops::tests::a_substituted_piece_of_a_tree_is_never_lost

@@ -2,6 +2,18 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.83.0 — 2026-12-26 · « Chacun ses fichiers »
+
+Sujet sensible (perte de données). L'interface publique grandit : `Files::create_with`, refusée par défaut. **Le pont vers le service des fichiers doit l'écrire**, sans quoi Fichiers ne copie plus que des dossiers sans fichier.
+
+- **Coller une copie dans Fichiers n'écrase plus un fichier apparu entre-temps.** Entre le choix d'un nom libre et l'écriture, un autre programme (un shell, par exemple) pouvait prendre ce nom : la copie remplaçait son fichier.
+- **La copie se prépare à part**, dans « copie incomplète 0 » (ou un numéro suivant, jusqu'à 63), créé pour elle, puis prend son nom d'un seul geste quand elle est entière. Un nom pris au dernier moment : le suivant, huit fois au plus. Sous le nom voulu, une copie est entière ou absente.
+- **Une copie manquée ne supprime plus rien.** Elle pouvait effacer le fichier d'un autre programme. Elle reste maintenant où elle est, et le message le dit : « Copie incomplète laissée dans « copie incomplète 0 ». ». À supprimer à la main.
+- **Refus avant de commencer** : fichier trop gros, trop d'éléments, chemin trop long, trop de copies incomplètes déjà là. Chacun a sa phrase.
+- **Copier un dossier laisse de côté les copies incomplètes** qu'il contient. Tout élément nommé « copie incomplète » suivi d'un nombre est tenu pour tel.
+- **Déplacer** n'écrasait déjà rien : un essai le garde.
+- **Limites** : un programme qui écrit dans la copie en préparation, ou la remplace, peut voir son contenu installé sous le nom voulu (il n'est ni effacé ni écrasé), ou faire échouer la copie. Le dossier de destination doit laisser 21 octets de chemin au nom de travail. Le détail est dans `docs/interface-bureau.md`.
+
 ## 0.82.4 — 2026-12-26 · « À sa propre mesure »
 
 Rien ne change pour l'utilisateur : seuls des essais sont revus.

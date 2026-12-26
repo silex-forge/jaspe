@@ -6,7 +6,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::files::{FileKind, Files, FilesError, Meta, split, valid_path};
+use crate::files::{FileKind, Files, FilesError, MAX_PATH, Meta, split, valid_path};
 use crate::inventory::{Inventory, Section};
 
 /// Place d'un [`MemoryFiles::new`] : octets des contenus et des noms.
@@ -280,6 +280,12 @@ impl Files for MemoryFiles {
         self.told(done)
     }
 
+    fn create_with(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+        self.ready()?;
+        let done = self.create(path, Node::File(data.to_vec()));
+        self.told(done)
+    }
+
     fn create_dir(&mut self, path: &str) -> Result<(), FilesError> {
         self.ready()?;
         let done = self.create(path, Node::Dir);
@@ -300,8 +306,13 @@ impl Files for MemoryFiles {
         }
         let (parent, name) = split(to);
         self.dir(parent)?;
-        self.charge(name.len(), split(from).1.len())?;
         let mut moved = self.under(from);
+        let longest = moved.iter().map(String::len).max().unwrap_or(0);
+        let grown = longest.saturating_sub(from.len()).saturating_add(to.len());
+        if grown > MAX_PATH {
+            return Err(FilesError::BadName);
+        }
+        self.charge(name.len(), split(from).1.len())?;
         moved.push(String::from(from));
         for old in moved {
             if let Some(node) = self.nodes.remove(&old) {

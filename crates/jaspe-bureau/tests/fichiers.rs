@@ -115,6 +115,11 @@ fn the_memory_files_keep_the_rules_of_a_file_system() {
     assert_eq!(fs.read("rien", 0, &mut buf), Err(FilesError::NotFound));
     // Refus.
     assert_eq!(fs.create_dir("docs"), Err(FilesError::Exists));
+    for taken in ["docs/a.txt", "docs"] {
+        let before = fs.used();
+        assert_eq!(fs.create_with(taken, b"neuf"), Err(FilesError::Exists));
+        assert_eq!(fs.used(), before, "rien n'a changé");
+    }
     assert_eq!(fs.create_file("docs/a.txt"), Err(FilesError::Exists));
     assert_eq!(fs.create_file("rien/a"), Err(FilesError::NotFound));
     assert_eq!(fs.create_file("zeta/a"), Err(FilesError::NotDir));
@@ -136,6 +141,10 @@ fn the_memory_files_keep_the_rules_of_a_file_system() {
     assert_eq!(fs.rename("rien", "x"), Err(FilesError::NotFound));
     assert_eq!(fs.rename("zeta", "rien/x"), Err(FilesError::NotFound));
     assert_eq!(fs.rename("docs", "docs/sous/x"), Err(FilesError::BadName));
+    // Un descendant n'aurait plus de chemin valide : rien ne bouge.
+    let long = "l".repeat(250);
+    assert_eq!(fs.rename("docs", &long), Err(FilesError::BadName));
+    assert!(fs.stat("docs/a.txt").is_ok() && fs.stat(&long).is_err());
     fs.rename("docs/a.txt", "alpha").unwrap();
     assert_eq!(fs.stat("alpha"), Ok(file(7)));
     assert_eq!(fs.stat("docs/a.txt"), Err(FilesError::NotFound));
@@ -466,6 +475,9 @@ impl Files for Mortal {
     }
     fn create_file(&mut self, path: &str) -> Result<(), FilesError> {
         self.alive()?.create_file(path)
+    }
+    fn create_with(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+        self.alive()?.create_with(path, data)
     }
     fn create_dir(&mut self, path: &str) -> Result<(), FilesError> {
         self.alive()?.create_dir(path)

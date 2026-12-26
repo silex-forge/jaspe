@@ -2,6 +2,13 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.82.4 — 2026-12-26 · « À sa propre mesure »
+
+Rien ne change pour l'utilisateur : seuls des essais sont revus.
+
+- **Redécoupage de l'historique du Terminal** : deux essais le bornaient en millisecondes, et l'un échouait sur une machine plus lente. Mesuré à 0.81.4 et à 0.82.3, il coûte la même chose (10 000 lignes courtes, médianes : 76 ms aux deux versions sans optimisation, 8 et 9 ms avec, dans la dispersion des passes).
+- Ils le comparent maintenant à une simple copie des mêmes lignes, chronométrée dans le même essai : moins de deux fois son coût ordinaire. Une charge extérieure ralentit les deux. Un parcours de tout l'historique à chaque ligne, ou trois copies de trop par ligne, font échouer l'essai des lignes courtes.
+
 ## 0.82.3 — 2026-12-26 · « Pas sans la clé »
 
 Suite de la relecture de 0.82.2. L'interface publique ne change pas.

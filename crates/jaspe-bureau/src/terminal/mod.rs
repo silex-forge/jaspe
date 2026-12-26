@@ -1855,23 +1855,32 @@ mod tests {
         assert!(w.written().is_empty());
     }
 
+    fn a_notch_is_a_notch(settings: &[u8]) {
+        for &lines in settings {
+            let mut w = Win::new(30);
+            w.t = w.t.with_wheel(Rc::new(cell::Cell::new(lines)));
+            let notch = i32::from(lines).saturating_mul(jaspe_desktop::WHEEL_LINE);
+            w.wheel(notch.saturating_neg());
+            assert_eq!(w.first(), std::format!("l{}", 27u8.saturating_sub(lines)));
+            w.shift(Key::End);
+            w.says("\x1b[?1000h\x1b[?1006h");
+            for _ in 0..2 {
+                w.wheel(notch.saturating_neg());
+                assert_eq!(w.written(), b"\x1b[<64;2;1M", "{lines} lignes");
+            }
+        }
+    }
+
     /// Un cran reste un cran pour le programme, quel que soit le nombre de
     /// lignes réglé ; seule la vue de l'historique suit le réglage.
     #[test]
     fn the_lines_per_notch_do_not_change_what_a_program_counts() {
-        for lines in [1u8, 3, 10] {
-            let mut w = Win::new(30);
-            w.t = w.t.with_wheel(Rc::new(cell::Cell::new(lines)));
-            let notch = i32::from(lines) * jaspe_desktop::WHEEL_LINE;
-            w.wheel(-notch);
-            assert_eq!(w.first(), std::format!("l{}", 27 - lines));
-            w.shift(Key::End);
-            w.says("\x1b[?1000h\x1b[?1006h");
-            for _ in 0..2 {
-                w.wheel(-notch);
-                assert_eq!(w.written(), b"\x1b[<64;2;1M", "{lines} lignes");
-            }
-        }
+        a_notch_is_a_notch(&[1, 3]);
+    }
+
+    #[test]
+    fn ten_lines_per_notch_are_still_one_notch_for_a_program() {
+        a_notch_is_a_notch(&[10]);
     }
 
     /// Verrouillé, le programme est fermé : rien n'en est lu, rien ne lui est
@@ -2292,12 +2301,15 @@ mod tests {
     #[test]
     fn only_the_last_title_waits() {
         let mut w = Win::new(0);
-        for i in 0..500 {
+        // Chaque tour efface tout le tampon de lecture, octet par octet :
+        // une dizaine de secondes sous Miri.
+        let turns = if cfg!(miri) { 3 } else { 500 };
+        for i in 1..=turns {
             w.says(&std::format!("\x1b]0;titre {i}\x07"));
         }
         assert_eq!(
             w.t.request(),
-            Some(ClientRequest::Title("titre 499".into()))
+            Some(ClientRequest::Title(std::format!("titre {turns}")))
         );
         assert_eq!(w.t.request(), None);
     }

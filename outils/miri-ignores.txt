@@ -479,6 +479,8 @@ réduit crates/jaspe-widgets/tests/switcher.rs 7
 réduit crates/jaspe-widgets/tests/tabs.rs 1
 réduit crates/jaspe-widgets/tests/toolbar.rs 1
 réduit crates/jaspe-widgets/tests/widgets.rs 2
+# Réduit sous Miri — only_the_last_title_waits : 3 titres au lieu de 500. Chaque tour efface les 64 Kio du tampon de lecture octet par octet (une dizaine de secondes sous Miri) ; réduit et non scindé, car la propriété est la même dès le deuxième titre
+réduit crates/jaspe-bureau/src/terminal/mod.rs 1
 # Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop et jaspe-widgets parcourent l'effacement et la liste
 jaspe-bureau --test=verrouillage an_unsaved_text_is_hidden_and_wiped_from_the_screen_but_kept_for_the_unlock
 # Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600, polices et atlas entiers ; sur l'hôte ; sous Miri, jaspe-desktop et jaspe-widgets parcourent l'effacement et la liste

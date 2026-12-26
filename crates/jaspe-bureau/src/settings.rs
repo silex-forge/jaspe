@@ -2818,10 +2818,22 @@ mod tests {
         assert!(!shows(&app, POINTER_ACCELERATION));
     }
 
-    /// La recherche trouve les nouveaux panneaux par leurs mots.
+    fn search_reaches(words: &[(&str, Category)]) {
+        for &(query, category) in words {
+            assert!(
+                targets(query, Level::Expert, |_| State::Initial)
+                    .iter()
+                    .any(|t| t.category() == category),
+                "« {query} »"
+            );
+        }
+    }
+
+    /// La recherche trouve les nouveaux panneaux par leurs mots (en deux
+    /// essais : ensemble, ils dépassent le plafond d'un essai sous Miri).
     #[test]
     fn search_reaches_every_new_panel() {
-        for (query, category) in [
+        search_reaches(&[
             ("wifi", Category::Network),
             ("résolution", Category::Display),
             ("qwerty", Category::Input),
@@ -2832,6 +2844,12 @@ mod tests {
             ("console", Category::Terminal),
             ("historique", Category::Terminal),
             ("clignot", Category::Terminal),
+        ]);
+    }
+
+    #[test]
+    fn search_reaches_the_panels_of_the_system() {
+        search_reaches(&[
             ("camera", Category::Privacy),
             ("mot de passe", Category::Users),
             ("clé de secours", Category::Security),
@@ -2840,14 +2858,7 @@ mod tests {
             ("disque", Category::Storage),
             ("mise a jour", Category::Updates),
             ("echelle", Category::Display),
-        ] {
-            assert!(
-                targets(query, Level::Expert, |_| State::Initial)
-                    .iter()
-                    .any(|t| t.category() == category),
-                "« {query} »"
-            );
-        }
+        ]);
     }
 
     /// Une valeur que `def` admet, autre que celle de départ.

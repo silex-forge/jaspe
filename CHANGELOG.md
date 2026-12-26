@@ -2,6 +2,14 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.81.3 — 2026-12-26 · « Miri à l'heure »
+
+Rien ne change pour l'utilisateur : seuls des essais et leur répartition bougent.
+
+- **Un essai débordait la CI** : `only_the_last_title_waits` compte une dizaine de secondes par titre sous Miri, car chaque tour efface tout le tampon de lecture ; il en envoyait 500. Il en envoie 3 sous Miri, toujours 500 sur l'hôte.
+- **Deux essais longs scindés**, sans rien perdre de ce qu'ils couvrent : les mots de la recherche des Réglages, les lignes par cran de la molette.
+- **Durées sous Miri mesurées à nouveau** pour `jaspe-bureau`, `jaspe-vt` et `jaspe-desktop` ; les vingt tranches sont rééquilibrées.
+
 ## 0.81.2 — 2026-12-26 · « Dire ce qui est vrai »
 
 Sujet sensible (demandes aux clés, mémoire bornée). Suites de la relecture de 0.81.1.

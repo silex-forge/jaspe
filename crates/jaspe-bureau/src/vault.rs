@@ -428,6 +428,15 @@ impl Vault {
         self.notice.is_some()
     }
 
+    /// Une clé de secours neuve n'est pas notée, montrable ou non : ce que le
+    /// disque a fait de l'ancienne. Jamais la clé.
+    pub(crate) const fn unsaved_key(&self) -> Option<Outcome> {
+        match self.notice {
+            Some((_, Notice::Key(_, outcome))) => Some(outcome),
+            _ => None,
+        }
+    }
+
     /// Une issue attend, et aucune fenêtre ne la montre ni ne va l'apprendre.
     pub(crate) fn unread(&self) -> bool {
         self.notice().is_some() && self.reader.is_none() && self.answer.is_none()
@@ -531,9 +540,9 @@ fn answer(job: Job, reply: KeysReply) -> Result<KeysReply, KeysError> {
 #[cfg(test)]
 impl Vault {
     /// Une clé de secours à montrer (essais de mise en page).
-    pub(crate) fn sample_key(&mut self) {
+    pub(crate) fn sample_key(&mut self, outcome: Outcome) {
         let key = crate::fake::SAMPLE_RECOVERY.as_bytes().to_vec();
-        self.notice = Some((0, Notice::Key(key, Outcome::Settled)));
+        self.notice = Some((0, Notice::Key(key, outcome)));
     }
 }
 

@@ -2,6 +2,15 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.82.3 — 2026-12-26 · « Pas sans la clé »
+
+Suite de la relecture de 0.82.2. L'interface publique ne change pas.
+
+- **Éteindre prévient quand une clé de secours neuve n'est pas notée**, bureau ouvert ou verrouillé. Elle n'existe qu'en mémoire : l'avis dit qu'elle sera perdue, que la phrase ouvrira toujours, et ce que vaut l'ancienne clé (plus rien, ou « peut-être encore » si le disque n'a pas confirmé la rotation). Aux trois niveaux, et sans jamais montrer la clé. « Revenir » a le clavier, Échap revient ; « Éteindre quand même » éteint.
+- **Bureau ouvert**, la fenêtre de la clé ne retient plus un arrêt confirmé ainsi. Si une autre application le retient, la clé est toujours là, et l'arrêt redemandé prévient de nouveau.
+- **Une clé qui arrive, ou qui est notée, pendant que la question est posée** : rien ne s'éteint sur l'ancienne question, elle se repose.
+- **Essais** : l'arrêt demandé après une rotation et après une première protection, bureau ouvert et verrouillé ; verrouillé, l'image de l'avis est la même pour deux clés différentes.
+
 ## 0.82.2 — 2026-12-26 · « Verrouillé, la clé se cache »
 
 Sujet sensible (contournement du verrou). Suites de deux relectures. L'interface publique ne change pas.

@@ -620,3 +620,11 @@ jaspe-bureau --test=deverrouillage a_locked_screen_never_shows_a_renewed_key
 jaspe-bureau --test=deverrouillage a_locked_screen_never_shows_the_first_key
 # Ignoré sous Miri seulement — 66 fenêtres sur 1360 × 768 ; sur l'hôte ; sous Miri, unlock::tests::a_locked_desktop_takes_the_key_away parcourt la même règle
 jaspe-bureau --test=deverrouillage a_locked_screen_never_shows_the_first_key_with_every_window_taken
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 et 2560 × 1600 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question bâtit le même avis, sans le comparer à une image
+jaspe-bureau --test=deverrouillage the_warning_matches_its_digests_in_both_sizes_and_both_themes
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question parcourt la même règle
+jaspe-bureau --test=deverrouillage powering_off_warns_about_a_renewed_key
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question parcourt la même règle
+jaspe-bureau --test=deverrouillage powering_off_warns_about_a_first_key
+# Ignoré sous Miri seulement — bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question parcourt la même règle
+jaspe-bureau --test=deverrouillage a_refused_power_off_keeps_the_key_and_warns_again

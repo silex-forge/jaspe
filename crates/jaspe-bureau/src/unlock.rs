@@ -262,6 +262,12 @@ pub(crate) struct Wake {
     pub(crate) reload: Rc<Cell<bool>>,
     /// Demander la phrase au prochain tour du bureau.
     pub(crate) prompt: Rc<Cell<bool>>,
+    /// L'arrêt est confirmé, clé neuve non notée comprise : sa fenêtre ne le
+    /// retient plus. Vrai le temps de consulter les fenêtres.
+    pub(crate) leaving: Rc<Cell<bool>>,
+    /// Reposer la question de l'arrêt au prochain tour du bureau : ce qu'elle
+    /// disait d'une clé neuve n'est plus vrai.
+    pub(crate) ask_again: Rc<Cell<bool>>,
     /// Phrases (ou clés de secours) fausses de suite : au bureau, pas à la
     /// fenêtre, pour que fermer et rouvrir la fenêtre ne remette rien à
     /// zéro. Une réussite le remet à zéro.
@@ -1488,7 +1494,8 @@ impl App for UnlockApp {
     }
 
     /// La clé de secours ne revient pas : la fenêtre reste tant qu'elle
-    /// n'est pas notée.
+    /// n'est pas notée, sauf pour un arrêt que l'utilisateur a confirmé en
+    /// sachant qu'il la perd.
     fn close(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
         // Une demande est partie : sa réponse (et son effet) ne se rappelle
         // pas ; la fenêtre attend qu'elle revienne.
@@ -1496,6 +1503,9 @@ impl App for UnlockApp {
             return false;
         }
         if self.screen.is_notice() {
+            if matches!(self.screen, Screen::Note(_)) && self.wake.leaving.get() {
+                return true;
+            }
             self.insist(ui);
             return false;
         }
@@ -2791,7 +2801,7 @@ pub(crate) mod tests {
             let mut b = bench(MemoryKeys::clear());
             b.wake.level.set(level);
             b.app.screen = Screen::Note(Outcome::Settled);
-            b.wake.vault.borrow_mut().sample_key();
+            b.wake.vault.borrow_mut().sample_key(Outcome::Settled);
             b.app.rebuild(&mut b.ui);
             let said = words(&b);
             assert!(said.contains("après") && said.contains("phrase"), "{said}");
@@ -2805,7 +2815,7 @@ pub(crate) mod tests {
         b.app.screen = screen;
         if matches!(screen, Screen::Note(_)) {
             assert!(!b.wake.vault.borrow().closed(), "verrouillé, pas de clé");
-            b.wake.vault.borrow_mut().sample_key();
+            b.wake.vault.borrow_mut().sample_key(Outcome::Settled);
         }
         b.app.rebuild(&mut b.ui);
         let mut work = b.ui.default_work();

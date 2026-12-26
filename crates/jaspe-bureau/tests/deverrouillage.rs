@@ -10,9 +10,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{Bench, pnm, setup_for};
-use jaspe_bureau::fake::{MemoryKeys, SAMPLE_RECOVERY};
+use jaspe_bureau::fake::{MemoryFiles, MemoryKeys, SAMPLE_RECOVERY};
 use jaspe_bureau::{KeyState, Keys, KeysError, Outcome, Scale, Services, Session};
-use jaspe_desktop::FrameButton;
+use jaspe_desktop::{FrameButton, Request};
 use jaspe_geom::Size;
 use jaspe_testkit::assert_digest;
 use jaspe_theme::Theme;
@@ -816,6 +816,11 @@ fn a_new_key_brings_its_window_back_instead_of_another() {
     }
 }
 
+const FIRST_KEY: &str =
+    "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9-0123-4567-89AB-CDEF-FEDC-BA98-7654-3210";
+const SECOND_KEY: &str =
+    "7777-1111-EEEE-4444-0000-8888-2222-9999-AAAA-3333-CCCC-5555-BBBB-6666-DDDD-FFFF";
+
 /// Un service des clés dont la clé neuve est celle qu'on lui donne : ce qui
 /// change d'une clé à l'autre, à l'écran, vient de la clé.
 struct Keyed {
@@ -868,45 +873,71 @@ struct Story {
     done: Vec<u32>,
 }
 
-/// `rotation` : par Réglages › Sécurité ; sinon, première protection.
-/// `crowd` : fenêtres de Notes ouvertes pendant que la clé est affichée ; la
-/// confirmation d'arrêt s'ouvre alors aussi.
-fn story(fresh: &'static str, rotation: bool, crowd: usize) -> Story {
-    let screen = Size::new(1360, 768);
-    let inner = if rotation {
+/// Quatre tours, le temps passant : ce que le bureau rouvre de lui-même a
+/// son délai.
+fn turn(session: &mut Session<'static, 'static>, bench: &mut Bench) -> Vec<u32> {
+    for _ in 0..4 {
+        bench.time.now = bench.time.now.saturating_add(300);
+        session.run(bench).unwrap();
+    }
+    bench.display.data().to_vec()
+}
+
+/// Un bureau dont la prochaine clé sera `fresh`. `protected` : volume déjà
+/// protégé, et ouvert ; sinon, en clair.
+fn desk_for(
+    fresh: &'static str,
+    protected: bool,
+    screen: Size,
+    scale: u8,
+    theme: Theme,
+) -> (Session<'static, 'static>, Bench) {
+    let inner = if protected {
         MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY)
     } else {
         MemoryKeys::clear()
     };
-    let mut setup = setup_for(screen, Theme::Dark);
+    let mut setup = setup_for(screen, theme);
+    setup.look.scale = Scale::new(scale);
     setup.autostart = &[];
     let services = Services {
         keys: Some(Rc::new(RefCell::new(Keyed { inner, fresh }))),
+        files: Some(Rc::new(RefCell::new(MemoryFiles::sample()))),
         ..Services::default()
     };
-    let mut session = jaspe_bureau::session_with(setup, services).unwrap();
-    let mut bench = Bench::sized(screen);
-    // Le temps passe : ce que le bureau rouvre de lui-même a son délai.
-    let turn = |session: &mut Session<'static, 'static>, bench: &mut Bench| {
-        for _ in 0..4 {
-            bench.time.now = bench.time.now.saturating_add(300);
-            session.run(bench).unwrap();
-        }
-        bench.display.data().to_vec()
-    };
+    let session = jaspe_bureau::session_with(setup, services).unwrap();
+    (session, Bench::dense(screen, Scale::new(scale)))
+}
+
+/// Une clé neuve, par Réglages › Sécurité.
+fn renew(session: &mut Session<'static, 'static>, bench: &mut Bench) {
+    session.launch(jaspe_bureau::SETTINGS).unwrap().unwrap();
+    turn(session, bench);
+    click(bench, 158, 410);
+    turn(session, bench);
+    click(bench, 597, 248);
+    turn(session, bench);
+    bench.type_text(PHRASE);
+    bench.tap(ENTER);
+}
+
+/// Un bureau qui montre la clé neuve `fresh`, pas encore notée.
+/// `rotation` : par Réglages › Sécurité ; sinon, première protection.
+fn fresh_key(fresh: &'static str, rotation: bool) -> (Session<'static, 'static>, Bench) {
+    let (mut session, mut bench) = desk_for(fresh, rotation, Size::new(1360, 768), 1, Theme::Dark);
     turn(&mut session, &mut bench);
     if rotation {
-        session.launch(jaspe_bureau::SETTINGS).unwrap().unwrap();
-        turn(&mut session, &mut bench);
-        click(&mut bench, 158, 410);
-        turn(&mut session, &mut bench);
-        click(&mut bench, 597, 248);
-        turn(&mut session, &mut bench);
-        bench.type_text(PHRASE);
-        bench.tap(ENTER);
+        renew(&mut session, &mut bench);
     } else {
         choose(&mut session, &mut bench, PHRASE, PHRASE, true);
     }
+    (session, bench)
+}
+
+/// `crowd` : fenêtres de Notes ouvertes pendant que la clé est affichée ; la
+/// confirmation d'arrêt s'ouvre alors aussi.
+fn story(fresh: &'static str, rotation: bool, crowd: usize) -> Story {
+    let (mut session, mut bench) = fresh_key(fresh, rotation);
     let first = turn(&mut session, &mut bench);
     if crowd > 0 {
         for _ in 0..crowd {
@@ -979,16 +1010,8 @@ fn story(fresh: &'static str, rotation: bool, crowd: usize) -> Story {
 /// clé. Elle s'affiche, revient après la phrase, et **aucun pixel** du bureau
 /// verrouillé n'en dépend, ni après « Terminer ».
 fn no_locked_pixel_tells_the_key(rotation: bool, crowd: usize) {
-    let a = story(
-        "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9-0123-4567-89AB-CDEF-FEDC-BA98-7654-3210",
-        rotation,
-        crowd,
-    );
-    let b = story(
-        "7777-1111-EEEE-4444-0000-8888-2222-9999-AAAA-3333-CCCC-5555-BBBB-6666-DDDD-FFFF",
-        rotation,
-        crowd,
-    );
+    let a = story(FIRST_KEY, rotation, crowd);
+    let b = story(SECOND_KEY, rotation, crowd);
     for (i, (a, b)) in a.shown.iter().zip(&b.shown).enumerate() {
         assert!(a != b, "la clé est affichée ({i})");
     }
@@ -1024,4 +1047,142 @@ fn a_locked_screen_never_shows_the_first_key() {
 )]
 fn a_locked_screen_never_shows_the_first_key_with_every_window_taken() {
     no_locked_pixel_tells_the_key(false, jaspe_desktop::MAX_WINDOWS);
+}
+
+const SHIFT: u8 = 0xE1;
+// Le clavier des essais est français : « q » y est la touche « a » en US.
+const Q: u8 = 0x04;
+
+/// Demande l'arrêt ; rend l'image et la hauteur de la fenêtre qui s'ouvre.
+fn ask_to_power_off(session: &mut Session<'static, 'static>, bench: &mut Bench) -> (Vec<u32>, u32) {
+    bench.chord(&[SUPER, SHIFT], Q);
+    let image = turn(session, bench);
+    let stack = session.desktop().seat().stack();
+    let front = stack.focused().unwrap();
+    (image, stack.client_rect(front).unwrap().height())
+}
+
+/// L'avis au pixel près, bureau verrouillé après une première protection.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 et 2560 × 1600 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question bâtit le même avis, sans le comparer à une image"
+)]
+fn the_warning_matches_its_digests_in_both_sizes_and_both_themes() {
+    for (screen, scale, label) in [
+        (Size::new(1360, 768), 1u8, "1360x768"),
+        (Size::new(2560, 1600), 2, "2560x1600"),
+    ] {
+        for (theme, suffix) in [(Theme::Light, "clair"), (Theme::Dark, "sombre")] {
+            let (mut session, mut bench) = desk_for(FIRST_KEY, false, screen, scale, theme);
+            turn(&mut session, &mut bench);
+            choose(&mut session, &mut bench, PHRASE, PHRASE, true);
+            turn(&mut session, &mut bench);
+            bench.chord(&[SUPER], L);
+            turn(&mut session, &mut bench);
+            ask_to_power_off(&mut session, &mut bench);
+            check(&format!("arret_{label}_cle_{suffix}"), &bench);
+        }
+    }
+}
+
+/// Une clé neuve n'est pas notée : l'arrêt prévient, « Revenir » a le
+/// clavier, et seul « Éteindre quand même » éteint. Rend l'image de l'avis.
+fn powering_off_warns(fresh: &'static str, rotation: bool, locked: bool) -> Vec<u32> {
+    let (mut session, mut bench) = fresh_key(fresh, rotation);
+    turn(&mut session, &mut bench);
+    if locked {
+        bench.chord(&[SUPER], L);
+        turn(&mut session, &mut bench);
+    }
+    let before = session.windows();
+    let (image, height) = ask_to_power_off(&mut session, &mut bench);
+    assert!(
+        height > 160,
+        "l'avis, pas la simple confirmation ({height})"
+    );
+    for back in [ENTER, ESCAPE] {
+        bench.tap(back);
+        turn(&mut session, &mut bench);
+        assert!(bench.requests.is_empty(), "« Revenir » n'éteint rien");
+        assert_eq!(session.windows(), before, "l'avis est parti, seul");
+        ask_to_power_off(&mut session, &mut bench);
+    }
+    tab(&mut bench, 1);
+    bench.tap(ENTER);
+    turn(&mut session, &mut bench);
+    assert_eq!(bench.requests, [Request::PowerOff], "quand même");
+    image
+}
+
+fn the_warning_tells_no_key(rotation: bool) {
+    powering_off_warns(FIRST_KEY, rotation, false);
+    let a = powering_off_warns(FIRST_KEY, rotation, true);
+    let b = powering_off_warns(SECOND_KEY, rotation, true);
+    assert!(a == b, "verrouillé, l'avis dépend de la clé");
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question parcourt la même règle"
+)]
+fn powering_off_warns_about_a_renewed_key() {
+    the_warning_tells_no_key(true);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question parcourt la même règle"
+)]
+fn powering_off_warns_about_a_first_key() {
+    the_warning_tells_no_key(false);
+}
+
+/// Un travail non enregistré retient encore l'arrêt : la clé n'est pas
+/// perdue, sa fenêtre refuse toujours de se fermer, et l'arrêt redemandé
+/// prévient de nouveau. Notée, la question redevient la simple.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, power::tests::a_key_not_written_down_changes_the_question parcourt la même règle"
+)]
+fn a_refused_power_off_keeps_the_key_and_warns_again() {
+    let (mut session, mut bench) = desk_for(FIRST_KEY, true, Size::new(1360, 768), 1, Theme::Dark);
+    turn(&mut session, &mut bench);
+    session.launch(jaspe_bureau::SETTINGS).unwrap().unwrap();
+    // Avant la clé : une surface du système garde le clavier.
+    session.launch(jaspe_bureau::NOTES).unwrap().unwrap();
+    bench.type_text("pas fini");
+    bench.tap(ENTER);
+    turn(&mut session, &mut bench);
+    renew(&mut session, &mut bench);
+    turn(&mut session, &mut bench);
+    let shown = session.desktop().seat().stack().focused().unwrap();
+    ask_to_power_off(&mut session, &mut bench);
+    tab(&mut bench, 1);
+    bench.tap(ENTER);
+    turn(&mut session, &mut bench);
+    assert!(bench.requests.is_empty(), "Notes retient l'arrêt");
+    // La clé est toujours là, et sa fenêtre ne se ferme pas d'un clic.
+    let cross = session
+        .desktop()
+        .seat()
+        .stack()
+        .button_rect(shown, FrameButton::Close);
+    let cross = cross.unwrap();
+    click(&mut bench, cross.x0() + 8, cross.y0() + 8);
+    turn(&mut session, &mut bench);
+    assert_eq!(session.windows(), 3, "Réglages, Notes et la clé");
+    assert!(ask_to_power_off(&mut session, &mut bench).1 > 160);
+    bench.tap(ESCAPE);
+    turn(&mut session, &mut bench);
+    // Notée : la question ordinaire.
+    bench.tap(SPACE);
+    tab(&mut bench, 1);
+    bench.tap(ENTER);
+    turn(&mut session, &mut bench);
+    assert_eq!(session.windows(), 2, "notée");
+    assert_eq!(ask_to_power_off(&mut session, &mut bench).1, 160);
 }

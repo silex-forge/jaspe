@@ -303,7 +303,7 @@ impl BuiltIn {
     /// Une réponse, des réglages à relire ou une issue à montrer attendent.
     fn soon(&self) -> bool {
         let vault = self.wake.vault.borrow();
-        vault.busy() || vault.unread() || self.wake.reload.get()
+        vault.busy() || vault.unread() || self.wake.reload.get() || self.wake.ask_again.get()
     }
 
     /// Ce que les infobulles des fenêtres partagent avec le bureau.
@@ -605,13 +605,14 @@ impl BuiltIn {
     /// La confirmation d'arrêt, surface du système.
     fn power(&self) -> Option<Launched> {
         let mut ui = self.system_ui().ok()?;
-        let app = power::PowerApp::open(&mut ui).ok()?;
+        let app = power::PowerApp::open(&mut ui, self.wake.clone()).ok()?;
+        let (size, min) = app.sizes();
         Some(Launched {
             app: String::from("Éteindre"),
             title: String::new(),
             icon: self.assets.atlas.id("power"),
-            size: power::SIZE,
-            min: power::MIN,
+            size,
+            min,
             client: Box::new(UiClient::new(ui, app).with_tips(self.tips())),
         })
     }
@@ -768,9 +769,8 @@ impl Shell for BuiltIn {
 
     /// « À propos », « Matériel » et « Réglages » n'ont rien à montrer
     /// deux fois ; « Notes » ouvre un document par fenêtre, « Fichiers » un
-    /// dossier. « Sécurité » n'est pas à instance unique : relancée pour un
-    /// autre écran (changer la phrase, puis une clé neuve), la fenêtre
-    /// existante resterait sur le premier, d'une autre hauteur.
+    /// dossier. « Sécurité » est unique elle aussi : sa fenêtre suit l'écran
+    /// demandé, ou l'issue à lire.
     fn single(&self, app: usize) -> bool {
         is_single(app)
     }
@@ -880,6 +880,9 @@ impl Shell for BuiltIn {
     fn wanted(&mut self) -> Option<usize> {
         if self.wake.prompt.take() {
             return Some(UNLOCK);
+        }
+        if self.wake.ask_again.take() {
+            return Some(POWER);
         }
         let now = self.clock.get().unwrap_or(0);
         if now < self.wanted_at || !self.wake.vault.borrow().unread() {
@@ -1592,7 +1595,7 @@ pub(crate) mod tests {
         let tiny = Size::new(160, 58);
         let desk = built_in();
         let mut power = desk.system_ui().unwrap();
-        power::PowerApp::open(&mut power).unwrap();
+        power::PowerApp::open(&mut power, desk.wake.clone()).unwrap();
         let keys = crate::fake::MemoryKeys::locked("pierre à feu", crate::fake::SAMPLE_RECOVERY);
         let mut phrase = desk.system_ui().unwrap();
         UnlockApp::open(

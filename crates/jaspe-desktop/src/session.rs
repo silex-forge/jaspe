@@ -139,9 +139,11 @@ pub enum ClientRequest {
     /// n'honore que d'une **surface du système** ([`Shell::system`]) ; une
     /// application ordinaire qui le demande n'est pas écoutée.
     PowerOff,
-    /// Le volume se verrouille (`true`) ou s'ouvre (`false`) : le bureau
-    /// le dit à toutes les applications ([`Client::volume_locked`]). N'est
-    /// honorée que d'une **surface du système**, comme `PowerOff`.
+    /// `true` : verrouiller maintenant, comme Silex + L ([`Shell::lock`]) ;
+    /// `false` : le volume s'est ouvert, ce que [`Shell::closed`] peut
+    /// démentir. Le bureau le dit à toutes les applications
+    /// ([`Client::volume_locked`]). N'est honorée que d'une **surface du
+    /// système**, comme `PowerOff` ([`Shell::may_lock`]).
     VolumeLocked(bool),
 }
 
@@ -280,14 +282,33 @@ pub trait Shell {
     /// du démarrage) puis à chaque [`Session::poll`]. Par défaut : aucun.
     fn preferences(&mut self, _out: &mut Vec<Preference>) {}
 
-    /// L'état du volume tel que le bureau l'observe : `Some(true)` quand il
-    /// vient de se verrouiller, `Some(false)` quand il vient de s'ouvrir,
-    /// `None` s'il n'a pas changé depuis la dernière réponse. `urgent` : le
-    /// bureau veut la réponse tout de suite (avant d'ouvrir une fenêtre),
-    /// sans attendre le prochain relevé périodique. C'est le **chemin
-    /// unique** du verrouillage : l'avis aux vues ne dépend d'aucune
-    /// fenêtre, il part de l'état des clés lui-même. Par défaut : jamais.
+    /// Le volume est-il fermé, vu du poste ? `None` : il n'en sait rien.
+    /// Demandé à chaque tour ; un état inchangé n'est pas redit aux
+    /// applications. `urgent` : le bureau veut un relevé tout de suite (avant
+    /// d'ouvrir une fenêtre), sans attendre le prochain relevé périodique.
+    /// L'avis aux vues ne dépend d'aucune fenêtre. Par défaut : jamais.
     fn volume_locked(&mut self, _urgent: bool) -> Option<bool> {
+        None
+    }
+
+    /// Verrouiller **maintenant** : Silex + L, une application qui en a le
+    /// droit ([`Shell::may_lock`]), ou l'hôte ([`Session::volume_locked`]).
+    /// Au retour, [`Shell::closed`] dit si le poste tient le volume pour
+    /// fermé. Rend l'application à ouvrir ensuite (la demande de phrase).
+    /// Ne doit pas attendre. Par défaut : rien à verrouiller.
+    fn lock(&mut self) -> Option<usize> {
+        None
+    }
+
+    /// Le poste tient-il le volume pour fermé ? Tant que c'est vrai, **rien**
+    /// ne rouvre les vues, d'où que vienne la demande. Par défaut : non.
+    fn closed(&self) -> bool {
+        false
+    }
+
+    /// Une application que le poste veut ouvrir de lui-même : une issue que
+    /// l'utilisateur doit lire. Lu une fois par tour. Par défaut : aucune.
+    fn wanted(&mut self) -> Option<usize> {
         None
     }
 
@@ -567,6 +588,9 @@ impl<'f, 'a> Session<'f, 'a> {
             (a, b) => a.or(b),
         };
         self.observe_volume(false)?;
+        if let Some(app) = self.shell.wanted() {
+            self.start(app)?;
+        }
         // Ce tour a pu ouvrir ou fermer une fenêtre : pas de réveil pour une
         // touche qui ne répète plus.
         self.hand_over();
@@ -858,6 +882,11 @@ impl<'f, 'a> Session<'f, 'a> {
             // Ce que les applications d'autres processus ont dessiné
             // depuis le dernier tour.
             self.poll()?;
+            // Une fenêtre a pu être refusée depuis le début du tour : dit
+            // dans l'image de ce tour, et l'attente en tient compte.
+            if let Some(at) = self.follow_memory(time.now)? {
+                deadline = Some(deadline.map_or(at, |d| d.min(at)));
+            }
             self.render(&mut Shown {
                 output: &mut output,
                 platform: &mut *platform,
@@ -1004,8 +1033,10 @@ impl<'f, 'a> Session<'f, 'a> {
             }
             // Le verrouillage passe avant tout : les vues sont vidées avant
             // qu'un lancement ou une fermeture de ce tour n'ouvre autre chose.
-            if let Some(locked) = locking {
-                self.volume_locked(locked)?;
+            match locking {
+                Some(true) => self.lock(true)?,
+                Some(false) => self.tell_volumes(false)?,
+                None => {}
             }
             if powering {
                 self.power_off()?;
@@ -1029,6 +1060,7 @@ impl<'f, 'a> Session<'f, 'a> {
                         None => self.power_off()?,
                     },
                     DesktopEvent::Launch(app) => self.start(app)?,
+                    DesktopEvent::Lock => self.lock(false)?,
                     DesktopEvent::Help(window) => {
                         let client = self.clients.iter().find(|c| c.0 == window);
                         let help = client
@@ -1079,8 +1111,25 @@ impl<'f, 'a> Session<'f, 'a> {
         }
     }
 
-    /// Dit à toutes les applications que le volume se verrouille (`true`) ou
-    /// s'ouvre (`false`) : chacune retire de son écran et de sa mémoire ce
+    /// « Verrouiller maintenant » : le poste ferme, les vues se vident dans ce
+    /// tour, puis la demande de phrase s'ouvre. `sure` : les vues se vident
+    /// même si le poste n'avait rien à verrouiller.
+    fn lock(&mut self, sure: bool) -> Result<(), DesktopError> {
+        let prompt = self.shell.lock();
+        let told = if sure || self.shell.closed() {
+            self.tell_volumes(true)
+        } else {
+            Ok(())
+        };
+        if let Some(app) = prompt {
+            self.bring(app, false, true)?;
+        }
+        told
+    }
+
+    /// L'hôte dit que le volume se verrouille (`true`) ou s'ouvre (`false`) ;
+    /// un poste qui tient le volume pour fermé ([`Shell::closed`]) dément une
+    /// ouverture. Chaque application retire de son écran et de sa mémoire ce
     /// qu'elle montre du volume (ou le relit), redessine son tampon, et ce
     /// qu'elle a redessiné est montré. À appeler par qui détient les clés
     /// (l'assemblage) **immédiatement après `Keys::lock`** : c'est l'appel
@@ -1094,6 +1143,16 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Un tampon de fenêtre qui ne se rend pas ([`DesktopError`]).
     pub fn volume_locked(&mut self, locked: bool) -> Result<(), DesktopError> {
+        if locked {
+            self.shell.lock();
+        }
+        self.tell_volumes(locked)
+    }
+
+    fn tell_volumes(&mut self, locked: bool) -> Result<(), DesktopError> {
+        if !locked && self.shell.closed() {
+            return Ok(());
+        }
         self.locked = locked;
         self.shell.volume_notice(locked);
         let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
@@ -1141,7 +1200,7 @@ impl<'f, 'a> Session<'f, 'a> {
     /// a changé. `urgent` : avant d'ouvrir une fenêtre.
     fn observe_volume(&mut self, urgent: bool) -> Result<(), DesktopError> {
         match self.shell.volume_locked(urgent) {
-            Some(locked) if locked != self.locked => self.volume_locked(locked),
+            Some(locked) if locked != self.locked => self.tell_volumes(locked),
             _ => Ok(()),
         }
     }

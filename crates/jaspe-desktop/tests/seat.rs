@@ -710,6 +710,10 @@ fn global_shortcuts_are_never_delivered_whatever_the_input() {
                     assert!(managing, "{input:?} demande l'arrêt");
                     powers += 1;
                 }
+                Event::Lock => {
+                    assert!(matches!(input, RawInput::Key(k) if k.pressed));
+                    assert!(oracle.silex_held(), "{input:?} verrouille");
+                }
                 Event::Help(w) => panic!("{w:?} n'a pas d'aide"),
                 Event::Client { window, event } => {
                     assert!(s.stack().contains(window), "livré à une fenêtre morte");

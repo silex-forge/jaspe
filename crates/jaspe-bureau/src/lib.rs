@@ -39,6 +39,7 @@ mod guide;
 mod help;
 mod inventory;
 mod keys;
+mod lock;
 mod monitor;
 mod notes;
 mod ops;
@@ -47,6 +48,7 @@ mod prefs;
 mod settings;
 pub mod terminal;
 mod unlock;
+mod vault;
 
 use alloc::boxed::Box;
 use alloc::vec;

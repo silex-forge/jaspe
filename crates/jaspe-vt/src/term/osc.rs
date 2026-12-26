@@ -5,26 +5,47 @@ use alloc::string::String;
 use alloc::sync::Arc;
 
 use super::Term;
+use crate::links::LinkTable;
 use crate::outbox::TermEvent;
+use crate::parser::MAX_OSC_BYTES;
+
+/// Le texte de `parts`, séparées de `;`, U+FFFD pour ce qui n'est pas de
+/// l'UTF-8, dans un tampon à sa taille : en grandissant, il laisserait des
+/// copies de lui-même dans le tas, et pèserait plus que son texte.
+fn joined_text(parts: &[&[u8]]) -> String {
+    let chunks = || {
+        parts.iter().enumerate().flat_map(|(i, part)| {
+            let separator = (i > 0).then_some(";");
+            separator
+                .into_iter()
+                .chain(part.utf8_chunks().flat_map(|c| {
+                    let bad = (!c.invalid().is_empty()).then_some("\u{FFFD}");
+                    [c.valid(), bad.unwrap_or_default()]
+                }))
+        })
+    };
+    let mut text = String::with_capacity(chunks().map(str::len).sum());
+    text.extend(chunks());
+    text
+}
 
 impl Term {
+    /// Octets que le titre, celui et le texte de presse-papiers qui
+    /// attendent l'hôte tiennent au plus. Une chaîne OSC a
+    /// [`MAX_OSC_BYTES`] octets ; chacun en donne trois au pire (U+FFFD), et
+    /// trois quarts d'un pour le presse-papiers (base64) ; la file a quatre
+    /// places.
+    pub(crate) const TEXTS: usize = 3 * (3 * MAX_OSC_BYTES) + 4 * core::mem::size_of::<TermEvent>();
+
+    /// Octets que l'interprétation d'une séquence demande en plus, au plus,
+    /// le temps de la séquence : un titre et sa copie, les anciens encore là,
+    /// ou un lien (l'adresse recollée, son texte, l'identifiant) pendant que
+    /// la table se compacte (trois octets par lien).
+    pub(crate) const PASSING: usize = 6 * MAX_OSC_BYTES + 3 * (LinkTable::MOST + 1);
+
     /// OSC 0/2 : l'analyseur découpe sur `;`, on recolle tout ce qui suit le code.
     pub(crate) fn set_title_from_params(&mut self, params: &[&[u8]]) {
-        // Toute la place d'avance (U+FFFD : trois octets pour un) : aucune
-        // copie de passage ne reste dans le tas.
-        let len: usize = params.iter().map(|p| 3 * p.len() + 1).sum();
-        let mut title = String::with_capacity(len);
-        for (i, param) in params.iter().enumerate() {
-            if i > 0 {
-                title.push(';');
-            }
-            for chunk in param.utf8_chunks() {
-                title.push_str(chunk.valid());
-                if !chunk.invalid().is_empty() {
-                    title.push(char::REPLACEMENT_CHARACTER);
-                }
-            }
-        }
+        let title = joined_text(params);
         self.set_title(title);
     }
 
@@ -43,14 +64,14 @@ impl Term {
             self.current_link = None;
             return;
         }
-        let uri = String::from_utf8_lossy(&uri).into_owned();
+        let uri = joined_text(&[&uri]);
         let id_param = params
             .get(1)
             .and_then(|p| {
                 p.split(|b| *b == b':')
                     .find_map(|kv| kv.strip_prefix(b"id="))
             })
-            .map(|v| String::from_utf8_lossy(v).into_owned());
+            .map(|v| joined_text(&[v]));
         let id_param = id_param.as_deref();
         if let Some(id) = self.links.find(&uri, id_param) {
             // Connu : pas de copie de la table partagée avec un instantané.
@@ -81,7 +102,7 @@ impl Term {
         let Some(mut bytes) = crate::base64::decode(data) else {
             return;
         };
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let text = joined_text(&[&bytes]);
         jaspe_wipe::wipe(&mut bytes);
         self.outbox.event(TermEvent::SetClipboard(text));
     }

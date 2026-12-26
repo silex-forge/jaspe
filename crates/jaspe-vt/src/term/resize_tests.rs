@@ -567,6 +567,8 @@ fn only_what_touches_the_cursor_or_the_text_releases_it() {
         "\x1b8",
         "\x1b",
         "\x1b[?9999z",
+        // Un mode que J et K n'ont pas : rien n'est effacé.
+        "\x1b[99K\x1b[99J",
     ] {
         assert_eq!(after(quiet), 0, "{quiet:?}");
     }
@@ -578,6 +580,10 @@ fn only_what_touches_the_cursor_or_the_text_releases_it() {
         ("\x1b[A", 2),
         ("\x1b[K", 2),
         ("\x1b[L", 2),
+        ("\x1b[M", 2),
+        ("\x1b[2J", 2),
+        // Sa ligne vient d'être effacée : rien ne redescend.
+        ("\x1b[3J", 0),
         ("\x1b[r", 2),
         ("\x1b[?6h", 2),
         ("\x1bM", 2),

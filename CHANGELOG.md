@@ -2,6 +2,20 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.81.1 — 2026-12-26 · « Un seul verrou »
+
+Sujet sensible (verrouillage du volume, saisie d'un secret, issue d'un changement de clé, mémoire bornée). Suites de la relecture de 0.81.0 : la chaîne du verrou est refaite autour d'un seul automate, dont la table est dans `docs/interface-bureau.md` et que les essais parcourent en entier.
+
+- **Seule une preuve rouvre le bureau** : la phrase, la clé de secours ou la première protection, demandée depuis le dernier verrouillage et acceptée. Une réponse partie avant un verrouillage est jetée ; ni « Terminer », ni une fenêtre fermée, ni un service revenu ne rouvrent rien. Un volume trouvé ouvert sans preuve est reverrouillé.
+- **Silex + L verrouille à tout instant**, surface du système, lanceur et opération longue compris ; pendant une demande aux clés, « Annuler » devient « Verrouiller ».
+- **Service des clés muet : c'est dit**, et ce n'est plus confondu avec un verrouillage constaté. Les vues et les shells sont fermés dans les deux cas.
+- **L'issue d'un changement de phrase ou de clé appartient à la session** : elle survit à toute fermeture jusqu'à ce que l'utilisateur dise l'avoir lue.
+- **« Mémoire pleine » paraît au moment du refus**, et non au réveil suivant.
+- **Une échelle trop grande pour la mémoire est refusée** au lieu de rendre un dialogue inutilisable ; aucune fenêtre ne passe sous sa taille minimale, et une image a toujours la taille de son cadre.
+- **Mémoire d'un Terminal, toujours 42 Mio par fenêtre** : plus de forfait, chaque terme a sa raison. Titres, adresses et textes copiés par un programme sont pris à leur taille exacte ; une ligne qui perd ses derniers accents rend leur table ; une copie s'arrête à 768 Kio.
+- **Corrigé, Terminal** : un effacement au mode inconnu (`CSI 99 K`) faisait oublier la ligne du curseur après un rétrécissement.
+- **Rupture d'interface** : `Journal::read(&mut self, out: &mut [u8]) -> usize`. `Keys::start`, `poll`, `state` et `lock` ne doivent pas attendre. Ajouts : `Event::Lock`, `DesktopEvent::Lock`, et, avec un corps par défaut, `Shell::lock`, `Shell::closed`, `Shell::wanted`.
+
 ## 0.81.0 — 2026-12-26 · « Refuser plutôt que s'arrêter »
 
 Sujet sensible (verrouillage du volume, saisie d'un secret, issue d'un changement de clé, mémoire bornée). Suites de la relecture de 0.80.2 et demandes de l'assemblage.

@@ -118,17 +118,46 @@ fn window_image(size: Size, scale: Scale, fill: Color) -> Result<Surface, Deskto
     Ok(image)
 }
 
-const fn halved(size: Size) -> Size {
-    Size::new(size.width / 2, size.height / 2)
+/// Les plus petits côtés de `a` et de `b`.
+fn within(a: Size, b: Size) -> Size {
+    Size::new(a.width.min(b.width), a.height.min(b.height))
 }
 
-/// L'image de `size`, ou la plus grande de ses moitiés qui tient ; vide au
-/// pire. Sans réserve : elle prend la place d'une autre.
-fn smaller_image(mut size: Size, scale: Scale, fill: Color) -> Result<Surface, DesktopError> {
+/// L'image de `size`, ou la plus grande de ses moitiés qui tient. Avec
+/// `least`, déjà prise, [`SPARE_BYTES`] restent au tas et rien ne passe sous
+/// elle ; sans elle, l'image prend la place d'une autre, vide au pire.
+fn smaller_image(
+    mut size: Size,
+    scale: Scale,
+    fill: Color,
+    mut least: Option<Surface>,
+) -> Result<Surface, DesktopError> {
+    let floor = least
+        .as_ref()
+        .map_or(Size::new(0, 0), Surface::logical_size);
+    let floor = within(floor, size);
     loop {
-        match Surface::scaled(size, scale, fill) {
-            Err(CanvasError::Memory) => size = halved(size),
-            image => return Ok(image?),
+        let image = if least.is_some() {
+            window_image(size, scale, fill)
+        } else {
+            Surface::scaled(size, scale, fill).map_err(DesktopError::from)
+        };
+        if image != Err(NO_MEMORY) {
+            return image;
+        }
+        if size != floor {
+            size = Size::new(
+                (size.width / 2).max(floor.width),
+                (size.height / 2).max(floor.height),
+            );
+        } else if let Some(image) = least.take() {
+            if image.logical_size() == size {
+                return Ok(image);
+            }
+            // Plus grande qu'il ne faut : elle rend sa place, et c'est là
+            // que l'image va.
+        } else {
+            return image;
         }
     }
 }
@@ -322,6 +351,8 @@ pub enum DesktopEvent {
     PowerOff,
     /// L'aide de l'application de cette fenêtre est demandée.
     Help(WindowId),
+    /// Le verrouillage est demandé (Silex + L).
+    Lock,
 }
 
 /// Bilan d'un rendu.
@@ -442,6 +473,9 @@ struct Frame<'f, 'a> {
     icon: Option<IconId>,
     /// Pixels de l'application, coin haut gauche de la zone cliente.
     buffer: Surface,
+    /// L'image la plus petite qu'elle puisse avoir à la nouvelle échelle,
+    /// prise avant de changer ([`Desktop::prepare`]).
+    least: Option<Surface>,
     /// Son bouton dans le panneau.
     button: WidgetId,
 }
@@ -934,13 +968,14 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// l'écran, rétrécies s'il le faut.
     /// Si l'échelle change, chaque tampon de fenêtre est remplacé à sa
     /// prochaine lecture ([`Desktop::buffer`]) : les applications
-    /// redessinent tout.
+    /// redessinent tout. Une échelle plus grande dont les plus petites images
+    /// ne tiennent pas en mémoire est refusée : l'ancienne reste, et le
+    /// panneau dit « mémoire pleine ».
     ///
     /// # Errors
     /// [`DesktopError::Canvas`] si la taille dépasse ce qu'un canevas
     /// porte.
     pub fn resize(&mut self, screen: Size) -> Result<(), DesktopError> {
-        let scale = resolve(self.look, screen);
         self.palette = app_palette(self.look.scheme, self.look.theme);
         let bureau = self.color(Token::Bureau);
         if (self.back.width(), self.back.height()) != (screen.width, screen.height) {
@@ -949,6 +984,13 @@ impl<'f, 'a> Desktop<'f, 'a> {
             self.back.wipe();
             self.back = Surface::new(0, 0, bureau)?;
             self.back = Surface::new(screen.width, screen.height, bureau)?;
+        }
+        let mut scale = resolve(self.look, screen);
+        if scale.factor() > self.scale.factor() && !self.prepare(scale)? {
+            // Jamais plus grande que l'ancienne : ses images tiennent.
+            scale = fit_scale(self.scale.factor(), screen);
+            self.look.scale = Some(scale);
+            self.short = true;
         }
         self.back.set_scale(scale);
         self.scale = scale;
@@ -964,6 +1006,31 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.paint_margin();
         self.damage_all();
         self.pump()
+    }
+
+    /// Prend d'avance, à l'échelle `scale`, la plus petite image de chaque
+    /// fenêtre — entière pour une surface du système, qui ne rétrécit pas.
+    /// `false`, et rien n'est gardé, si elles ne laissent pas
+    /// [`SPARE_BYTES`] au tas.
+    fn prepare(&mut self, scale: Scale) -> Result<bool, DesktopError> {
+        let fill = self.color(Token::Surface);
+        for f in self.frames.iter_mut().flatten() {
+            let least = self
+                .seat
+                .stack()
+                .least_client(f.id)
+                .unwrap_or(Size::new(0, 0));
+            match window_image(least, scale, fill) {
+                Err(e) if e == NO_MEMORY => {
+                    for f in self.frames.iter_mut().flatten() {
+                        f.least = None;
+                    }
+                    return Ok(false);
+                }
+                image => f.least = Some(image?),
+            }
+        }
+        Ok(true)
     }
 
     /// Échelle appliquée par le bureau.
@@ -1147,6 +1214,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             title: String::from(clip(spec.title, crate::chrome::MAX_TITLE_BYTES)),
             icon: spec.icon,
             buffer,
+            least: None,
             button,
         })
     }
@@ -1227,9 +1295,11 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// ([`Desktop::damage_client`]).
     ///
     /// Si l'image à la taille courante ne tient pas en mémoire en laissant
-    /// [`SPARE_BYTES`], la fenêtre garde sa taille d'avant (la moitié, et
-    /// ainsi de suite, si l'échelle a changé) : son cadre y revient, elle en
-    /// est prévenue, et le panneau dit « mémoire pleine ».
+    /// [`SPARE_BYTES`], la fenêtre garde sa taille d'avant (si l'échelle a
+    /// changé, la plus grande de ses moitiés qui tient, jamais sous sa taille
+    /// minimale ; une surface du système reste entière) : son cadre prend
+    /// celle de l'image, elle en est prévenue, et le panneau dit « mémoire
+    /// pleine ». Rétrécir n'est jamais refusé.
     ///
     /// # Errors
     /// [`DesktopError::UnknownWindow`] ; [`DesktopError::Canvas`] pour une
@@ -1246,6 +1316,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let f = self.frame_mut(id).ok_or(DesktopError::UnknownWindow)?;
         if f.buffer.logical_size() != size || f.buffer.scale() != scale {
             let before = (f.buffer.logical_size(), f.buffer.scale());
+            let least = f.least.take();
             let mut fresh = window_image(size, scale, fill);
             // L'ancien tampon a pu porter un secret montré : effacé avant d'être lâché.
             f.buffer.wipe();
@@ -1255,17 +1326,21 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 fresh = window_image(size, scale, fill);
             }
             if fresh == Err(NO_MEMORY) {
+                // Jamais plus grande que la taille demandée : le cadre peut
+                // toujours prendre la sienne.
                 let kept = if before.1 == scale {
-                    before.0
+                    within(before.0, size)
                 } else {
-                    halved(size)
+                    size
                 };
-                let image = smaller_image(kept, scale, fill)?;
+                let image = smaller_image(kept, scale, fill, least)?;
                 let kept = image.logical_size();
                 f.buffer = image;
-                self.short = true;
-                self.seat.shrink(id, kept);
-                self.pump()?;
+                if kept != size {
+                    self.short = true;
+                    self.seat.shrink(id, kept);
+                    self.pump()?;
+                }
             } else {
                 f.buffer = fresh?;
             }
@@ -1345,6 +1420,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
                     },
                     Event::Global(action) => self.global(action)?,
                     Event::PowerOff => self.push(DesktopEvent::PowerOff),
+                    Event::Lock => self.push(DesktopEvent::Lock),
                     Event::Help(window) => self.push(DesktopEvent::Help(window)),
                 }
             }

@@ -180,6 +180,15 @@ impl Line {
     fn drop_zerowidth(&mut self, col: usize) {
         if !self.zerowidth.is_empty() {
             self.zerowidth.remove(&col);
+            self.give_back_marks();
+        }
+    }
+
+    /// Une table vidée une entrée à la fois garde sa racine, que
+    /// [`Line::bytes`] ne compte pas : elle est rendue.
+    fn give_back_marks(&mut self) {
+        if self.zerowidth.is_empty() {
+            self.zerowidth = BTreeMap::new();
         }
     }
 
@@ -209,6 +218,7 @@ impl Line {
     pub fn erase_range(&mut self, range: Range<usize>, template: Cell) {
         let range = range.start.min(self.len())..range.end.min(self.len());
         self.zerowidth.retain(|col, _| !range.contains(col));
+        self.give_back_marks();
         self.cells[range].fill(template);
     }
 
@@ -230,6 +240,7 @@ impl Line {
             .collect();
         self.zerowidth.retain(|c, _| *c < col);
         self.zerowidth.extend(moved);
+        self.give_back_marks();
     }
 
     /// Supprime `n` cellules en `col`, décale le reste à gauche et complète
@@ -249,6 +260,7 @@ impl Line {
             .collect();
         self.zerowidth.retain(|c, _| *c < col);
         self.zerowidth.extend(moved);
+        self.give_back_marks();
     }
 
     /// Porte la ligne à `cols` cellules, complétées de `template`.
@@ -265,6 +277,7 @@ impl Line {
         move_to_capacity(&mut self.cells, cols);
         self.cells.resize(cols, template);
         self.zerowidth.retain(|c, _| *c < cols);
+        self.give_back_marks();
     }
 
     /// Texte de la ligne, combinants inclus, continuations de caractères larges exclues.

@@ -90,6 +90,13 @@ pub const READ_PER_TURN: usize = 64 << 10;
 const CHUNK: usize = 4 << 10;
 /// Octets collés, au plus.
 pub const MAX_PASTE: usize = 64 << 10;
+/// Octets d'une copie, au plus : la suite d'un choix plus long est laissée.
+/// Tout l'historique en lettres d'Europe y tient.
+pub const MAX_COPY: usize = 768 << 10;
+// Copier et coller n'arrivent jamais pendant un changement de largeur : leur
+// texte, et le presse-papiers qui double en le recevant, tiennent dans le
+// second historique que la borne lui compte.
+const _: () = assert!(4 * MAX_COPY <= HISTORY_BYTES && 2 * MAX_PASTE + 16 <= HISTORY_BYTES);
 /// Caractères gardés du titre que le programme donne.
 const MAX_TITLE: usize = 120;
 /// Ce que la fenêtre dit quand la frappe se fait plus bas que la vue : le
@@ -673,7 +680,7 @@ impl Terminal {
     }
 
     /// Texte choisi : fins de ligne gardées sauf aux retours automatiques,
-    /// espaces de fin retirés.
+    /// espaces de fin retirés, [`MAX_COPY`] octets au plus.
     pub fn selection_text(&self) -> Option<String> {
         let ((l0, c0), (l1, c1)) = self.selected()?;
         // Toute la place d'avance : en grandissant, le texte laisserait des
@@ -687,8 +694,8 @@ impl Terminal {
             }
             len = len.saturating_add(1);
         }
-        let mut out = String::with_capacity(len);
-        for at in l0..=l1 {
+        let mut out = String::with_capacity(len.min(MAX_COPY));
+        'text: for at in l0..=l1 {
             let Some(line) = self.text_line(at) else {
                 break;
             };
@@ -704,10 +711,14 @@ impl Terminal {
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                out.push(cell.c);
-                if let Some(zw) = line.zerowidth(col) {
-                    out.push_str(zw);
+                let marks = line.zerowidth(col).unwrap_or_default();
+                let more = cell.c.len_utf8().saturating_add(marks.len());
+                // Une place reste pour la fin de ligne.
+                if out.len().saturating_add(more) >= MAX_COPY {
+                    break 'text;
                 }
+                out.push(cell.c);
+                out.push_str(marks);
             }
             if at == l1 || !line.wrapped {
                 let end = out.get(start..).map_or(0, |piece| piece.trim_end().len());
@@ -1547,6 +1558,23 @@ mod tests {
             "ijkl",
             "bornes dans l'autre sens, retour automatique joint"
         );
+    }
+
+    /// Un choix plus long que [`MAX_COPY`] perd sa fin, jamais son début, et
+    /// son tampon n'a pas grandi.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "300 000 caractères ; sur l'hôte ; sous Miri, selection_text_joins_wrapped_lines_and_trims parcourt la même boucle"
+    )]
+    fn a_copy_is_bounded() {
+        let (mut t, _) = terminal(Box::new(EchoSession::new()));
+        t.term.resize(1000, 4);
+        t.term.input("𝐀".repeat(300_000).as_bytes());
+        t.selection = Some(((0, 0), (usize::MAX, 0)));
+        let text = t.selection_text().unwrap();
+        assert!(text.len() <= MAX_COPY && text.len() > MAX_COPY - 8);
+        assert!(text.capacity() <= MAX_COPY && text.starts_with("𝐀𝐀"));
     }
 
     #[test]

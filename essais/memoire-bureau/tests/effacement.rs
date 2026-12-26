@@ -412,7 +412,12 @@ fn a_line_weighs_no_more_than_it_says() {
     let mut worst = 0;
     for cols in [1, 2, 11, 12, 13, 80, 626, 4096] {
         for order in orders {
-            for (keep, name) in [(1, "pleine"), (2, "une sur deux"), (7, "une sur sept")] {
+            for (keep, name) in [
+                (1, "pleine"),
+                (2, "une sur deux"),
+                (7, "une sur sept"),
+                (usize::MAX, "vidée"),
+            ] {
                 let (line, _, held) = heap_of(|| {
                     let mut l = Line::new(cols);
                     for i in 0..cols {
@@ -420,12 +425,13 @@ fn a_line_weighs_no_more_than_it_says() {
                             l.push_zerowidth(order(i, cols), '\u{301}');
                         }
                     }
-                    for col in (0..cols).filter(|c| c % keep != 0) {
+                    for col in (0..cols).filter(|c| c % keep != 0 || keep > cols) {
                         l.set(col, Cell::default());
                     }
                     l
                 });
                 let said = line.bytes() - size_of::<Line>();
+                assert!(keep != usize::MAX || said == cols * size_of::<Cell>());
                 worst = worst.max(held * 100 / said);
                 assert!(held <= said, "{cols}, {name} : {held} o, {said} dits");
                 let (copy, _, held) = heap_of(|| line.clone());
@@ -554,6 +560,26 @@ fn each_term_of_the_bound_holds_alone() {
             (10, 2),
             [(9, 2), (10, 2), (9, 2)],
         ),
+        // Tout ce qu'une séquence demande au pire, la table des liens pleine
+        // et compactée, titres et presse-papiers d'octets hors d'UTF-8.
+        (
+            "liens et textes",
+            {
+                let bad = "\u{1}".repeat(4000);
+                let texts = format!("\x1b]0;{bad}\x07\x1b]52;c;{}\x07", "////".repeat(1000));
+                let links = |n: usize, id: &str| -> String {
+                    (0..n)
+                        .map(|i| format!("\x1b]8;id={id};{i}\x07\r"))
+                        .collect()
+                };
+                // La dernière adresse trouve la table pleine : elle la compacte.
+                texts.repeat(2) + &links(13_400, "") + &links(10, &bad)
+            },
+            0,
+            0,
+            (1, 1),
+            [(1, 1), (1, 1), (1, 1)],
+        ),
         // Titre, presse-papiers, chaînes trop longues.
         (
             "petites choses",
@@ -578,10 +604,14 @@ fn each_term_of_the_bound_holds_alone() {
         // Ce que ce cas ne touche pas : la table des liens, les réponses.
         let unused = usize::from(!name.starts_with("liens")) * jaspe_vt::LinkTable::MAX_BYTES
             + usize::from(name != "réponses") * 3 * jaspe_vt::Outbox::MAX_RESPONSES;
+        // U+0001, qu'une chaîne OSC ne garde pas, vaut ici un octet hors d'UTF-8.
+        let said: Vec<u8> = (said.bytes())
+            .map(|b| if b == 1 { 0xFF } else { b })
+            .collect();
         let (_, peak, _) = heap_of(|| {
             let mut t = jaspe_vt::Term::new(from, r0, lines);
             t.limit_scrollback_bytes(history);
-            t.input(said.as_bytes());
+            t.input(&said);
             for (c, r) in shapes {
                 t.resize(c, r);
             }

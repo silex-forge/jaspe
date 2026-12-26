@@ -575,10 +575,10 @@ jaspe-desktop --test=preferences no_window_leaves_the_screen_at_any_scale
 jaspe-desktop --test=preferences a_scale_too_big_for_a_screen_comes_back_on_a_larger_one
 # Ignoré sous Miri seulement — session complète sur un écran de 1280 × 720 ; sur l'hôte ; sous Miri, tests/input.rs parcourt chaque réglage
 jaspe-desktop --test=preferences the_mouse_settings_apply_to_the_next_event
-# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, les essais de unlock.rs parcourent le service des clés, et la retenue n'est que deux booléens
-jaspe-bureau --lib apps::tests::a_lock_said_before_it_is_seen_holds_until_the_service_confirms
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, les essais de lock.rs et de vault.rs parcourent tout le verrou
+jaspe-bureau --lib apps::tests::nothing_but_the_phrase_reopens_the_desktop
 # Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, jaspe-desktop parcourt l'avis du bureau
-jaspe-bureau --lib settings::tests::a_lock_without_an_answer_empties_the_views_and_says_so
+jaspe-bureau --lib settings::tests::a_lock_without_an_answer_says_so_and_offers_another
 # Ignoré sous Miri seulement — 64 fenêtres, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::changing_the_phrase_checks_both_phrases_and_leaves_nothing_behind parcourt la même confirmation
 jaspe-bureau --test=deverrouillage a_changed_phrase_is_confirmed_even_with_every_window_taken
 # Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, the_help_button_is_only_there_when_asked (tests/seat.rs) parcourt le bouton et la touche
@@ -589,3 +589,11 @@ jaspe-desktop --test=session a_named_application_may_lock_but_never_unlock
 jaspe-bureau --lib terminal::tests::every_request_of_a_turn_is_answered
 # Ignoré sous Miri seulement — deux largeurs de 80 cellules vers toutes les autres, plus de dix minutes ; sur l'hôte ; sous Miri, a_short_line_never_outweighs_its_bound
 jaspe-vt --lib line::tests::a_line_never_outweighs_its_bound
+# Ignoré sous Miri seulement — bureau complet, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::an_outcome_survives_every_window_until_it_is_acknowledged et lock::tests parcourent le même verrou
+jaspe-bureau --test=deverrouillage the_keyboard_locks_during_a_long_operation_and_the_outcome_waits
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition
+jaspe-desktop --test=session the_lock_shortcut_works_over_anything
+# Ignoré sous Miri seulement — plus de deux minutes ; sur l'hôte ; sous Miri, no_short_sequence_opens_without_a_proof parcourt les suites de quatre événements
+jaspe-bureau --lib lock::tests::no_sequence_opens_without_a_proof_sent_since_the_last_lock
+# Ignoré sous Miri seulement — 300 000 caractères ; sur l'hôte ; sous Miri, selection_text_joins_wrapped_lines_and_trims parcourt la même boucle
+jaspe-bureau --lib terminal::tests::a_copy_is_bounded

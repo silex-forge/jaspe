@@ -43,9 +43,10 @@ use jaspe_widgets::{
 
 use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
 use crate::guide::{self, Level, State};
-use crate::keys::{KeyState, Keys, KeysError};
+use crate::keys::{Keys, KeysError};
 use crate::terminal;
 use crate::unlock::Screen;
+use crate::vault::{Vault, View};
 
 /// Zone cliente que « Réglages » demande.
 pub(crate) const SIZE: Size = Size::new(820, 540);
@@ -406,7 +407,23 @@ struct NetView {
 }
 
 /// Le service des clés et la case où « Sécurité » dit quel écran ouvrir.
-pub(crate) type Security = (Rc<RefCell<dyn Keys>>, Rc<core::cell::Cell<Screen>>);
+#[derive(Clone)]
+pub(crate) struct Security {
+    pub(crate) keys: Rc<RefCell<dyn Keys>>,
+    /// L'écran que le dialogue doit ouvrir.
+    pub(crate) ask: Rc<core::cell::Cell<Screen>>,
+    /// Le verrou de la session.
+    pub(crate) vault: Rc<RefCell<Vault>>,
+}
+
+impl Security {
+    /// Ce que le bureau sait du volume, relevé à l'instant.
+    fn view(&self) -> View {
+        let mut vault = self.vault.borrow_mut();
+        vault.observe(&self.keys);
+        vault.view()
+    }
+}
 
 /// Ce que le bureau sait et que les panneaux montrent.
 #[derive(Clone, Default)]
@@ -453,7 +470,11 @@ const RETRY_MS: u64 = 1_000;
 
 /// « Verrouiller maintenant » est parti, sa réponse n'est pas venue.
 const LOCK_UNSURE: &str = "Le service des clés n'a pas répondu : vos fichiers sont peut-être encore \
-     ouverts. Par prudence, les fenêtres n'en montrent plus rien. Verrouillez de nouveau.";
+     ouverts. Par prudence, les fenêtres n'en montrent plus rien.";
+
+/// Le service a refusé de verrouiller.
+const LOCK_REFUSED: &str = "Le service des clés n'a pas verrouillé : vos fichiers sont encore \
+     ouverts pour lui. Par prudence, les fenêtres n'en montrent plus rien.";
 
 /// Une échelle à l'essai.
 struct Trial {
@@ -491,7 +512,7 @@ pub(crate) struct SettingsApp {
     current: Category,
     /// L'état du volume tel que « Sécurité » l'a montré : le panneau se
     /// refait quand il change (déverrouillé ou verrouillé ailleurs).
-    shown_state: Option<Result<KeyState, crate::keys::KeysError>>,
+    shown_view: Option<View>,
     controls: Vec<(WidgetId, Control)>,
     /// Les clés de la page, montrées ou cachées par le niveau.
     known: Vec<Known>,
@@ -636,7 +657,7 @@ impl SettingsApp {
             panel,
             rows: Vec::new(),
             current: Category::Appearance,
-            shown_state: None,
+            shown_view: None,
             controls: Vec::new(),
             known: Vec::new(),
             revision: context_revision,
@@ -1094,40 +1115,6 @@ impl SettingsApp {
             .or_else(|| self.net.rows.first().map(|v| v.ssid.clone()))
     }
 
-    /// « Verrouiller maintenant » : le volume se ferme, le panneau le dit,
-    /// et la demande de la phrase s'ouvre (rang `UNLOCK`).
-    fn lock_now(&mut self, ui: &mut Ui<'static, 'static>) {
-        let Some((keys, _)) = self.context.security.clone() else {
-            return;
-        };
-        let locked = keys
-            .try_borrow_mut()
-            .map_or(Err(KeysError::Busy), |mut k| k.lock());
-        // Fait, ou peut-être fait : les vues se vident dans ce tour, sans
-        // attendre que le bureau relève l'état des clés.
-        if matches!(
-            locked,
-            Ok(()) | Err(KeysError::Unavailable | KeysError::Lost)
-        ) {
-            self.asks.push(ClientRequest::VolumeLocked(true));
-        }
-        match locked {
-            Ok(()) => {
-                self.say_keeping(ui);
-                self.show(ui, Category::Security);
-                self.asks.push(ClientRequest::Launch(UNLOCK));
-            }
-            Err(e) => {
-                let text = match e {
-                    KeysError::Unavailable | KeysError::Lost => LOCK_UNSURE,
-                    e => e.text(),
-                };
-                set_label(ui, self.note, text);
-                let _ = ui.set_hidden(self.note, false);
-            }
-        }
-    }
-
     /// Le panneau « Sécurité » suit l'état du volume : déverrouillé par la
     /// fenêtre de phrase, ou verrouillé ailleurs, il se refait. `true` quand
     /// l'image a changé.
@@ -1135,15 +1122,10 @@ impl SettingsApp {
         if self.current != Category::Security {
             return false;
         }
-        let Some((keys, _)) = self.context.security.clone() else {
+        let Some(now) = self.context.security.as_ref().map(Security::view) else {
             return false;
         };
-        let Ok(mut keys) = keys.try_borrow_mut() else {
-            return false;
-        };
-        let now = keys.state();
-        drop(keys);
-        if self.shown_state == Some(now) {
+        if self.shown_view == Some(now) {
             return false;
         }
         self.show(ui, Category::Security);
@@ -1373,27 +1355,34 @@ impl SettingsApp {
     /// surface du système (rang `SECURITY` ou `UNLOCK`), qui efface ce qu'elle
     /// a reçu et ne touche pas au presse-papiers.
     fn security(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
-        let Some((keys, _)) = self.context.security.clone() else {
+        let Some(view) = self.context.security.as_ref().map(Security::view) else {
             self.topic(ui, "chiffrement-absent")?;
             return Ok(());
         };
-        let state = keys.borrow_mut().state();
-        self.shown_state = Some(state);
+        self.shown_view = Some(view);
         // L'état d'abord, puis ce qu'il faut en savoir.
-        let (id, line) = match state {
-            Ok(KeyState::Unlocked) => (
+        let (id, line) = match view {
+            View::Open => (
                 "chiffrement-ouvert",
                 "Vos fichiers sont protégés par une phrase secrète, et ouverts.",
             ),
-            Ok(KeyState::Locked) => (
+            View::Asked(None) => (
+                "chiffrement-demande",
+                "Verrouillage demandé. Les fenêtres ne montrent plus rien de vos fichiers.",
+            ),
+            View::Asked(Some(KeysError::Unavailable | KeysError::Lost)) => {
+                ("chiffrement-demande", LOCK_UNSURE)
+            }
+            View::Asked(Some(_)) => ("chiffrement-demande", LOCK_REFUSED),
+            View::Locked => (
                 "chiffrement-ferme",
                 "Vos fichiers sont verrouillés : la phrase secrète les ouvre.",
             ),
-            Ok(KeyState::Clear) => (
+            View::Clear => (
                 "chiffrement-clair",
                 "Vos fichiers ne sont pas protégés. Les protéger efface le volume actuel.",
             ),
-            Err(e) => ("chiffrement-muet", e.text()),
+            View::Silent(e) => ("chiffrement-muet", e.text()),
         };
         let Some(shown) = guide::explain(id, self.level, State::Initial) else {
             return Ok(());
@@ -1402,8 +1391,8 @@ impl SettingsApp {
         Label::add(ui, group, shown.name, font::CORPS_FORT, Token::Texte)?;
         Label::add(ui, group, line, font::CORPS, Token::Texte)?;
         let (normal, primary) = (ButtonKind::Normal, ButtonKind::Primary);
-        let buttons: &[(&str, ButtonKind, Control)] = match state {
-            Ok(KeyState::Unlocked) => &[
+        let buttons: &[(&str, ButtonKind, Control)] = match view {
+            View::Open => &[
                 (
                     "Changer la phrase…",
                     normal,
@@ -1416,9 +1405,13 @@ impl SettingsApp {
                 ),
                 ("Verrouiller maintenant", normal, Control::Lock),
             ],
-            Ok(KeyState::Locked) => &[("Déverrouiller…", primary, Control::Launch(UNLOCK))],
-            Ok(KeyState::Clear) => &[("Protéger mes fichiers…", normal, Control::Launch(UNLOCK))],
-            Err(_) => &[],
+            View::Asked(_) => &[
+                ("Déverrouiller…", primary, Control::Launch(UNLOCK)),
+                ("Verrouiller de nouveau", normal, Control::Lock),
+            ],
+            View::Locked => &[("Déverrouiller…", primary, Control::Launch(UNLOCK))],
+            View::Clear => &[("Protéger mes fichiers…", normal, Control::Launch(UNLOCK))],
+            View::Silent(_) => &[],
         };
         let row = stack(ui, group, Axis::Horizontal, Space::S)?;
         for (label, kind, control) in buttons {
@@ -1901,12 +1894,15 @@ impl App for SettingsApp {
                         self.asks.push(ClientRequest::Launch(app));
                     }
                     (Control::Secure(screen), ActionKind::Activated) => {
-                        if let Some((_, ask)) = &self.context.security {
-                            ask.set(screen);
+                        if let Some(security) = &self.context.security {
+                            security.ask.set(screen);
                             self.asks.push(ClientRequest::Launch(SECURITY));
                         }
                     }
-                    (Control::Lock, ActionKind::Activated) => self.lock_now(ui),
+                    // Le bureau ferme tout dans ce tour ; le panneau suit.
+                    (Control::Lock, ActionKind::Activated) => {
+                        self.asks.push(ClientRequest::VolumeLocked(true));
+                    }
                     (Control::Net(Net::List), ActionKind::Selected(i)) => {
                         self.net.chosen = self.net.rows.get(i).map(|v| v.ssid.clone());
                     }
@@ -2119,7 +2115,11 @@ mod tests {
                 );
                 Rc::new(RefCell::new(net))
             }),
-            security: Some((keys, Rc::new(core::cell::Cell::new(Screen::Change)))),
+            security: Some(Security {
+                keys,
+                ask: Rc::default(),
+                vault: Rc::default(),
+            }),
             ..Context::default()
         };
         let (mut ui, mut app) = open(context);
@@ -2355,7 +2355,11 @@ mod tests {
         let ask = Rc::new(core::cell::Cell::new(Screen::Change));
         let shared: Rc<RefCell<dyn Keys>> = keys.clone();
         let context = Context {
-            security: Some((shared, Rc::clone(&ask))),
+            security: Some(Security {
+                keys: shared,
+                ask: Rc::clone(&ask),
+                vault: Rc::default(),
+            }),
             ..Context::default()
         };
         let (ui, app) = open(context);
@@ -2386,7 +2390,16 @@ mod tests {
         let text = tree(&mut ui);
         assert!(text.contains("Vos fichiers sont verrouillés"), "{text}");
         assert!(!text.contains("Changer la phrase"), "{text}");
+        // Rouvert sans la phrase : le bureau le reverrouille.
         keys.borrow_mut().unlock("pierre à feu".as_bytes()).unwrap();
+        assert!(!app.tick(&mut ui), "toujours fermé");
+        assert!(!keys.borrow().is_unlocked());
+        let security = app.context.security.clone().unwrap();
+        let call = crate::KeysCall::Unlock("pierre à feu".as_bytes());
+        security
+            .vault
+            .borrow_mut()
+            .send(&security.keys, 1, crate::vault::Job::Phrase, call, None);
         assert!(
             app.tick(&mut ui),
             "ouvert par la phrase : le panneau change"
@@ -2452,10 +2465,13 @@ mod tests {
                 kind: ActionKind::Activated,
             },
         );
-        assert!(!keys.borrow().is_unlocked());
+        // Le bureau ferme ; le panneau suit.
         assert_eq!(app.request(), Some(ClientRequest::VolumeLocked(true)));
-        assert_eq!(app.request(), Some(ClientRequest::Launch(UNLOCK)));
         assert_eq!(app.request(), None);
+        let security = app.context.security.clone().unwrap();
+        security.vault.borrow_mut().ask(&security.keys);
+        assert!(!keys.borrow().is_unlocked());
+        assert!(app.tick(&mut ui));
         let text = tree(&mut ui);
         assert!(text.contains("Vos fichiers sont verrouillés"), "{text}");
         assert!(app.controls.iter().any(|c| c.1 == Control::Launch(UNLOCK)));
@@ -3117,48 +3133,36 @@ mod tests {
         }
     }
 
-    /// « Verrouiller maintenant » sans réponse : les vues se vident quand
-    /// même, la page dit que ce n'est peut-être pas fait, et la phrase n'est
-    /// pas demandée. Un refus net ne vide rien.
+    /// « Verrouiller maintenant » sans confirmation du service : la page dit
+    /// que ce n'est pas fait, et offre de recommencer.
     #[test]
     #[cfg_attr(
         miri,
         ignore = "police entière ; sur l'hôte ; sous Miri, jaspe-desktop parcourt l'avis du bureau"
     )]
-    fn a_lock_without_an_answer_empties_the_views_and_says_so() {
+    fn a_lock_without_an_answer_says_so_and_offers_another() {
         use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
-        for (answer, asked, words) in [
-            (
-                KeysError::Unavailable,
-                Some(ClientRequest::VolumeLocked(true)),
-                "peut-être encore ouverts",
-            ),
-            (
-                KeysError::Lost,
-                Some(ClientRequest::VolumeLocked(true)),
-                "peut-être encore ouverts",
-            ),
-            (KeysError::Denied, None, ""),
+        for (answer, words) in [
+            (KeysError::Unavailable, "peut-être encore ouverts"),
+            (KeysError::Lost, "peut-être encore ouverts"),
+            (KeysError::Denied, "encore ouverts pour lui"),
         ] {
             let (mut ui, mut app, _, keys) =
                 secure(MemoryKeys::unlocked("pierre à feu", SAMPLE_RECOVERY));
             app.show(&mut ui, Category::Security);
             keys.borrow_mut().refuse_lock(Some(answer));
-            act(&mut ui, &mut app, ActionKind::Activated, |c| {
-                *c == Control::Lock
-            });
-            assert_eq!(app.request(), asked, "{answer:?}");
-            assert_eq!(app.request(), None);
-            assert_eq!(ui.hidden(app.note), Some(false));
+            let security = app.context.security.clone().unwrap();
+            security.vault.borrow_mut().ask(&security.keys);
+            assert!(app.tick(&mut ui));
             assert!(tree(&mut ui).contains(words), "{answer:?}");
-            // De nouveau, avec un service qui répond.
-            keys.borrow_mut().refuse_lock(None);
             act(&mut ui, &mut app, ActionKind::Activated, |c| {
                 *c == Control::Lock
             });
             assert_eq!(app.request(), Some(ClientRequest::VolumeLocked(true)));
-            assert_eq!(app.request(), Some(ClientRequest::Launch(UNLOCK)));
-            assert!(!tree(&mut ui).contains("peut-être encore ouverts"));
+            // Le service répond de nouveau.
+            keys.borrow_mut().refuse_lock(None);
+            assert!(app.tick(&mut ui));
+            assert!(!tree(&mut ui).contains("encore ouverts"));
         }
     }
 }

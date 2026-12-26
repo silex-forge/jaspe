@@ -85,49 +85,60 @@ impl Term {
 
     /// Octets qu'un terminal demande au tas, au plus, avec un historique de
     /// `lines` lignes et `history` octets, tant que ses tailles tiennent
-    /// toutes dans `cols` × `rows`. Le pire est un changement de largeur ; y
-    /// vivent à la fois :
+    /// toutes dans `cols` × `rows`.
     ///
-    /// - deux historiques : l'ancien, qui se vide, et le nouveau, borné par
-    ///   `reflow_primary` à `history` et un écran ;
+    /// **Ce qu'il tient toujours** :
+    ///
+    /// - l'historique et son anneau ([`Scrollback::ring_bytes`]) ;
     /// - trois écrans, chaque cellule portant tous ses combinants
-    ///   ([`Line::max_bytes`]) : le principal qui se lit, le même redécoupé
-    ///   (l'écran de plus ci-dessus), l'alternatif ;
-    /// - trois anneaux ([`Scrollback::ring_bytes`]) : l'ancien, et le nouveau
-    ///   qui grandit ; chacun a aussi les places d'un écran, qui y passe ;
-    /// - le passage de l'un à l'autre (`reflow::passage_bytes`) ;
+    ///   ([`Line::max_bytes`]) : le principal, l'alternatif, et le principal
+    ///   redécoupé ou la copie que l'hôte garde pour dessiner, à lâcher avant
+    ///   de redimensionner ; plus trois places d'anneau par rangée ;
     /// - la table des liens, à sa borne ;
-    /// - les réponses en attente, trois fois leur borne : un tampon qui
-    ///   double tient un instant l'ancien et le nouveau ;
-    /// - [`Term::SMALL`] pour l'analyseur, le titre et les événements.
+    /// - les réponses en attente, dans un tampon qui a pu doubler ;
+    /// - les titres et le presse-papiers ([`Term::TEXTS`]), un octet de
+    ///   taquet par colonne.
     ///
-    /// Le reste du temps, il n'y a qu'un historique et deux écrans : ce qui
-    /// manque couvre une copie de l'écran que l'hôte garde pour dessiner, à
-    /// lâcher avant de redimensionner. D'une forme à une autre, c'est la plus
-    /// grande des deux bornes. `usize::MAX` : pas de borne qui se compte.
+    /// **Ce qu'il prend le temps d'une opération**, une seule à la fois, donc
+    /// la plus grande des deux :
+    ///
+    /// - changer de largeur : un second historique, deux anneaux (le nouveau
+    ///   qui grandit), le passage (`reflow::passage_bytes`), des taquets
+    ///   neufs ;
+    /// - interpréter une séquence : un anneau et des réponses qui grandissent,
+    ///   un écran de lignes vierges (défilement), les combinants d'une ligne
+    ///   qui se décale, [`Term::PASSING`].
+    ///
+    /// D'une forme à une autre, c'est la plus grande des deux bornes.
+    /// `usize::MAX` : pas de borne qui se compte. Une copie de l'écran
+    /// ([`Term::snapshot`]) n'y est pas.
     #[must_use]
     pub const fn peak_bytes(cols: usize, rows: usize, lines: usize, history: usize) -> usize {
-        let screens = rows.saturating_mul(Self::row_bytes(cols));
-        history
-            .saturating_mul(2)
+        let ring = Scrollback::ring_bytes(lines);
+        let screens = rows.saturating_mul(3 * size_of::<Line>());
+        let held = history
+            .saturating_add(ring)
             .saturating_add(screens)
-            .saturating_add(Scrollback::ring_bytes(lines).saturating_mul(3))
-            .saturating_add(passage_bytes(cols))
+            .saturating_add(rows.saturating_mul(Line::max_bytes(cols)).saturating_mul(3))
             .saturating_add(LinkTable::MAX_BYTES)
-            .saturating_add(3 * Outbox::MAX_RESPONSES)
-            .saturating_add(Self::SMALL)
-    }
-
-    /// Analyseur (une chaîne OSC de 4 Kio), titre, titre et presse-papiers en
-    /// attente (4 Kio chacun), taquets, tables d'un compactage des liens (3
-    /// octets pour chacun des 14 000 au plus).
-    const SMALL: usize = 64 << 10;
-
-    /// Ce qu'une rangée ajoute à [`Term::peak_bytes`].
-    const fn row_bytes(cols: usize) -> usize {
-        Line::max_bytes(cols)
-            .saturating_mul(3)
-            .saturating_add(3 * size_of::<Line>())
+            .saturating_add(2 * Outbox::MAX_RESPONSES)
+            .saturating_add(Self::TEXTS)
+            .saturating_add(cols);
+        let resizing = history
+            .saturating_add(ring.saturating_mul(2))
+            .saturating_add(passage_bytes(cols))
+            .saturating_add(cols);
+        let blank = size_of::<Line>().saturating_add(cols.saturating_mul(size_of::<Cell>()));
+        let reading = ring
+            .saturating_add(Outbox::MAX_RESPONSES)
+            .saturating_add(rows.saturating_mul(blank))
+            .saturating_add(Line::max_bytes(cols))
+            .saturating_add(Self::PASSING);
+        held.saturating_add(if resizing > reading {
+            resizing
+        } else {
+            reading
+        })
     }
 
     /// Le plus de rangées de `cols` cellules pour que [`Term::peak_bytes`]
@@ -139,12 +150,17 @@ impl Term {
         history: usize,
         bytes: usize,
     ) -> Option<usize> {
-        let empty = Self::peak_bytes(cols, 0, lines, history);
-        let row = Self::row_bytes(cols);
-        match bytes.checked_sub(empty) {
-            Some(left) if left >= row => Some(left / row),
-            _ => None,
+        // La borne croît avec les rangées : dichotomie, « tient » à gauche.
+        let (mut fits, mut over) = (0, bytes / size_of::<Line>() + 1);
+        while over - fits > 1 {
+            let half = fits + (over - fits) / 2;
+            if Self::peak_bytes(cols, half, lines, history) <= bytes {
+                fits = half;
+            } else {
+                over = half;
+            }
         }
+        if fits > 0 { Some(fits) } else { None }
     }
 
     /// La position (rang de ligne depuis le début, colonne) d'un curseur, à

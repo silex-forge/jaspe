@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use common::{Env, SCREEN, look, screen, stones};
@@ -37,6 +37,7 @@ std::thread_local! {
     static VOLUME: RefCell<Option<bool>> = const { RefCell::new(None) };
     /// Ce que le poste a su, dans l'ordre : questions urgentes (« ? »), avis
     /// du bureau (« locked »), ouvertures de fenêtre (« launch n »).
+    static CLOSED: Cell<bool> = const { Cell::new(false) };
     static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -166,6 +167,17 @@ impl Shell for Probes {
             TRACE.with(|t| t.borrow_mut().push(String::from("?")));
         }
         VOLUME.with(|v| v.borrow_mut().take())
+    }
+
+    /// Ferme pour de bon seulement si l'essai l'a prévu, et demande alors
+    /// l'application 0.
+    fn lock(&mut self) -> Option<usize> {
+        TRACE.with(|t| t.borrow_mut().push(String::from("lock")));
+        CLOSED.with(Cell::get).then_some(0)
+    }
+
+    fn closed(&self) -> bool {
+        CLOSED.with(Cell::get)
     }
 
     fn volume_notice(&mut self, locked: bool) {
@@ -1566,6 +1578,61 @@ fn the_volume_lock_reaches_every_application_and_only_the_system_may_ask_for_it(
     );
     tap(&mut s, 0x18); // « u »
     assert!(locks().iter().all(|(_, on)| !*on));
+}
+
+/// Silex + L verrouille quoi qu'il y ait à l'écran : aucune fenêtre, une
+/// surface du système devant, le lanceur, le sélecteur. Un poste sans rien à
+/// fermer ne vide rien ; tant que le poste tient le volume fermé, rien ne
+/// rouvre les vues.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer (tests/desktop.rs) parcourt la même composition"
+)]
+fn the_lock_shortcut_works_over_anything() {
+    let env = Env::new();
+    let log = Log::default();
+    let press = |s: &mut Session<'_, 'static>| {
+        for (usage, pressed) in [(0xE3, true), (0x0F, true), (0x0F, false), (0xE3, false)] {
+            s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
+        }
+    };
+    let mut s = session_with_prompt(&env, &log);
+    trace();
+    press(&mut s);
+    assert_eq!(trace(), ["lock"], "sans fenêtre, rien à fermer");
+    for scene in 0..4 {
+        CLOSED.with(|c| c.set(false));
+        let mut s = session_with_prompt(&env, &log);
+        s.launch(3).unwrap();
+        match scene {
+            // La surface du système tient le clavier.
+            1 => assert!(s.launch(2).unwrap().is_some()),
+            // Le lanceur.
+            2 => tap(&mut s, 0xE3),
+            // Le sélecteur, Alt tenu.
+            3 => {
+                let (usage, pressed) = (0xE2, true);
+                s.feed(DeviceEvent::Key { usage, pressed }).unwrap();
+                tap(&mut s, 0x2B);
+            }
+            _ => {}
+        }
+        CLOSED.with(|c| c.set(true));
+        trace();
+        locks();
+        press(&mut s);
+        assert_eq!(trace().first().unwrap(), "lock", "scène {scene}");
+        let told = locks();
+        assert!(told.contains(&(3, true)), "scène {scene} : {told:?}");
+        assert!(told.contains(&(0, true)), "la phrase s'ouvre fermée");
+        // L'hôte et l'observation disent « ouvert » : démentis.
+        s.volume_locked(false).unwrap();
+        VOLUME.with(|v| *v.borrow_mut() = Some(false));
+        s.tick(Time::default()).unwrap();
+        assert!(locks().is_empty(), "rien ne rouvre");
+    }
+    CLOSED.with(|c| c.set(false));
 }
 
 /// Le verrouillage part de l'état du volume que le poste observe, jamais

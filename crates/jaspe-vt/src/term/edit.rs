@@ -24,6 +24,7 @@ impl Term {
             2 => 0..cols,
             _ => return,
         };
+        self.release_cursor();
         self.active_grid_mut()
             .line_mut(row)
             .erase_range(range, template);
@@ -32,6 +33,9 @@ impl Term {
     pub(crate) fn erase_in_display(&mut self, mode: u16) {
         let (row, rows) = (self.cursor.row, self.rows());
         let template = self.erase_template();
+        if mode <= 3 {
+            self.release_cursor();
+        }
         match mode {
             0 => {
                 self.erase_in_line(0);
@@ -83,6 +87,7 @@ impl Term {
         if !self.region.contains(self.cursor.row) {
             return;
         }
+        self.release_cursor();
         let (row, bottom) = (self.cursor.row, self.region.bottom);
         let template = self.erase_template();
         self.active_grid_mut().scroll_down(row, bottom, n, template);
@@ -92,6 +97,7 @@ impl Term {
         if !self.region.contains(self.cursor.row) {
             return;
         }
+        self.release_cursor();
         let (row, bottom) = (self.cursor.row, self.region.bottom);
         let template = self.erase_template();
         // Les lignes supprimées ne vont jamais dans l'historique.

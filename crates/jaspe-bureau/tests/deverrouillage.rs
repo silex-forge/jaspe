@@ -106,9 +106,9 @@ fn settle(session: &mut Session<'static, 'static>, bench: &mut Bench) {
 /// Rang du dialogue « Sécurité », interne au bureau.
 const SECURITY: usize = jaspe_bureau::UNLOCK + 2;
 
-/// Toutes les places prises, la confirmation d'un changement de phrase n'a
-/// pas de fenêtre à elle : le dialogue qui a changé la phrase la montre, et
-/// ne se ferme pas. Une place libre, la fenêtre s'ouvre et lui se ferme.
+/// Toutes les places prises, la confirmation d'un changement de phrase ne
+/// s'ouvre pas tout de suite : le dialogue qui l'a demandé se ferme, et le
+/// bureau l'ouvre à la place libérée.
 #[test]
 #[cfg_attr(
     miri,
@@ -137,7 +137,10 @@ fn a_changed_phrase_is_confirmed_even_with_every_window_taken() {
         assert!(keys.borrow().phrase_is("une phrase neuve"));
         assert_eq!(session.windows(), others + 1);
         let front = session.desktop().seat().stack().focused();
-        assert_eq!(front == Some(dialog), others + 1 == MAX_WINDOWS);
+        assert!(
+            front.is_some() && front != Some(dialog),
+            "sa propre fenêtre"
+        );
         // Entrée : « Terminer ». Un dialogue resté à la saisie ne se
         // fermerait pas.
         bench.tap(ENTER);
@@ -158,6 +161,53 @@ fn a_changed_phrase_is_confirmed_even_with_every_window_taken() {
             "un champ vide, pas une issue"
         );
     }
+}
+
+/// Silex + L pendant un changement de phrase sans échéance, la surface du
+/// système devant : le volume se ferme dans ce tour ; l'issue se lit quand
+/// même ensuite, et « Terminer » ne rouvre rien.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::an_outcome_survives_every_window_until_it_is_acknowledged et lock::tests parcourent le même verrou"
+)]
+fn the_keyboard_locks_during_a_long_operation_and_the_outcome_waits() {
+    let (mut session, mut bench, keys) = desk_with(
+        MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY)
+            .slow(6)
+            .with_deadline(None),
+        Size::new(1360, 768),
+        1,
+        Theme::Dark,
+    );
+    session.launch(SECURITY).unwrap().unwrap();
+    for text in [PHRASE, "une phrase neuve", "une phrase neuve"] {
+        bench.type_text(text);
+        bench.tap(ENTER);
+    }
+    session.run(&mut bench).unwrap();
+    session.run(&mut bench).unwrap();
+    assert_eq!(keys.borrow().waits(), 1, "partie");
+    check("verrou_changement-en-cours", &bench);
+    bench.chord(&[0xE3], 0x0F);
+    session.run(&mut bench).unwrap();
+    assert!(!keys.borrow().is_unlocked(), "fermé pendant la demande");
+    // La phrase est demandée par-dessus le dialogue qui attend.
+    assert_eq!(session.windows(), 2);
+    for _ in 0..8 {
+        session.run(&mut bench).unwrap();
+    }
+    assert_eq!(session.windows(), 2, "la phrase et l'issue");
+    check("verrou_issue-et-phrase", &bench);
+    // Entrée : « Terminer » ; la phrase reste demandée, le volume fermé.
+    bench.tap(ENTER);
+    settle(&mut session, &mut bench);
+    assert_eq!(session.windows(), 1);
+    assert!(!keys.borrow().is_unlocked());
+    keys.borrow_mut().set_delay(0);
+    enter(&mut session, &mut bench, "une phrase neuve");
+    assert!(keys.borrow().is_unlocked());
+    assert_eq!(session.windows(), 0);
 }
 
 /// Ouvert par le bureau lui-même, devant, avec le clavier dans le champ.

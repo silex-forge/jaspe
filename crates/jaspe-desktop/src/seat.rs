@@ -104,6 +104,9 @@ pub enum Event {
     /// L'aide de l'application de cette fenêtre est demandée (bouton « ? »,
     /// ou Silex + H).
     Help(WindowId),
+    /// Le verrouillage est demandé au clavier (Silex + L), quoi qu'il y ait à
+    /// l'écran.
+    Lock,
 }
 
 /// Ce qui est ouvert par-dessus le bureau.
@@ -505,6 +508,12 @@ impl Seat {
             && (self.launcher_key || a != GlobalAction::ToggleLauncher)
         {
             self.global(a);
+        }
+        // Verrouiller ne dépend de rien d'affiché : ni surface du système, ni
+        // lanceur, ni absence de fenêtre.
+        if k.pressed && self.keys.silex_held() && k.key == Some(Key::Char('l')) && !k.mods.shift {
+            self.push(Event::Lock);
+            return;
         }
         // Touche Silex tenue : les fenêtres se manœuvrent au clavier.
         if k.pressed

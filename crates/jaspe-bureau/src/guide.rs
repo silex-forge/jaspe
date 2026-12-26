@@ -441,9 +441,16 @@ static TOPICS: &[Topic] = &[
     all(
         "chiffrement-ouvert",
         "Chiffrement des fichiers",
-        "Verrouillez quand vous quittez la machine. La clé de secours ouvre vos fichiers si vous oubliez la phrase : notez-la sur papier.",
-        "Changer la phrase garde la même clé de secours. Une clé neuve rend l'ancienne inutile.",
-        "phrase changée : clé de secours conservée ; clé neuve : ancienne révoquée",
+        "Verrouillez quand vous quittez la machine (touches Silex + L). La clé de secours ouvre vos fichiers si vous oubliez la phrase : notez-la sur papier.",
+        "Silex + L verrouille à tout moment. Une phrase neuve garde la clé de secours ; une clé neuve annule l'ancienne.",
+        "verrouiller : Silex + L ; phrase changée : clé de secours conservée ; clé neuve : ancienne révoquée",
+    ),
+    all(
+        "chiffrement-demande",
+        "Chiffrement des fichiers",
+        "Votre phrase secrète rouvre les fenêtres. Si cela dure, éteignez la machine avant de la quitter.",
+        "La phrase rouvre les fenêtres. Le bureau redemande le verrouillage tant qu'il n'est pas confirmé.",
+        "redemandé toutes les 250 ms ; seule la phrase ou la clé de secours rouvre",
     ),
     all(
         "chiffrement-ferme",

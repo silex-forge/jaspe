@@ -524,6 +524,25 @@ impl Stack {
         true
     }
 
+    /// La plus petite zone cliente que la fenêtre puisse avoir : sa taille
+    /// même pour une surface du système.
+    pub(crate) fn least_client(&self, id: WindowId) -> Option<Size> {
+        let now = self.client_rect(id)?.size();
+        let s = self.get(id)?;
+        if s.fixed {
+            return Some(now);
+        }
+        let bar = u32::try_from(TITLE_BAR).unwrap_or(0).saturating_add(1);
+        let min = Size::new(
+            s.min.width.saturating_sub(2),
+            s.min.height.saturating_sub(bar),
+        );
+        Some(Size::new(
+            now.width.min(min.width),
+            now.height.min(min.height),
+        ))
+    }
+
     /// La fenêtre prend la zone cliente `client`, sans agrandissement ; si
     /// c'est la taille d'avant l'agrandissement, elle y revient aussi en
     /// place. Rien ne bouge si elle est déjà plus petite.

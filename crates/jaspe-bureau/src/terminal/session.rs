@@ -211,9 +211,10 @@ impl TermSession for EchoSession {
 /// Le journal du système, tel que la plateforme le donne : du texte, ligne
 /// par ligne.
 pub trait Journal {
-    /// Ajoute à `out` ce qui s'est écrit au journal depuis le dernier
-    /// appel, `max` octets au plus ; n'attend jamais.
-    fn read(&mut self, out: &mut Vec<u8>, max: usize);
+    /// Pose au début de `out` ce qui s'est écrit au journal depuis le dernier
+    /// appel, et rend le nombre d'octets posés ; n'attend jamais. `out` est à
+    /// la fenêtre : le journal ne lui fait rien allouer.
+    fn read(&mut self, out: &mut [u8]) -> usize;
 }
 
 /// Octets gardés par un [`MemoryJournal`] : au-delà, les plus anciens
@@ -247,12 +248,15 @@ impl MemoryJournal {
 }
 
 impl Journal for MemoryJournal {
-    fn read(&mut self, out: &mut Vec<u8>, max: usize) {
+    fn read(&mut self, out: &mut [u8]) -> usize {
         let Ok(mut bytes) = self.bytes.try_borrow_mut() else {
-            return;
+            return 0;
         };
-        let n = max.min(bytes.len());
-        out.extend(bytes.drain(..n));
+        let n = out.len().min(bytes.len());
+        for (to, b) in out.iter_mut().zip(bytes.drain(..n)) {
+            *to = b;
+        }
+        n
     }
 }
 
@@ -289,17 +293,12 @@ pub struct JournalSession {
     journal: Box<dyn Journal>,
     /// Octets de la bannière déjà rendus.
     banner: usize,
-    scratch: Vec<u8>,
 }
 
 impl JournalSession {
     /// Session qui lit `journal`.
     pub fn new(journal: Box<dyn Journal>) -> Self {
-        Self {
-            journal,
-            banner: 0,
-            scratch: Vec::new(),
-        }
+        Self { journal, banner: 0 }
     }
 }
 
@@ -311,17 +310,24 @@ impl TermSession for JournalSession {
         out.put(rest.get(..n).unwrap_or(&[]));
         self.banner = self.banner.saturating_add(n);
         // Chaque octet lu en donne deux au plus.
-        let room = out.room() / 2;
-        self.scratch.clear();
-        self.journal.read(&mut self.scratch, room);
-        for &b in &self.scratch {
-            match b {
-                b'\n' => out.put(b"\r\n"),
-                b'\t' => out.put(b"\t"),
-                // Contrôles C0 et DEL : montrés, jamais exécutés.
-                0x00..=0x1F => out.put(&[b'^', b.wrapping_add(0x40)]),
-                0x7F => out.put(b"^?"),
-                _ => out.put(&[b]),
+        let mut piece = [0; 512];
+        loop {
+            let room = piece.len().min(out.room() / 2);
+            let piece = piece.get_mut(..room).unwrap_or_default();
+            // Un journal qui en annonce plus que la place n'est pas cru.
+            let n = self.journal.read(piece).min(room);
+            if n == 0 {
+                break;
+            }
+            for &b in piece.iter().take(n) {
+                match b {
+                    b'\n' => out.put(b"\r\n"),
+                    b'\t' => out.put(b"\t"),
+                    // Contrôles C0 et DEL : montrés, jamais exécutés.
+                    0x00..=0x1F => out.put(&[b'^', b.wrapping_add(0x40)]),
+                    0x7F => out.put(b"^?"),
+                    _ => out.put(&[b]),
+                }
             }
         }
         out.len

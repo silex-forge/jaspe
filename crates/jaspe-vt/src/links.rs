@@ -47,13 +47,14 @@ fn wipe_link(link: Link) {
     }
 }
 
+const ENTRY: usize = 3 * (size_of::<Link>() + size_of::<LinkId>());
+
 /// Octets qu'un lien demande au tas, au plus : ses textes, et sa place dans
 /// les deux tables, comptée trois fois (une table qui double tient un instant
 /// l'ancienne et la nouvelle).
 fn cost(uri: &str, id_param: Option<&str>) -> usize {
-    let entry = 3 * (size_of::<Link>() + size_of::<LinkId>());
     let id = id_param.map_or(0, str::len);
-    entry.saturating_add(uri.len()).saturating_add(id)
+    ENTRY.saturating_add(uri.len()).saturating_add(id)
 }
 
 impl LinkTable {
@@ -63,6 +64,9 @@ impl LinkTable {
     /// Octets que la table demande au tas, au plus : environ 9 000 adresses
     /// de 80 octets, 900 des plus longues.
     pub const MAX_BYTES: usize = 2 << 20;
+
+    /// Les liens que [`LinkTable::MAX_BYTES`] laisse tenir, au plus.
+    pub(crate) const MOST: usize = Self::MAX_BYTES / ENTRY;
 
     /// La place de `(uri, id_param)` dans `order`, ou celle où l'insérer.
     fn position(&self, uri: &str, id_param: Option<&str>) -> Result<usize, usize> {

@@ -25,7 +25,7 @@ use crate::explorer::{self, ClipSlot, Explorer};
 use crate::files::Files;
 use crate::help::{self, HelpApp};
 use crate::inventory::{self, Inventory};
-use crate::keys::Keys;
+use crate::keys::{KeyState, Keys};
 use crate::monitor::{self, Monitor};
 use crate::notes::{self, Notes};
 use crate::power;
@@ -33,6 +33,7 @@ use crate::prefs::{self, Follower};
 use crate::settings::{self, SettingsApp};
 use crate::terminal::{self, EchoSession, Journal, JournalSession, TermSession, Terminal};
 use crate::unlock::{self, UnlockApp};
+use crate::vault::{POLL_MS, View};
 use jaspe_reglages::Settings;
 use jaspe_reseau::Network;
 
@@ -246,11 +247,11 @@ pub(crate) struct BuiltIn {
     /// le bureau : demandes en attente (réveil tout de suite), réponses
     /// attendues (relevées toutes les 50 ms) et l'heure.
     wake: unlock::Wake,
-    /// Le volume était verrouillé à la dernière observation de ses clés.
-    seen_locked: bool,
-    /// Verrouillage annoncé, pas encore vu dans l'état des clés
-    /// ([`Shell::volume_notice`]).
-    held: bool,
+    /// La demande de phrase est à ouvrir : le service des clés, muet, est
+    /// revenu, et le volume est resté fermé.
+    prompt: bool,
+    /// Heure (ms) où une fenêtre voulue par le bureau peut être retentée.
+    wanted_at: u64,
     /// Heure (ms) du dernier relevé de l'état des clés.
     keys_polled_at: Option<u64>,
     /// Une infobulle attend son délai : le bureau se réveille bientôt.
@@ -289,8 +290,8 @@ impl BuiltIn {
                 ..unlock::Wake::default()
             },
             watchers: Rc::new(Cell::new(0)),
-            seen_locked: false,
-            held: false,
+            prompt: false,
+            wanted_at: 0,
             keys_polled_at: None,
             tip_wait: Rc::default(),
             screen: Rc::new(Cell::new(Size::new(0, 0))),
@@ -432,11 +433,11 @@ impl BuiltIn {
             }),
             hardware: self.services.inventory.is_some(),
             network: self.services.network.clone(),
-            security: self
-                .services
-                .keys
-                .clone()
-                .map(|keys| (keys, Rc::clone(&self.wake.secure))),
+            security: self.services.keys.clone().map(|keys| settings::Security {
+                keys,
+                ask: Rc::clone(&self.wake.secure),
+                vault: Rc::clone(&self.wake.vault),
+            }),
             screen: Rc::clone(&self.screen),
             clock: Rc::clone(&self.clock),
             wait: Rc::clone(&self.tip_wait),
@@ -528,7 +529,16 @@ impl BuiltIn {
     /// chose à demander (volume fermé, ou encore en clair).
     fn unlock(&self) -> Option<Launched> {
         let keys = Rc::clone(self.services.keys.as_ref()?);
-        let state = keys.try_borrow_mut().ok()?.state().ok()?;
+        let view = {
+            let mut vault = self.wake.vault.borrow_mut();
+            vault.observe(&keys);
+            vault.view()
+        };
+        let state = match view {
+            View::Clear => KeyState::Clear,
+            View::Asked(_) | View::Locked => KeyState::Locked,
+            View::Open | View::Silent(_) => return None,
+        };
         let mut ui = self.system_ui().ok()?;
         let app = UnlockApp::open(
             &mut ui,
@@ -549,7 +559,7 @@ impl BuiltIn {
     }
 
     /// Le dialogue « Sécurité » (changer la phrase, clé de secours neuve),
-    /// surface du système, sur un volume ouvert.
+    /// surface du système, sur un volume ouvert ; ou l'issue à lire.
     fn security(&self) -> Option<Launched> {
         let keys = Rc::clone(self.services.keys.as_ref()?);
         let mut ui = self.system_ui().ok()?;
@@ -561,13 +571,12 @@ impl BuiltIn {
             Some(Rc::clone(&self.settings)),
         )
         .ok()??;
-        let (name, icon) = match self.wake.secure.get() {
-            unlock::Screen::Renew => ("Clé de secours", "key"),
+        let (name, icon) = match app.screen() {
+            unlock::Screen::Renew | unlock::Screen::Note(_) | unlock::Screen::NoKey => {
+                ("Clé de secours", "key")
+            }
             _ => ("Sécurité", "file-lock"),
         };
-        // La demande n'est servie qu'une fois la fenêtre ouverte
-        // ([`App::opened`]) : sinon elle reste là, et la fenêtre qui a changé
-        // la phrase affiche la confirmation elle-même.
         Some(Launched {
             app: String::from(name),
             title: String::new(),
@@ -752,6 +761,13 @@ impl Shell for BuiltIn {
     /// la seconde suivante tant qu'il y en a une.
     fn tick(&mut self, now: u64) -> Option<u64> {
         self.clock.set(Some(now));
+        // La réponse du service des clés, qu'une fenêtre l'attende ou non.
+        if let Some(keys) = &self.services.keys {
+            let settled = self.wake.vault.borrow_mut().poll(keys, Some(now));
+            if let Some(settled) = settled {
+                self.wake.settled(settled, Some(&self.settings));
+            }
+        }
         // Des réglages pris quand le volume s'est ouvert : relus maintenant.
         if self.wake.reload.get()
             && let Ok(mut settings) = self.settings.try_borrow_mut()
@@ -785,8 +801,8 @@ impl Shell for BuiltIn {
         // Une demande en attente : tout de suite.
         let due = if self.wake.asking.get() > 0 {
             Some(now)
-        } else if self.wake.polling.get() > 0 || self.wake.reload.get() {
-            let soon = now.saturating_add(50);
+        } else if self.wake.vault.borrow().busy() || self.wake.reload.get() {
+            let soon = now.saturating_add(POLL_MS);
             earliest(earliest(second, keys), Some(soon))
         } else {
             earliest(second, keys)
@@ -794,48 +810,58 @@ impl Shell for BuiltIn {
         earliest(earliest(due, tip), self.blinker.due(now))
     }
 
-    /// L'état du volume vu par le service des clés : le chemin unique du
-    /// verrouillage des vues. `urgent` : relevé tout de suite ; sinon au plus
-    /// toutes les 250 ms. Un service des clés occupé ne change rien ; un service
-    /// mort vaut verrouillé.
+    /// Le verrou de la session, le service des clés relevé au plus toutes les
+    /// 250 ms (tout de suite si `urgent`). Un service occupé ne change rien ;
+    /// un service muet vaut fermé.
     fn volume_locked(&mut self, urgent: bool) -> Option<bool> {
+        let keys = self.services.keys.as_ref()?;
         let now = self.clock.get().unwrap_or(0);
-        if !urgent
-            && self
-                .keys_polled_at
-                .is_some_and(|t| now.saturating_sub(t) < KEYS_POLL_MS)
-        {
+        let due = self
+            .keys_polled_at
+            .is_none_or(|t| now.saturating_sub(t) >= KEYS_POLL_MS);
+        let mut vault = self.wake.vault.borrow_mut();
+        if urgent || due {
+            let before = vault.view();
+            vault.observe(keys);
+            self.keys_polled_at = Some(now);
+            // Le service revient, le volume reste fermé : la phrase se demande.
+            self.prompt |= matches!(before, View::Silent(_))
+                && matches!(vault.view(), View::Asked(_) | View::Locked);
+        }
+        Some(vault.closed())
+    }
+
+    /// Ferme le volume, quoi que réponde le service, puis demande la phrase.
+    fn lock(&mut self) -> Option<usize> {
+        let keys = self.services.keys.as_ref()?;
+        let mut vault = self.wake.vault.borrow_mut();
+        vault.ask(keys);
+        vault.closed().then_some(UNLOCK)
+    }
+
+    fn closed(&self) -> bool {
+        self.wake.vault.borrow().closed()
+    }
+
+    /// L'issue d'un changement que personne ne montre, ou la demande de
+    /// phrase quand le service revient. Refusée (plus de place, plus de
+    /// mémoire), l'issue est retentée au relevé suivant.
+    fn wanted(&mut self) -> Option<usize> {
+        if core::mem::take(&mut self.prompt) {
+            return Some(UNLOCK);
+        }
+        let now = self.clock.get().unwrap_or(0);
+        if now < self.wanted_at || !self.wake.vault.borrow().unread() {
             return None;
         }
-        let keys = self.services.keys.as_ref()?;
-        // Service des clés occupé : on réessaie au tour suivant. Service mort
-        // (`state` échoue) : le volume n'est plus garanti ouvert, il est traité
-        // comme verrouillé.
-        let state = keys.try_borrow_mut().ok()?.state();
-        self.keys_polled_at = Some(now);
-        let locked = match state {
-            Ok(crate::keys::KeyState::Locked) => {
-                // Confirmé : l'ouverture qui suivra sera une vraie.
-                self.held = false;
-                true
-            }
-            Ok(_) => self.held,
-            Err(_) => true,
-        };
-        (locked != core::mem::replace(&mut self.seen_locked, locked)).then_some(locked)
+        self.wanted_at = now.saturating_add(KEYS_POLL_MS);
+        Some(SECURITY)
     }
 
     /// Verrouillé, ce qui a été copié depuis le volume (nom, ligne d'un
     /// document, texte d'un shell) est effacé du presse-papiers partagé ; ce
     /// qui vient d'ailleurs (le journal, un champ des réglages) reste.
-    ///
-    /// Un verrouillage annoncé avant d'être vu dans l'état des clés est
-    /// **retenu** : un service qui dit encore « ouvert » ne rouvre pas les
-    /// vues, il faut qu'il ait dit « verrouillé » d'abord, ou que la phrase
-    /// soit saisie.
     fn volume_notice(&mut self, locked: bool) {
-        self.held = locked && (self.held || !self.seen_locked);
-        self.seen_locked = locked;
         if locked && let Ok(mut clipboard) = self.clipboard.try_borrow_mut() {
             clipboard.forget_volume();
         }
@@ -879,11 +905,6 @@ pub(crate) trait App {
     fn shows_volume(&self) -> bool {
         false
     }
-
-    /// La fenêtre existe : dit à sa première taille, et à chaque nouvelle.
-    /// Une application lancée dont la fenêtre n'a pas pu s'ouvrir ne le voit
-    /// jamais. Par défaut : rien.
-    fn opened(&mut self) {}
 
     /// Ce que l'application demande au bureau, lu après chaque événement.
     fn request(&mut self) -> Option<ClientRequest> {
@@ -1070,9 +1091,6 @@ impl<A: App> Client for UiClient<A> {
         self.ui.set_direction(look.dir);
         if event == ClientEvent::CloseRequested {
             self.held = !self.app.close(&mut self.ui);
-        }
-        if matches!(event, ClientEvent::Resized(_)) {
-            self.app.opened();
         }
         if let ClientEvent::Input(input) = event
             && !self.app.input(&mut self.ui, input)
@@ -1418,38 +1436,50 @@ pub(crate) mod tests {
         }
     }
 
-    /// Un verrouillage annoncé tient les vues fermées tant que le service
-    /// n'a pas dit « verrouillé » lui-même : son vieux « ouvert » ne les
-    /// rouvre pas, même demandé deux fois. La phrase saisie les rouvre.
+    /// Verrouillé, le bureau ne rouvre que sur la phrase : ni un service qui
+    /// n'a rien fait, ni un service qui revient. Revenu, il fait redemander la
+    /// phrase, une fois.
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de unlock.rs parcourent le service des clés, et la retenue n'est que deux booléens"
+        ignore = "police entière ; sur l'hôte ; sous Miri, les essais de lock.rs et de vault.rs parcourent tout le verrou"
     )]
-    fn a_lock_said_before_it_is_seen_holds_until_the_service_confirms() {
+    fn nothing_but_the_phrase_reopens_the_desktop() {
         use crate::fake::{MemoryKeys, SAMPLE_RECOVERY};
         let keys = Rc::new(RefCell::new(MemoryKeys::unlocked("silex", SAMPLE_RECOVERY)));
         let mut desk = built_in();
+        assert_eq!(desk.lock(), None, "aucun service : rien à fermer");
         desk.services.keys = Some(keys.clone());
-        assert_eq!(desk.volume_locked(true), None, "ouvert");
-        for _ in 0..2 {
-            desk.volume_notice(true);
-            assert_eq!(desk.volume_locked(true), None, "vieil « ouvert »");
-        }
-        // Service muet, puis revenu, toujours ouvert.
-        keys.borrow_mut().set_dead(true);
-        assert_eq!(desk.volume_locked(true), None);
-        keys.borrow_mut().set_dead(false);
-        assert_eq!(desk.volume_locked(true), None);
-        // Verrouillé pour de bon, puis rouvert.
-        crate::keys::Keys::lock(&mut *keys.borrow_mut()).unwrap();
-        assert_eq!(desk.volume_locked(true), None, "déjà dit");
-        crate::keys::Keys::unlock(&mut *keys.borrow_mut(), b"silex").unwrap();
         assert_eq!(desk.volume_locked(true), Some(false));
-        // Retenu, puis la phrase : le bureau l'annonce lui-même.
-        desk.volume_notice(true);
-        desk.volume_notice(false);
-        assert_eq!(desk.volume_locked(true), None);
+        keys.borrow_mut()
+            .refuse_lock(Some(crate::KeysError::Unavailable));
+        assert_eq!(desk.lock(), Some(UNLOCK));
+        for dead in [false, true, false] {
+            keys.borrow_mut().set_dead(dead);
+            assert_eq!(desk.volume_locked(true), Some(true));
+            assert!(desk.closed());
+        }
+        // Muet alors que rien n'était demandé, puis revenu.
+        let (keys, mut desk) = (keys, built_in());
+        keys.borrow_mut().refuse_lock(None);
+        keys.borrow_mut().set_dead(true);
+        desk.services.keys = Some(keys.clone());
+        assert_eq!(desk.volume_locked(true), Some(true));
+        assert_eq!(desk.wanted(), None);
+        keys.borrow_mut().set_dead(false);
+        assert_eq!(desk.volume_locked(true), Some(true));
+        assert_eq!((desk.wanted(), desk.wanted()), (Some(UNLOCK), None));
+        let handle: Rc<RefCell<dyn Keys>> = keys;
+        let call = crate::KeysCall::Unlock(b"silex");
+        let job = crate::vault::Job::Phrase;
+        let settled = desk
+            .wake
+            .vault
+            .borrow_mut()
+            .send(&handle, 1, job, call, None);
+        assert!(settled.unwrap().opened);
+        assert_eq!(desk.volume_locked(true), Some(false));
+        assert!(!desk.closed());
     }
 
     fn built_in() -> BuiltIn {

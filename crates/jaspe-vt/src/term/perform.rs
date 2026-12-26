@@ -34,10 +34,11 @@ impl Perform for Term {
         let p = args(params);
         let n = |i: usize| usize::from(arg_or(&p, i, 1));
         // Ce qui déplace le curseur ou change le texte à partir de lui ; le
-        // reste (couleurs, questions, modes, taquets) ne le concerne pas.
+        // reste (couleurs, questions, modes, taquets) ne le concerne pas. J,
+        // K, L et M peuvent ne rien faire : ils le lâchent eux-mêmes.
         let touches = matches!(
             action,
-            'A'..='H' | 'J'..='M' | 'P' | 'S' | 'T' | 'X' | '@' | '`' | 'a' | 'd'..='f'
+            'A'..='H' | 'P' | 'S' | 'T' | 'X' | '@' | '`' | 'a' | 'd'..='f'
         );
         if intermediates.is_empty() && touches {
             self.release_cursor();

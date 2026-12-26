@@ -2,6 +2,17 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.81.2 — 2026-12-26 · « Dire ce qui est vrai »
+
+Sujet sensible (demandes aux clés, mémoire bornée). Suites de la relecture de 0.81.1.
+
+- **Une échelle que la mémoire ne permet pas ne peut plus être enregistrée** : l'essai finit aussitôt, la liste revient à celle d'avant et la page dit pourquoi. « Garder » n'agit qu'une fois l'échelle montrée.
+- **Une demande aux clés sans réponse ne bloque plus les suivantes** : passé l'échéance, le bureau demande au service de l'abandonner (`Keys::abandon`). S'il ne le peut pas, la fenêtre dit de patienter ou de redémarrer, au lieu d'inviter à réessayer en vain.
+- **Service des clés qui refuse de verrouiller puis d'ouvrir** : le bureau reste fermé, et le dit.
+- **Mémoire d'un Terminal** : le compte complet est dans `docs/interface-bureau.md`, 43 895 100 octets au pire en plein écran 3 840 × 2 160, sous la borne de 42 Mio. Un titre très long gardait la place de toute la chaîne reçue ; il est à sa taille, et les titres de la fenêtre sont comptés.
+- **Documentation remise d'équerre** : portée exacte des essais du verrou, contrat de `Keys` (verrouiller à tout instant dépend d'un service qui n'attend jamais), réserve de 8 Mio dite ponctuelle.
+- Ajouts d'interface, avec un corps par défaut : `Keys::abandon`, `Shell::scale_refused`.
+
 ## 0.81.1 — 2026-12-26 · « Un seul verrou »
 
 Sujet sensible (verrouillage du volume, saisie d'un secret, issue d'un changement de clé, mémoire bornée). Suites de la relecture de 0.81.0 : la chaîne du verrou est refaite autour d'un seul automate, dont la table est dans `docs/interface-bureau.md` et que les essais parcourent en entier.

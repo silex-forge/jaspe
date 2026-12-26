@@ -597,3 +597,7 @@ jaspe-desktop --test=session the_lock_shortcut_works_over_anything
 jaspe-bureau --lib lock::tests::no_sequence_opens_without_a_proof_sent_since_the_last_lock
 # Ignoré sous Miri seulement — 300 000 caractères ; sur l'hôte ; sous Miri, selection_text_joins_wrapped_lines_and_trims parcourt la même boucle
 jaspe-bureau --lib terminal::tests::a_copy_is_bounded
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle
+jaspe-bureau --lib settings::tests::a_scale_the_desktop_cannot_show_is_never_kept
+# Ignoré sous Miri seulement — bureau complet, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::a_silent_service_is_told_apart_from_a_stuck_one et a_service_that_refuses_both_ways_is_named parcourent les mêmes textes
+jaspe-bureau --test=deverrouillage the_dead_ends_of_the_service_are_told_in_full

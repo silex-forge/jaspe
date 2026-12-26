@@ -129,6 +129,8 @@ pub(crate) struct Follower {
     pub(crate) double_click: Rc<Cell<Option<u64>>>,
     /// Une échelle à l'essai dans « Réglages » : appliquée, pas enregistrée.
     pub(crate) preview: Rc<Cell<Option<Preference>>>,
+    /// Le bureau n'a pas pu prendre une échelle, faute de mémoire.
+    pub(crate) refused: Rc<Cell<bool>>,
     /// L'essai déjà appliqué.
     previewed: Option<Preference>,
     /// La dernière échelle enregistrée connue : elle revient après un essai,
@@ -152,6 +154,7 @@ impl Follower {
             subscription: None,
             double_click: Rc::default(),
             preview: Rc::default(),
+            refused: Rc::default(),
             previewed: None,
             scale: None,
             lines: Rc::new(Cell::new(Mouse::default().lines)),

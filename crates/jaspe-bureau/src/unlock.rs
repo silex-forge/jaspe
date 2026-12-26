@@ -168,6 +168,13 @@ impl core::fmt::Debug for UnlockApp {
 const CUT_ACTIVATION: &str = "La protection a été interrompue et la clé de secours n'a jamais \
      été affichée. Choisissez à nouveau une phrase pour en obtenir une neuve.";
 
+/// Le service n'a ni répondu ni abandonné : aucune autre demande ne part.
+/// Une seule ligne, comme le suivant : la fenêtre a la hauteur d'une.
+const STUCK: &str = "Le service n'a pas répondu. Patientez ; si cela dure, redémarrez.";
+
+/// Le service a refusé de verrouiller, puis d'ouvrir : le bureau reste fermé.
+const DEAD_END: &str = "Le service refuse de verrouiller et d'ouvrir. Redémarrez la machine.";
+
 /// Octets d'un secret, mis à zéro en entier à la chute : après l'appel du
 /// service, qu'il ait réussi ou refusé, et même si le code quitte la
 /// fonction plus tôt.
@@ -998,7 +1005,8 @@ impl UnlockApp {
         }
         if self.vault().busy() {
             // Une demande précédente est encore en vol : pas de seconde.
-            self.say(ui, KeysError::Busy.text());
+            let stuck = self.vault().late();
+            self.say(ui, if stuck { STUCK } else { KeysError::Busy.text() });
             return;
         }
         self.job = Some(job);
@@ -1166,7 +1174,14 @@ impl UnlockApp {
             }
             Answer::Overtaken => "Verrouillé entre-temps. Saisissez à nouveau.",
             Answer::Refused(Job::Activate, KeysError::Unavailable) => CUT_ACTIVATION,
+            Answer::Late(Job::Phrase | Job::Recovery) if self.vault().late() => STUCK,
             Answer::Refused(job, KeysError::Lost) | Answer::Late(job) => Self::silence(job),
+            Answer::Refused(_, KeysError::WrongSecret) => self.refusal(KeysError::WrongSecret),
+            Answer::Refused(Job::Phrase | Job::Recovery, _)
+                if matches!(self.vault().view(), View::Asked(Some(_))) =>
+            {
+                DEAD_END
+            }
             Answer::Refused(_, e) => self.refusal(e),
         };
         self.enable(ui, true);
@@ -2065,7 +2080,7 @@ mod tests {
         let mut other = security_on(b.keys.clone(), Screen::Renew, b.wake.clone());
         try_phrase(&mut other, "pierre à feu");
         assert_eq!(b.keys.borrow().waits(), 1, "aucun nouveau start");
-        assert!(said(&other).contains("précédente"), "{}", said(&other));
+        assert!(said(&other).contains("n'a pas répondu"), "{}", said(&other));
         // La réponse tardive arrive : la clé neuve est montrée.
         for _ in 0..25 {
             b.turn();
@@ -2100,6 +2115,49 @@ mod tests {
         b.key(Key::Enter);
         b.settle();
         assert!(b.keys.borrow().is_unlocked());
+    }
+
+    /// Le service n'a pas répondu : le texte dit de réessayer s'il a
+    /// abandonné la demande, et que rien ne partira sinon.
+    #[test]
+    fn a_silent_service_is_told_apart_from_a_stuck_one() {
+        let late = |keys: MemoryKeys| {
+            let mut b = bench(keys);
+            b.wake.clock.set(Some(10));
+            try_phrase(&mut b, "pierre à feu");
+            b.wake.clock.set(Some(10 + REPLY_DEADLINE_MS));
+            assert!(b.turn());
+            b
+        };
+        let slow = || MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY).slow(u32::MAX);
+        let mut b = late(slow().abandoning());
+        assert!(said(&b).contains("Essayez à nouveau"), "{}", said(&b));
+        b.keys.borrow_mut().set_delay(0);
+        b.wake.vault.borrow_mut().observe(&b.app.keys);
+        try_phrase(&mut b, "pierre à feu");
+        assert!(b.keys.borrow().is_unlocked());
+
+        let mut b = late(slow());
+        assert!(said(&b).contains("redémarrez"), "{}", said(&b));
+        try_phrase(&mut b, "pierre à feu");
+        assert!(said(&b).contains("redémarrez"), "{}", said(&b));
+        assert_eq!(b.keys.borrow().waits(), 1);
+    }
+
+    /// Verrouillage refusé, puis phrase refusée : le bureau reste fermé, et
+    /// dit quoi faire.
+    #[test]
+    fn a_service_that_refuses_both_ways_is_named() {
+        let mut b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        b.keys
+            .borrow_mut()
+            .unlock("pierre à feu".as_bytes())
+            .unwrap();
+        b.keys.borrow_mut().refuse_lock(Some(KeysError::Denied));
+        b.wake.vault.borrow_mut().observe(&b.app.keys);
+        try_phrase(&mut b, "pierre à feu");
+        assert!(b.wake.vault.borrow().closed());
+        assert!(said(&b).contains("refuse de verrouiller"), "{}", said(&b));
     }
 
     /// Le service refuse un `start` quand une réponse est en vol.

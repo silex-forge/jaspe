@@ -382,6 +382,8 @@ pub struct MemoryKeys {
     lock_refusal: Option<crate::keys::KeysError>,
     /// Attente demandée aux fenêtres ([`crate::keys::Keys::deadline`]).
     deadline: Option<u64>,
+    /// Le service sait abandonner une demande ([`crate::keys::Keys::abandon`]).
+    abandons: bool,
     /// Appels de `start` qui ont attendu (essais).
     waits: u32,
     /// L'issue des prochains changements ; `None` : ils sont faits, mais
@@ -413,6 +415,7 @@ impl MemoryKeys {
             pending: None,
             lock_refusal: None,
             deadline: Some(crate::unlock::REPLY_DEADLINE_MS),
+            abandons: false,
             waits: 0,
             outcome: Some(crate::keys::Outcome::Settled),
             terse: false,
@@ -670,6 +673,13 @@ impl crate::keys::Keys for MemoryKeys {
         self.deadline
     }
 
+    fn abandon(&mut self) -> bool {
+        if self.abandons {
+            self.pending = None;
+        }
+        self.abandons
+    }
+
     fn poll(&mut self) -> Option<Result<crate::keys::KeysReply, crate::keys::KeysError>> {
         let (left, _) = self.pending.as_mut()?;
         if *left > 1 {
@@ -692,6 +702,13 @@ impl MemoryKeys {
     #[must_use]
     pub const fn with_deadline(mut self, limit: Option<u64>) -> Self {
         self.deadline = limit;
+        self
+    }
+
+    /// Le service sait abandonner une demande passée son échéance.
+    #[must_use]
+    pub const fn abandoning(mut self) -> Self {
+        self.abandons = true;
         self
     }
 

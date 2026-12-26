@@ -196,7 +196,15 @@ fn a_full_heap_refuses_a_window_and_the_desktop_goes_on() {
     assert_eq!(session.desktop().scale().factor(), 1);
     assert_eq!(rect(&session), before);
     assert!(session.short_of_memory());
+    // Rien n'est à l'essai : Entrée, qui garderait l'échelle, n'enregistre
+    // rien, et un écran de plus tard ne la prend pas.
+    tap(&mut bench, ENTER);
+    session.run(&mut bench).unwrap();
     LIMIT.store(usize::MAX, Ordering::Relaxed);
+    bench.now += 11_000;
+    session.run(&mut bench).unwrap();
+    session.resize(SCREEN).unwrap();
+    assert_eq!(session.desktop().scale().factor(), 1, "pas enregistrée");
 
     a_larger_scale_keeps_every_window_usable();
     a_window_and_its_image_have_one_size();

@@ -143,6 +143,12 @@ impl Vault {
         self.flight.is_some()
     }
 
+    /// L'échéance de cette demande est passée, et le service n'a pas pu
+    /// l'abandonner.
+    pub(crate) fn late(&self) -> bool {
+        self.flight.as_ref().is_some_and(|f| f.late)
+    }
+
     fn step(&mut self, event: Event) -> bool {
         let (lock, relock) = self.lock.on(event);
         self.lock = lock;
@@ -251,9 +257,11 @@ impl Vault {
             Some(now) => now.saturating_sub(*flight.sent.get_or_insert(now)),
             None => flight.turns.saturating_mul(POLL_MS),
         };
-        if !flight.late && flight.limit.is_some_and(|limit| waited >= limit) {
-            flight.late = true;
-            let (owner, job) = (flight.owner, flight.job);
+        if !flight.late && flight.limit.is_none_or(|limit| waited < limit) {
+            return None;
+        }
+        let (owner, job) = (flight.owner, flight.job);
+        if !core::mem::replace(&mut flight.late, true) {
             let answer = match job {
                 Job::Change => self.notify(Notice::Changed(Outcome::Unconfirmed)),
                 Job::Renew => self.notify(Notice::NoKey),
@@ -261,7 +269,22 @@ impl Vault {
             };
             self.tell(owner, answer);
         }
-        None
+        // Abandonnée, elle ne prouve rien, et la suivante peut partir.
+        service.abandon().then(|| self.forget()).flatten()
+    }
+
+    /// La demande en vol est abandonnée : aucune réponse ne viendra.
+    fn forget(&mut self) -> Option<Settled> {
+        let Flight { job, ticket, .. } = self.flight.take()?;
+        if job.proves() {
+            let opened = false;
+            self.step(Event::Answered { ticket, opened });
+        }
+        Some(Settled {
+            job,
+            result: Err(KeysError::Lost),
+            opened: false,
+        })
     }
 
     fn notify(&mut self, notice: Notice) -> Answer {
@@ -513,6 +536,42 @@ mod tests {
         assert_eq!(vault.take(2), None, "à celle qui a demandé seulement");
         assert_eq!(vault.take(1), Some(Answer::Late(Job::Phrase)));
         assert!(vault.busy(), "la réponse reste attendue");
+    }
+
+    /// La réponse ne viendra jamais : abandonnée, la demande laisse partir la
+    /// suivante, n'ouvre rien, et un volume qu'elle aurait ouvert est
+    /// refermé. Sans abandon, le bureau le dit et n'envoie rien.
+    #[test]
+    fn a_lost_request_gives_way_once_abandoned() {
+        let lost = || {
+            MemoryKeys::locked(PHRASE, SAMPLE_RECOVERY)
+                .slow(u32::MAX)
+                .with_deadline(Some(1_000))
+        };
+        let (mut vault, keys, handle) = vault(lost().abandoning());
+        assert!(unlock(&mut vault, &handle, PHRASE).is_none());
+        assert!(vault.poll(&handle, Some(999)).is_none());
+        assert!(vault.busy() && !vault.late());
+        let settled = vault.poll(&handle, Some(1_000)).unwrap();
+        assert_eq!(
+            (settled.result, settled.opened),
+            (Err(KeysError::Lost), false)
+        );
+        assert_eq!(vault.take(1), Some(Answer::Late(Job::Phrase)));
+        assert!(!vault.busy() && vault.closed());
+        vault.observe(&handle);
+        assert!(!keys.borrow().is_unlocked(), "elle avait ouvert : refermé");
+        keys.borrow_mut().set_delay(0);
+        assert!(unlock(&mut vault, &handle, PHRASE).unwrap().opened);
+
+        let (mut vault, keys, handle) = super::tests::vault(lost());
+        unlock(&mut vault, &handle, PHRASE);
+        for now in [1_000, 2_000, u64::MAX] {
+            assert!(vault.poll(&handle, Some(now)).is_none());
+            assert!(vault.busy() && vault.late());
+        }
+        unlock(&mut vault, &handle, PHRASE);
+        assert_eq!(keys.borrow().waits(), 1, "aucune autre ne part");
     }
 
     /// Une issue rendue après l'échéance remplace celle qui la disait

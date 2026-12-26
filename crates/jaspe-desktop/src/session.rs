@@ -277,6 +277,11 @@ pub trait Shell {
     /// changement. Par défaut : rien.
     fn screen(&mut self, _pixels: Size) {}
 
+    /// L'échelle demandée ne tient pas en mémoire : le bureau a gardé celle
+    /// d'avant. Dit au tour même, avant que les applications ne le relèvent.
+    /// Par défaut : rien.
+    fn scale_refused(&mut self) {}
+
     /// Les réglages du bureau changés depuis la dernière lecture, dans
     /// l'ordre : lus à la création de la session (avant les applications
     /// du démarrage) puis à chaque [`Session::poll`]. Par défaut : aucun.
@@ -740,7 +745,14 @@ impl<'f, 'a> Session<'f, 'a> {
             self.desktop.ask_scale(fit_scale(wanted.factor(), screen));
         }
         self.desktop.resize(screen)?;
+        self.tell_refused_scale();
         self.rescaled(scale, &sizes)
+    }
+
+    fn tell_refused_scale(&mut self) {
+        if self.desktop.take_refused_scale() {
+            self.shell.scale_refused();
+        }
     }
 
     /// Change l'apparence ; comme [`Session::resize`] si l'échelle change.
@@ -751,6 +763,7 @@ impl<'f, 'a> Session<'f, 'a> {
         let (scale, sizes) = (self.desktop.scale(), self.sizes());
         let before = self.desktop.look();
         self.desktop.set_look(look)?;
+        self.tell_refused_scale();
         self.rescaled(scale, &sizes)?;
         // Autre palette, même échelle : chaque application redessine tout
         // sous la nouvelle (le tampon garde l'ancienne image).

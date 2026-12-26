@@ -72,14 +72,29 @@ pub const HISTORY_BYTES: usize = 3 << 20;
 /// d'accents, changement de taille compris, quelles que soient les deux
 /// formes. [`Metrics::grid`] y tient la grille.
 pub const WINDOW_BYTES: usize = 42 << 20;
-/// Ce que [`WINDOW_BYTES`] laisse au moteur et au dessin.
-const ENGINE: usize = WINDOW_BYTES - GLYPH_CACHE - READ_PER_TURN;
+/// Ce que [`WINDOW_BYTES`] laisse au moteur et aux lignes du dessin.
+const ENGINE: usize = WINDOW_BYTES - GLYPH_CACHE - READ_PER_TURN - HELD;
+/// Ce que la fenêtre tient elle-même : sa structure, et quatre titres au
+/// plus, le sien, celui qui attend le bureau, et les deux neufs qui les
+/// remplacent.
+const HELD: usize = size_of::<Terminal>() + 4 * TITLE_BYTES;
+/// Ce qu'une rangée dessinée a de plus que sa ligne, comptée, elle, par
+/// [`Term::peak_bytes`].
+const DRAWN_ROW: usize = size_of::<Option<Drawn>>() - size_of::<Line>();
 /// Colonnes et lignes d'une grille, au plus, chacune ; leur produit est
 /// borné par [`ENGINE`]. La plus grande image, en plus petits caractères,
 /// n'en demande pas tant.
 const MAX_SIDE: u16 = 4096;
 // La plus large des grilles tient au moins une ligne dans la borne.
-const _: () = assert!(Term::max_rows(MAX_SIDE as usize, HISTORY, HISTORY_BYTES, ENGINE).is_some());
+const _: () = assert!(
+    Term::max_rows(
+        MAX_SIDE as usize,
+        HISTORY,
+        HISTORY_BYTES,
+        ENGINE - MAX_SIDE as usize * DRAWN_ROW
+    )
+    .is_some()
+);
 /// Octets lus du programme par tour, au plus : un programme bavard ne
 /// fige pas le bureau, il est lu en plusieurs tours.
 pub const READ_PER_TURN: usize = 64 << 10;
@@ -99,6 +114,8 @@ pub const MAX_COPY: usize = 768 << 10;
 const _: () = assert!(4 * MAX_COPY <= HISTORY_BYTES && 2 * MAX_PASTE + 16 <= HISTORY_BYTES);
 /// Caractères gardés du titre que le programme donne.
 const MAX_TITLE: usize = 120;
+/// Octets d'un titre, au plus.
+const TITLE_BYTES: usize = 4 * MAX_TITLE;
 /// Ce que la fenêtre dit quand la frappe se fait plus bas que la vue : le
 /// premier qui tient en largeur. Un clic dessus redescend.
 const BELOW: [&str; 2] = [" ↓ saisie plus bas ", "↓"];
@@ -266,11 +283,12 @@ impl Metrics {
         };
         let cols = fit(size.width, self.right, self.cell_w);
         // Vérifié à la compilation pour la plus large : jamais `None`.
-        let most = Term::max_rows(cols.into(), HISTORY, HISTORY_BYTES, ENGINE).unwrap_or(1);
+        let rows = fit(size.height, self.pad, self.cell_h);
+        let bytes = ENGINE.saturating_sub(usize::from(rows).saturating_mul(DRAWN_ROW));
+        let most = Term::max_rows(cols.into(), HISTORY, HISTORY_BYTES, bytes).unwrap_or(1);
         GridSize {
             cols,
-            rows: fit(size.height, self.pad, self.cell_h)
-                .min(u16::try_from(most).unwrap_or(u16::MAX)),
+            rows: rows.min(u16::try_from(most).unwrap_or(u16::MAX)),
         }
     }
 
@@ -339,6 +357,15 @@ struct Drawn {
     selected: Option<(usize, usize)>,
     /// La marque [`BELOW`] est posée dessus.
     marked: bool,
+}
+
+/// Ce que la fenêtre garde d'un titre donné par le programme, dans un tampon
+/// à sa taille : [`TITLE_BYTES`] au plus, si longue que soit la chaîne.
+fn clean_title(title: &str) -> String {
+    let kept = || (title.chars()).filter(|c| !c.is_control()).take(MAX_TITLE);
+    let mut clean = String::with_capacity(kept().map(char::len_utf8).sum());
+    clean.extend(kept());
+    clean
 }
 
 /// Un terminal dans une fenêtre.
@@ -571,9 +598,7 @@ impl Terminal {
             let text = match event {
                 TermEvent::Title(title) => {
                     // Chaque copie est à sa taille d'emblée, et effacée.
-                    let mut clean = String::with_capacity(title.len());
-                    let kept = title.chars().filter(|c| !c.is_control());
-                    clean.extend(kept.take(MAX_TITLE));
+                    let mut clean = clean_title(&title);
                     if clean != self.title {
                         let old = self.retitle.replace(clean.clone());
                         wipe(&mut old.unwrap_or_default().into_bytes());
@@ -1577,6 +1602,20 @@ mod tests {
         assert!(text.capacity() <= MAX_COPY && text.starts_with("𝐀𝐀"));
     }
 
+    /// Un long titre ne garde que ce qu'il montre : ni celui de la fenêtre ni
+    /// celui qui attend le bureau n'a la place de la chaîne reçue.
+    #[test]
+    fn a_long_title_keeps_no_more_than_it_shows() {
+        let mut w = Win::new(0);
+        w.says(&std::format!("\x1b]0;\u{85}{}\x07", "é".repeat(1000)));
+        let waiting = w.t.retitle.clone().unwrap();
+        assert_eq!(waiting, "é".repeat(MAX_TITLE));
+        assert_eq!(w.t.title.capacity(), waiting.len());
+        assert_eq!(w.t.retitle.as_ref().unwrap().capacity(), waiting.len());
+        w.says(&std::format!("\x1b]0;{}\x07", "𝐀".repeat(1000)));
+        assert_eq!(w.t.title.capacity(), 4 * MAX_TITLE);
+    }
+
     #[test]
     fn units_round_outward() {
         let r = Rect::from_ltrb(3, 5, 9, 10);
@@ -2022,6 +2061,15 @@ mod tests {
                 rows: 140
             }
         );
+        // Le compte de `docs/interface-bureau.md`, poste par poste.
+        assert_eq!(
+            Term::peak_bytes(626, 140, HISTORY, HISTORY_BYTES),
+            43_294_628
+        );
+        assert_eq!(
+            GLYPH_CACHE + READ_PER_TURN + HELD + 140 * DRAWN_ROW,
+            600_472
+        );
         for size in [
             Size::new(7680, 4320),
             Size::new(1000, u32::MAX),
@@ -2034,7 +2082,9 @@ mod tests {
             assert!(g.cols <= MAX_SIDE && g.rows <= MAX_SIDE && g.rows > 0);
             let peak = Term::peak_bytes(g.cols.into(), g.rows.into(), HISTORY, HISTORY_BYTES)
                 + GLYPH_CACHE
-                + READ_PER_TURN;
+                + READ_PER_TURN
+                + HELD
+                + usize::from(g.rows) * DRAWN_ROW;
             assert!(peak <= WINDOW_BYTES, "{g:?} : {peak}");
         }
     }

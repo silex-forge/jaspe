@@ -442,6 +442,7 @@ impl BuiltIn {
             clock: Rc::clone(&self.clock),
             wait: Rc::clone(&self.tip_wait),
             preview: Rc::clone(&self.follower.preview),
+            refused: Rc::clone(&self.follower.refused),
             level: Rc::clone(&self.follower.level),
             revision: Rc::clone(&self.follower.revision),
             terminal: Rc::clone(&self.follower.terminal),
@@ -874,6 +875,10 @@ impl Shell for BuiltIn {
 
     fn screen(&mut self, pixels: Size) {
         self.screen.set(pixels);
+    }
+
+    fn scale_refused(&mut self) {
+        self.follower.refused.set(true);
     }
 
     /// Ce que le magasin de réglages a changé pour le bureau.

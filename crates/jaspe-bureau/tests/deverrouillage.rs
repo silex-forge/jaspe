@@ -210,6 +210,35 @@ fn the_keyboard_locks_during_a_long_operation_and_the_outcome_waits() {
     assert_eq!(session.windows(), 0);
 }
 
+/// Les deux impasses du service, dites en entier dans la fenêtre : il ne
+/// répond ni n'abandonne ; il refuse de verrouiller, puis d'ouvrir.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::a_silent_service_is_told_apart_from_a_stuck_one et a_service_that_refuses_both_ways_is_named parcourent les mêmes textes"
+)]
+fn the_dead_ends_of_the_service_are_told_in_full() {
+    let desk = |keys| desk_with(keys, Size::new(1360, 768), 1, Theme::Light);
+    let (mut session, mut bench, _keys) = desk(
+        MemoryKeys::locked(PHRASE, SAMPLE_RECOVERY)
+            .slow(u32::MAX)
+            .with_deadline(Some(0)),
+    );
+    bench.type_text(PHRASE);
+    bench.tap(ENTER);
+    for _ in 0..4 {
+        session.run(&mut bench).unwrap();
+    }
+    check("verrou_service-muet", &bench);
+    let (mut session, mut bench, keys) = desk(MemoryKeys::locked(PHRASE, SAMPLE_RECOVERY));
+    keys.borrow_mut().unlock(PHRASE.as_bytes()).unwrap();
+    keys.borrow_mut().refuse_lock(Some(KeysError::Denied));
+    bench.type_text(PHRASE);
+    bench.tap(ENTER);
+    settle(&mut session, &mut bench);
+    check("verrou_service-refuse-tout", &bench);
+}
+
 /// Ouvert par le bureau lui-même, devant, avec le clavier dans le champ.
 #[test]
 #[cfg_attr(

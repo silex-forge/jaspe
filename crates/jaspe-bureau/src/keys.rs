@@ -151,9 +151,13 @@ pub enum Started {
     Waiting,
 }
 
-/// Le service des clés, vu du dialogue. Chaque appel est borné : il rend
-/// la main sans attendre l'utilisateur (le calcul de la clé d'une phrase
-/// prend pourtant son temps : le dialogue le dit avant de l'attendre).
+/// Le service des clés, vu de la session du bureau.
+///
+/// [`Keys::state`], [`Keys::lock`], [`Keys::start`], [`Keys::poll`],
+/// [`Keys::deadline`] et [`Keys::abandon`] sont appelées **dans la boucle du
+/// bureau** : elles rendent la main sans attendre. Jaspe ne peut pas
+/// l'imposer ; « verrouiller à tout instant » en dépend. Les autres méthodes
+/// ne sont appelées que par le corps par défaut de `start`.
 pub trait Keys {
     /// L'état du volume.
     ///
@@ -219,21 +223,24 @@ pub trait Keys {
     /// [`Keys::poll`].
     ///
     /// # Errors
-    /// [`KeysError::Unavailable`] ou [`KeysError::Lost`] : le verrouillage a
-    /// peut-être eu lieu, les vues se vident comme après une réussite, et ne
-    /// se rouvrent qu'une fois `state` passé par `Locked`.
-    /// [`KeysError::Denied`] (par défaut) ou tout autre refus : rien n'a
-    /// changé.
+    /// Quelle que soit l'erreur, le bureau ferme ses vues et ne les rouvre
+    /// que sur une phrase ou une clé acceptée. [`KeysError::Unavailable`] ou
+    /// [`KeysError::Lost`] : le verrouillage a peut-être eu lieu.
+    /// [`KeysError::Denied`] (par défaut) ou tout autre refus : le service
+    /// tient encore le volume ouvert, et le bureau le dit. Il redemande tant
+    /// que `state` rend `Unlocked`.
     fn lock(&mut self) -> Result<(), KeysError> {
         Err(KeysError::Denied)
     }
 
-    /// Lance une demande **sans figer la fenêtre**. Par défaut, l'appel
-    /// synchrone correspondant est fait ici et la réponse rendue tout de
-    /// suite (`Started::Done`) : un service synchrone n'a rien à changer.
-    /// Un service qui sait envoyer sans attendre rend `Started::Waiting`
-    /// et répond par [`Keys::poll`]. Il copie les secrets prêtés dans son
-    /// message et met sa copie à zéro avant de rendre la main.
+    /// Lance une demande **sans attendre sa réponse**. Il copie les secrets
+    /// prêtés dans son message, met sa copie à zéro, rend `Started::Waiting`
+    /// et répond par [`Keys::poll`].
+    ///
+    /// Le corps par défaut fait l'appel synchrone sur place : il ne convient
+    /// qu'à un service qui répond à l'instant (essais, démonstration). Une
+    /// dérivation de clé ou une rotation y arrêterait **tout le bureau**,
+    /// verrouillage compris.
     fn start(&mut self, call: KeysCall<'_>) -> Started {
         Started::Done(match call {
             KeysCall::Unlock(p) => self.unlock(p).map(|()| KeysReply::Done),
@@ -253,17 +260,32 @@ pub trait Keys {
 
     /// Combien de temps attendre la réponse de `call`, en millisecondes,
     /// lu juste avant [`Keys::start`] ; `None` : sans limite, le service
-    /// s'engage à répondre un jour, même par une erreur (la fenêtre ne se
-    /// ferme pas avant). Passé ce délai, la demande est dite perdue ; une
-    /// réponse tardive reste honorée tant que la fenêtre est là. Par défaut :
-    /// soixante secondes.
+    /// s'engage à répondre un jour, même par une erreur. Passé ce délai,
+    /// l'utilisateur apprend que la réponse manque, et le bureau appelle
+    /// [`Keys::abandon`]. Par défaut : soixante secondes.
     fn deadline(&self, call: &KeysCall<'_>) -> Option<u64> {
         let _ = call;
         Some(crate::unlock::REPLY_DEADLINE_MS)
     }
 
+    /// Abandonne la demande en vol, dont l'échéance est passée. `true` :
+    /// c'est fait, sa réponse ne viendra **jamais** par [`Keys::poll`], et
+    /// `start` accepte la suivante. `false` : pas possible, et le service
+    /// **doit** alors finir par répondre, même par une erreur ; la question
+    /// revient à chaque tour, et aucune autre demande ne part d'ici là. Ne
+    /// dit rien de l'effet de la demande : elle a pu aboutir. Rend la main
+    /// sans attendre.
+    ///
+    /// Un service dont `start` rend `Waiting` et qui peut perdre une réponse
+    /// (processus mort, canal rompu) écrit cette méthode. Par défaut :
+    /// `false`.
+    fn abandon(&mut self) -> bool {
+        false
+    }
+
     /// La réponse de la demande lancée par [`Keys::start`] (`Waiting`) :
-    /// `None` tant qu'elle n'est pas arrivée, sans jamais attendre.
+    /// `None` tant qu'elle n'est pas arrivée, sans jamais attendre. La
+    /// session la relève, que la fenêtre qui a demandé soit là ou non.
     fn poll(&mut self) -> Option<Result<KeysReply, KeysError>> {
         None
     }

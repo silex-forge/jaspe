@@ -516,6 +516,8 @@ pub struct Desktop<'f, 'a> {
     /// Une fenêtre vient d'être refusée ou retenue faute de mémoire
     /// ([`Desktop::take_short`]).
     short: bool,
+    /// Une échelle vient d'être refusée ([`Desktop::take_refused_scale`]).
+    refused: bool,
     /// Heures et minutes, sur deux lignes (cachées sans heure connue).
     panel_clock: WidgetId,
     power: WidgetId,
@@ -740,6 +742,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             panel_no_keyboard,
             panel_no_memory,
             short: false,
+            refused: false,
             panel_no_pointer,
             panel_clock,
             power,
@@ -913,6 +916,12 @@ impl<'f, 'a> Desktop<'f, 'a> {
         core::mem::replace(&mut self.short, false)
     }
 
+    /// Une échelle a-t-elle été refusée faute de mémoire depuis la dernière
+    /// lecture ?
+    pub(crate) const fn take_refused_scale(&mut self) -> bool {
+        core::mem::replace(&mut self.refused, false)
+    }
+
     /// Le poste : pile des fenêtres, mode, raccourcis (lecture).
     #[must_use]
     pub const fn seat(&self) -> &Seat {
@@ -991,6 +1000,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             scale = fit_scale(self.scale.factor(), screen);
             self.look.scale = Some(scale);
             self.short = true;
+            self.refused = true;
         }
         self.back.set_scale(scale);
         self.scale = scale;

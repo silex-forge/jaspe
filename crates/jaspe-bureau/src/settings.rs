@@ -451,6 +451,8 @@ pub(crate) struct Context {
     pub(crate) wait: Rc<Cell<bool>>,
     /// L'échelle à l'essai, que le bureau applique sans l'enregistrer.
     pub(crate) preview: Rc<Cell<Option<Preference>>>,
+    /// Levé par le bureau quand cette échelle ne tient pas en mémoire.
+    pub(crate) refused: Rc<Cell<bool>>,
     /// Le niveau de maîtrise que le bureau applique.
     pub(crate) level: Rc<Cell<Level>>,
     /// Les réglages du Terminal que le bureau applique, pour l'aperçu.
@@ -1565,6 +1567,7 @@ impl SettingsApp {
         if before == *now {
             return Ok(false);
         }
+        self.context.refused.set(false);
         self.context.preview.set(crate::prefs::change(SCALE, now));
         self.say_keeping(ui);
         self.trial = Some(Trial {
@@ -1596,8 +1599,12 @@ impl SettingsApp {
         }
     }
 
-    /// L'échelle à l'essai est gardée : enregistrée, enfin.
+    /// L'échelle à l'essai est gardée : enregistrée, enfin. Pas avant que le
+    /// bureau l'ait montrée : le premier tour après le choix le dit.
     fn keep_scale(&mut self, ui: &mut Ui<'static, 'static>) {
+        if self.trial.as_ref().is_none_or(|t| t.until.is_none()) {
+            return;
+        }
         if let Some(trial) = self.end_trial()
             && let Some(def) = guide::key(SCALE)
         {
@@ -1625,11 +1632,29 @@ impl SettingsApp {
         }
     }
 
+    /// Le bureau n'a pas pu montrer l'échelle à l'essai : la liste revient à
+    /// celle d'avant, et la page dit pourquoi.
+    fn refuse_scale(&mut self, ui: &mut Ui<'static, 'static>) {
+        let tried = self.trial.as_ref().zip(guide::key(SCALE));
+        let name = tried.map_or("Cette échelle", |(t, def)| choice_name(def, &t.now));
+        self.revert_scale(ui);
+        let why = format!(
+            "{name} ne tient pas en mémoire avec les fenêtres ouvertes. Fermez-en, puis réessayez."
+        );
+        set_label(ui, self.note, &why);
+        let _ = ui.set_hidden(self.note, false);
+    }
+
     /// Le temps de l'essai passe ; `true` si l'interface a changé.
     fn follow_trial(&mut self, ui: &mut Ui<'static, 'static>) -> bool {
+        let refused = self.context.refused.replace(false);
         let Some(trial) = &mut self.trial else {
             return false;
         };
+        if refused {
+            self.refuse_scale(ui);
+            return true;
+        }
         let now = self.context.clock.get().unwrap_or(0);
         let until = *trial.until.get_or_insert(now.saturating_add(TRIAL_MS));
         let left = until.saturating_sub(now).div_ceil(1000);
@@ -3041,6 +3066,7 @@ mod tests {
         }
         // Le bouton.
         choose_scale(&mut ui, &mut app, 2);
+        app.tick(&mut ui);
         let id = app.question.2;
         focus(&mut ui, id);
         let kind = ActionKind::Activated;
@@ -3053,7 +3079,37 @@ mod tests {
         app.focus_key(&mut ui, SCALE);
         let enter = Input::KeyDown(Key::Enter, jaspe_ui::Mods::NONE);
         assert!(app.input(&mut ui, enter));
+        assert_eq!((tried(&app), held(&app, SCALE)), (Some(2), auto), "pas vue");
+        app.tick(&mut ui);
+        assert!(app.input(&mut ui, enter));
         assert_eq!(late(&mut ui, &mut app), two);
+    }
+
+    /// Le bureau n'a pas de quoi montrer l'échelle : l'essai finit, la liste
+    /// revient, la page dit pourquoi, et rien ne peut l'enregistrer.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, prefs.rs parcourt le même chemin du magasin au bureau, et l'essai d'une échelle"
+    )]
+    fn a_scale_the_desktop_cannot_show_is_never_kept() {
+        let (mut ui, mut app) = on_screen(Size::new(3840, 2400));
+        let auto = held(&app, SCALE);
+        choose_scale(&mut ui, &mut app, 2);
+        app.context.refused.set(true);
+        assert!(app.tick(&mut ui));
+        assert_eq!((tried(&app), held(&app, SCALE)), (None, auto.clone()));
+        assert_eq!(ui.hidden(app.question.0), Some(true));
+        let text = tree(&mut ui);
+        assert!(text.contains("200 % ne tient pas en mémoire"), "{text}");
+        app.focus_key(&mut ui, SCALE);
+        app.input(&mut ui, Input::KeyDown(Key::Enter, jaspe_ui::Mods::NONE));
+        assert_eq!(held(&app, SCALE), auto);
+        // Un refus d'avant ne compte pas pour l'essai suivant.
+        app.context.refused.set(true);
+        choose_scale(&mut ui, &mut app, 2);
+        app.tick(&mut ui);
+        assert_eq!(tried(&app), Some(2));
     }
 
     /// Un magasin qui ne rend pas l'échelle d'avant n'en reçoit pas de
@@ -3125,6 +3181,7 @@ mod tests {
             app.tick(&mut ui);
             assert_eq!((held(&app, SCALE), tried(&app)), (auto, None));
             choose_scale(&mut ui, &mut app, 1);
+            app.tick(&mut ui);
             assert!(app.input(&mut ui, Input::KeyDown(Key::Enter, jaspe_ui::Mods::NONE)));
             assert_eq!(held(&app, SCALE), Value::Choice("1".into()));
             // Choisir ce qui est déjà gardé ne demande rien.

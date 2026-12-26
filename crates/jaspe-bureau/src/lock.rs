@@ -150,8 +150,8 @@ mod tests {
         (Phase::Silent, "Indisponible"),
     ];
 
-    /// Chaque état, avec chaque preuve en vol possible, sous chaque événement,
-    /// réponses en retard et étrangères comprises : la table fait foi.
+    /// Quatre phases, trois classes de preuve en vol (aucune, de la génération
+    /// courante, d'une passée), treize événements : la table fait foi.
     #[test]
     fn every_state_meets_every_event_as_the_table_says() {
         const NOW: u64 = 5;
@@ -212,9 +212,25 @@ mod tests {
         }
     }
 
-    /// Toutes les suites de douze événements, réponses perdues, doublées, en
-    /// retard ou dans le désordre : un volume protégé ne s'ouvre que par une
-    /// preuve partie après le dernier verrouillage.
+    /// Toutes les suites de douze événements au plus, depuis l'état de
+    /// départ. **Alphabet**, complet pour l'automate : `Ask`, `Sent`, les
+    /// quatre `Saw`, et `Answered`, acceptée ou refusée, de chacune des trois
+    /// dernières preuves parties, autant de fois qu'on veut (perdue, doublée,
+    /// en retard, dans le désordre).
+    ///
+    /// **Classes** : deux suites qui mènent au même état, aux mêmes preuves et
+    /// aux mêmes écarts de génération n'en font qu'une. Trois preuves
+    /// suffisent : l'automate n'en retient qu'une, la dernière ; la réponse
+    /// de toute autre ne porte pas son numéro, et l'essai de la table montre
+    /// qu'elle ne change rien.
+    ///
+    /// **Propriété** : on ne rouvre que par une preuve partie après le dernier
+    /// verrouillage, ou parce que le service dit le volume sans protection
+    /// alors qu'aucune preuve n'est en vol.
+    ///
+    /// Ce n'est que l'automate pur : ni les suites plus longues, ni le
+    /// [`Vault`](crate::vault), le service et la session, que des scénarios
+    /// choisis essaient.
     #[test]
     #[cfg_attr(
         miri,
@@ -241,6 +257,7 @@ mod tests {
                 let mut events = std::vec![
                     Event::Ask,
                     Event::Sent,
+                    Event::Saw(Seen::Clear),
                     Event::Saw(Seen::Locked),
                     Event::Saw(Seen::Unlocked),
                     Event::Saw(Seen::Silent),
@@ -260,7 +277,9 @@ mod tests {
                     if event == Event::Ask {
                         assert!(after.closed(), "{lock:?}");
                     }
-                    if lock.closed() && !after.closed() {
+                    if event == Event::Saw(Seen::Clear) {
+                        assert!(after.closed() || !lock.closed() || lock.proof.is_none());
+                    } else if lock.closed() && !after.closed() {
                         opened = true;
                         let Event::Answered { ticket, opened } = event else {
                             panic!("{lock:?} ouvert par {event:?}");

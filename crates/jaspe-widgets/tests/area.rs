@@ -669,3 +669,26 @@ fn the_wheel_passes_to_the_outer_area_at_the_end_of_the_inner_one() {
     wheel(&mut ui, at, 30);
     assert_eq!((offset(&ui, inner), offset(&ui, outer)), (300, 30));
 }
+
+/// Une page qui tient en entier n'est pas un arrêt de tabulation ; dès
+/// qu'elle déborde, elle le redevient.
+#[test]
+fn an_area_without_overflow_is_not_a_tab_stop() {
+    let env = Env::new();
+    let mut ui = env.ui(Axis::Vertical);
+    let root = ui.root();
+    let area = ScrollArea::add(&mut ui, root).unwrap();
+    let button = Button::add(&mut ui, root, "Suite", ButtonKind::Normal, false).unwrap();
+    let fill = |ui: &mut Ui<'_, '_>, count: usize| {
+        for _ in 0..count {
+            Label::add(ui, area, "Ligne", font::CORPS, Token::Texte).unwrap();
+        }
+        frame(ui, W, H);
+        let mut work = ui.default_work();
+        ui.set_focus(None, false, &mut work).unwrap();
+        send(ui, Input::KeyDown(Key::Tab, Mods::NONE));
+        ui.focused()
+    };
+    assert_eq!(fill(&mut ui, 2), Some(button));
+    assert_eq!(fill(&mut ui, 40), Some(area));
+}

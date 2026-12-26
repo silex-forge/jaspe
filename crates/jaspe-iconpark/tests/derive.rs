@@ -89,7 +89,8 @@ fn retouches_file_is_read() {
             "Office/file-zip",
             "Music/voice",
             "Travel/earth",
-            "Build/great-wall"
+            "Build/great-wall",
+            "Hardware/dashboard-one"
         ]
     );
     let zip = &r[3].1;

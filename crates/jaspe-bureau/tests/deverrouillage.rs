@@ -13,7 +13,7 @@ use common::{Bench, pnm, setup_for};
 use jaspe_bureau::fake::{MemoryFiles, MemoryKeys, SAMPLE_RECOVERY};
 use jaspe_bureau::{KeyState, Keys, KeysError, Outcome, Scale, Services, Session};
 use jaspe_desktop::{FrameButton, Request};
-use jaspe_geom::Size;
+use jaspe_geom::{Point, Size};
 use jaspe_testkit::assert_digest;
 use jaspe_theme::Theme;
 
@@ -370,7 +370,61 @@ fn the_show_button_reveals_the_letters_and_hides_them_again() {
     bench.tap(ENTER);
     let letters = frame(&mut session, &mut bench);
     assert!(letters != dots);
+    // Le champ a repris le clavier ; le quitter le remasque.
+    tab(&mut bench, 1);
+    assert!(frame(&mut session, &mut bench) == dots);
+}
+
+/// Montrée, la phrase ne le reste ni au verrouillage, ni quand une autre
+/// fenêtre prend le clavier ; « Masquer », à la souris, la cache.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_show_button_follows_the_field et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes champs"
+)]
+fn a_shown_phrase_is_masked_by_the_lock_and_by_the_mouse() {
+    let (mut session, mut bench, _keys) = locked();
+    session.run(&mut bench).unwrap();
+    bench.type_text("pierre");
+    let dots = frame(&mut session, &mut bench);
+    let window = session.desktop().seat().stack().focused();
+    // Au clavier : Afficher, puis Silex + L sur la fenêtre déjà ouverte.
+    tab(&mut bench, 1);
     bench.tap(ENTER);
+    let shown = frame(&mut session, &mut bench);
+    assert!(shown != dots);
+    bench.chord(&[SUPER], L);
+    session.run(&mut bench).unwrap();
+    assert!(frame(&mut session, &mut bench) == dots, "verrouillage");
+    assert_eq!(session.desktop().seat().stack().focused(), window);
+    // « Afficher » pressé, Silex + L, relâché dessus : rien ne se montre.
+    let button = Point::new(883, 381);
+    for lock in [false, true] {
+        bench.point_at(button);
+        bench.button(true);
+        session.run(&mut bench).unwrap();
+        if lock {
+            bench.chord(&[SUPER], L);
+            session.run(&mut bench).unwrap();
+        }
+        bench.button(false);
+        session.run(&mut bench).unwrap();
+        // Au même endroit : le survol ne compte pas.
+        bench.point_at(Point::new(680, 384));
+        if lock {
+            // L'appui a mis le clavier sur le bouton : retour au champ.
+            bench.chord(&[0xE1], TAB);
+        }
+        let seen = frame(&mut session, &mut bench);
+        assert!(seen == if lock { &dots } else { &shown }[..], "{lock}");
+        // Remasqué pour le tour suivant.
+        tab(&mut bench, 1);
+        bench.chord(&[0xE1], TAB);
+        assert!(frame(&mut session, &mut bench) == dots);
+    }
+    // Un redémarrage du même dialogue ne le remontre pas.
+    bench.chord(&[SUPER], L);
+    session.run(&mut bench).unwrap();
     assert!(frame(&mut session, &mut bench) == dots);
 }
 
@@ -915,7 +969,7 @@ fn renew(session: &mut Session<'static, 'static>, bench: &mut Bench) {
     turn(session, bench);
     click(bench, 158, 410);
     turn(session, bench);
-    click(bench, 597, 248);
+    click(bench, 450, 288);
     turn(session, bench);
     bench.type_text(PHRASE);
     bench.tap(ENTER);
@@ -1185,4 +1239,32 @@ fn a_refused_power_off_keeps_the_key_and_warns_again() {
     turn(&mut session, &mut bench);
     assert_eq!(session.windows(), 2, "notée");
     assert_eq!(ask_to_power_off(&mut session, &mut bench).1, 160);
+}
+
+/// Verrou et clé de secours : l'écran reçoit chaque image d'un seul lot, et
+/// entière (`Bench::present` compare tout l'écran à l'image, `Bench::wait`
+/// compte les lots), dès la première après le verrouillage.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, jaspe-desktop parcourt la même composition"
+)]
+fn the_lock_and_the_key_reach_the_screen_in_one_whole_batch() {
+    let (mut session, mut bench) = fresh_key(FIRST_KEY, true);
+    let step = |session: &mut Session<'static, 'static>, bench: &mut Bench, what: &str| {
+        let (before, image) = (bench.presents, bench.display.data().to_vec());
+        bench.time.now += 300;
+        session.run(bench).unwrap();
+        assert_eq!(bench.presents, before + 1, "{what}");
+        assert!(bench.display.data() != image, "{what} : rien n'a changé");
+    };
+    step(&mut session, &mut bench, "la clé");
+    turn(&mut session, &mut bench);
+    bench.chord(&[SUPER], L);
+    step(&mut session, &mut bench, "la première image du verrou");
+    turn(&mut session, &mut bench);
+    enter(&mut session, &mut bench, PHRASE);
+    turn(&mut session, &mut bench);
+    bench.chord(&[SUPER], L);
+    step(&mut session, &mut bench, "le verrou, encore");
 }

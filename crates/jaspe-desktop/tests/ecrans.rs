@@ -8,7 +8,7 @@
 mod common;
 
 use common::{Env, STONES, click, hold_alt_tab, look, pnm, release_alt, screen, tap_silex};
-use jaspe_desktop::{Desktop, Mode, WindowSpec};
+use jaspe_desktop::{Desktop, Exposure, Mode, WindowSpec};
 use jaspe_geom::{Point, Size};
 use jaspe_icons::IconId;
 use jaspe_raster::{Color, Surface};
@@ -38,6 +38,7 @@ fn loaded<'e>(env: &'e Env, theme: Theme, n: usize) -> Desktop<'e, 'static> {
                 min: Size::new(900, 700),
             })
             .unwrap();
+        d.set_exposure(id, Exposure::Shareable);
         // Ni la taille voulue ni la plus petite acceptée ne font sortir la
         // fenêtre de la zone des fenêtres.
         let area = d.seat().stack().area();

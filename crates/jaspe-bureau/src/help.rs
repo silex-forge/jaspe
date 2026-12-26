@@ -135,7 +135,7 @@ impl HelpTexts {
                 Say("À quoi ça sert", "Fichiers montre vos documents, rangés dans des dossiers comme dans un classeur."),
                 Say("Ouvrir", "Cliquez deux fois sur un dossier pour y entrer, ou sur un texte pour le lire. La flèche vers le haut ramène au dossier qui le contient."),
                 Say("Ranger", "Les boutons du haut créent un dossier, renomment ou suppriment. Pour copier, choisissez un document, appuyez sur Ctrl+C, ouvrez le dossier voulu, puis Ctrl+V : rien n'est jamais remplacé."),
-                Say("Supprimer", "Il faut le demander deux fois. Ce qui est supprimé ne revient pas : il n'y a pas de corbeille."),
+                Say("Supprimer", "Une question vous est posée avant. Ce qui est supprimé ne revient pas : il n'y a pas de corbeille."),
             ],
             intermediate: &[
                 Table("Se déplacer", &[
@@ -148,7 +148,7 @@ impl HelpTexts {
                     ("Ctrl+N", "nouveau fichier"),
                     ("Ctrl+Maj+N", "nouveau dossier"),
                     ("F2", "renommer"),
-                    ("Suppr, deux fois", "supprimer, sans corbeille"),
+                    ("Suppr", "supprimer, après confirmation, sans corbeille"),
                     ("Ctrl+H", "montrer ou cacher les fichiers cachés"),
                 ]),
             ],
@@ -160,7 +160,7 @@ impl HelpTexts {
                     ("Ctrl+C, X, V", "copier, couper, coller"),
                     ("Ctrl+N, Ctrl+Maj+N", "fichier, dossier"),
                     ("F2, Ctrl+R", "renommer"),
-                    ("Suppr × 2", "supprimer, définitif"),
+                    ("Suppr, Tab, Entrée", "supprimer, définitif"),
                     ("Ctrl+H", "noms commençant par un point"),
                     ("Échap", "abandonner, ou relire le dossier"),
                 ]),

@@ -354,6 +354,11 @@ impl<'f, 'a> EventCx<'_, 'f, 'a> {
     pub fn text_changed(&mut self, text: TextId) {
         self.texts.touch(text);
     }
+
+    /// Efface un texte secret et ses mises en forme : [`TextStore::scrub`].
+    pub fn scrub_text(&mut self, text: TextId) {
+        self.texts.scrub(text);
+    }
 }
 
 /// Contexte du dessin d'un widget.

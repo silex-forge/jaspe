@@ -14,7 +14,7 @@
 //! | Ctrl+H | montrer ou cacher les entrées dont le nom commence par un point |
 //! | Ctrl+N, Ctrl+Maj+N | nouveau fichier, nouveau dossier : le nom, puis Entrée |
 //! | F2, Ctrl+R | renommer : le nom, puis Entrée |
-//! | Suppr, deux fois | supprimer (la première demande, la seconde confirme) |
+//! | Suppr | demander la suppression ; Tab puis Entrée la confirme, comme un clic sur « Supprimer » |
 //! | Échap | abandonner la saisie ou la demande ; sinon relire le dossier |
 
 use alloc::boxed::Box;
@@ -33,7 +33,7 @@ use jaspe_theme::{Token, font};
 use jaspe_ui::{
     Action, ActionKind, Axis, Group, Input, Key, Kind, Reply, Style, Ui, UiError, WidgetId,
 };
-use jaspe_widgets::{Label, List, TextField, Toolbar};
+use jaspe_widgets::{Confirm, Label, List, TextField, Toolbar};
 
 use crate::apps::{App, LOCKED, LOCKED_NOTE, NOTES, OpenSlot, Rows, wipe_string};
 use crate::files::{
@@ -52,6 +52,8 @@ const MAX_LINES: usize = 4096;
 
 /// Nom montré du sous-arbre que le service a reçu.
 const ROOT: &str = "Dossier personnel";
+/// Un dossier sans rien : ce qu'on peut y faire.
+const EMPTY: &str = "Ce dossier est vide. Ctrl+N y crée un fichier, Ctrl+Maj+N un dossier.";
 /// Refus de modifier quoi que ce soit devant un fichier lu.
 const READING: &str = "Retour arrière d'abord : rien ne se modifie pendant la lecture.";
 
@@ -124,9 +126,13 @@ pub(crate) struct Explorer {
     tools: [WidgetId; 7],
     path: WidgetId,
     list: WidgetId,
+    /// Ce qui se lit au-dessus de la liste d'un dossier vide.
+    empty: WidgetId,
     status: WidgetId,
-    /// Rangée du champ du nom.
+    /// Rangée du champ du nom, ou des réponses à « supprimer ? ».
     row: WidgetId,
+    /// La rangée de ces réponses : elle-même, « Supprimer », « Annuler ».
+    choice: Option<Confirm>,
     /// Champ du nom, le temps d'une saisie.
     field: Option<WidgetId>,
     /// Dossier montré (vide : la racine).
@@ -203,10 +209,11 @@ impl Explorer {
             Toolbar::add_tool(ui, bar, "up", "Dossier parent (Retour arrière)")?,
             Toolbar::add_tool(ui, bar, "folder-plus", "Nouveau dossier (Ctrl+Maj+N)")?,
             Toolbar::add_tool(ui, bar, "plus", "Nouveau fichier (Ctrl+N)")?,
-            Toolbar::add_tool(ui, bar, "notepad", "Renommer (Ctrl+R)")?,
-            Toolbar::add_tool(ui, bar, "delete", "Supprimer (Suppr, deux fois)")?,
+            Toolbar::add_tool(ui, bar, "notepad", "Renommer (F2)")?,
+            Toolbar::add_tool(ui, bar, "delete", "Supprimer (Suppr)")?,
         ];
         let path = Label::add(ui, root, ROOT, font::CORPS, Token::Texte)?;
+        let empty = Label::add(ui, root, EMPTY, font::CORPS, Token::TexteDoux)?;
         let list = List::add(ui, root, Box::new(Rows::default()), true)?;
         let status = Label::add(ui, root, " ", font::CORPS, Token::TexteDoux)?;
         let row = ui.add(
@@ -222,8 +229,10 @@ impl Explorer {
             tools,
             path,
             list,
+            empty,
             status,
             row,
+            choice: None,
             field: None,
             dir: String::new(),
             entries: Vec::new(),
@@ -239,6 +248,7 @@ impl Explorer {
         };
         explorer.reload(ui, &Choose::First);
         focus(ui, list);
+        explorer.enable_tools(ui);
         Ok(explorer)
     }
 
@@ -255,6 +265,24 @@ impl Explorer {
 
     fn say(&self, ui: &mut Ui<'static, 'static>, text: &str) {
         set_label(ui, self.status, text);
+    }
+
+    /// Grise les outils qui ne feraient rien ici.
+    fn enable_tools(&self, ui: &mut Ui<'static, 'static>) {
+        let reading = self.view.is_some();
+        let chosen = self.chosen(ui).is_some();
+        let able = [
+            reading || self.history.peek_back().is_some(),
+            !reading && self.history.peek_forward().is_some(),
+            reading || !self.dir.is_empty(),
+            !reading,
+            !reading,
+            chosen,
+            chosen,
+        ];
+        for (tool, able) in self.tools.into_iter().zip(able) {
+            let _ = ui.set_disabled(tool, self.locked || !able);
+        }
     }
 
     /// Entrée choisie dans la liste du dossier.
@@ -299,6 +327,7 @@ impl Explorer {
             list.select(at);
             (Reply::REPAINT, ())
         });
+        let _ = ui.set_hidden(self.empty, true);
     }
 
     /// Relit le dossier courant et le montre.
@@ -351,6 +380,7 @@ impl Explorer {
         self.more = more;
         self.view = None;
         self.show(ui, Rows { rows, icons: true }, at);
+        let _ = ui.set_hidden(self.empty, listed.is_err() || !self.entries.is_empty());
         set_label(ui, self.path, &crumbs(&self.dir));
         listed
     }
@@ -407,9 +437,17 @@ impl Explorer {
         wipe_string(&mut old);
     }
 
-    /// Oublie la demande en cours et retire le champ du nom.
+    /// Oublie la demande en cours et retire le champ du nom, ou les réponses
+    /// à « supprimer ? ».
     fn finish(&mut self, ui: &mut Ui<'static, 'static>) {
         self.pending = None;
+        if let Some(choice) = self.choice.take() {
+            let held = ui.focused();
+            let _ = ui.remove(choice.row);
+            if held == Some(choice.safe) || held == Some(choice.danger) {
+                focus(ui, self.list);
+            }
+        }
         if let Some(field) = self.field.take() {
             let _ = ui.remove(field);
             focus(ui, self.list);
@@ -489,26 +527,36 @@ impl Explorer {
         }
     }
 
-    /// Suppr : demande la suppression de l'entrée choisie, ou la fait si
-    /// elle vient d'être demandée.
+    /// Suppr : demande la suppression de l'entrée choisie. Déjà demandée,
+    /// Suppr n'y répond pas ([`Confirm`]).
     fn delete(&mut self, ui: &mut Ui<'static, 'static>) {
         if self.view.is_some() {
             self.say(ui, READING);
             return;
         }
-        let Some((index, name)) = self.chosen(ui).map(|(i, e)| (i, e.name.clone())) else {
+        let Some(name) = self.chosen(ui).map(|(_, e)| e.name.clone()) else {
             return;
         };
-        let confirmed = self.pending == Some(Pending::Delete(name.clone()));
-        self.finish(ui);
-        if !confirmed {
-            self.pending = Some(Pending::Delete(name.clone()));
-            self.say(
-                ui,
-                &format!("Supprimer « {name} » ? Suppr encore pour confirmer, Échap pour garder."),
-            );
+        if self.pending == Some(Pending::Delete(name.clone())) {
             return;
         }
+        self.finish(ui);
+        // Sans place pour les réponses, la question ne se pose pas.
+        self.choice = Confirm::add(ui, self.row, "Annuler", "Supprimer", false).ok();
+        if self.choice.is_some() {
+            self.say(ui, &format!("Supprimer « {name} » pour toujours ?"));
+            self.pending = Some(Pending::Delete(name));
+        }
+    }
+
+    /// « Supprimer » : supprime l'entrée dont la question parle.
+    fn erase(&mut self, ui: &mut Ui<'static, 'static>) {
+        let name = match &self.pending {
+            Some(Pending::Delete(name)) => name.clone(),
+            _ => return,
+        };
+        let index = self.chosen(ui).map_or(0, |(i, _)| i);
+        self.finish(ui);
         match join(&self.dir, &name).and_then(|p| self.with(|f| f.remove(&p))) {
             Ok(()) => match self.load(ui, &Choose::Index(index)) {
                 Ok(()) => self.say(ui, &format!("« {name} » supprimé.")),
@@ -814,38 +862,15 @@ impl Explorer {
 
     /// Le volume s'ouvre : la racine est relue.
     fn reopen(&mut self, ui: &mut Ui<'static, 'static>) {
-        for tool in self.tools {
-            let _ = ui.set_disabled(tool, false);
-        }
         self.reload(ui, &Choose::First);
         focus(ui, self.list);
+        self.enable_tools(ui);
     }
 }
 
-impl App for Explorer {
-    /// Des noms de fichiers, volume ouvert ; verrouillé, rien ne sort.
-    fn exposure(&self) -> Exposure {
-        Exposure::Shareable
-    }
-
-    fn shows_volume(&self) -> bool {
-        true
-    }
-
-    fn volume_locked(&mut self, ui: &mut Ui<'static, 'static>, locked: bool) -> bool {
-        if locked == self.locked {
-            return false;
-        }
-        self.locked = locked;
-        if locked {
-            self.forget(ui);
-        } else {
-            self.reopen(ui);
-        }
-        true
-    }
-
-    fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
+impl Explorer {
+    /// Les raccourcis de la fenêtre ; vrai : la touche est prise.
+    fn shortcut(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
         let Input::KeyDown(key, mods) = input else {
             return false;
         };
@@ -891,6 +916,38 @@ impl App for Explorer {
         }
         true
     }
+}
+
+impl App for Explorer {
+    /// Des noms de fichiers, volume ouvert ; verrouillé, rien ne sort.
+    fn exposure(&self) -> Exposure {
+        Exposure::Shareable
+    }
+
+    fn shows_volume(&self) -> bool {
+        true
+    }
+
+    fn volume_locked(&mut self, ui: &mut Ui<'static, 'static>, locked: bool) -> bool {
+        if locked == self.locked {
+            return false;
+        }
+        self.locked = locked;
+        if locked {
+            self.forget(ui);
+        } else {
+            self.reopen(ui);
+        }
+        true
+    }
+
+    fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
+        let taken = self.shortcut(ui, input);
+        if taken && !self.locked {
+            self.enable_tools(ui);
+        }
+        taken
+    }
 
     fn request(&mut self) -> Option<ClientRequest> {
         self.ask.take()
@@ -905,7 +962,7 @@ impl App for Explorer {
             ActionKind::Selected(_) if action.id == self.list => {
                 // Choisir autre chose retire la demande de suppression.
                 if matches!(self.pending, Some(Pending::Delete(_))) {
-                    self.pending = None;
+                    self.finish(ui);
                 }
                 if self.view.is_none() {
                     self.describe(ui);
@@ -919,10 +976,41 @@ impl App for Explorer {
             ActionKind::Activated if action.id == new_file => self.begin(ui, Pending::NewFile),
             ActionKind::Activated if action.id == rename => self.begin_rename(ui),
             ActionKind::Activated if action.id == delete => self.delete(ui),
+            ActionKind::Activated if self.choice.is_some_and(|c| c.danger == action.id) => {
+                self.erase(ui);
+            }
+            ActionKind::Activated if self.choice.is_some_and(|c| c.safe == action.id) => {
+                self.finish(ui);
+                self.describe(ui);
+            }
             ActionKind::Submitted if Some(action.id) == self.field => self.submit(ui),
             _ => {}
         }
+        // Un outil rend le clavier à la liste, sauf si un nom ou une réponse
+        // est attendu.
+        if self.tools.contains(&action.id) && self.field.is_none() && self.choice.is_none() {
+            focus(ui, self.list);
+        }
+        self.enable_tools(ui);
     }
+}
+
+/// « Fichiers » qui demande s'il faut supprimer « photos ».
+#[cfg(test)]
+pub(crate) fn asked_to_delete() -> (
+    Ui<'static, 'static>,
+    Explorer,
+    Rc<RefCell<crate::fake::MemoryFiles>>,
+) {
+    let mut fs = crate::fake::MemoryFiles::new();
+    fs.create_dir("photos").unwrap();
+    let files = Rc::new(RefCell::new(fs));
+    let mut ui = crate::notes::bench();
+    let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+    let slots = (OpenSlot::default(), ClipSlot::default());
+    let mut app = Explorer::open(&mut ui, files.clone(), None, slots, &atlas).unwrap();
+    app.delete(&mut ui);
+    (ui, app, files)
 }
 
 #[cfg(test)]
@@ -957,9 +1045,59 @@ mod tests {
         assert!(app.field.is_none(), "rien à redemander sans vérifier");
         assert_eq!(app.entries.len(), 1, "la liste est relue");
         app.delete(&mut ui);
-        app.delete(&mut ui);
+        app.erase(&mut ui);
         unsure(&app, &ui);
         assert!(app.entries.is_empty());
+    }
+
+    /// Les outils sans effet sont grisés, un outil rend le clavier à la liste,
+    /// un dossier vide le dit, et « supprimer ? » se répond aussi à la souris.
+    #[test]
+    fn tools_and_questions_follow_what_can_be_done() {
+        let mut fs = MemoryFiles::new();
+        fs.create_dir("photos").unwrap();
+        let files = Rc::new(RefCell::new(fs));
+        let mut ui = bench();
+        let atlas = Atlas::parse(jaspe_iconpark::ATLAS).unwrap();
+        let slots = (OpenSlot::default(), ClipSlot::default());
+        let mut app = Explorer::open(&mut ui, files.clone(), None, slots, &atlas).unwrap();
+        let able = |app: &Explorer, ui: &Ui<'static, 'static>| {
+            app.tools.map(|t| !ui.state(t).unwrap().disabled)
+        };
+        let press = |app: &mut Explorer, ui: &mut Ui<'static, 'static>, id| {
+            let kind = ActionKind::Activated;
+            app.action(ui, Action { id, kind });
+        };
+        assert_eq!(
+            able(&app, &ui),
+            [false, false, false, true, true, true, true]
+        );
+        let list = app.list;
+        press(&mut app, &mut ui, list);
+        assert_eq!(
+            able(&app, &ui),
+            [true, false, true, true, true, false, false]
+        );
+        assert_eq!(ui.hidden(app.empty), Some(false), "vide, et dit");
+        let up = app.tools[2];
+        focus(&mut ui, up);
+        press(&mut app, &mut ui, up);
+        assert_eq!(ui.focused(), Some(app.list));
+        assert_eq!(ui.hidden(app.empty), Some(true));
+        // La question, « Annuler », puis « Supprimer ».
+        let delete = app.tools[6];
+        press(&mut app, &mut ui, delete);
+        let no = app.choice.unwrap().safe;
+        press(&mut app, &mut ui, no);
+        assert!(app.choice.is_none() && app.pending.is_none());
+        assert_eq!(app.entries.len(), 1);
+        press(&mut app, &mut ui, delete);
+        let yes = app.choice.unwrap().danger;
+        focus(&mut ui, yes);
+        press(&mut app, &mut ui, yes);
+        assert!(app.choice.is_none() && app.entries.is_empty());
+        assert_eq!(ui.focused(), Some(app.list));
+        assert!(files.borrow_mut().stat("photos").is_err());
     }
 
     /// Une copie manquée : la cause et l'endroit où elle est restée se

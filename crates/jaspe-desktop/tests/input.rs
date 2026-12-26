@@ -37,6 +37,12 @@ fn key(raw: RawKey, key: Option<Key>, pressed: bool, mods: Mods) -> RawInput {
     })
 }
 
+/// Rien que la répétition.
+const HELD: Mods = Mods {
+    repeat: true,
+    ..Mods::NONE
+};
+
 const SHIFT: Mods = Mods {
     shift: true,
     ..Mods::NONE
@@ -59,6 +65,7 @@ fn letters_follow_the_layout_and_type_text() {
     );
     let mut fr = Devices::new(SCREEN, Layout::Fr);
     assert_eq!(press(&mut fr, 0x14).last(), Some(&RawInput::Text('a')));
+    release(&mut fr, 0x14);
     // Maj : la majuscule ; la touche du raccourci reste la lettre.
     assert_eq!(
         press(&mut fr, 0xE1),
@@ -423,7 +430,13 @@ fn a_held_key_repeats_after_a_delay() {
         key(RawKey::Other, Some(Key::Char('a')), true, Mods::NONE),
         RawInput::Text('a'),
     ];
+    // Répété, l'appui le dit.
+    let again = [
+        key(RawKey::Other, Some(Key::Char('a')), true, HELD),
+        RawInput::Text('a'),
+    ];
     let mut d = Devices::new(SCREEN, Layout::Us);
+    d.set_releases(true);
     assert_eq!(d.deadline(), None);
     assert_eq!(d.tick(0).count(), 0);
     assert_eq!(press(&mut d, 0x04), a);
@@ -432,12 +445,15 @@ fn a_held_key_repeats_after_a_delay() {
     assert_eq!(d.deadline(), Some(1_000 + REPEAT_DELAY_MS));
     assert_eq!(d.tick(1_000 + REPEAT_DELAY_MS - 1).count(), 0);
     let first = 1_000 + REPEAT_DELAY_MS;
-    assert_eq!(d.tick(first).collect::<Vec<_>>(), a);
+    assert_eq!(d.tick(first).collect::<Vec<_>>(), again);
     assert_eq!(d.deadline(), Some(first + REPEAT_INTERVAL_MS));
     assert_eq!(d.tick(first + 1).count(), 0);
-    assert_eq!(d.tick(first + REPEAT_INTERVAL_MS).collect::<Vec<_>>(), a);
+    assert_eq!(
+        d.tick(first + REPEAT_INTERVAL_MS).collect::<Vec<_>>(),
+        again
+    );
     // En retard : une seule répétition, la suivante comptée d'ici.
-    assert_eq!(d.tick(9_000).collect::<Vec<_>>(), a);
+    assert_eq!(d.tick(9_000).collect::<Vec<_>>(), again);
     assert_eq!(d.deadline(), Some(9_000 + REPEAT_INTERVAL_MS));
     // Maj enfoncée en route : la répétition suit (« A »), Maj ne répète pas.
     press(&mut d, 0xE1);
@@ -467,7 +483,7 @@ fn a_held_key_repeats_after_a_delay() {
     d.tick(40_000).for_each(drop);
     assert_eq!(
         d.tick(40_000 + REPEAT_DELAY_MS).collect::<Vec<_>>(),
-        [key(RawKey::Other, Some(Key::Right), true, Mods::NONE)]
+        [key(RawKey::Other, Some(Key::Right), true, HELD)]
     );
     // La perte du clavier arrête tout.
     d.feed(DeviceEvent::KeyboardLost).for_each(drop);
@@ -486,17 +502,20 @@ fn a_held_key_repeats_after_a_delay() {
 #[test]
 fn a_keyboard_that_repeats_by_itself_is_not_repeated_twice() {
     let mut d = Devices::new(SCREEN, Layout::Us);
+    d.set_releases(true);
     press(&mut d, 0x04);
     d.tick(0).for_each(drop);
     assert_eq!(d.deadline(), Some(REPEAT_DELAY_MS));
-    // Répétition du matériel, avant celle du bureau.
-    assert_eq!(text(&press(&mut d, 0x04)), ['a']);
+    // Répétition du matériel, avant celle du bureau : dite répétée.
+    let again = key(RawKey::Other, Some(Key::Char('a')), true, HELD);
+    assert_eq!(press(&mut d, 0x04), [again, RawInput::Text('a')]);
     assert_eq!(d.deadline(), None);
     assert_eq!(d.tick(10_000).count(), 0);
     assert_eq!(text(&press(&mut d, 0x04)), ['a']);
     // Ce clavier répète : le bureau ne répète plus aucune de ses touches.
     release(&mut d, 0x04);
-    press(&mut d, 0x05);
+    let fresh = key(RawKey::Other, Some(Key::Char('b')), true, Mods::NONE);
+    assert_eq!(press(&mut d, 0x05), [fresh, RawInput::Text('b')]);
     d.tick(20_000).for_each(drop);
     assert_eq!(d.deadline(), None);
     assert_eq!(d.tick(30_000).count(), 0);
@@ -508,6 +527,7 @@ fn a_keyboard_that_repeats_by_itself_is_not_repeated_twice() {
     assert_eq!(d.deadline(), Some(40_000 + REPEAT_DELAY_MS));
     // Une touche morte ne répète pas.
     let mut fr = Devices::new(SCREEN, Layout::Fr);
+    fr.set_releases(true);
     press(&mut fr, 0x2F);
     fr.tick(0).for_each(drop);
     assert_eq!(fr.deadline(), None);
@@ -519,6 +539,7 @@ fn a_keyboard_that_repeats_by_itself_is_not_repeated_twice() {
 #[test]
 fn a_held_key_says_nothing_to_the_next_receiver() {
     let mut d = Devices::new(SCREEN, Layout::Fr);
+    d.set_releases(true);
     let key = |usage, pressed| DeviceEvent::Key { usage, pressed };
     let texts = |i: jaspe_desktop::Inputs| -> Vec<char> {
         i.filter_map(|r| match r {
@@ -635,4 +656,56 @@ fn left_handed_swaps_the_buttons_and_never_sticks_one() {
     d.set_mouse(Mouse::default());
     assert_eq!(tell(&mut d, Primary, false), (Secondary, false));
     assert_eq!(tell(&mut d, Primary, true), (Primary, true));
+}
+
+/// « Tenue » n'est jamais deviné : c'est la marque de la plateforme, ou un
+/// second appui quand elle déclare dire les relâchements. Sans l'un ni
+/// l'autre, l'appui passe pour neuf (les confirmations n'en dépendent pas).
+/// Dans tous les cas, si tard que ce soit, rien ne passe à un autre
+/// destinataire avant un relâchement.
+#[test]
+fn a_held_key_is_told_never_guessed() {
+    const ENTER: u8 = 0x28;
+    let repeated = |inputs: Vec<RawInput>| match inputs.first() {
+        Some(RawInput::Key(k)) => k.mods.repeat,
+        other => panic!("{other:?}"),
+    };
+    let marked = |d: &mut Devices| -> Vec<RawInput> {
+        d.feed(DeviceEvent::Repeat { usage: ENTER }).collect()
+    };
+    for releases in [false, true] {
+        let mut d = Devices::new(SCREEN, Layout::Us);
+        d.set_releases(releases);
+        assert!(marked(&mut d).is_empty(), "jamais pressée");
+        assert!(!repeated(press(&mut d, ENTER)), "la première");
+        for now in [0, 40, 10_000, 60_000] {
+            d.tick(now).for_each(drop);
+            assert_eq!(repeated(press(&mut d, ENTER)), releases);
+            assert!(repeated(marked(&mut d)));
+        }
+        d.hand_over();
+        for now in [60_040, 70_000, 900_000] {
+            assert_eq!(d.tick(now).count(), 0);
+            assert!(press(&mut d, ENTER).is_empty(), "muette");
+            assert!(marked(&mut d).is_empty(), "muette");
+        }
+        release(&mut d, ENTER);
+        assert!(!repeated(press(&mut d, ENTER)));
+    }
+}
+
+/// Sans relâchement déclaré, le bureau ne répète rien : il ne saurait pas
+/// quand s'arrêter, et un appui isolé répéterait sans fin.
+#[test]
+fn nothing_repeats_when_releases_are_not_declared() {
+    let mut d = Devices::new(SCREEN, Layout::Us);
+    assert_eq!(text(&press(&mut d, 0x04)), ['a']);
+    for now in [0, REPEAT_DELAY_MS, 10_000, u64::MAX] {
+        assert_eq!(d.tick(now).count(), 0);
+        assert_eq!(d.deadline(), None);
+    }
+    d.set_releases(true);
+    press(&mut d, 0x05);
+    d.tick(0).for_each(drop);
+    assert_eq!(text(&d.tick(REPEAT_DELAY_MS).collect::<Vec<_>>()), ['b']);
 }

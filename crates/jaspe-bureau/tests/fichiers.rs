@@ -216,6 +216,7 @@ fn the_sample_has_folders_a_text_and_a_binary() {
 const SMALL: Size = Size::new(800, 600);
 const ENTER: u8 = 0x28;
 const ESCAPE: u8 = 0x29;
+const TAB: u8 = 0x2B;
 const BACKSPACE: u8 = 0x2A;
 const DELETE: u8 = 0x4C;
 const END: u8 = 0x4D;
@@ -296,11 +297,15 @@ fn the_explorer_is_driven_from_the_keyboard_alone() {
     play(&mut bench);
     assert_eq!(stat(&fs, "documents/projets-2"), Ok(DIR));
 
-    // Suppr demande, Suppr encore supprime.
+    // Suppr demande ; Suppr encore ne répond pas, Tab puis Entrée supprime.
     bench.tap(DELETE);
     play(&mut bench);
     assert_eq!(stat(&fs, "documents/projets-2"), Ok(DIR), "une seule fois");
     bench.tap(DELETE);
+    play(&mut bench);
+    assert_eq!(stat(&fs, "documents/projets-2"), Ok(DIR), "Suppr encore");
+    bench.tap(TAB);
+    bench.tap(ENTER);
     play(&mut bench);
     assert_eq!(stat(&fs, "documents/projets-2"), Err(FilesError::NotFound));
 
@@ -329,8 +334,9 @@ fn the_explorer_is_driven_from_the_keyboard_alone() {
     assert_eq!(stat(&fs, "documents/notes.txt"), Ok(file(0)));
     assert_eq!(stat(&fs, "a"), Err(FilesError::NotFound));
 
-    // Une demande de suppression tombe dès qu'on fait autre chose.
+    // « Annuler » répond à Entrée ; la demande suivante est neuve.
     bench.tap(DELETE);
+    bench.tap(ENTER);
     bench.tap(UP);
     bench.tap(DELETE);
     play(&mut bench);
@@ -341,7 +347,8 @@ fn the_explorer_is_driven_from_the_keyboard_alone() {
     // plein ne se supprime pas.
     bench.tap(BACKSPACE);
     bench.tap(DELETE);
-    bench.tap(DELETE);
+    bench.tap(TAB);
+    bench.tap(ENTER);
     play(&mut bench);
     assert_eq!(stat(&fs, "documents"), Ok(DIR));
     assert_eq!(names(&mut *fs.borrow_mut(), "documents"), before);
@@ -430,6 +437,7 @@ fn the_explorer_is_drawn() {
         bench.tap(DELETE);
         session.run(&mut bench).unwrap();
         assert_digest("fichiers_800x600_supprimer_sombre", &pnm(&bench.display));
+        bench.tap(ESCAPE);
         bench.tap(END);
         bench.tap(UP);
         bench.tap(UP);
@@ -522,7 +530,8 @@ fn after_the_service_died_the_list_is_read_again() {
     // Mort : la suppression demandée est refusée, la liste se vide.
     fs.borrow_mut().dead = true;
     bench.tap(DELETE);
-    bench.tap(DELETE);
+    bench.tap(TAB);
+    bench.tap(ENTER);
     session.run(&mut bench).unwrap();
     assert_digest("fichiers_800x600_mort_sombre", &pnm(&bench.display));
 
@@ -586,8 +595,7 @@ fn the_explorer_says_what_the_platform_says_of_the_volume() {
     assert!(with_note.data == pnm(&other.display).data);
 }
 
-/// La confirmation vaut pour l'entrée qu'on a montrée : Suppr sur une
-/// entrée, puis Suppr sur une autre, redemande au lieu de supprimer.
+/// La confirmation vaut pour l'entrée que la question nomme.
 #[test]
 #[cfg_attr(
     miri,
@@ -598,15 +606,17 @@ fn a_delete_asked_for_one_entry_does_not_remove_another() {
     let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
     let mut session = explorer(&fs, Theme::Dark);
     let mut bench = Bench::sized(SMALL);
-    // « documents » est choisi : Suppr demande ; Bas, Suppr : demande
-    // pour « images », ne supprime rien.
+    // « documents » est choisi : Suppr demande, Entrée garde ; Bas, Suppr :
+    // demande pour « images », ne supprime rien.
     bench.tap(DELETE);
+    bench.tap(ENTER);
     bench.tap(DOWN);
     bench.tap(DELETE);
     session.run(&mut bench).unwrap();
     assert!(stat(&fs, "documents").is_ok() && stat(&fs, "images").is_ok());
-    // Suppr encore : « images », montré, part ; « documents » reste.
-    bench.tap(DELETE);
+    // Tab, Entrée : « images », nommé, part ; « documents » reste.
+    bench.tap(TAB);
+    bench.tap(ENTER);
     session.run(&mut bench).unwrap();
     assert_eq!(stat(&fs, "images"), Err(FilesError::NotFound));
     assert!(stat(&fs, "documents").is_ok());

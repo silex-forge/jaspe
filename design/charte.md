@@ -465,7 +465,7 @@ Les SVG sont recolorés par substitution des quatre couleurs réservées, après
 | Réseau local | `Connect/network-tree` | Clé, SSH | `Safe/key` |
 | Bouclier système | `Safe/protect` | Protection | `Safe/protection` |
 | Pare-feu | `Build/great-wall` | Capture d'écran | `Edit/screenshot` |
-| Verrou / déverrou | `Edit/lock` / `Edit/unlock` | Agrandir (barre de titre) | `Edit/full-screen` |
+| Verrou / déverrou | `Edit/lock` / `Edit/unlock` | Agrandir (barre de titre) ; restaurer (0.87.0) | `Edit/full-screen` ; `Edit/copy` |
 | Vue en grille | `Edit/view-grid-card` | Vue en liste | `Office/view-list` |
 | Supprimer | `Edit/delete` | | |
 | Copier | `Edit/copy` | Réglages fins | `Edit/adjustment` |
@@ -536,7 +536,7 @@ Tous les états sont visibles dans `mockups/composants.html` (captures `composan
 
 Dans Jaspe : `jaspe-desktop` (0.47.0), widget système `TitleBar` et composition de `Desktop` ; capture `design/captures/bureau/bureau-clair.png`. Faits : la forme, la strate, le contour, l'arête de la fenêtre active, l'icône, le nom, le filet, le titre, les trois boutons et leurs états, le rognage des pixels de l'application. Pas encore : la puce de capacité de la barre de titre, les infobulles des boutons, le curseur de redimensionnement.
 
-- Surface `surface`, pans de 6, contour 1 px `bordure`, strate de 4.
+- Surface `surface`, pans de 6, contour 1 px `bordure_forte` (0.87.0), strate de 4.
 - Barre de titre de 36 px, fond `systeme`, dessinée **par le compositeur**, jamais par l'application. Elle contient :
   - au début, l'icône de 24 px et le nom vérifié de l'application en `corps_fort` ;
   - un filet, puis le titre du document en `texte_doux` ;
@@ -554,7 +554,7 @@ Dans Jaspe : `jaspe-desktop` (0.47.0) compose le rail de 56 px, son filet côté
 
 Rail vertical de 56 px, côté début de l'écran (gauche en LTR), fond `systeme`, filet `bordure` côté fin. De haut en bas :
 - le **bouton-logo** : le logo de Jaspe (`design/logo/jaspe.svg`, jamais redessiné) à 32 px sur un puits `champ` de 40 px à pans de 4 (widget `LogoButton`, 0.44.0). Un clic, Espace ou Entrée demande le lanceur (6.3), comme la **touche Silex** (Super appuyée puis relâchée seule). L'état se lit au contour, le fond reste le puits pour que la pierre garde son contraste : survol, filet `bordure_forte` ; appui, filet `texte_doux` ; lanceur ouvert, la marque de 3 × 24 px en `encre` côté début, celle des applications au premier plan (et l'arbre sémantique le dit) ; focus au clavier, anneau `focus`. Nom accessible : « Applications » ;
-- l'**indicateur de confiance** (0.76.0, `PanelText`) : « Clavier », puis qui le reçoit, sur deux lignes centrées en `legende` `texte`, abrégées à la largeur du rail. Quand une surface du système a le clavier, il passe en négatif : aplat `texte`, texte `systeme`, « Système ». Le négatif est réservé à ce cas ;
+- l'**indicateur de confiance** (0.76.0, `PanelText`) : le nom de qui reçoit le clavier, sur une ligne centrée en `legende` `texte`, abrégée à la largeur du rail, dans un bloc de 32 px (0.87.0). Quand une surface du système a le clavier, il passe en négatif : aplat `texte`, texte `systeme`, « Système ». Le négatif est réservé à ce cas ;
 - les lanceurs en 32 px multicolores ; une application ouverte porte une marque de 3 × 8 px côté début, en `texte_doux` ; celle au premier plan, une marque de 3 × 24 px en `encre` ;
 - un espace ;
 - le groupe « en cours d'utilisation » (`pn-usage`) : puces 32 × 32 des ressources sensibles utilisées (micro, caméra, capture d'écran — et position, quand une source de position existera : aucune n'est prévue aux étapes 3 à 7 — : pleines `accent` ; réseau, fichiers : au trait). Une demande en attente ajoute une puce au cadre `cadre_systeme` ;
@@ -575,7 +575,7 @@ Demande de l'utilisateur (2026-12-11) : « un menu des applications comme dans m
 
 **États.** Tuile choisie (curseur du clavier) : fond `selection`, nom en `corps_fort`, anneau de focus `focus` de 2 px à pans quand le focus est au clavier. Tuile survolée : fond `survol`. Plus d'une page : des marques carrées de 8 px en bas (`encre` pour la page montrée, `bordure_forte` pour les autres) et « Page 2 sur 4 » en `legende`. Aucune application : « Aucune application » en `titre` et une ligne d'explication. Recherche sans résultat : « Aucun résultat pour « zzz » » et « Vérifiez l'orthographe, ou effacez la recherche avec Échap. ».
 
-**Clavier.** Le lanceur a le focus à l'ouverture. Taper cherche dès la première lettre (sans casse ni accents, dans le nom et le libellé secondaire, 32 octets au plus) ; Retour arrière efface ; flèches (inversées en droite-à-gauche), Début, Fin ; Page précédente et suivante changent de page ; Entrée lance l'application choisie (`ActionKind::Selected(rang)`) ; Échap efface la recherche, puis ferme (`ActionKind::Dismissed`) ; Tab et Maj+Tab passent à la tuile suivante et précédente, en boucle (le lanceur est une surface modale : le focus n'en sort pas). Pointeur : survol, clic sur une tuile (lance), clic à côté (ferme), molette (pages).
+**Clavier.** Le lanceur a le focus à l'ouverture. Taper cherche dès la première lettre (sans casse ni accents, dans le nom et le libellé secondaire, 32 octets au plus) ; Retour arrière efface ; flèches (inversées en droite-à-gauche), Début, Fin ; Page précédente et suivante changent de page ; Entrée lance l'application choisie (`ActionKind::Selected(rang)`) ; Échap efface la recherche, puis ferme (`ActionKind::Dismissed`) ; Tab et Maj+Tab passent à la tuile suivante et précédente, en boucle (le lanceur est une surface modale : le focus n'en sort pas). Pointeur : survol, clic sur une tuile (lance), clic à côté (ferme), molette (pages). Moins d'une rangée de tuiles se centre ; avec une seule page, le pied rappelle les touches (0.87.0).
 
 **Accessibilité.** Rôle `grid`. Nom accessible : l'application choisie et son rôle (« Basalte, Kernel » ; le nom seul sans rôle), ou « Applications » quand aucune tuile n'est montrée. Contrastes vérifiés par test dans les six schémas et les deux thèmes (`launcher_contrasts_hold_in_every_palette`) : nom et libellé secondaire à 4,5:1 sur `systeme`, `selection`, `survol` et `champ` ; anneau `focus`, marques `encre` et `bordure_forte` à 3:1 sur leur fond.
 
@@ -613,7 +613,7 @@ La touche que les claviers marquent d'un logo s'appelle ici la **touche Silex**.
 
 Demande de l'utilisateur (2026-12-11) : « Il faut un alt-tab magnifique pour switcher d'une appli à l'autre ! ». Widget `Switcher` de `jaspe-widgets` (0.43.0), maquette `design/maquettes/alt-tab.html`, planches `design/captures/widgets/selecteur-*.png`.
 
-Dans le bureau (`jaspe-desktop`, 0.47.0) : l'aperçu de chaque fenêtre est une **image fixe** de sa zone cliente, prise à l'ouverture du sélecteur et réduite au plus proche voisin pour tenir dans la case de 160 × 100 px (jamais agrandie, centrée sur `champ`) ; ce que l'application redessine pendant que le sélecteur est ouvert n'y paraît pas. Capture `design/captures/bureau/bureau-selecteur-clair.png`.
+Dans le bureau (`jaspe-desktop`, 0.47.0) : l'aperçu de chaque fenêtre est une **image fixe** de sa zone cliente, prise à l'ouverture du sélecteur et réduite par moyenne de 4 × 4 points au plus par pixel (0.87.0) pour tenir dans la case de 160 × 100 px (jamais agrandie, centrée sur `champ`) ; une fenêtre protégée n'en a pas, son icône la remplace (0.87.0) ; ce que l'application redessine pendant que le sélecteur est ouvert n'y paraît pas. Capture `design/captures/bureau/bureau-selecteur-clair.png`.
 
 **Bandeau centré.** Surface `eleve` à pans de 4, filet `bordure_forte` de 1 px, strate de 2 px, marges de 16 px (12 en pied). Une rangée de cases de **176 × 160 px**, une par fenêtre, dans l'ordre d'usage récent que donne le compositeur (la fenêtre au premier plan d'abord). Une case : un aperçu de **160 × 100 px** sur un puits `champ` cerné d'un filet `bordure` (en clair, `champ` et `eleve` sont le même blanc), puis le nom de l'application en `corps`, centré, élidé. L'aperçu est une **image fixe** que le compositeur garde et dessine lui-même (`Item::Image`, `Ui::set_image_draw`), rognée à son puits ; l'icône de l'application s'y pose en pastille de 32 px sur un carré `champ` de 40 px, au coin bas du début. Sans aperçu, l'icône de **64 px** au centre du puits ; sans icône, l'initiale du nom en `entete` `texte_doux`. Sous la rangée, le titre de la fenêtre choisie en `titre`, élidé.
 
@@ -678,7 +678,7 @@ Widget `Tabs` (`jaspe-widgets`, 0.45.0), planches `captures/widgets/onglets-*.pn
 
 ### 6.8 Menu
 
-Surface flottante `eleve`, pans de 4, strate de 2, contour `bordure`. Éléments de 32 px : icône de 16 au trait, libellé, raccourci en `texte_doux` en fin de ligne. Courant : `selection` et barre 3 px `encre`. Inactif : `texte_inactif`. Coché : `Character/check` à la place de l'icône. Sous-menu : chevron `Arrows/right-small` en fin de ligne (retourné en RTL). Destructif : icône et libellé en `danger`, ouvre une confirmation. Séparateur : 1 px `bordure` avec 4 px de marge. Largeur du contenu, au plus `texte.element_menu_max` = 360 px. Au-delà, le libellé tronque avec infobulle ; le raccourci n'est jamais tronqué.
+Surface flottante `eleve`, pans de 4, strate de 2, contour `bordure_forte` (0.87.0). Éléments de 32 px : icône de 16 au trait, libellé, raccourci en `texte_doux` en fin de ligne. Courant : `selection` et barre 3 px `encre`. Inactif : `texte_inactif`. Coché : `Character/check` à la place de l'icône. Sous-menu : chevron `Arrows/right-small` en fin de ligne (retourné en RTL). Destructif : icône et libellé en `danger`, ouvre une confirmation. Séparateur : 1 px `bordure` avec 4 px de marge. Largeur du contenu, au plus `texte.element_menu_max` = 360 px. Au-delà, le libellé tronque avec infobulle ; le raccourci n'est jamais tronqué.
 
 ### 6.9 Infobulle
 
@@ -881,7 +881,7 @@ Placement par défaut : les fenêtres s'ouvrent en cascade de 32 px depuis le co
 
 ### 8.2 bis Matériel
 
-Une liste dense, seule dans la fenêtre : pour chaque section — Processeur, Mémoire, Écran, Disques, Clavier et pointeur, Périphériques PCI, Périphériques USB, Micrologiciel, ACPI — son titre marqué d'une icône de 16 px (`cpu`, `memory`, `computer`, `hard-disk`, `adjustment`, `network-tree`, `transfer-data`, `setting-two`, `file-cabinet`), puis ses lignes « libellé : valeur » alignées sous le titre ; une section sans ligne montre un tiret. Les valeurs sont celles de l'inventaire, telles quelles (identifiants PCI, classes, noms de tables) : c'est du détail technique, pas une phrase. Lecture seule ; flèches, Page, Début et Fin parcourent. Instance unique. Sans service d'inventaire : une phrase, « Aucun service d'inventaire : le matériel n'est pas connu. » Depuis 0.59.0 : une fonction PCI se lit « ce qu'elle est, qui l'a faite (identifiant brut, classe), pilote » — « Stockage NVMe, Samsung (144d:a80c, classe 01.08.02), pilote quartz-nvme » —, l'identifiant brut restant toujours montré ; une section sans ligne dit « Non disponible », plus un tiret.
+Un texte qui défile, seul dans la fenêtre (0.87.0 ; une liste avant) : pour chaque section — Processeur, Mémoire, Écran, Disques, Clavier et pointeur, Périphériques PCI, Périphériques USB, Micrologiciel, ACPI — son titre en `corps_fort`, puis ses lignes « libellé : valeur » alignées dessous ; une section sans ligne montre un tiret. Les valeurs sont celles de l'inventaire, telles quelles (identifiants PCI, classes, noms de tables) : c'est du détail technique, pas une phrase. Lecture seule ; flèches, Page, Début et Fin parcourent. Instance unique. Sans service d'inventaire : une phrase, « Aucun service d'inventaire : le matériel n'est pas connu. » Depuis 0.59.0 : une fonction PCI se lit « ce qu'elle est, qui l'a faite (identifiant brut, classe), pilote » — « Stockage NVMe, Samsung (144d:a80c, classe 01.08.02), pilote quartz-nvme » —, l'identifiant brut restant toujours montré ; une section sans ligne dit « Non disponible », plus un tiret.
 
 ### 8.3 Terminal
 
@@ -908,7 +908,7 @@ Une liste dense, seule dans la fenêtre : pour chaque section — Processeur, M�
 
 ## 9. Réglages
 
-Fenêtre Réglages : liste des pages côté début (232 px, recherche en tête), page à droite en deux colonnes au-delà de 1 100 px de large, une seule en dessous. En-tête de page : icône de 48 multicolore, titre `entete`, une phrase. Sections : titre `titre`, puis cartes (`surface`, contour `bordure`) faites de rangées de 44 px au moins, où un libellé avec une explication est suivi du contrôle en fin de rangée.
+Fenêtre Réglages : liste des pages côté début (276 px, recherche en tête), page à droite en deux colonnes au-delà de 1 100 px de large, une seule en dessous. En-tête de page : icône de 48 multicolore, titre `entete`, une phrase. Sections : titre `titre`, puis cartes (`surface`, contour `bordure`) faites de rangées de 44 px au moins, où un libellé avec une explication est suivi du contrôle en fin de rangée.
 
 Pages maquettées :
 - Applications › Terminal (7.6) ;

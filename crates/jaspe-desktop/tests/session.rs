@@ -466,6 +466,9 @@ impl Platform for Bench {
     fn time(&mut self) -> Time {
         self.time
     }
+    fn sends_releases(&self) -> bool {
+        true
+    }
     fn request(&mut self, request: Request) {
         self.requests.push(request);
     }
@@ -2026,4 +2029,130 @@ fn a_small_session_hands_everything_to_a_prompt_and_back() {
     assert_eq!(keys_of(&log, 0), [], "la touche tenue ne suit pas");
     tap(&mut s, 0x08);
     assert!(keys_of(&log, 0).contains(&Input::Text('e')));
+}
+
+/// Une lettre tenue ne passe pas à la recherche du lanceur, ni du lanceur à
+/// l'application qui reprend le clavier ; Entrée tenue ne valide pas le
+/// sélecteur. Relâchées puis reprises, elles comptent.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier ; sur l'hôte ; sous Miri, a_held_key_says_nothing_to_the_next_receiver (tests/input.rs)"
+)]
+fn a_held_key_follows_neither_into_the_launcher_nor_out_of_it() {
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_with_prompt(&env, &log);
+    // Un tour de boucle : la plateforme déclare ses relâchements.
+    s.run(&mut Bench::new(Vec::new())).unwrap();
+    let at = |now| Time { now, day: None };
+    s.launch(0).unwrap();
+    press(&mut s, 0x05, true);
+    s.tick(at(0)).unwrap();
+    tap(&mut s, 0xE3);
+    assert_eq!(s.desktop().seat().mode(), Mode::Launcher);
+    let empty = full(&mut s);
+    for now in [10_000, 20_000, 30_000] {
+        assert_eq!(s.tick(at(now)).unwrap(), None, "rien ne répète");
+        press(&mut s, 0x05, true);
+    }
+    assert!(full(&mut s).data() == empty.data(), "vers la recherche");
+    press(&mut s, 0x05, false);
+    press(&mut s, 0x05, true);
+    assert!(full(&mut s).data() != empty.data(), "reprise, elle compte");
+    // Le lanceur fermé, l'application ne la reçoit pas non plus.
+    tap(&mut s, 0xE3);
+    assert_eq!(s.desktop().seat().mode(), Mode::Normal);
+    log.borrow_mut().clear();
+    press(&mut s, 0x05, true);
+    s.tick(at(40_000)).unwrap();
+    assert_eq!(keys_of(&log, 0), [], "vers l'application");
+    press(&mut s, 0x05, false);
+    // Le sélecteur : Entrée tenue d'avant ne le valide pas.
+    press(&mut s, 0x28, true);
+    press(&mut s, 0xE2, true);
+    tap(&mut s, 0x2B);
+    assert_eq!(s.desktop().seat().mode(), Mode::Switcher);
+    press(&mut s, 0x28, true);
+    assert_eq!(s.desktop().seat().mode(), Mode::Switcher, "Entrée tenue");
+}
+
+/// Le sélecteur et le lanceur, de bout en bout, sur une plateforme qui dit
+/// ses relâchements : ouvrir l'un ou l'autre rend muettes les touches tenues,
+/// jamais Alt ni Silex. Alt tenu, chaque appui de Tab avance, Tab tenu non,
+/// et le relâchement d'Alt valide.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier ; sur l'hôte ; sous Miri, a_held_key_says_nothing_to_the_next_receiver (tests/input.rs) et les essais des raccourcis globaux (jaspe-ui)"
+)]
+fn the_switcher_and_the_launcher_answer_their_keys_end_to_end() {
+    const ALT: u8 = 0xE2;
+    const TAB: u8 = 0x2B;
+    const SILEX: u8 = 0xE3;
+    const ESCAPE: u8 = 0x29;
+    let env = Env::new();
+    let log = Log::default();
+    let mut s = session_with_prompt(&env, &log);
+    s.run(&mut Bench::new(Vec::new())).unwrap();
+    let [first, second, third] = [0, 3, 4].map(|app| s.launch(app).unwrap().unwrap());
+    let mut now = 0;
+    // Le temps passe entre deux événements, comme en vrai.
+    let mut feed = |s: &mut Session<'_, '_>, usage, pressed| {
+        press(s, usage, pressed);
+        now += 1_000;
+        s.tick(Time { now, day: None }).unwrap();
+    };
+    let state = |s: &Session<'_, '_>| (s.desktop().seat().mode(), focused(s));
+    fn focused(s: &Session<'_, '_>) -> Option<jaspe_desktop::WindowId> {
+        s.desktop().seat().stack().focused()
+    }
+    assert_eq!(state(&s), (Mode::Normal, Some(third)));
+    // Combien d'appuis de Tab, Alt tenu, et la fenêtre validée.
+    for (presses, held, chosen) in [(1, 0, second), (2, 0, first), (1, 5, first)] {
+        feed(&mut s, ALT, true);
+        for _ in 0..presses {
+            feed(&mut s, TAB, true);
+            assert_eq!(s.desktop().seat().mode(), Mode::Switcher);
+            // Tenu : le clavier répète l'appui, rien n'avance.
+            for _ in 0..held {
+                feed(&mut s, TAB, true);
+            }
+            feed(&mut s, TAB, false);
+            assert_eq!(s.desktop().seat().mode(), Mode::Switcher, "Alt tient");
+        }
+        feed(&mut s, ALT, false);
+        assert_eq!(state(&s), (Mode::Normal, Some(chosen)), "{presses}, {held}");
+        // Sur la troisième de nouveau, la deuxième derrière elle.
+        for window in [first, second, third] {
+            s.desktop_mut().focus_window(window).unwrap();
+        }
+        if held == 0 && presses == 2 {
+            // Pour le tour suivant, la première est derrière la troisième.
+            for window in [second, first, third] {
+                s.desktop_mut().focus_window(window).unwrap();
+            }
+        }
+    }
+    // Échap abandonne le sélecteur ; Alt relâché ensuite ne valide rien.
+    feed(&mut s, ALT, true);
+    feed(&mut s, TAB, true);
+    feed(&mut s, TAB, false);
+    feed(&mut s, ESCAPE, true);
+    feed(&mut s, ESCAPE, false);
+    feed(&mut s, ALT, false);
+    assert_eq!(state(&s), (Mode::Normal, Some(third)), "abandonné");
+    // Silex seul ouvre et ferme ; Échap ferme.
+    for close in [SILEX, ESCAPE] {
+        feed(&mut s, SILEX, true);
+        feed(&mut s, SILEX, false);
+        assert_eq!(s.desktop().seat().mode(), Mode::Launcher);
+        feed(&mut s, close, true);
+        feed(&mut s, close, false);
+        assert_eq!(state(&s), (Mode::Normal, Some(third)));
+    }
+    // L'application, elle, reçoit toujours ce qu'on tape.
+    log.borrow_mut().clear();
+    feed(&mut s, 0x05, true);
+    assert!(keys_of(&log, 4).contains(&Input::Text('b')));
 }

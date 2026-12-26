@@ -10,7 +10,9 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-use jaspe_desktop::{Desktop, DesktopTexts, KeyEvent, Look, RawInput, WindowId, WindowSpec};
+use jaspe_desktop::{
+    Desktop, DesktopTexts, Exposure, KeyEvent, Look, RawInput, WindowId, WindowSpec,
+};
 use jaspe_geom::{Point, Rect, Region, Size};
 use jaspe_icons::{Atlas, IconCache, IconId, IconSize, Planes, draw_planes, logo_planes};
 use jaspe_raster::{Canvas, Color, Surface};
@@ -235,6 +237,7 @@ impl Env {
         );
         for w in [files, term] {
             d.damage_client(w, Rect::from_ltrb(0, 0, 4096, 4096));
+            d.set_exposure(w, Exposure::Shareable);
         }
         // Le pointeur au repos sur le fond, loin de tout.
         d.handle(RawInput::PointerMove(Point::new(1200, 40)))

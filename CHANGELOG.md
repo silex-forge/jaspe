@@ -2,6 +2,35 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.87.0 — 2026-12-27 · « Tout se lit, tout répond »
+
+Cette version contient la 0.86.0, publiée avec elle : la 0.86.0 n'a pas d'étiquette à elle, l'intégration continue de son commit ayant échoué.
+
+Une passe sur chaque écran, d'après un audit d'ergonomie. Rien n'est animé, tout reste opaque.
+
+- **Panneau** : l'indicateur de confiance tient en une ligne, le nom de qui a le clavier. « Clavier / Réglages » se lisait comme deux boutons.
+- **Fenêtres et menus** : un contour plus net. Une fenêtre agrandie montre « restaurer ». « Fermer » pressé se voit.
+- **Réglages** : les résultats de recherche ne sont plus coupés. Une recherche sans résultat a sa page, au lieu de laisser l'ancienne en place. Les boutons ont la largeur de leur nom, et ceux de Sécurité sont l'un sous l'autre. « Revenir en bas quand le programme écrit » devient « Suivre le texte qui arrive ».
+- **Réseau** : « Se connecter » est le bouton principal, ce qui ne ferait rien est grisé, « Oublier » demande confirmation et vérifie que le réseau est encore dans la liste, la phrase s'abandonne, et part du champ au verrouillage, un refus se lit sous le champ. Les boutons visent toujours le réseau surligné, et la question « Oublier ? » disparaît avec lui.
+- **Fichiers** : outils grisés quand ils ne font rien, boutons « Supprimer » et « Annuler » sous la question, dossier vide annoncé, clavier rendu à la liste après un outil.
+- **Notes** : la question « enregistrer ? » est au-dessus de ses boutons, « Ne pas enregistrer » en rouge. « Enregistrer sous » ne remplace plus un fichier sans demander, et n'écrit rien si le service ne sait pas dire que le nom est libre.
+- **Matériel** : un texte à sections, plus une liste dont chaque ligne se choisissait pour rien.
+- **À propos** : la version de Silex d'abord.
+- **Lanceur** : une rangée incomplète se centre, les touches sont rappelées au pied.
+- **Une touche tenue ne répond à rien** : ni Entrée ni Espace n'activent un bouton, ni Suppr ne supprime, tant que la touche n'est pas relâchée puis pressée de nouveau. La règle vaut pour toutes les applications. Suppr tenue supprimait auparavant plusieurs fichiers à la suite. Une touche tenue pendant que le clavier change de destinataire, lanceur et sélecteur compris, reste muette jusqu'à son relâchement, si long que ce soit : une lettre tenue n'entre plus dans la recherche du lanceur.
+- **Ce qui change dans Alt+Tab** : Tab tenu ne fait plus défiler les fenêtres. Il se presse à chaque pas, Alt restant tenu ; relâcher Alt valide, comme avant.
+- **Une question qui détruit se répond d'abord « Annuler »** : remplacer un fichier, en supprimer un, oublier un réseau, fermer sans enregistrer, éteindre. Le clavier est sur « Annuler » ; il faut Tab puis Entrée, ou un clic, pour détruire. Suppr ne confirme plus la suppression qu'elle a demandée, ni Entrée le remplacement. La règle ne suppose rien du clavier : elle tient même s'il ne dit pas qu'une touche est tenue. Elle est écrite une fois, dans `jaspe_widgets::Confirm`. « Effacer et protéger » et le renouvellement de la clé gardent leurs gardes propres, plus fortes (case à cocher, phrase tapée).
+- **Limites assumées**, sur une plateforme qui ne déclare ni relâchement ni répétition : deux touches tenues tour à tour (Tab puis Entrée) passent pour une réponse voulue, et une touche tenue pendant un changement de fenêtre reste muette. Les claviers du bureau de Silex (PS/2, USB, virtio) envoient leurs relâchements : l'assemblage doit le déclarer.
+- **Déverrouillage et « Sécurité »** : une phrase montrée se remasque dès que son champ perd le clavier, au verrouillage, à la fermeture et quand la fenêtre est rebâtie. Elle restait affichée auparavant, même après Silex+L. Vidé, un champ se remasque aussi. La clé de secours se tape masquée, comme la phrase. Un bouton pressé avant le verrouillage et relâché après ne fait rien. « Afficher » ne montre plus qu'un champ, le dernier tapé. Les glyphes d'une phrase montrée et de la clé de secours n'entrent plus dans le cache.
+- **Alt+Tab** : aperçus lissés au lieu d'un pixel sur plusieurs. Une fenêtre protégée (phrase, clé de secours) n'a que son icône.
+- **Icône du Moniteur** en trois tons, comme les autres.
+- Champs et cases : contour visible au survol. Une zone qui tient en entier n'est plus un arrêt de Tab.
+- **L'interface publique change** : `KeyboardTexts::label` disparaît, `LauncherTexts::help`, `Mods::repeat` et `Desktop::set_exposure` arrivent. `DeviceEvent::Repeat`, `Devices::set_releases`, `Platform::sends_releases` et `Confirm` aussi.
+- **Rupture : le protocole d'affichage passe à la version 2.** L'appui répété y est dit (bit 4 des modificateurs). Il n'y a pas de négociation : un côté resté en version 1 est refusé (`BadVersion`). L'assemblage doit reconstruire ensemble, sur cette version de Jaspe, le bureau et chaque application qui dessine par `jaspe-wire`. Il doit aussi suivre `Screen::present`, qui reçoit la liste des zones depuis la 0.86.0, ajouter `repeat` là où il construit un `Mods` champ par champ, et dire ce que sait son pilote : `Platform::sends_releases` **doit** rendre `true` puisque ses claviers envoient chaque relâchement (par défaut non : le bureau ne répéterait alors aucune touche), `DeviceEvent::Repeat` s'il sait qu'une touche est répétée.
+- Une fenêtre reste protégée, donc sans aperçu, tant que son application n'a rien déclaré.
+- **L'essai de durée ne dépend plus de la machine qui le lance** (`mesures/peinture`) : ses bornes, calées sur une seule machine, faisaient échouer l'intégration continue de la 0.86.0 sans aucun recul. Elles valent maintenant le double de ce que mesure le serveur ; `JASPE_MESURE_STRICTE=1` garde les bornes serrées pour la machine de mesure. Là, elles seules arrêtent encore un Terminal qui redessine toutes ses rangées (trois fois plus lent) : à lancer avant de publier un changement de la peinture.
+- **Reste ouvert** : le panneau ne se parcourt pas au clavier (Silex, Alt+Tab et Silex+Maj+Q font la même chose) ; « Notes » n'a ni annulation ni éditeur à plusieurs lignes ; la flèche garde une seule forme ; l'anneau d'une liste sans choix, la cible de la barre de défilement et l'atténuation des fichiers cachés demandent de toucher `List`, donc le menu de démarrage, dont l'image est à 512 octets de son plafond.
+
 ## 0.86.0 — 2026-12-27 · « Ne peindre que ce qui se voit »
 
 Le bureau dessine la même chose, plus vite. Mesuré sur la machine de travail, un seul fil, durée médiane d'une image :

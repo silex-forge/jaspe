@@ -17,6 +17,16 @@ const fn narrow(v: u32) -> u8 {
     if v > 255 { 255 } else { v as u8 }
 }
 
+/// Contour d'un contrôle où l'on entre ou que l'on coche : plus franc sous le
+/// pointeur.
+pub const fn edge(hovered: bool) -> Token {
+    if hovered {
+        Token::TexteDoux
+    } else {
+        Token::BordureForte
+    }
+}
+
 /// Surface de contrôle : polygone à pans plein, puis contour intérieur.
 pub fn control(out: &mut DisplayList, rect: Rect, fill: Token, border: Token, width: u8) {
     out.push(Item::Pan {

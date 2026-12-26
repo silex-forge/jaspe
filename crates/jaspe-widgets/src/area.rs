@@ -64,6 +64,8 @@ pub struct ScrollArea {
     /// Décalage du contenu virtuel.
     offset: i64,
     bar: ScrollBar,
+    /// Tout le contenu tenait au dernier dessin : rien à défiler au clavier.
+    fits: bool,
 }
 
 impl core::fmt::Debug for ScrollArea {
@@ -105,6 +107,7 @@ impl ScrollArea {
                 content: None,
                 offset: 0,
                 bar: ScrollBar::default(),
+                fits: false,
             },
         )
     }
@@ -134,6 +137,7 @@ impl ScrollArea {
                 content: Some(content),
                 offset: 0,
                 bar: ScrollBar::default(),
+                fits: false,
             },
         )
     }
@@ -254,7 +258,8 @@ impl Widget for ScrollArea {
     }
 
     fn focusable(&self) -> bool {
-        true
+        // Un contenu virtuel peut grandir sans prévenir : il garde le clavier.
+        self.content.is_some() || !self.fits
     }
 
     fn event(&mut self, event: &Event, cx: &mut EventCx<'_, '_, '_>) -> Reply {
@@ -305,6 +310,7 @@ impl Widget for ScrollArea {
         let s = cx.state();
         let dir = cx.dir();
         let e = self.extent(r, cx.scroll());
+        self.fits = !e.overflows();
         let bar = Self::bar(r, dir, e);
         if !s.hovered && !self.bar.grabbed() {
             // Le pointeur est parti sans mouvement dans la zone.

@@ -12,7 +12,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jaspe_geom::{PanRect, Point, Rect, Region, Scale, Size};
+use jaspe_geom::{Fixed, PanRect, Point, Rect, Region, Scale, Size};
 use jaspe_gpu::CURSOR_SIDE;
 
 use jaspe_icons::{Atlas, IconCache, IconId};
@@ -298,8 +298,6 @@ pub struct DesktopTexts<'s> {
 /// Textes de l'indicateur de confiance (le rail fait 56 px).
 #[derive(Clone, Copy, Debug)]
 pub struct KeyboardTexts<'s> {
-    /// Ce que dit l'indicateur, sur sa première ligne.
-    pub label: &'s str,
     /// Le clavier est à une surface du système.
     pub system: &'s str,
     /// Le clavier est au lanceur ou au sélecteur.
@@ -319,7 +317,6 @@ impl DesktopTexts<'static> {
         no_memory: ["Mémoire", "pleine"],
         power: "Arrêter",
         keyboard: KeyboardTexts {
-            label: "Clavier",
             system: "Système",
             desktop: "Bureau",
             nobody: "—",
@@ -375,13 +372,14 @@ pub struct RenderStats {
 /// Liste des fenêtres figée à l'ouverture du sélecteur.
 #[derive(Debug, Default)]
 struct Snapshot {
-    rows: Vec<(String, String, Option<IconId>)>,
+    /// Application, titre, icône ; un aperçu est montré.
+    rows: Vec<(String, String, Option<IconId>, bool)>,
 }
 
 impl Drop for Snapshot {
     fn drop(&mut self) {
         // Noms et titres des fenêtres (des contenus du volume) : mis à zéro.
-        for (name, title, _) in &mut self.rows {
+        for (name, title, ..) in &mut self.rows {
             jaspe_wipe::wipe(&mut core::mem::take(name).into_bytes());
             jaspe_wipe::wipe(&mut core::mem::take(title).into_bytes());
         }
@@ -403,16 +401,18 @@ impl WindowList for Snapshot {
     }
     fn preview(&self, index: usize) -> Option<ImageId> {
         // L'aperçu de rang `index` dans [`Desktop::previews`].
-        (index < self.rows.len()).then(|| ImageId(u64::try_from(index).unwrap_or(u64::MAX)))
+        let seen = self.rows.get(index).is_some_and(|r| r.3);
+        seen.then(|| ImageId(u64::try_from(index).unwrap_or(u64::MAX)))
     }
 }
 
 /// Les aperçus du sélecteur, comme source d'images de son rendu.
-struct Previews<'p>(&'p [Surface]);
+struct Previews<'p>(&'p [Option<Surface>]);
 
 impl Images for Previews<'_> {
     fn draw(&mut self, canvas: &mut Canvas<'_>, image: ImageId, rect: Rect) {
-        if let Some(p) = usize::try_from(image.0).ok().and_then(|i| self.0.get(i)) {
+        let at = usize::try_from(image.0).ok();
+        if let Some(Some(p)) = at.and_then(|i| self.0.get(i)) {
             // L'aperçu est déjà en pixels de l'écran.
             canvas.blit(&p.pixels(), p.bounds(), canvas.scale().point(rect.origin()));
         }
@@ -432,10 +432,51 @@ pub enum Exposure {
     Shareable,
 }
 
+/// Hauteur de l'indicateur de confiance.
+const TRUST_HEIGHT: i32 = 32;
+
+/// Points lus au plus par côté pour un point d'aperçu.
+const SAMPLES: u64 = 4;
+
+/// Moyenne de ce que couvre dans `buffer` le point réduit `x` (son rang, la
+/// taille d'origine, la taille réduite) et `y`.
+fn average(buffer: &Surface, x: (u64, u64, u64), y: (u64, u64, u64)) -> Color {
+    let spots = |(at, from, to): (u64, u64, u64)| {
+        let to = to.max(1);
+        let count = from.div_ceil(to).clamp(1, SAMPLES);
+        (0..count).map(move |k| {
+            // Le milieu de la k-ième part.
+            let part = at.saturating_mul(count).saturating_add(k).saturating_mul(2);
+            let whole = to.saturating_mul(count).saturating_mul(2).max(1);
+            let spot = part.saturating_add(1).saturating_mul(from);
+            i32::try_from(spot.checked_div(whole).unwrap_or(0)).unwrap_or(i32::MAX)
+        })
+    };
+    let (mut sum, mut count) = ([0_u32; 3], 0_u32);
+    for sy in spots(y) {
+        for sx in spots(x) {
+            let Some(p) = buffer.pixel(sx, sy) else {
+                continue;
+            };
+            let [_, rgb @ ..] = p.to_be_bytes();
+            for (sum, c) in sum.iter_mut().zip(rgb) {
+                *sum = sum.saturating_add(u32::from(c));
+            }
+            count = count.saturating_add(1);
+        }
+    }
+    let [r, g, b] = sum.map(|c| {
+        let mean = c.saturating_add(count / 2).checked_div(count).unwrap_or(0);
+        u8::try_from(mean).unwrap_or(u8::MAX)
+    });
+    Color::rgb(r, g, b)
+}
+
 /// Aperçu d'une fenêtre : l'image de sa zone cliente réduite pour tenir
 /// dans la case du sélecteur, centrée sur un fond `fill`. Une image fixe,
-/// prise une fois : au plus proche voisin, sans lissage, en pixels (la case
-/// multipliée par l'échelle du tampon).
+/// prise une fois, en pixels (la case multipliée par l'échelle du tampon).
+/// Chaque point est la moyenne de [`SAMPLES`] × [`SAMPLES`] points de la
+/// fenêtre au plus : un texte réduit reste un gris, pas des miettes.
 fn preview(buffer: &Surface, fill: Color) -> Option<Surface> {
     let scale = buffer.scale();
     let case = Size::new(PREVIEW.0.unsigned_abs(), PREVIEW.1.unsigned_abs());
@@ -468,16 +509,10 @@ fn preview(buffer: &Surface, fill: Color) -> Option<Surface> {
     let mut canvas = out.canvas();
     canvas.set_scale(Scale::ONE);
     for y in 0..th {
-        let sy = y.saturating_mul(sh).checked_div(th).unwrap_or(0);
         for x in 0..tw {
-            let sx = x.saturating_mul(sw).checked_div(tw).unwrap_or(0);
-            if let Some(p) = buffer.pixel(coord(sx), coord(sy)) {
-                let at = Point::new(coord(ox.saturating_add(x)), coord(oy.saturating_add(y)));
-                canvas.fill_rect(
-                    Rect::from_origin_size(at, Size::new(1, 1)),
-                    Color::from_argb(p),
-                );
-            }
+            let at = Point::new(coord(ox.saturating_add(x)), coord(oy.saturating_add(y)));
+            let color = average(buffer, (x, sw, tw), (y, sh, th));
+            canvas.fill_rect(Rect::from_origin_size(at, Size::new(1, 1)), color);
         }
     }
     Some(out)
@@ -522,7 +557,7 @@ pub struct Desktop<'f, 'a> {
     /// dessiner.
     panel_trust: WidgetId,
     /// Ses textes : l'intitulé, le système, le bureau, personne.
-    trust_texts: [String; 4],
+    trust_texts: [String; 3],
     /// Boîte des boutons des fenêtres, sous l'indicateur.
     panel_apps: WidgetId,
     /// Compteur « +N » des boutons qui ne tiennent pas dans le panneau.
@@ -557,7 +592,8 @@ pub struct Desktop<'f, 'a> {
     /// que le choix qu'il porte a été pris (fin du tour, pas avant).
     switcher_stale: bool,
     /// Leurs aperçus, pris à l'ouverture du sélecteur.
-    previews: Vec<Surface>,
+    /// `None` : fenêtre protégée, sans aperçu.
+    previews: Vec<Option<Surface>>,
     /// L'un d'eux a été pris d'une fenêtre protégée : il le reste, quoi que
     /// devienne cette fenêtre.
     tainted: bool,
@@ -674,11 +710,15 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let panel_trust = PanelText::add(
             &mut panel,
             root,
-            &[k.label, k.nobody],
+            &[k.nobody],
             font::LEGENDE,
             Token::Texte,
             &mut work,
         )?;
+        // Un aplat assez haut pour se voir d'un coup d'œil, en négatif.
+        let mut style = panel.style(panel_trust)?;
+        style.height = Dim::Px(Fixed::from_int(TRUST_HEIGHT));
+        panel.set_style(panel_trust, style)?;
         let panel_apps = panel.add(
             root,
             Style {
@@ -762,7 +802,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
             panel,
             logo,
             panel_trust,
-            trust_texts: [k.label, k.system, k.desktop, k.nobody].map(String::from),
+            trust_texts: [k.system, k.desktop, k.nobody].map(String::from),
             panel_apps,
             panel_more,
             panel_hidden: 0,
@@ -1305,6 +1345,16 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.pump()
     }
 
+    /// Abandonne ce qu'un bouton enfoncé du pointeur a commencé, où que ce
+    /// soit ; la fenêtre au clavier le perd et le reprend.
+    ///
+    /// # Errors
+    /// [`DesktopError::Ui`] si une interface du bureau épuise son budget.
+    pub(crate) fn interrupt(&mut self) -> Result<(), DesktopError> {
+        self.seat.interrupt();
+        self.pump()
+    }
+
     /// Donne ou retire à la fenêtre le bouton « ? » de sa barre de titre ;
     /// une surface du système n'en porte jamais.
     ///
@@ -1402,8 +1452,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
         self.shut = shut;
     }
 
-    /// Ce que l'application de `id` dit de sa fenêtre.
-    pub(crate) fn set_exposure(&mut self, id: WindowId, exposure: Exposure) {
+    /// Ce que l'application de `id` dit de sa fenêtre, après avoir dessiné
+    /// ([`Desktop::buffer`] la protège de nouveau). Protégée, elle n'a pas
+    /// d'aperçu dans le sélecteur.
+    pub fn set_exposure(&mut self, id: WindowId, exposure: Exposure) {
         let frame = self.frames.get_mut(id.slot()).and_then(Option::as_mut);
         if let Some(f) = frame.filter(|f| f.id == id) {
             f.exposure = exposure;
@@ -1541,7 +1593,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// L'indicateur de confiance dit qui reçoit le clavier : le nom vérifié
     /// de l'application ou, en négatif, le système.
     fn sync_trust(&mut self) -> Result<(), DesktopError> {
-        let [label, system, desktop, nobody] = &self.trust_texts;
+        let [system, desktop, nobody] = &self.trust_texts;
         let guarded = self.seat.guarded();
         let who = if guarded {
             system
@@ -1555,14 +1607,8 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 .map_or(nobody, |f| &f.app)
         };
         let who = who.clone();
-        let label = label.clone();
         let mut work = self.panel.default_work();
-        PanelText::set(
-            &mut self.panel,
-            self.panel_trust,
-            &[&label, &who],
-            &mut work,
-        )?;
+        PanelText::set(&mut self.panel, self.panel_trust, &[&who], &mut work)?;
         PanelText::set_inverted(&mut self.panel, self.panel_trust, guarded)?;
         Ok(())
     }
@@ -1755,12 +1801,19 @@ impl<'f, 'a> Desktop<'f, 'a> {
             .take(MAX_WINDOWS)
             .collect();
         let fill = self.color(Token::Champ);
-        // Une fenêtre dont l'aperçu est refusé sort du sélecteur :
-        // les rangs de la liste et des aperçus restent les mêmes.
-        let shown: Vec<(WindowId, Surface)> = self
+        // Une fenêtre protégée n'a que son icône : aucun de ses pixels n'est
+        // copié. Une fenêtre dont l'aperçu est refusé sort du sélecteur : les
+        // rangs de la liste et des aperçus restent les mêmes.
+        let shown: Vec<(WindowId, Option<Surface>)> = self
             .switching
             .iter()
-            .filter_map(|w| Some((*w, preview(&self.frame(*w)?.buffer, fill)?)))
+            .filter_map(|w| {
+                let f = self.frame(*w)?;
+                Some(match f.exposure {
+                    Exposure::Protected => (*w, None),
+                    Exposure::Shareable => (*w, Some(preview(&f.buffer, fill)?)),
+                })
+            })
             .collect();
         self.switching = shown.iter().map(|s| s.0).collect();
         // Lu à l'instant de la copie : tout prêt du tampon a remis la fenêtre
@@ -1771,7 +1824,10 @@ impl<'f, 'a> Desktop<'f, 'a> {
             .switching
             .iter()
             .filter_map(|w| self.frame(*w))
-            .map(|f| (f.app.clone(), f.title.clone(), f.icon))
+            .map(|f| {
+                let seen = f.exposure == Exposure::Shareable;
+                (f.app.clone(), f.title.clone(), f.icon, seen)
+            })
             .collect();
         self.previews = shown.into_iter().map(|s| s.1).collect();
         self.switcher
@@ -1789,7 +1845,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// Met à zéro les aperçus du sélecteur (pixels du contenu des fenêtres)
     /// et les lâche.
     fn wipe_previews(&mut self) {
-        for p in &mut self.previews {
+        for p in self.previews.iter_mut().flatten() {
             p.wipe();
         }
         self.previews.clear();
@@ -2465,7 +2521,7 @@ fn paint_window(
         let frame = system_palette(look.scheme, look.theme).cadre_systeme;
         canvas.stroke_pan(&shape, 2, Color::from_argb(frame.argb()));
     } else {
-        canvas.stroke_pan(&shape, 1, color(Token::Bordure));
+        canvas.stroke_pan(&shape, 1, color(Token::BordureForte));
     }
     // Arête de la fenêtre active : 2 px `encre` en haut.
     if chrome.is_some_and(|c| c.active && !c.fixed) {

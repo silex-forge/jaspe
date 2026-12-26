@@ -38,7 +38,8 @@ use jaspe_ui::{
     Space, Style, Ui, UiError, WidgetId,
 };
 use jaspe_widgets::{
-    Button, ButtonKind, CheckBox, Label, List, ScrollArea, SecretField, Slider, Switch, TextField,
+    Button, ButtonKind, CheckBox, Confirm, Label, List, ScrollArea, SecretField, Slider, Switch,
+    TextField,
 };
 
 use crate::apps::{App, FILES, HARDWARE, Rows, SECURITY, UNLOCK};
@@ -53,7 +54,7 @@ pub(crate) const SIZE: Size = Size::new(820, 540);
 /// Plus petite zone cliente.
 pub(crate) const MIN: Size = Size::new(520, 360);
 /// Largeur de la barre latérale.
-const SIDEBAR: i32 = 248;
+const SIDEBAR: i32 = 276;
 
 /// Une catégorie de la barre latérale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,6 +387,12 @@ enum Net {
     Secret,
     /// Valider la phrase.
     Submit,
+    /// Renoncer à la phrase demandée.
+    Cancel,
+    /// Oublier pour de bon.
+    Erase,
+    /// Garder le réseau.
+    Keep,
 }
 
 /// Ce que le panneau Réseau montre en ce moment.
@@ -404,6 +411,14 @@ struct NetView {
     remember: Option<WidgetId>,
     /// Le réseau choisi dans la liste, gardé d'un rebâti à l'autre.
     chosen: Option<String>,
+    /// Le réseau rejoint, ou en train de l'être.
+    joined: Option<String>,
+    /// Le réseau surligné dans la liste : celui que les boutons visent.
+    marked: Option<String>,
+    /// Le réseau à oublier, tant que la question attend sa réponse.
+    forgetting: Option<String>,
+    /// Le dernier refus du service, jusqu'à la demande suivante.
+    refusal: Option<&'static str>,
 }
 
 /// Le service des clés et la case où « Sécurité » dit quel écran ouvrir.
@@ -587,6 +602,17 @@ fn stack(
     ui.add(parent, style, Group::default())
 }
 
+/// Un bouton seul sur sa ligne, à sa largeur.
+fn lone_button(
+    ui: &mut Ui<'static, 'static>,
+    parent: WidgetId,
+    label: &str,
+    kind: ButtonKind,
+) -> Result<WidgetId, UiError> {
+    let row = stack(ui, parent, Axis::Horizontal, Space::S)?;
+    Button::add(ui, row, label, kind, false)
+}
+
 /// Ce que l'interface dit de la garde des réglages ; rien quand tout va
 /// bien.
 pub(crate) const fn keeping_note(keeping: Result<Keeping, Error>) -> &'static str {
@@ -654,6 +680,8 @@ impl SettingsApp {
         let panel = ScrollArea::add(ui, body)?;
         let mut style = ui.style(panel)?;
         style.gap = Space::L;
+        // Le texte ne touche pas la barre de défilement.
+        style.padding.end = Space::L;
         style.height = Dim::Fill(1);
         ui.set_style(panel, style)?;
         let level = context.level.get();
@@ -706,6 +734,7 @@ impl SettingsApp {
 
     /// Remplit la barre : les catégories, ou ce que la recherche trouve.
     fn refill(&mut self, ui: &mut Ui<'static, 'static>, query: &str) {
+        let nothing = self.rows.is_empty();
         self.rows = targets(query, self.level, self.engine, |key| self.state(key));
         let rows = self
             .rows
@@ -713,17 +742,11 @@ impl SettingsApp {
             .map(|t| {
                 let text = match *t {
                     Target::Category(c) => String::from(c.name()),
-                    Target::Key(c, key) => {
-                        let label = DESKTOP_SCHEMA
-                            .keys
-                            .iter()
-                            .find(|d| d.id == key)
-                            .map_or(key, |d| d.label.fr);
-                        format!("{label} · {}", c.name())
+                    // L'icône dit déjà la catégorie : la place est au nom.
+                    Target::Key(_, key) => {
+                        String::from(guide::key(key).map_or(key, |d| d.label.fr))
                     }
-                    Target::Item(c, i) => {
-                        format!("{} · {}", ITEMS.get(i).map_or("", |it| it.1), c.name())
-                    }
+                    Target::Item(_, i) => String::from(ITEMS.get(i).map_or("", |it| it.1)),
                 };
                 (text, self.atlas.id(t.category().icon()))
             })
@@ -738,20 +761,38 @@ impl SettingsApp {
             list.select(at);
             (Reply::REPAINT, ())
         });
-        if self.rows.is_empty() {
-            // Caché à ce niveau : dire où le trouver, pas qu'il n'existe pas.
-            let higher = Level::ALL
-                .into_iter()
-                .find(|l| !targets(query, *l, self.engine, |_| State::Initial).is_empty());
-            let title = match higher {
-                Some(l) => format!("« {query} » : au niveau {}, dans Général", l.name()),
-                None => format!("Aucun réglage pour « {query} »"),
-            };
-            set_label(ui, self.title, &title);
+        if nothing || self.rows.is_empty() {
+            self.show(ui, self.current);
         } else {
             // La page montrée n'a peut-être pas changé, elle : son titre si.
             set_label(ui, self.title, self.current.name());
         }
+    }
+
+    /// La recherche ne trouve rien : la page le dit au lieu de garder des
+    /// réglages d'avant.
+    fn nothing_found(&mut self, ui: &mut Ui<'static, 'static>) -> Result<(), UiError> {
+        let query = self.query(ui);
+        let query = query.trim();
+        set_label(ui, self.title, "Aucun résultat");
+        // Caché à ce niveau : dire où le trouver, pas qu'il n'existe pas.
+        let higher = Level::ALL
+            .into_iter()
+            .find(|l| !targets(query, *l, self.engine, |_| State::Initial).is_empty());
+        let (line, advice) = match higher {
+            Some(l) => (
+                format!("« {query} » se règle au niveau {}.", l.name()),
+                "Choisissez ce niveau dans Général, puis cherchez de nouveau.",
+            ),
+            None => (
+                format!("Aucun réglage ne correspond à « {query} »."),
+                "Vérifiez l'orthographe, ou essayez un mot plus court. Échap efface la recherche.",
+            ),
+        };
+        let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
+        Label::add(ui, group, &line, font::CORPS, Token::Texte)?;
+        Label::add(ui, group, advice, font::CORPS, Token::TexteDoux)?;
+        Ok(())
     }
 
     /// Ce que le magasin garde de `key` ; `None` : illisible. Pour
@@ -864,6 +905,13 @@ impl SettingsApp {
         self.known.clear();
         self.sample = None;
         self.hidden = 0;
+        if category != Category::Network {
+            (self.net.forgetting, self.net.refusal) = (None, None);
+        }
+        if self.rows.is_empty() {
+            let _ = self.nothing_found(ui);
+            return;
+        }
         // Un panneau qui manque de budget reste à moitié bâti, la fenêtre
         // avec : rien n'est perdu de ce qui est écrit au magasin.
         let _ = match category {
@@ -1045,7 +1093,7 @@ impl SettingsApp {
                 let none = "Cette machine ne donne pas d'inventaire : Matériel le dira.";
                 Label::add(ui, group, none, font::CORPS, Token::TexteDoux)?;
             }
-            let open = Button::add(ui, group, "Ouvrir Matériel", ButtonKind::Normal, false)?;
+            let open = lone_button(ui, group, "Ouvrir Matériel", ButtonKind::Normal)?;
             self.controls.push((open, Control::Launch(HARDWARE)));
         }
         Ok(())
@@ -1074,6 +1122,8 @@ impl SettingsApp {
         self.net.status = None;
         self.net.remember = None;
         self.net.shown = None;
+        self.net.joined = None;
+        self.net.marked = None;
         let Some(network) = self.context.network.clone() else {
             self.topic(ui, "reseau-absent")?;
             return Ok(());
@@ -1096,6 +1146,12 @@ impl SettingsApp {
         let line = status_line(&status);
         if let Some(group) = self.topic(ui, "reseau-etat")? {
             self.net.status = Some(Label::add(ui, group, &line, font::CORPS, Token::Texte)?);
+            if status.phase != Phase::AwaitingPassphrase {
+                self.refused(ui, group)?;
+            }
+        }
+        if status.phase != Phase::Disconnected {
+            self.net.joined.clone_from(&status.ssid);
         }
         self.net.line = line;
         self.net.shown = Some((status.phase, status.prompt));
@@ -1114,9 +1170,16 @@ impl SettingsApp {
             style.max_width = Fixed::from_int(320);
             ui.set_style(field, style)?;
             self.controls.push((field, Control::Net(Net::Secret)));
+            self.refused(ui, group)?;
             self.net.remember = Some(CheckBox::add(ui, group, "Retenir ce réseau", true)?);
-            let submit = Button::add(ui, group, "Valider", ButtonKind::Primary, false)?;
-            self.controls.push((submit, Control::Net(Net::Submit)));
+            let buttons = stack(ui, group, Axis::Horizontal, Space::S)?;
+            for (label, kind, which) in [
+                ("Valider", ButtonKind::Primary, Net::Submit),
+                ("Annuler", ButtonKind::Normal, Net::Cancel),
+            ] {
+                let id = Button::add(ui, buttons, label, kind, false)?;
+                self.controls.push((id, Control::Net(which)));
+            }
         }
         let Some(group) = self.topic(ui, "reseau-wifi")? else {
             return Ok(());
@@ -1156,28 +1219,129 @@ impl SettingsApp {
                 l.select(Some(at));
                 (Reply::REPAINT, ())
             });
+            self.net.marked = rows.get(at).map(|v| v.ssid.clone());
             self.controls.push((list, Control::Net(Net::List)));
         }
-        let buttons = stack(ui, group, Axis::Horizontal, Space::S)?;
-        for (label, which) in [
-            ("Se connecter", Net::Connect),
-            ("Se déconnecter", Net::Disconnect),
-            ("Oublier", Net::Forget),
-            ("Actualiser", Net::Scan),
+        // Deux lignes : la fenêtre la plus étroite les montre en entier.
+        let (normal, primary) = (ButtonKind::Normal, ButtonKind::Primary);
+        for line in [
+            [
+                ("Se connecter", primary, Net::Connect),
+                ("Se déconnecter", normal, Net::Disconnect),
+            ],
+            [
+                ("Actualiser", normal, Net::Scan),
+                ("Oublier", ButtonKind::Destructive, Net::Forget),
+            ],
         ] {
-            let id = Button::add(ui, buttons, label, ButtonKind::Normal, false)?;
-            self.controls.push((id, Control::Net(which)));
+            let buttons = stack(ui, group, Axis::Horizontal, Space::S)?;
+            for (label, kind, which) in line {
+                let id = Button::add(ui, buttons, label, kind, false)?;
+                self.controls.push((id, Control::Net(which)));
+            }
         }
         self.net.rows = rows;
+        // La question ne vaut que pour le réseau surligné : disparu, elle
+        // disparaît avec lui.
+        if self.net.forgetting != self.net.marked {
+            self.net.forgetting = None;
+        }
+        if let Some(name) = self.net.forgetting.clone() {
+            let ask = format!("Oublier « {name} » ?");
+            Label::add(ui, group, &ask, font::CORPS_FORT, Token::Texte)?;
+            let what = "Sa phrase secrète sera effacée : il faudra la retaper.";
+            Label::add(ui, group, what, font::CORPS, Token::TexteDoux)?;
+            let answers = Confirm::add(ui, group, "Annuler", "Oublier ce réseau", false)?;
+            self.controls.push((answers.safe, Control::Net(Net::Keep)));
+            self.controls
+                .push((answers.danger, Control::Net(Net::Erase)));
+        }
+        self.enable_network(ui);
         Ok(())
     }
 
-    /// Le réseau choisi dans la liste.
+    /// Le dernier refus du service, là où l'on vient d'agir.
+    fn refused(&self, ui: &mut Ui<'static, 'static>, group: WidgetId) -> Result<(), UiError> {
+        if let Some(text) = self.net.refusal {
+            Label::add(ui, group, text, font::CORPS, Token::Danger)?;
+        }
+        Ok(())
+    }
+
+    /// Grise les boutons qui ne feraient rien pour le réseau choisi.
+    fn enable_network(&self, ui: &mut Ui<'static, 'static>) {
+        let chosen = self.chosen();
+        let row = self
+            .net
+            .rows
+            .iter()
+            .find(|v| Some(&v.ssid) == chosen.as_ref());
+        let joined = self.net.joined.is_some();
+        for (id, control) in &self.controls {
+            let able = match control {
+                Control::Net(Net::Connect) => row.is_some_and(|v| {
+                    v.security.is_supported() && self.net.joined.as_ref() != Some(&v.ssid)
+                }),
+                Control::Net(Net::Disconnect) => joined,
+                Control::Net(Net::Forget) => row.is_some_and(|v| v.known),
+                _ => continue,
+            };
+            let _ = ui.set_disabled(*id, !able);
+        }
+    }
+
+    /// Pose, ou retire, la question « oublier ce réseau ? ».
+    fn ask_forget(&mut self, ui: &mut Ui<'static, 'static>, name: Option<String>) {
+        let to = if name.is_some() { Net::Keep } else { Net::List };
+        self.net.forgetting = name;
+        self.follow_network(ui, true);
+        self.focus_net(ui, to);
+    }
+
+    /// Donne le clavier au contrôle `which` du réseau, s'il est là.
+    fn focus_net(&self, ui: &mut Ui<'static, 'static>, which: Net) {
+        let found = self.controls.iter().find(|c| c.1 == Control::Net(which));
+        if let Some((id, _)) = found {
+            focus(ui, *id);
+        }
+    }
+
+    /// `ssid` est-il dans la liste que le service donne maintenant ? Sans
+    /// réponse : non.
+    fn is_listed(&self, ssid: &str) -> bool {
+        let mut rows = Vec::new();
+        let listed = self.context.network.as_ref().is_some_and(|network| {
+            network
+                .try_borrow_mut()
+                .is_ok_and(|mut n| n.networks(&mut rows).is_ok())
+        });
+        listed && rows.iter().any(|v| v.ssid == ssid)
+    }
+
+    /// Le réseau que les boutons visent : celui que la liste surligne.
     fn chosen(&self) -> Option<String> {
-        self.net
-            .chosen
-            .clone()
-            .or_else(|| self.net.rows.first().map(|v| v.ssid.clone()))
+        self.net.marked.clone()
+    }
+
+    /// Vide le champ de la phrase, s'il est là : rien n'en reste, quoi que
+    /// réponde le service. `true` s'il y était.
+    fn drop_passphrase(&self, ui: &mut Ui<'static, 'static>) -> bool {
+        let found = self
+            .controls
+            .iter()
+            .find(|c| c.1 == Control::Net(Net::Secret));
+        let Some((field, _)) = found else {
+            return false;
+        };
+        let mut typed = SecretField::take(ui, *field).unwrap_or_default();
+        jaspe_widgets::wipe(&mut typed);
+        true
+    }
+
+    /// Renonce à la phrase, ou quitte le réseau.
+    fn leave_network(&mut self, ui: &mut Ui<'static, 'static>) {
+        self.drop_passphrase(ui);
+        self.ask_network(ui, |n| n.disconnect());
     }
 
     /// Le panneau « Sécurité » suit l'état du volume : déverrouillé par la
@@ -1247,12 +1411,8 @@ impl SettingsApp {
         let done = network
             .try_borrow_mut()
             .map_or(Err(NetError::Unavailable), |mut n| f(&mut *n));
-        if let Err(e) = done {
-            set_label(ui, self.note, net_refusal(e));
-            let _ = ui.set_hidden(self.note, false);
-        } else {
-            self.say_keeping(ui);
-        }
+        self.net.refusal = done.err().map(net_refusal);
+        self.net.forgetting = None;
         self.follow_network(ui, true);
     }
 
@@ -1267,7 +1427,11 @@ impl SettingsApp {
             return false;
         };
         let Ok(Ok(status)) = network.try_borrow_mut().map(|mut n| n.status()) else {
-            return false;
+            // Après une demande, une page qui ne vaut plus ne reste pas.
+            if rebuild {
+                self.show(ui, Category::Network);
+            }
+            return rebuild;
         };
         if rebuild || self.net.shown != Some((status.phase, status.prompt)) {
             let focused = ui.focused();
@@ -1282,9 +1446,15 @@ impl SettingsApp {
             } else {
                 was
             };
-            if let Some((id, _)) = target.and_then(|t| self.controls.iter().find(|(_, c)| *c == t))
-            {
+            let found = target.and_then(|t| self.controls.iter().find(|(_, c)| *c == t));
+            // Une question retirée rend le clavier à la liste, comme un bouton
+            // grisé entre-temps.
+            let asked = matches!(was, Some(Control::Net(Net::Erase | Net::Keep)));
+            if let Some((id, _)) = found {
                 focus(ui, *id);
+            }
+            if found.map_or(asked, |(id, _)| ui.focused() != Some(*id)) {
+                self.focus_net(ui, Net::List);
             }
             return true;
         }
@@ -1367,7 +1537,7 @@ impl SettingsApp {
             return Ok(());
         };
         let group = stack(ui, self.panel, Axis::Vertical, Space::S)?;
-        let reset = Button::add(ui, group, shown.name, ButtonKind::Normal, false)?;
+        let reset = lone_button(ui, group, shown.name, ButtonKind::Normal)?;
         self.controls.push((reset, Control::Reset(keys)));
         if let Some(text) = shown.text {
             Label::add(ui, group, &text, font::CORPS, Token::TexteDoux)?;
@@ -1478,9 +1648,9 @@ impl SettingsApp {
             View::Clear => &[("Protéger mes fichiers…", normal, Control::Launch(UNLOCK))],
             View::Silent(_) => &[],
         };
-        let row = stack(ui, group, Axis::Horizontal, Space::S)?;
+        // Un par ligne : aucun nom ne se coupe dans une petite fenêtre.
         for (label, kind, control) in buttons {
-            let id = Button::add(ui, row, label, *kind, false)?;
+            let id = lone_button(ui, group, label, *kind)?;
             self.controls.push((id, *control));
         }
         if let Some(text) = shown.text {
@@ -1494,8 +1664,7 @@ impl SettingsApp {
             match &self.context.storage {
                 Some(note) => {
                     Label::add(ui, group, note, font::CORPS, Token::Texte)?;
-                    let open =
-                        Button::add(ui, group, "Ouvrir Fichiers", ButtonKind::Normal, false)?;
+                    let open = lone_button(ui, group, "Ouvrir Fichiers", ButtonKind::Normal)?;
                     self.controls.push((open, Control::Launch(FILES)));
                 }
                 None => {
@@ -1921,6 +2090,14 @@ impl App for SettingsApp {
                 self.refill(ui, "");
                 self.show(ui, self.current);
             }
+            Key::Escape if self.net.forgetting.is_some() => self.ask_forget(ui, None),
+            Key::Escape
+                if self.controls.iter().any(|(id, c)| {
+                    ui.focused() == Some(*id) && *c == Control::Net(Net::Secret)
+                }) =>
+            {
+                self.leave_network(ui);
+            }
             _ => return false,
         }
         true
@@ -1930,12 +2107,16 @@ impl App for SettingsApp {
     /// « Fichiers ») n'y reste pas quand le volume se verrouille : le champ est
     /// vidé et la liste des réglages revient entière.
     fn volume_locked(&mut self, ui: &mut Ui<'static, 'static>, locked: bool) -> bool {
-        if !locked
-            || !ui
-                .get::<TextField>(self.search)
-                .is_some_and(TextField::from_volume)
-        {
+        if !locked {
             return false;
+        }
+        // Une phrase commencée ne reste pas derrière le verrou.
+        let dropped = self.drop_passphrase(ui);
+        if !ui
+            .get::<TextField>(self.search)
+            .is_some_and(TextField::from_volume)
+        {
+            return dropped;
         }
         if let Some(t) = ui.get::<TextField>(self.search).map(TextField::text) {
             let _ = ui.set_text(self.search, t, b"");
@@ -2025,6 +2206,13 @@ impl App for SettingsApp {
                     }
                     (Control::Net(Net::List), ActionKind::Selected(i)) => {
                         self.net.chosen = self.net.rows.get(i).map(|v| v.ssid.clone());
+                        self.net.marked.clone_from(&self.net.chosen);
+                        // La question portait sur un autre réseau.
+                        if self.net.forgetting.is_some() {
+                            self.ask_forget(ui, None);
+                        } else {
+                            self.enable_network(ui);
+                        }
                     }
                     (
                         Control::Net(Net::List) | Control::Net(Net::Connect),
@@ -2034,12 +2222,26 @@ impl App for SettingsApp {
                             self.ask_network(ui, |n| n.connect(&ssid));
                         }
                     }
-                    (Control::Net(Net::Disconnect), ActionKind::Activated) => {
-                        self.ask_network(ui, |n| n.disconnect());
-                    }
+                    (
+                        Control::Net(Net::Disconnect) | Control::Net(Net::Cancel),
+                        ActionKind::Activated,
+                    ) => self.leave_network(ui),
                     (Control::Net(Net::Forget), ActionKind::Activated) => {
-                        if let Some(ssid) = self.chosen() {
-                            self.ask_network(ui, |n| n.forget(&ssid));
+                        let name = self.chosen();
+                        self.ask_forget(ui, name);
+                    }
+                    (Control::Net(Net::Keep), ActionKind::Activated) => {
+                        self.ask_forget(ui, None);
+                    }
+                    (Control::Net(Net::Erase), ActionKind::Activated) => {
+                        if let Some(ssid) = self.net.forgetting.take() {
+                            // La page a pu vieillir : il est encore là ?
+                            if self.is_listed(&ssid) {
+                                self.ask_network(ui, |n| n.forget(&ssid));
+                            } else {
+                                self.follow_network(ui, true);
+                            }
+                            self.focus_net(ui, Net::List);
                         }
                     }
                     (Control::Net(Net::Scan), ActionKind::Activated) => {
@@ -2153,7 +2355,7 @@ const fn net_refusal(e: NetError) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use jaspe_desktop::Scale;
     extern crate std;
 
@@ -2315,6 +2517,24 @@ mod tests {
                             size.height
                         );
                         crate::apps::tests::defects(&at, &boxes, &mut failures);
+                        // Un bouton dit son nom entier, sauf dans la plus
+                        // petite des fenêtres.
+                        if size == MIN {
+                            continue;
+                        }
+                        for (id, _) in &app.controls {
+                            let Some(text) = ui.get::<Button>(*id).map(Button::label) else {
+                                continue;
+                            };
+                            let mut work = ui.default_work();
+                            let wide = ui.texts_mut().measure_natural(text, &mut work).unwrap();
+                            let has = ui.rect(*id).unwrap().width();
+                            if wide.0.ceil() + 20 > i32::try_from(has).unwrap() {
+                                let name = ui.texts().get(text).unwrap();
+                                let name = String::from_utf8_lossy(name).into_owned();
+                                failures.insert(format!("bouton coupé : {name}, {at}"));
+                            }
+                        }
                     }
                 }
             }
@@ -2830,19 +3050,318 @@ mod tests {
     fn the_search_says_at_which_level_a_setting_is() {
         let (mut ui, mut app) = open(at(Level::Novice));
         let mut title = |query: &str| {
-            app.refill(&mut ui, query);
+            search(&mut ui, &mut app, query);
             assert!(app.rows.is_empty(), "{query}");
+            assert!(app.controls.is_empty(), "la page d'avant n'est plus là");
             tree(&mut ui)
         };
-        assert!(title("clignotant").contains("au niveau Intermédiaire, dans Général"));
-        assert!(title("rotation").contains("au niveau Expert, dans Général"));
-        assert!(title("zzz").contains("Aucun réglage pour « zzz »"));
+        assert!(title("clignotant").contains("« clignotant » se règle au niveau Intermédiaire."));
+        assert!(title("rotation").contains("au niveau Expert."));
+        let nothing = title("zzz");
+        assert!(nothing.contains("Aucun réglage ne correspond à « zzz »."));
+        assert!(nothing.contains("Aucun résultat"));
         // Des résultats sur la page déjà montrée : son titre revient.
         app.show(&mut ui, Category::Terminal);
-        app.refill(&mut ui, "clignotant");
-        app.refill(&mut ui, "Terminal");
-        assert!(!app.rows.is_empty());
-        assert!(!tree(&mut ui).contains("au niveau Intermédiaire, dans"));
+        search(&mut ui, &mut app, "clignotant");
+        search(&mut ui, &mut app, "Terminal");
+        assert!(!app.rows.is_empty() && !app.controls.is_empty());
+        assert!(!tree(&mut ui).contains("au niveau Intermédiaire."));
+    }
+
+    /// Un service réseau qui se tait dès que `mute` est posé.
+    struct Fading(jaspe_reseau::fake::SimNetwork, Rc<core::cell::Cell<bool>>);
+
+    impl Fading {
+        fn net(&mut self) -> Result<&mut jaspe_reseau::fake::SimNetwork, NetError> {
+            if self.1.get() {
+                return Err(NetError::Unavailable);
+            }
+            Ok(&mut self.0)
+        }
+    }
+
+    impl Network for Fading {
+        fn status(&mut self) -> Result<Status, NetError> {
+            self.net()?.status()
+        }
+        fn networks(&mut self, out: &mut Vec<Visible>) -> Result<(), NetError> {
+            self.net()?.networks(out)
+        }
+        fn scan(&mut self) -> Result<(), NetError> {
+            self.net()?.scan()
+        }
+        fn connect(&mut self, ssid: &str) -> Result<(), NetError> {
+            self.net()?.connect(ssid)
+        }
+        fn passphrase(&mut self, s: &str, p: &[u8], keep: bool) -> Result<(), NetError> {
+            self.net()?.passphrase(s, p, keep)
+        }
+        fn disconnect(&mut self) -> Result<(), NetError> {
+            self.net()?.disconnect()
+        }
+        fn forget(&mut self, ssid: &str) -> Result<(), NetError> {
+            self.net()?.forget(ssid)
+        }
+    }
+
+    /// La phrase commencée part avec « Annuler », même si le service se tait,
+    /// et avec le verrou ; aucun bouton ne la montre.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn a_started_passphrase_leaves_with_cancel_and_with_the_lock() {
+        let mute = Rc::new(core::cell::Cell::new(false));
+        let net = Fading(jaspe_reseau::fake::SimNetwork::new(), mute.clone());
+        let mut context = at(Level::Novice);
+        context.network = Some(Rc::new(RefCell::new(net)));
+        let (mut ui, mut app) = open(context);
+        app.show(&mut ui, Category::Network);
+        let field = |app: &SettingsApp| {
+            let found = app
+                .controls
+                .iter()
+                .find(|c| c.1 == Control::Net(Net::Secret));
+            found.map(|c| c.0)
+        };
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            *c == Control::Net(Net::Connect)
+        });
+        let typed = |ui: &Ui<'static, 'static>, id| ui.get::<SecretField>(id).unwrap().chars();
+        let kind = |ui: &mut Ui<'static, 'static>, id| {
+            let mut work = ui.default_work();
+            ui.set_focus(Some(id), true, &mut work).unwrap();
+            for c in "pierre".chars() {
+                ui.dispatch(Input::Text(c), &mut jaspe_ui::NoClipboard, &mut work)
+                    .unwrap();
+            }
+        };
+        let id = field(&app).unwrap();
+        kind(&mut ui, id);
+        assert_eq!(typed(&ui, id), 6);
+        assert!(!tree(&mut ui).contains("Afficher"));
+        assert!(app.volume_locked(&mut ui, true));
+        assert_eq!(typed(&ui, id), 0, "vidé par le verrou");
+        kind(&mut ui, id);
+        mute.set(true);
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            *c == Control::Net(Net::Cancel)
+        });
+        assert_eq!(field(&app), None, "le champ est parti");
+        assert!(tree(&mut ui).contains("Le service réseau ne répond pas."));
+    }
+
+    /// Le réseau rejoint, deuxième de la liste, est surligné sans qu'on l'ait
+    /// choisi : c'est lui que les boutons visent.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn the_buttons_aim_at_the_highlighted_network() {
+        use jaspe_reseau::fake::{OPEN, SimNetwork};
+        let mut net = SimNetwork::new();
+        net.connect(OPEN).unwrap();
+        while net.status().unwrap().phase != Phase::Connected {}
+        let mut context = at(Level::Novice);
+        context.network = Some(Rc::new(RefCell::new(net)));
+        let (mut ui, mut app) = open(context);
+        app.show(&mut ui, Category::Network);
+        let list = app.controls.iter().find(|c| c.1 == Control::Net(Net::List));
+        let marked = ui.get::<List>(list.unwrap().0).unwrap().selected().unwrap();
+        assert!(marked > 0);
+        assert_eq!(app.net.rows[marked].ssid, OPEN);
+        assert_eq!(app.chosen().as_deref(), Some(OPEN));
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            *c == Control::Net(Net::Forget)
+        });
+        assert_eq!(app.net.forgetting.as_deref(), Some(OPEN));
+    }
+
+    /// Le réseau dont on demande l'oubli disparaît : la question part avec
+    /// lui, et rien ne vise plus que le réseau surligné.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn a_network_that_vanishes_takes_its_question_with_it() {
+        use jaspe_reseau::fake::{OPEN, SimNetwork};
+        struct Vanishing(
+            SimNetwork,
+            Rc<core::cell::Cell<bool>>,
+            Rc<core::cell::Cell<u8>>,
+        );
+        impl Network for Vanishing {
+            fn status(&mut self) -> Result<Status, NetError> {
+                self.0.status()
+            }
+            fn networks(&mut self, out: &mut Vec<Visible>) -> Result<(), NetError> {
+                self.0.networks(out)?;
+                if self.1.get() {
+                    out.retain(|v| v.ssid != OPEN);
+                }
+                Ok(())
+            }
+            fn scan(&mut self) -> Result<(), NetError> {
+                self.0.scan()
+            }
+            fn connect(&mut self, ssid: &str) -> Result<(), NetError> {
+                self.0.connect(ssid)
+            }
+            fn passphrase(&mut self, s: &str, p: &[u8], keep: bool) -> Result<(), NetError> {
+                self.0.passphrase(s, p, keep)
+            }
+            fn disconnect(&mut self) -> Result<(), NetError> {
+                self.0.disconnect()
+            }
+            fn forget(&mut self, ssid: &str) -> Result<(), NetError> {
+                self.2.set(self.2.get().saturating_add(1));
+                self.0.forget(ssid)
+            }
+        }
+        let (gone, forgot) = (Rc::default(), Rc::default());
+        let mut net = SimNetwork::new();
+        net.connect(OPEN).unwrap();
+        while net.status().unwrap().phase != Phase::Connected {}
+        let net = Vanishing(net, Rc::clone(&gone), Rc::clone(&forgot));
+        let mut context = at(Level::Novice);
+        context.network = Some(Rc::new(RefCell::new(net)));
+        let (mut ui, mut app) = open(context);
+        app.show(&mut ui, Category::Network);
+        let ask = |ui: &mut Ui<'static, 'static>, app: &mut SettingsApp| {
+            act(ui, app, ActionKind::Activated, |c| {
+                *c == Control::Net(Net::Forget)
+            });
+        };
+        ask(&mut ui, &mut app);
+        // La page n'a pas été relue : « Oublier ce réseau » le voit.
+        gone.set(true);
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            *c == Control::Net(Net::Erase)
+        });
+        assert_eq!(forgot.get(), 0, "disparu, il n'est plus visé");
+        assert_eq!(app.net.forgetting, None);
+        gone.set(false);
+        app.follow_network(&mut ui, true);
+        ask(&mut ui, &mut app);
+        assert!(tree(&mut ui).contains("Oublier « "));
+        assert_eq!(app.net.forgetting, app.chosen());
+        gone.set(true);
+        app.follow_network(&mut ui, true);
+        assert_eq!(app.net.forgetting, None);
+        assert!(!tree(&mut ui).contains("Oublier « "));
+        assert!(app.chosen().is_some_and(|name| name != OPEN));
+        let erase = |c: &(WidgetId, Control)| c.1 == Control::Net(Net::Erase);
+        assert!(!app.controls.iter().any(erase), "plus rien à confirmer");
+        let list = app.controls.iter().find(|c| c.1 == Control::Net(Net::List));
+        assert_eq!(ui.focused(), list.map(|c| c.0));
+        assert_eq!(forgot.get(), 0);
+    }
+
+    /// La page « Réseau » qui demande s'il faut oublier un réseau retenu, et
+    /// le réseau : pour l'essai de toutes les confirmations (`apps.rs`).
+    pub(crate) fn asked_to_forget() -> (
+        Ui<'static, 'static>,
+        SettingsApp,
+        Rc<RefCell<jaspe_reseau::fake::SimNetwork>>,
+    ) {
+        use jaspe_reseau::fake::{HOME, HOME_SECRET, SimNetwork};
+        let mut net = SimNetwork::new();
+        net.connect(HOME).unwrap();
+        net.passphrase(HOME, HOME_SECRET, true).unwrap();
+        while net.status().unwrap().phase != Phase::Connected {}
+        let net = Rc::new(RefCell::new(net));
+        let mut context = at(Level::Novice);
+        context.network = Some(net.clone());
+        let (mut ui, mut app) = open(context);
+        app.show(&mut ui, Category::Network);
+        act(&mut ui, &mut app, ActionKind::Activated, |c| {
+            *c == Control::Net(Net::Forget)
+        });
+        (ui, app, net)
+    }
+
+    /// Tape `query` dans la recherche.
+    fn search(ui: &mut Ui<'static, 'static>, app: &mut SettingsApp, query: &str) {
+        let text = ui.get::<TextField>(app.search).map(TextField::text);
+        ui.set_text(app.search, text.unwrap(), query.as_bytes())
+            .unwrap();
+        app.refill(ui, query);
+    }
+
+    /// Chaque résultat de recherche se lit en entier dans la barre.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn every_search_result_fits_the_sidebar() {
+        let (mut ui, _) = open(at(Level::Expert));
+        // Marges de la barre et de la rangée, icône et son écart, barre de
+        // défilement.
+        let room = SIDEBAR - 2 * 8 - 2 * 12 - 24 - 12;
+        let mut cut = Vec::new();
+        let names = DESKTOP_SCHEMA.keys.iter().map(|d| d.label.fr);
+        let names = names.chain(ITEMS.iter().map(|i| i.1));
+        for name in names.chain(Category::ALL.iter().map(|c| c.name())) {
+            let style = jaspe_ui::TextStyle::label(font::CORPS);
+            let text = ui.add_text(name.as_bytes(), style, 1).unwrap();
+            let mut work = ui.default_work();
+            let size = ui.texts_mut().measure_natural(text, &mut work).unwrap();
+            if size.0.ceil() > room {
+                cut.push((name, size.0.ceil()));
+            }
+        }
+        assert!(cut.is_empty(), "place : {room} px ; coupés : {cut:?}");
+    }
+
+    /// Réseau : ce qui ne ferait rien est grisé, oublier se confirme, la
+    /// phrase se montre et s'abandonne, un refus se lit là où l'on agit.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn the_network_page_says_what_can_be_done() {
+        use jaspe_reseau::fake::{HOME, HOME_SECRET, SimNetwork};
+        let net = Rc::new(RefCell::new(SimNetwork::new()));
+        let mut context = at(Level::Novice);
+        context.network = Some(net.clone());
+        let (mut ui, mut app) = open(context);
+        app.show(&mut ui, Category::Network);
+        let off = |ui: &Ui<'static, 'static>, app: &SettingsApp, which: Net| {
+            let id = app.controls.iter().find(|c| c.1 == Control::Net(which));
+            ui.state(id.unwrap().0).unwrap().disabled
+        };
+        let press = |ui: &mut Ui<'static, 'static>, app: &mut SettingsApp, which: Net| {
+            act(ui, app, ActionKind::Activated, |c| {
+                *c == Control::Net(which)
+            });
+        };
+        assert!(!off(&ui, &app, Net::Connect));
+        assert!(off(&ui, &app, Net::Disconnect) && off(&ui, &app, Net::Forget));
+        // La phrase demandée : la montrer, y renoncer.
+        press(&mut ui, &mut app, Net::Connect);
+        assert!(tree(&mut ui).contains("Phrase secrète de"));
+        press(&mut ui, &mut app, Net::Submit);
+        assert!(tree(&mut ui).contains("de 8 à 63 caractères"), "le refus");
+        press(&mut ui, &mut app, Net::Cancel);
+        assert_eq!(
+            net.borrow_mut().status().unwrap().phase,
+            Phase::Disconnected
+        );
+        assert!(!tree(&mut ui).contains("de 8 à 63 caractères"));
+        // Connecté : l'inverse.
+        press(&mut ui, &mut app, Net::Connect);
+        net.borrow_mut()
+            .passphrase(HOME, HOME_SECRET, true)
+            .unwrap();
+        for _ in 0..8 {
+            app.tick(&mut ui);
+        }
+        assert_eq!(net.borrow_mut().status().unwrap().phase, Phase::Connected);
+        assert!(off(&ui, &app, Net::Connect) && !off(&ui, &app, Net::Disconnect));
+        assert!(!off(&ui, &app, Net::Forget));
+        // Oublier : la question d'abord, « Annuler » garde tout.
+        let known = || {
+            let mut seen = Vec::new();
+            net.borrow_mut().networks(&mut seen).unwrap();
+            seen.iter().any(|v| v.ssid == HOME && v.known)
+        };
+        press(&mut ui, &mut app, Net::Forget);
+        assert!(tree(&mut ui).contains("Oublier « Maison » ?") && known());
+        press(&mut ui, &mut app, Net::Keep);
+        assert!(!tree(&mut ui).contains("Oublier « Maison » ?") && known());
+        press(&mut ui, &mut app, Net::Forget);
+        press(&mut ui, &mut app, Net::Erase);
+        assert!(!known() && off(&ui, &app, Net::Forget));
     }
 
     /// Un réglage que le niveau cacherait paraît, expliqué, dès qu'il n'a
@@ -2991,8 +3510,10 @@ mod tests {
             .get::<TextField>(app.search)
             .map(TextField::text)
             .unwrap();
-        ui.set_text(app.search, query, b"acceler").unwrap();
-        app.refill(&mut ui, "acceler");
+        // Deux réglages de la page, dont un caché à ce niveau.
+        ui.set_text(app.search, query, b"pointeur").unwrap();
+        app.refill(&mut ui, "pointeur");
+        assert!(!app.rows.is_empty());
         let target = Target::Key(Category::Input, POINTER_ACCELERATION);
         assert!(!app.rows.contains(&target));
         assert!(app.focus_key(&mut ui, POINTER_SPEED));

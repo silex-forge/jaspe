@@ -124,6 +124,8 @@ pub struct LauncherTexts<'s> {
     pub no_result: &'s str,
     /// Phrase d'aide sous ce titre.
     pub no_result_hint: &'s str,
+    /// Pied quand tout tient sur une page : ce que font les touches.
+    pub help: &'s str,
     /// Libellé des pages ; `{}` : page courante, puis nombre de pages.
     pub page: &'s str,
 }
@@ -137,6 +139,7 @@ impl LauncherTexts<'static> {
         empty_hint: "Les applications que vous installerez apparaîtront ici.",
         no_result: "Aucun résultat pour « {} »",
         no_result_hint: "Vérifiez l'orthographe, ou effacez la recherche avec Échap.",
+        help: "Flèches : choisir    Entrée : ouvrir    Échap : fermer",
         page: "Page {} sur {}",
     };
 }
@@ -166,7 +169,8 @@ struct Page {
 }
 
 impl Page {
-    fn of(r: Rect) -> Self {
+    /// La page de `r` pour `count` tuiles : moins d'une rangée se centre.
+    fn of(r: Rect, count: usize) -> Self {
         let w = i32::try_from(r.width()).unwrap_or(i32::MAX);
         let fw = FIELD
             .0
@@ -179,7 +183,10 @@ impl Page {
         let foot = r.y1().saturating_sub(FOOT);
         let cols = w.saturating_sub(MARGIN.saturating_mul(2)) / TILE_WIDTH;
         let rows = foot.saturating_sub(top) / TILE_HEIGHT;
-        let cols = usize::try_from(cols).unwrap_or(0).min(MAX_COLUMNS);
+        let cols = usize::try_from(cols)
+            .unwrap_or(0)
+            .min(MAX_COLUMNS)
+            .min(count.max(1));
         let rows = usize::try_from(rows).unwrap_or(0).min(MAX_PAGE_ROWS);
         let gw = TILE_WIDTH.saturating_mul(i32::try_from(cols).unwrap_or(0));
         Self {
@@ -273,6 +280,8 @@ pub struct Launcher {
     name: Vec<u8>,
     empty: (Vec<u8>, Vec<u8>),
     no_result: (Vec<u8>, Vec<u8>),
+    /// Ce que font les touches, au pied d'une page unique.
+    help: Vec<u8>,
     page: Vec<u8>,
     /// Ce que portent les textes fixes : révision de l'état montré.
     rev: u32,
@@ -492,6 +501,7 @@ impl Launcher {
             name: kept(texts.name),
             empty: (kept(texts.empty), kept(texts.empty_hint)),
             no_result: (kept(texts.no_result), kept(texts.no_result_hint)),
+            help: kept(texts.help),
             page: kept(texts.page),
             rev: 0,
             shown: None,
@@ -671,7 +681,7 @@ impl Launcher {
         if mods.ctrl || mods.alt || mods.logo {
             return Reply::IGNORED;
         }
-        let page = Page::of(cx.rect());
+        let page = Page::of(cx.rect(), self.matches.len());
         let (cols, per) = (page.cols.max(1), page.tiles().max(1));
         let len = self.matches.len();
         let last = len.saturating_sub(1);
@@ -805,6 +815,8 @@ impl Launcher {
             digits(pages, &mut b);
             fill(&self.page, &[&a, &b], &mut self.buf);
             cx.texts().set(self.pager, &self.buf);
+        } else {
+            cx.texts().set(self.pager, &self.help);
         }
     }
 
@@ -1076,7 +1088,7 @@ impl Widget for Launcher {
     fn event(&mut self, event: &Event, cx: &mut EventCx<'_, '_, '_>) -> Reply {
         let r = cx.rect();
         let dir = cx.dir();
-        let page = Page::of(r);
+        let page = Page::of(r, self.matches.len());
         match *event {
             Event::Key(key, mods) => self.key(key, mods, cx),
             Event::Text(c) => self.typed(c),
@@ -1176,7 +1188,7 @@ impl Widget for Launcher {
     fn paint(&mut self, cx: &mut PaintCx<'_, '_, '_>, out: &mut DisplayList) {
         let r = cx.rect();
         let dir = cx.dir();
-        let page = Page::of(r);
+        let page = Page::of(r, self.matches.len());
         let per = page.tiles();
         self.cursor = self.cursor.min(self.matches.len().saturating_sub(1));
         self.fixed_texts(cx, per);
@@ -1266,21 +1278,21 @@ impl Widget for Launcher {
                         });
                     }
                 }
-                let y = page.foot.saturating_add(MARK).saturating_add(8);
-                let lh = i32::try_from(font::LEGENDE.line_height).unwrap_or(16);
-                centered(
-                    cx,
-                    out,
-                    self.pager,
-                    Rect::from_ltrb(
-                        r.x0().saturating_add(MARGIN),
-                        y,
-                        r.x1().saturating_sub(MARGIN),
-                        y.saturating_add(lh),
-                    ),
-                    Token::TexteDoux,
-                );
             }
+            let y = page.foot.saturating_add(MARK).saturating_add(8);
+            let lh = i32::try_from(font::LEGENDE.line_height).unwrap_or(16);
+            centered(
+                cx,
+                out,
+                self.pager,
+                Rect::from_ltrb(
+                    r.x0().saturating_add(MARGIN),
+                    y,
+                    r.x1().saturating_sub(MARGIN),
+                    y.saturating_add(lh),
+                ),
+                Token::TexteDoux,
+            );
         }
         out.push(Item::PopClip);
     }

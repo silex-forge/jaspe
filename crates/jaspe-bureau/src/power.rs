@@ -14,11 +14,8 @@ use jaspe_desktop::ClientRequest;
 use jaspe_desktop::Exposure;
 use jaspe_geom::Size;
 use jaspe_theme::{Token, font};
-use jaspe_ui::{
-    Action, ActionKind, Axis, Group, Input, Key, Kind as Layout, Space, Style, Ui, UiError,
-    WidgetId,
-};
-use jaspe_widgets::{Button, ButtonKind, Label};
+use jaspe_ui::{Action, ActionKind, Input, Key, Ui, UiError, WidgetId};
+use jaspe_widgets::{Confirm, Label};
 
 use crate::apps::App;
 use crate::guide::{Level, Levels};
@@ -100,20 +97,12 @@ impl PowerApp {
         let root = ui.root();
         Label::add(ui, root, title, font::ENTETE, Token::Texte)?;
         Label::add(ui, root, body, font::CORPS, Token::TexteDoux)?;
-        let mut row = Style::new(Layout::Stack(Axis::Horizontal));
-        row.gap = Space::S;
-        let row = ui.add(root, row, Group::default())?;
-        // Rester d'abord : c'est ce bouton qui a le clavier, Entrée n'éteint
-        // pas par mégarde.
-        let cancel = Button::add(ui, row, stay, ButtonKind::Primary, false)?;
-        let confirm = Button::add(ui, row, leave, ButtonKind::Danger, false)?;
-        let mut work = ui.default_work();
-        ui.set_focus(Some(cancel), true, &mut work)?;
+        let answers = Confirm::add(ui, root, stay, leave, true)?;
         Ok(Self {
             wake,
             unsaved,
-            cancel,
-            confirm,
+            cancel: answers.safe,
+            confirm: answers.danger,
             asks: Vec::new(),
         })
     }
@@ -205,7 +194,7 @@ mod tests {
     use std::string::String;
 
     use crate::unlock::tests::fonts;
-    use jaspe_ui::{Mods, NoClipboard};
+    use jaspe_ui::{Axis, Kind as Layout, Mods, NoClipboard, Space, Style};
 
     fn open() -> (Ui<'static, 'static>, PowerApp) {
         open_on(Wake::default())

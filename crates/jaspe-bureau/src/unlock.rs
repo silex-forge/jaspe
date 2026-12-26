@@ -152,8 +152,8 @@ pub(crate) struct UnlockApp {
     controls: Vec<(WidgetId, Control)>,
     /// La phrase d'erreur (ou une ligne vide).
     error: Option<WidgetId>,
-    /// Les caractères sont-ils montrés ?
-    shown: bool,
+    /// Le dernier champ qui a eu le clavier, et s'il était montré.
+    last: Option<(WidgetId, bool)>,
     /// Les lignes qui la montrent.
     key_lines: Vec<WidgetId>,
     asks: Vec<ClientRequest>,
@@ -460,7 +460,7 @@ impl UnlockApp {
             screen,
             controls: Vec::new(),
             error: None,
-            shown: false,
+            last: None,
             key_lines: Vec::new(),
             asks: Vec::new(),
             job: None,
@@ -800,11 +800,6 @@ impl UnlockApp {
             let mut work = ui.default_work();
             ui.set_focus(Some(first), true, &mut work)?;
         }
-        // Une clé de secours de 64 chiffres se tape en clair : on y voit
-        // ce qu'on fait.
-        if self.screen == Screen::Recovery {
-            self.toggle_show(ui);
-        }
         Ok(())
     }
 
@@ -838,7 +833,7 @@ impl UnlockApp {
             let show = Button::add(ui, row, "Afficher", ButtonKind::Normal, false)?;
             self.controls.push((show, Control::Show));
         }
-        self.shown = false;
+        self.last = None;
         Ok(field)
     }
 
@@ -879,23 +874,36 @@ impl UnlockApp {
         }
     }
 
-    /// Montre ou cache les caractères de tous les champs.
-    fn toggle_show(&mut self, ui: &mut Ui<'static, 'static>) {
-        self.shown = !self.shown;
-        for (id, control) in self.controls.clone() {
-            match control {
-                Control::Secret | Control::New | Control::Confirm => {
-                    SecretField::reveal(ui, id, self.shown);
-                }
-                Control::Show => {
-                    if let Some(t) = ui.get::<Button>(id).map(Button::label) {
-                        let _ =
-                            ui.set_text(id, t, if self.shown { b"Masquer" } else { b"Afficher" });
-                    }
-                }
-                _ => {}
-            }
+    /// Retient, avant l'entrée, le dernier champ qui a eu le clavier et s'il
+    /// était montré : le bouton « Masquer » prend le clavier en se pressant,
+    /// ce qui remasque déjà le champ.
+    fn note_field(&mut self, ui: &Ui<'static, 'static>, input: Input) {
+        if !matches!(input, Input::KeyDown(..) | Input::PointerDown(..)) {
+            return;
         }
+        let field = ui.focused().and_then(|id| {
+            let shown = ui.get::<SecretField>(id)?.is_revealed();
+            Some((id, shown))
+        });
+        self.last = field.or_else(|| self.last.map(|(id, _)| (id, false)));
+    }
+
+    /// Montre ou cache les caractères du dernier champ tapé (le premier, à
+    /// défaut), et lui rend le clavier : sans lui, il se remasquerait.
+    fn toggle_show(&mut self, ui: &mut Ui<'static, 'static>) {
+        let first = self.id_of(Control::Secret).map(|id| (id, false));
+        let Some((id, was)) = self.last.take().or(first) else {
+            return;
+        };
+        let was = was
+            || ui
+                .get::<SecretField>(id)
+                .is_some_and(SecretField::is_revealed);
+        let mut work = ui.default_work();
+        let _ = ui.set_focus(Some(id), true, &mut work);
+        SecretField::reveal(ui, id, !was);
+        self.last = Some((id, false));
+        self.settle(ui);
     }
 
     /// Les octets d'un champ, dans une garde qui les met à zéro à la chute.
@@ -1330,7 +1338,25 @@ impl App for UnlockApp {
         Exposure::Protected
     }
 
+    /// Le bouton dit ce qu'il ferait : le champ se remasque de lui-même.
+    fn settle(&mut self, ui: &mut Ui<'static, 'static>) {
+        let Some(id) = self.id_of(Control::Show) else {
+            return;
+        };
+        let label: &[u8] = if SecretField::any_revealed(ui) {
+            b"Masquer"
+        } else {
+            b"Afficher"
+        };
+        if let Some(t) = ui.get::<Button>(id).map(Button::label)
+            && ui.texts().get(t) != Some(label)
+        {
+            let _ = ui.set_text(id, t, label);
+        }
+    }
+
     fn input(&mut self, ui: &mut Ui<'static, 'static>, input: Input) -> bool {
+        self.note_field(ui, input);
         // Une touche (tenue ou non) fait de ce tour un tour occupé : il
         // n'avance pas le compteur de secours.
         if matches!(input, Input::KeyDown(..) | Input::Text(_)) {
@@ -3260,6 +3286,75 @@ pub(crate) mod tests {
             Err(KeysError::NoEntropy)
         );
         assert_eq!(clear.unlock(b"x"), Err(KeysError::Denied));
+    }
+
+    /// « Afficher » montre le dernier champ tapé et lui rend le clavier ; le
+    /// bouton suit le champ, et un clic sur « Masquer » le cache, bien que ce
+    /// clic lui prenne d'abord le clavier.
+    #[test]
+    fn the_show_button_follows_the_field() {
+        let mut b = bench(MemoryKeys::locked("pierre à feu", SAMPLE_RECOVERY));
+        b.type_text("pierre");
+        let field = b.app.id_of(Control::Secret).unwrap();
+        let show = b.app.id_of(Control::Show).unwrap();
+        let shown = |b: &Bench| b.ui.get::<SecretField>(field).unwrap().is_revealed();
+        let label = |b: &Bench| {
+            let t = b.ui.get::<Button>(show).unwrap().label();
+            b.ui.texts().get(t).unwrap().to_vec()
+        };
+        // Comme `UiClient` : l'application voit l'entrée avant l'interface.
+        let send = |b: &mut Bench, input| {
+            assert!(!b.app.input(&mut b.ui, input));
+            b.send(input);
+        };
+        let key = |b: &mut Bench, key| send(b, Input::KeyDown(key, Mods::default()));
+        let mut work = b.ui.default_work();
+        b.ui.frame(Size::new(WIDTH, 400), &mut work).unwrap();
+        let at = b.ui.rect(show).unwrap();
+        let at = jaspe_geom::Point::new(at.x0() + 5, at.y0() + 5);
+        for want in [true, false, true] {
+            send(&mut b, Input::PointerDown(at, jaspe_ui::Button::Primary));
+            assert!(!shown(&b), "pressé, le bouton a pris le clavier");
+            send(&mut b, Input::PointerUp(at, jaspe_ui::Button::Primary));
+            assert_eq!(shown(&b), want);
+            assert_eq!(b.ui.focused(), Some(field));
+            let text: &[u8] = if want { b"Masquer" } else { b"Afficher" };
+            assert_eq!(label(&b), text);
+        }
+        // Tab : le champ perd le clavier, le bouton propose de le montrer.
+        key(&mut b, Key::Tab);
+        b.app.settle(&mut b.ui);
+        assert!(!shown(&b));
+        assert_eq!(label(&b), b"Afficher");
+        key(&mut b, Key::Space);
+        assert!(shown(&b));
+        // Pris par le service, puis retapé : masqué.
+        key(&mut b, Key::Enter);
+        b.settle();
+        b.type_text("feu");
+        assert!(!shown(&b), "une nouvelle saisie est masquée");
+        // Grisé, le champ n'a plus le clavier : le bouton le dit aussitôt.
+        SecretField::reveal(&mut b.ui, field, true);
+        b.app.settle(&mut b.ui);
+        assert_eq!(label(&b), b"Masquer");
+        b.ui.set_disabled(field, true).unwrap();
+        b.app.settle(&mut b.ui);
+        assert_eq!(label(&b), b"Afficher");
+        b.ui.set_disabled(field, false).unwrap();
+        let mut work = b.ui.default_work();
+        b.ui.set_focus(Some(field), true, &mut work).unwrap();
+        // Une fenêtre rebâtie n'a que des champs masqués.
+        SecretField::reveal(&mut b.ui, field, true);
+        b.app.rebuild(&mut b.ui);
+        assert!(!SecretField::any_revealed(&b.ui));
+        // Pas même celui de la clé de secours, qui naissait montré.
+        b.app.screen = Screen::Recovery;
+        b.app.rebuild(&mut b.ui);
+        b.type_text("0a1b");
+        let field = b.app.id_of(Control::Secret).unwrap();
+        assert!(!b.ui.get::<SecretField>(field).unwrap().is_revealed());
+        let dots = "•".repeat(4);
+        assert_eq!(SecretField::displayed(&b.ui, field), Some(dots.as_bytes()));
     }
 
     /// Une seule interface pour tout le parcours : sous Miri, l'atlas et

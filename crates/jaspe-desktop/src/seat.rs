@@ -309,6 +309,25 @@ impl Seat {
         true
     }
 
+    /// Abandonne la saisie du pointeur : ce qui était pressé l'apprend
+    /// ([`Input::Blur`]) et son relâchement n'arrivera pas. La fenêtre qui a
+    /// le clavier le perd, puis le reprend.
+    pub fn interrupt(&mut self) {
+        match self.grab.take() {
+            Some((Grab::Panel, _)) => self.push(Event::Panel(Input::Blur)),
+            Some((Grab::Overlay, _)) => self.push(Event::Overlay(Input::Blur)),
+            Some((Grab::Client { id }, _)) if self.told != Some(id) => {
+                self.client(id, ClientEvent::Input(Input::Blur));
+            }
+            Some((Grab::Button { id, .. }, _)) => self.stack.touch_bar(id),
+            _ => {}
+        }
+        if let Some(old) = self.told.take() {
+            self.client(old, ClientEvent::Input(Input::Blur));
+        }
+        self.settle();
+    }
+
     /// La fenêtre qui a le clavier y reçoit un secret (ou plus) : tant que
     /// c'est vrai, les « ? » ne répondent pas.
     pub fn guard_secret(&mut self, typing: bool) {

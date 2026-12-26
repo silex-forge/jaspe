@@ -492,6 +492,28 @@ fn marks(ui: &Ui<'_, '_>, l: WidgetId) -> Vec<(Rect, Token)> {
         .collect()
 }
 
+/// Moins d'une rangée de tuiles se centre ; le pied dit alors les touches, et
+/// la page quand il y en a plusieurs.
+#[test]
+fn a_short_row_is_centered_above_the_keys() {
+    let env = Env::new();
+    let (mut ui, l) = setup(
+        &env,
+        Apps(vec![("Notes".into(), "Texte".into(), None); 3]),
+        SHORT.0,
+        SHORT.1,
+    );
+    let tiles: Vec<Rect> = wells(&ui, l).into_iter().map(tile_of).collect();
+    assert_eq!(tiles.len(), 3);
+    let (first, last) = (tiles[0], tiles[2]);
+    assert_eq!(first.x0(), W as i32 - last.x1(), "{tiles:?}");
+    let help = |ui: &Ui<'_, '_>| drawn(ui, l).iter().any(|t| t.contains("Entrée : ouvrir"));
+    assert!(help(&ui));
+    type_text(&mut ui, "zzzz");
+    frame(&mut ui, SHORT.0, SHORT.1);
+    assert!(!help(&ui), "rien à ouvrir");
+}
+
 #[test]
 #[cfg_attr(
     miri,

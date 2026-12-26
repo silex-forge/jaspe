@@ -500,3 +500,55 @@ fn a_focused_tool_shows_its_name_in_a_tip() {
         }
     }
 }
+
+/// Suppr tenue pose la question et n'y répond pas, que la répétition vienne
+/// du clavier ou du bureau ; Tab puis Entrée supprime un seul fichier.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet ; sur l'hôte ; sous Miri, a_held_key_never_answers (apps.rs) parcourt la même règle"
+)]
+fn a_held_delete_removes_nothing() {
+    const DELETE: u8 = 0x4C;
+    for by_keyboard in [true, false] {
+        let fs = memory();
+        let screen = Size::new(800, 600);
+        let (mut session, mut bench) = desk(fs.clone(), screen, 1, Theme::Dark);
+        let count = || {
+            let mut n = 0;
+            let mut one = |_: &str, _: Meta| {
+                n += 1;
+                true
+            };
+            fs.borrow_mut().list("", &mut one).unwrap();
+            n
+        };
+        let before = count();
+        bench.tap(END);
+        session.run(&mut bench).unwrap();
+        let press = |bench: &mut Bench, session: &mut jaspe_bureau::Session<'_, '_>| {
+            if by_keyboard {
+                bench.hold(DELETE);
+            } else {
+                bench.events.push_back(jaspe_desktop::DeviceEvent::Key {
+                    usage: DELETE,
+                    pressed: true,
+                });
+            }
+            for _ in 0..6 {
+                session.run(bench).unwrap();
+                bench.time.now += 500;
+            }
+            bench.release(DELETE);
+            session.run(bench).unwrap();
+        };
+        press(&mut bench, &mut session);
+        assert_eq!(count(), before, "la question seule");
+        press(&mut bench, &mut session);
+        assert_eq!(count(), before, "Suppr ne répond pas");
+        bench.tap(TAB);
+        bench.tap(ENTER);
+        session.run(&mut bench).unwrap();
+        assert_eq!(count(), before - 1, "un seul");
+    }
+}

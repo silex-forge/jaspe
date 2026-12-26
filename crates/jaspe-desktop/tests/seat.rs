@@ -641,6 +641,7 @@ fn random_input(rng: &mut Rng) -> RawInput {
                     ctrl: rng.coin(),
                     alt: rng.coin(),
                     logo: rng.coin(),
+                    repeat: false,
                 },
             })
         }

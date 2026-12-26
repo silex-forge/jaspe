@@ -695,3 +695,37 @@ jaspe-bureau --lib apps::tests::a_buffer_that_showed_a_secret_stays_protected_un
 jaspe-bureau --lib settings::tests::the_graphics_card_setting_says_when_the_machine_cannot
 jaspe-bureau --lib settings::tests::an_open_page_follows_the_engine
 jaspe-bureau --lib settings::tests::a_damaged_scale_is_repaired_from_the_panel
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib apps::tests::no_glyph_of_a_secret_enters_the_cache
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib settings::tests::a_started_passphrase_leaves_with_cancel_and_with_the_lock
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib settings::tests::the_buttons_aim_at_the_highlighted_network
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib settings::tests::every_search_result_fits_the_sidebar
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib settings::tests::the_network_page_says_what_can_be_done
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768 ; sur l'hôte ; sous Miri, jaspe-desktop parcourt la même composition
+jaspe-bureau --test=deverrouillage the_lock_and_the_key_reach_the_screen_in_one_whole_batch
+# Ignoré sous Miri seulement — bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, a_held_key_never_answers (apps.rs) parcourt la même règle
+jaspe-bureau --test=notes a_held_enter_never_replaces_a_file
+# Ignoré sous Miri seulement — bureau complet ; sur l'hôte ; sous Miri, a_held_key_never_answers (apps.rs) parcourt la même règle
+jaspe-bureau --test=explorateur a_held_delete_removes_nothing
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte ; sous Miri, a_protected_window_has_no_preview (jaspe-desktop) prend et dessine les mêmes aperçus
+jaspe-bureau --test=reglages a_window_that_asks_a_passphrase_has_no_preview
+# Ignoré sous Miri seulement — rend cinq écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer prend et dessine les mêmes aperçus
+jaspe-desktop --test=desktop a_reduced_preview_averages_what_it_covers
+# Ignoré sous Miri seulement — rend des écrans de 1280 × 720 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/output.rs) parcourt la conduite de la carte et tests/curseur.rs Desktop::pointer
+jaspe-desktop --test=session the_card_is_called_once_per_image
+# Ignoré sous Miri seulement — police entière ; sur l'hôte ; sous Miri, a_shown_field_masks_itself_when_it_loses_the_keyboard (jaspe-widgets) parcourt le champ
+jaspe-bureau --lib apps::tests::a_shown_field_survives_nothing_and_never_reaches_the_cache
+# Ignoré sous Miri seulement — police entière ; sur l'hôte
+jaspe-bureau --lib settings::tests::a_network_that_vanishes_takes_its_question_with_it
+# Ignoré sous Miri seulement — bureau complet sur un écran de 1360 × 768, polices et atlas entiers ; sur l'hôte ; sous Miri, unlock::tests::the_show_button_follows_the_field et les essais du champ masqué (jaspe-widgets, test secret) tracent les mêmes champs
+jaspe-bureau --test=deverrouillage a_shown_phrase_is_masked_by_the_lock_and_by_the_mouse
+# Ignoré sous Miri seulement — quatre applications, polices entières ; sur l'hôte ; sous Miri, the_safe_answer_has_the_keyboard (jaspe-widgets) parcourt la règle
+jaspe-bureau --lib apps::tests::every_confirmation_starts_on_the_safe_answer
+# Ignoré sous Miri seulement — bureau entier ; sur l'hôte ; sous Miri, a_held_key_says_nothing_to_the_next_receiver (tests/input.rs)
+jaspe-desktop --test=session a_held_key_follows_neither_into_the_launcher_nor_out_of_it
+# Ignoré sous Miri seulement — bureau entier ; sur l'hôte ; sous Miri, a_held_key_says_nothing_to_the_next_receiver (tests/input.rs) et les essais des raccourcis globaux (jaspe-ui)
+jaspe-desktop --test=session the_switcher_and_the_launcher_answer_their_keys_end_to_end

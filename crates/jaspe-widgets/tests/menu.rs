@@ -154,7 +154,7 @@ fn the_menu_follows_the_mockup_measures() {
     assert!(list.iter().any(|i| matches!(
         i,
         Item::PanRing {
-            color: Token::Bordure,
+            color: Token::BordureForte,
             ..
         }
     )));

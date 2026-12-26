@@ -100,7 +100,7 @@ impl Widget for CheckBox {
         let (fill, border) = match (self.checked, s.disabled) {
             (true, false) => (Token::Encre, Token::Encre),
             (true, true) => (Token::TexteInactif, Token::TexteInactif),
-            (false, false) => (Token::Champ, Token::BordureForte),
+            (false, false) => (Token::Champ, look::edge(s.hovered)),
             (false, true) => (Token::Champ, Token::Bordure),
         };
         look::control(out, boite, fill, border, look::BORDER);

@@ -54,3 +54,9 @@ tracer = { "1" = "C", "2" = "C", "3" = "C", "4" = "C" }
 remplir = { "0" = "B" }
 tracer = { "1" = "C", "2" = "C" }
 ajouter = [ { avant = 1, balise = "rect", x = 6, y = 26, width = 36, height = 12, fill = "D" } ]
+
+# Tableau de bord : le cadran prend le corps, l'aiguille et son axe en traits
+# intérieurs (la règle du cœur pose la plaque).
+[icone."Hardware/dashboard-one"]
+remplir = { "0" = "B" }
+tracer = { "1" = "C", "2" = "C", "3" = "C", "4" = "C", "5" = "C", "6" = "C", "7" = "C" }

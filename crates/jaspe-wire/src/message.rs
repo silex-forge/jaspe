@@ -9,8 +9,9 @@ use jaspe_ui::{Button, Dir, Input, Key, Mods};
 /// Un message : quatre mots.
 pub type Words = [u64; 4];
 
-/// Version du protocole, annoncée par [`Request::Hello`].
-pub const VERSION: u8 = 1;
+/// Version du protocole, annoncée par [`Request::Hello`] ; 2 : une touche
+/// enfoncée dit si elle est répétée.
+pub const VERSION: u8 = 2;
 /// Plus grand côté d'une surface, en pixels.
 pub const MAX_SIDE: u32 = 16_384;
 
@@ -336,7 +337,8 @@ impl Event {
                     let bits = u64::from(mods.shift)
                         | (u64::from(mods.ctrl) << 1)
                         | (u64::from(mods.alt) << 2)
-                        | (u64::from(mods.logo) << 3);
+                        | (u64::from(mods.logo) << 3)
+                        | (u64::from(mods.repeat) << 4);
                     let (number, c) = match key {
                         Key::Char(c) => (KEY_CHAR, u64::from(u32::from(c))),
                         named => (
@@ -400,12 +402,13 @@ impl Event {
                     dy: unsigned(dy),
                 })
             }
-            IN_KEY if only(false, true, true, false) && mods >> 4 == 0 => {
+            IN_KEY if only(false, true, true, false) && mods >> 5 == 0 => {
                 let mods = Mods {
                     shift: mods & 1 != 0,
                     ctrl: mods & 2 != 0,
                     alt: mods & 4 != 0,
                     logo: mods & 8 != 0,
+                    repeat: mods & 16 != 0,
                 };
                 let key = if key == KEY_CHAR {
                     Key::Char(character()?)

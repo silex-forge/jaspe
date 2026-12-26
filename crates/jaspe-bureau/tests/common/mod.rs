@@ -11,8 +11,8 @@ use std::collections::VecDeque;
 
 use jaspe_bureau::{DeviceEvent, Layout, Look, Platform, Request, Scale, Screen, Setup, Time};
 use jaspe_desktop::{Devices, RawInput};
-use jaspe_geom::{Point, Size};
-use jaspe_raster::{Color, Surface};
+use jaspe_geom::{Point, Rect, Size};
+use jaspe_raster::{Color, Pixels, Surface};
 use jaspe_testkit::{Pnm, PnmKind};
 use jaspe_theme::{Scheme, Theme};
 use jaspe_ui::{Button, Dir};
@@ -45,6 +45,12 @@ pub struct Bench {
     pub events: VecDeque<DeviceEvent>,
     pub display: Surface,
     pub waits: u32,
+    /// Images présentées.
+    pub presents: u32,
+    /// La plateforme ne déclare ni relâchement ni répétition.
+    pub silent: bool,
+    /// Images présentées à l'attente d'avant.
+    seen: u32,
     /// L'échéance de la dernière attente demandée par le bureau.
     pub deadline: Option<u64>,
     /// L'heure que les pilotes donnent.
@@ -60,7 +66,7 @@ impl Platform for Bench {
         self.events.pop_front()
     }
     fn screen(&mut self) -> &mut dyn Screen {
-        &mut self.display
+        self
     }
     fn time(&mut self) -> Time {
         self.time
@@ -68,14 +74,55 @@ impl Platform for Bench {
     fn request(&mut self, request: Request) {
         self.requests.push(request);
     }
+    fn sends_releases(&self) -> bool {
+        !self.silent
+    }
     fn wait(&mut self, deadline: Option<u64>) -> bool {
+        assert!(self.presents - self.seen <= 1, "un lot par image");
+        self.seen = self.presents;
         self.waits += 1;
         self.deadline = deadline;
         false
     }
 }
 
+/// Un pilote qui garde l'image d'avant : ce qu'il montre après un lot est
+/// l'image entière, sinon il manquait une zone.
+impl Screen for Bench {
+    fn size(&self) -> Size {
+        Screen::size(&self.display)
+    }
+    fn present(&mut self, frame: &Pixels<'_>, rects: &[Rect]) {
+        self.presents += 1;
+        self.display.present(frame, rects);
+        let shown = self.display.pixels();
+        let rows = 0..i32::try_from(self.display.height()).unwrap();
+        for y in rows.map(|y| y.try_into().unwrap()) {
+            assert!(shown.pixel_row(y) == frame.pixel_row(y), "rangée {y}");
+        }
+    }
+}
+
 impl Bench {
+    /// La touche `usage` enfoncée puis répétée par le clavier, sans être
+    /// relâchée.
+    pub fn hold(&mut self, usage: u8) {
+        for _ in 0..12 {
+            self.events.push_back(DeviceEvent::Key {
+                usage,
+                pressed: true,
+            });
+        }
+    }
+
+    /// Relâche `usage`.
+    pub fn release(&mut self, usage: u8) {
+        self.events.push_back(DeviceEvent::Key {
+            usage,
+            pressed: false,
+        });
+    }
+
     pub fn new() -> Self {
         Self::sized(SCREEN)
     }
@@ -101,6 +148,9 @@ impl Bench {
             display: Surface::new(screen.width, screen.height, Color::from_argb(0xFF00_FF00))
                 .unwrap(),
             waits: 0,
+            presents: 0,
+            silent: false,
+            seen: 0,
             deadline: None,
             time: Time::default(),
             requests: Vec::new(),

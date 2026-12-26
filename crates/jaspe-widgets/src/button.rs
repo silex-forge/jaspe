@@ -246,7 +246,7 @@ impl Button {
             ),
             ButtonKind::Danger => (
                 Token::Danger,
-                Token::Danger,
+                if hot { Token::Texte } else { Token::Danger },
                 Token::SurDanger,
                 Token::SurDanger,
             ),

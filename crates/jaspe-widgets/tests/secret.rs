@@ -277,3 +277,84 @@ fn a_removed_field_and_a_dropped_ui_wipe_the_shown_phrase() {
         "détruite : tampon du champ et texte du magasin"
     );
 }
+
+/// Montré, le champ l'est tant qu'il a le clavier : il se remasque quand le
+/// clavier passe à un autre ou à personne, quand il devient inactif, quand on
+/// prend sa saisie et quand toute la fenêtre est interrompue ; sans le
+/// clavier, il ne se montre pas.
+#[test]
+fn a_shown_field_masks_itself_when_it_loses_the_keyboard() {
+    let env = Env::new();
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, "pierre à feu");
+    let root = ui.root();
+    let other = SecretField::add(&mut ui, root, "Autre", "").unwrap();
+    let dots = "•".repeat(12).into_bytes();
+    let focus = |ui: &mut jaspe_ui::Ui<'_, '_>, to| {
+        let mut work = ui.default_work();
+        ui.set_focus(to, true, &mut work).unwrap();
+    };
+    type Stop = fn(&mut jaspe_ui::Ui<'_, '_>, jaspe_ui::WidgetId, jaspe_ui::WidgetId);
+    let stops: [(&str, Stop); 5] = [
+        ("un autre champ", |ui, _, other| {
+            let mut work = ui.default_work();
+            ui.set_focus(Some(other), true, &mut work).unwrap();
+        }),
+        ("personne", |ui, _, _| {
+            let mut work = ui.default_work();
+            ui.set_focus(None, true, &mut work).unwrap();
+        }),
+        ("Tab", |ui, _, _| {
+            send(ui, Input::KeyDown(Key::Tab, Mods::default()));
+        }),
+        ("inactif", |ui, id, _| {
+            ui.set_disabled(id, true).unwrap();
+            frame(ui, 400, 100);
+            ui.set_disabled(id, false).unwrap();
+        }),
+        ("fenêtre interrompue", |ui, _, _| SecretField::mask_all(ui)),
+    ];
+    for (what, stop) in stops {
+        focus(&mut ui, Some(id));
+        SecretField::reveal(&mut ui, id, true);
+        frame(&mut ui, 400, 100);
+        assert!(SecretField::any_revealed(&ui), "{what}");
+        stop(&mut ui, id, other);
+        assert!(!SecretField::any_revealed(&ui), "{what}");
+        assert_eq!(SecretField::displayed(&ui, id).unwrap(), dots, "{what}");
+        // Inactif, il a été redessiné : la forme gardée est celle des points.
+        let redrawn = usize::from(what == "inactif");
+        assert_eq!(SecretField::shapes_kept(&ui, id), redrawn, "{what}");
+        focus(&mut ui, Some(id));
+        assert_eq!(SecretField::displayed(&ui, id).unwrap(), dots, "{what}");
+    }
+    focus(&mut ui, Some(other));
+    SecretField::reveal(&mut ui, id, true);
+    assert!(!SecretField::any_revealed(&ui), "sans le clavier");
+    focus(&mut ui, Some(id));
+    SecretField::reveal(&mut ui, id, true);
+    drop(SecretField::take(&mut ui, id));
+    send(&mut ui, Input::Text('a'));
+    assert_eq!(SecretField::displayed(&ui, id).unwrap(), "•".as_bytes());
+}
+
+/// Vidé, un champ montré se remasque : la saisie suivante est masquée.
+#[test]
+fn an_emptied_field_masks_itself() {
+    let env = Env::new();
+    let ctrl = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    let (mut ui, id) = typed(&env, Alphabet::Phrase, "ab");
+    for keys in [&[ctrl][..], &[Mods::default(), Mods::default()]] {
+        SecretField::reveal(&mut ui, id, true);
+        assert!(SecretField::any_revealed(&ui));
+        for mods in keys {
+            send(&mut ui, Input::KeyDown(Key::Backspace, *mods));
+        }
+        assert!(!SecretField::any_revealed(&ui));
+        send(&mut ui, Input::Text('a'));
+        send(&mut ui, Input::Text('b'));
+        assert_eq!(SecretField::displayed(&ui, id).unwrap(), "••".as_bytes());
+    }
+}

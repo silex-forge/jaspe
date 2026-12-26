@@ -22,6 +22,11 @@ pub enum DeviceEvent {
         /// Appuyée (`true`) ou relâchée.
         pressed: bool,
     },
+    /// Une touche tenue que le clavier répète, dite telle par la plateforme.
+    Repeat {
+        /// Usage HID.
+        usage: u8,
+    },
     /// Déplacement relatif du pointeur (souris), en pixels.
     Motion {
         /// Vers la droite.
@@ -248,6 +253,9 @@ pub struct Devices {
     /// Le clavier répète lui-même (il a renvoyé l'appui d'une touche
     /// tenue) : le bureau s'abstient, jusqu'à la perte du clavier.
     self_repeating: bool,
+    /// La plateforme déclare qu'elle dit chaque relâchement
+    /// ([`Devices::set_releases`]).
+    releases: bool,
     /// Touches enfoncées, un bit par usage (modificateurs à part : `held`).
     down: Keys,
     /// Parmi elles, celles qui l'étaient quand le clavier a changé de
@@ -285,6 +293,16 @@ impl Keys {
     }
 }
 
+/// Les mêmes entrées, dites répétées ([`Mods::repeat`]).
+fn again(mut inputs: Inputs) -> Inputs {
+    for item in inputs.items.iter_mut().flatten() {
+        if let RawInput::Key(k) = item {
+            k.mods.repeat = true;
+        }
+    }
+    inputs
+}
+
 impl Devices {
     /// Périphériques d'un écran de taille `screen`, pointeur au milieu.
     #[must_use]
@@ -297,6 +315,7 @@ impl Devices {
             dead: None,
             repeat: None,
             self_repeating: false,
+            releases: false,
             down: Keys::default(),
             muted: Keys::default(),
             pointer: Point::ORIGIN,
@@ -367,6 +386,7 @@ impl Devices {
             ctrl: self.held & CTRL != 0,
             alt: self.held & self.alt_bits() != 0,
             logo: self.held & GUI != 0,
+            repeat: false,
         }
     }
 
@@ -398,7 +418,11 @@ impl Devices {
     /// Traduit un événement : les entrées à donner au poste, dans l'ordre.
     pub fn feed(&mut self, event: DeviceEvent) -> Inputs {
         match event {
-            DeviceEvent::Key { usage, pressed } => self.key(usage, pressed),
+            DeviceEvent::Key { usage, pressed } => self.key(usage, pressed, false),
+            // Une touche dont l'appui n'a pas été vu (clavier revenu) ne dit
+            // rien : pour qui a-t-elle été pressée ?
+            DeviceEvent::Repeat { usage } if !self.down.has(usage) => Inputs::default(),
+            DeviceEvent::Repeat { usage } => self.key(usage, true, true),
             DeviceEvent::Motion { dx, dy } => {
                 let gain = self.mouse.gain(dx, dy);
                 let right = scaled(dx, gain, &mut self.rest.0);
@@ -453,6 +477,14 @@ impl Devices {
         }
     }
 
+    /// La plateforme dit-elle chaque relâchement ? Alors l'appui d'une touche
+    /// encore enfoncée la répète. Sinon, seule la marque
+    /// ([`DeviceEvent::Repeat`]) le dit, et le bureau ne répète rien de
+    /// lui-même. Faux au départ : cela se déclare.
+    pub const fn set_releases(&mut self, releases: bool) {
+        self.releases = releases;
+    }
+
     /// Le clavier change de destinataire : la répétition et la touche morte
     /// en attente sont oubliées, et une touche encore enfoncée ne dit plus
     /// rien avant d'avoir été relâchée — ce qui se tapait pour l'un (une
@@ -489,13 +521,15 @@ impl Devices {
             Some(at) if now >= at => {
                 repeat.next = Some(now.saturating_add(REPEAT_INTERVAL_MS));
                 self.repeat = Some(repeat);
-                self.translate(repeat.usage, true)
+                again(self.translate(repeat.usage, true))
             }
             Some(_) => Inputs::default(),
         }
     }
 
-    fn key(&mut self, usage: u8, pressed: bool) -> Inputs {
+    fn key(&mut self, usage: u8, pressed: bool, marked: bool) -> Inputs {
+        let down = pressed && usage < 0xE0 && self.down.has(usage);
+        let held = down && (marked || self.releases);
         if usage < 0xE0 {
             // Le clavier qui répète renvoie l'appui d'une touche muette.
             if pressed && self.muted.has(usage) {
@@ -504,9 +538,14 @@ impl Devices {
             self.down.set(usage, pressed);
             self.muted.set(usage, false);
         }
-        let inputs = self.translate(usage, pressed);
+        let mut inputs = self.translate(usage, pressed);
+        // Le clavier qui répète de lui-même.
+        if held {
+            inputs = again(inputs);
+        }
         // Seule une touche qui dit quelque chose répète : ni modificateur,
-        // ni verrouillage, ni touche morte, ni touche inconnue.
+        // ni verrouillage, ni touche morte, ni touche inconnue. Et seulement
+        // si son relâchement sera dit : rien d'autre ne l'arrêterait.
         let mortal = named(usage).is_none()
             && levels(self.layout, usage)
                 .is_some_and(|(base, shifted, _)| dead(base).or(dead(shifted)).is_some());
@@ -522,7 +561,7 @@ impl Devices {
                 self.self_repeating = true;
                 self.repeat = None;
             }
-            (true, _) if speaks && !self.self_repeating => {
+            (true, _) if speaks && self.releases && !self.self_repeating => {
                 self.repeat = Some(Repeat { usage, next: None });
             }
             (false, Some(r)) if r.usage == usage => self.repeat = None,

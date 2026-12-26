@@ -199,6 +199,14 @@ impl TitleBar {
                 (false, false) => Token::Survol,
             };
             out.push(Item::Rect { rect: r, color });
+            if close && c.pressed == Some(button) {
+                out.push(Item::PanRing {
+                    rect: r,
+                    pan: 0,
+                    width: look::FOCUS,
+                    color: Token::SurDanger,
+                });
+            }
         }
         let ink = if lit && close {
             Token::SurDanger
@@ -266,7 +274,13 @@ impl Widget for TitleBar {
         }
         if !self.chrome.fixed {
             self.button(cx, out, FrameButton::Minimize, "minus");
-            self.button(cx, out, FrameButton::Maximize, "full-screen");
+            // Agrandie, le même bouton rend sa taille : deux carrés.
+            let size = if self.chrome.maximized {
+                "copy"
+            } else {
+                "full-screen"
+            };
+            self.button(cx, out, FrameButton::Maximize, size);
         }
         self.button(cx, out, FrameButton::Close, "close-small");
         // La place du texte : de la marge du début au premier bouton.
@@ -673,7 +687,10 @@ impl Widget for PanelText {
         } else {
             self.color
         };
-        let mut y = r.y0();
+        // Un bloc plus haut que ses lignes les garde au milieu.
+        let count = i32::try_from(self.lines.len()).unwrap_or(i32::MAX);
+        let free = px(r.height()).saturating_sub(self.line_height.saturating_mul(count));
+        let mut y = r.y0().saturating_add(free.max(0) / 2);
         for t in &self.lines {
             // Une ligne plus large que le panneau s'abrège.
             let tw = cx.texts().natural(*t).map_or(0, |(w, _)| w.ceil());

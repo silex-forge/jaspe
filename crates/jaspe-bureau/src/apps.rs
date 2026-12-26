@@ -18,10 +18,10 @@ use jaspe_icons::{Atlas, IconCache, IconId};
 use jaspe_raster::Surface;
 use jaspe_theme::{Token, app_palette, font};
 use jaspe_ui::{
-    Action, Align, Axis, Clipboard, Edges, GlyphCache, Images, Input, Kind, MemoryClipboard,
+    Action, Align, Axis, Clipboard, Edges, GlyphCache, Group, Images, Input, Kind, MemoryClipboard,
     NoClipboard, Resources, Space, Style, Ui, UiError,
 };
-use jaspe_widgets::{AppList, Label, List, ListModel, SecretField, Tips};
+use jaspe_widgets::{AppList, Label, ListModel, ScrollArea, SecretField, TextField, Tips};
 
 use crate::Assets;
 use crate::explorer::{self, ClipSlot, Explorer};
@@ -364,23 +364,34 @@ impl BuiltIn {
         Ok(ui)
     }
 
-    /// Interface de « Matériel » : l'inventaire relu, une rangée par titre
-    /// de section et par ligne ; la liste a le clavier.
+    /// Interface de « Matériel » : l'inventaire relu, une section par sujet,
+    /// son titre en gras ; la page défile et a le clavier.
     fn hardware_ui(&mut self) -> Result<Ui<'static, 'static>, UiError> {
         let Some(source) = self.services.inventory.as_deref_mut() else {
             return self.notice("Aucun service d'inventaire : le matériel n'est pas connu.");
         };
         let lines = inventory::lines(source);
-        let atlas = &self.assets.atlas;
-        let rows = inventory::rows(&lines)
-            .into_iter()
-            .map(|(text, section)| (text, section.and_then(|s| atlas.id(s.icon()))))
-            .collect();
-        let mut ui = self.list_ui()?;
+        let mut ui = self.ui_with(Space::M, Space::S, Align::Stretch, false)?;
         let root = ui.root();
-        let list = List::add(&mut ui, root, Box::new(Rows { rows, icons: true }), true)?;
+        let page = ScrollArea::add(&mut ui, root)?;
+        let mut style = ui.style(page)?;
+        style.gap = Space::M;
+        ui.set_style(page, style)?;
+        let mut group = page;
+        for (text, section) in inventory::rows(&lines) {
+            let title = section.is_some();
+            if title {
+                let style = Style {
+                    gap: Space::Xs,
+                    ..Style::new(Kind::Stack(Axis::Vertical))
+                };
+                group = ui.add(page, style, Group::default())?;
+            }
+            let ty = if title { font::CORPS_FORT } else { font::CORPS };
+            Label::add(&mut ui, group, &text, ty, Token::Texte)?;
+        }
         let mut work = ui.default_work();
-        ui.set_focus(Some(list), false, &mut work)?;
+        ui.set_focus(Some(page), false, &mut work)?;
         Ok(ui)
     }
 
@@ -675,12 +686,30 @@ impl BuiltIn {
         let mut ui = self.ui()?;
         let root = ui.root();
         Label::add(&mut ui, root, "Silex", font::TITRE, Token::Texte)?;
-        for line in [
-            "Un système écrit en Rust, pierre par pierre.",
-            "Bureau : Jaspe, rendu sur le processeur.",
-            "Touche Silex : le lanceur. Alt-Tab : les fenêtres.",
+        let told = self.services.about.iter();
+        let version = told
+            .map(|(name, value)| alloc::format!("{name} {value}"))
+            .find(|line| line.starts_with("Silex "));
+        let jaspe = concat!("Interface : Jaspe ", env!("CARGO_PKG_VERSION"));
+        for (line, ink) in [
+            (version.as_deref(), Token::Texte),
+            (Some(jaspe), Token::Texte),
+            (
+                Some("Un système écrit en Rust, pierre par pierre."),
+                Token::TexteDoux,
+            ),
+            (
+                Some("Touche Silex : le lanceur. Alt+Tab : les fenêtres."),
+                Token::TexteDoux,
+            ),
+            (
+                Some("Toutes les versions : Réglages, À propos."),
+                Token::TexteDoux,
+            ),
         ] {
-            Label::add(&mut ui, root, line, font::CORPS, Token::TexteDoux)?;
+            if let Some(line) = line {
+                Label::add(&mut ui, root, line, font::CORPS, ink)?;
+            }
         }
         Ok(ui)
     }
@@ -948,6 +977,10 @@ pub(crate) trait App {
 
     fn action(&mut self, ui: &mut Ui<'static, 'static>, action: Action);
 
+    /// Avant chaque image : accorder à l'interface ce qui la suit (le nom
+    /// d'un bouton). Par défaut : rien.
+    fn settle(&mut self, _ui: &mut Ui<'static, 'static>) {}
+
     /// Le volume vient de se verrouiller (`true`) ou de s'ouvrir : retirer
     /// de l'écran et de la mémoire ce qui vient du volume, ou le relire.
     /// `true` si l'interface a changé (le tampon est alors effacé et
@@ -1112,6 +1145,7 @@ impl Clipboard for Shared {
 impl<A: App> UiClient<A> {
     /// Met en page et dessine ce qui a changé (tout si `whole`).
     fn draw(&mut self, buffer: &mut Surface, look: Look, whole: bool) -> Rect {
+        self.app.settle(&mut self.ui);
         let size = buffer.logical_size();
         let mut work = self.ui.default_work();
         #[cfg(test)]
@@ -1133,9 +1167,14 @@ impl<A: App> UiClient<A> {
             // Tampon neuf : tout est à redessiner.
             region.add(Rect::from_origin_size(Point::ORIGIN, size));
         }
+        // Un champ montré, une clé de secours : leurs glyphes, et l'ordre où
+        // ils ont servi, ne vivent que le temps de cette image.
+        let private =
+            self.app.exposure() == Exposure::Protected || SecretField::any_revealed(&self.ui);
+        let mut once = GlyphCache::new(CACHE);
         let mut res = Resources {
             palette: app_palette(look.scheme, look.theme),
-            glyphs: &mut self.glyphs,
+            glyphs: if private { &mut once } else { &mut self.glyphs },
             icons: &mut self.icons,
         };
         let mut canvas = buffer.canvas();
@@ -1148,6 +1187,7 @@ impl<A: App> UiClient<A> {
                 .ui
                 .render(&mut canvas, Point::ORIGIN, &region, &mut res),
         };
+        once.forget();
         if clean {
             self.tainted = false;
         }
@@ -1159,14 +1199,40 @@ impl<A: App> UiClient<A> {
     /// Un champ masqué est dans la fenêtre, si profond soit-il et sans le
     /// clavier.
     fn holds_secret(&self) -> bool {
-        let mut left = alloc::vec![self.ui.root()];
-        while let Some(id) = left.pop() {
-            if self.ui.get::<SecretField>(id).is_some() {
-                return true;
-            }
-            left.extend(self.ui.children(id));
+        !SecretField::all(&self.ui).is_empty()
+    }
+
+    /// Dessine après un événement. `was` : un champ était montré avant ; s'il
+    /// ne l'est plus, le tampon est effacé et rendu en entier, même si la
+    /// mise en page n'aboutit pas.
+    fn redraw(&mut self, was: bool, buffer: &mut Surface, look: Look, whole: bool) -> Rect {
+        if !was || SecretField::any_revealed(&self.ui) {
+            return self.draw(buffer, look, whole);
         }
-        false
+        buffer.wipe();
+        self.draw(buffer, look, true);
+        Rect::from_origin_size(Point::ORIGIN, buffer.logical_size())
+    }
+
+    /// Une touche tenue qui répondrait ou détruirait : Entrée et Espace
+    /// partout, Suppr hors d'un champ. Seule une nouvelle pression, après
+    /// relâchement, le peut ; la règle est ici, pour toutes les applications.
+    fn insists(&self, input: Input) -> bool {
+        let Input::KeyDown(key, mods) = input else {
+            return false;
+        };
+        let field = || {
+            let id = self.ui.focused();
+            id.is_some_and(|id| {
+                self.ui.get::<TextField>(id).is_some() || self.ui.get::<SecretField>(id).is_some()
+            })
+        };
+        mods.repeat
+            && match key {
+                jaspe_ui::Key::Enter | jaspe_ui::Key::Space => true,
+                jaspe_ui::Key::Delete => !field(),
+                _ => false,
+            }
     }
 
     fn actions(&mut self) {
@@ -1180,11 +1246,20 @@ impl<A: App> UiClient<A> {
 impl<A: App> Client for UiClient<A> {
     fn event(&mut self, event: ClientEvent, buffer: &mut Surface, look: Look) -> Rect {
         self.ui.set_direction(look.dir);
+        let was = SecretField::any_revealed(&self.ui);
+        // Ce qui n'est pas une entrée de la fenêtre qui a le clavier
+        // l'interrompt : aucun champ n'y reste montré.
+        if !matches!(event, ClientEvent::Input(input) if input != Input::Blur) {
+            SecretField::mask_all(&mut self.ui);
+        }
         if event == ClientEvent::CloseRequested {
             self.held = !self.app.close(&mut self.ui);
         }
         if let ClientEvent::Input(input) = event
-            && !self.app.input(&mut self.ui, input)
+            && !self.insists(input)
+            // L'interface apprend toujours qu'elle perd le clavier : ce qui y
+            // était pressé ne l'est plus.
+            && (!self.app.input(&mut self.ui, input) || input == Input::Blur)
         {
             if let Some(c) = &self.tip_clock {
                 self.ui
@@ -1204,17 +1279,18 @@ impl<A: App> Client for UiClient<A> {
         }
         self.actions();
         self.update_tips();
-        self.draw(buffer, look, matches!(event, ClientEvent::Resized(_)))
+        self.redraw(was, buffer, look, matches!(event, ClientEvent::Resized(_)))
     }
 
     fn poll(&mut self, buffer: &mut Surface, look: Look) -> Rect {
+        let was = SecretField::any_revealed(&self.ui);
         let ticked = self.app.tick(&mut self.ui);
         let tipped = self.update_tips();
         if !ticked && !tipped {
             return Rect::EMPTY;
         }
         self.actions();
-        self.draw(buffer, look, false)
+        self.redraw(was, buffer, look, false)
     }
 
     fn request(&mut self) -> Option<ClientRequest> {
@@ -1222,13 +1298,18 @@ impl<A: App> Client for UiClient<A> {
     }
 
     fn volume_locked(&mut self, locked: bool, buffer: &mut Surface, look: Look) -> Rect {
-        if !self.app.volume_locked(&mut self.ui, locked) {
+        let was = SecretField::any_revealed(&self.ui);
+        SecretField::mask_all(&mut self.ui);
+        if !self.app.volume_locked(&mut self.ui, locked) && !was {
             return Rect::EMPTY;
         }
         self.actions();
         // Rien du contenu d'avant ne reste dans le tampon : mis à zéro,
         // puis tout est redessiné.
         buffer.wipe();
+        if was {
+            return self.redraw(was, buffer, look, true);
+        }
         self.draw(buffer, look, true)
     }
 
@@ -1331,6 +1412,255 @@ pub(crate) mod tests {
             Exposure::Shareable
         }
         fn action(&mut self, _: &mut Ui<'static, 'static>, _: Action) {}
+    }
+
+    fn focus(ui: &mut Ui<'static, 'static>, id: WidgetId) {
+        let mut work = ui.default_work();
+        ui.set_focus(Some(id), true, &mut work).unwrap();
+    }
+
+    /// Tenue, une touche ne répond à rien et ne supprime rien, dans aucune
+    /// application ; dans un champ, Suppr efface toujours.
+    #[test]
+    fn a_held_key_never_answers() {
+        #[derive(Default)]
+        struct Count(usize);
+        impl App for Count {
+            fn exposure(&self) -> Exposure {
+                Exposure::Shareable
+            }
+            fn input(&mut self, _: &mut Ui<'static, 'static>, input: Input) -> bool {
+                self.0 += usize::from(matches!(input, Input::KeyDown(..)));
+                false
+            }
+            fn action(&mut self, _: &mut Ui<'static, 'static>, _: Action) {
+                self.0 += 100;
+            }
+        }
+        use jaspe_ui::{Key, Mods};
+        let mut ui = crate::notes::bench();
+        let root = ui.root();
+        let kind = jaspe_widgets::ButtonKind::Danger;
+        let button = jaspe_widgets::Button::add(&mut ui, root, "Oui", kind, false).unwrap();
+        let field = TextField::add(&mut ui, root, "Nom", "", "").unwrap();
+        let mut client = UiClient::new(ui, Count::default());
+        let mut buffer = Surface::new(300, 200, jaspe_raster::Color::rgb(0, 0, 0)).unwrap();
+        let mut press = |client: &mut UiClient<Count>, key, repeat| {
+            let mods = Mods {
+                repeat,
+                ..Mods::NONE
+            };
+            let input = ClientEvent::Input(Input::KeyDown(key, mods));
+            client.event(input, &mut buffer, Look::default());
+            core::mem::take(&mut client.app.0)
+        };
+        focus(&mut client.ui, button);
+        for key in [Key::Enter, Key::Space] {
+            assert_eq!(press(&mut client, key, true), 0, "{key:?}");
+            assert_eq!(press(&mut client, key, false), 101, "{key:?}");
+        }
+        assert_eq!(press(&mut client, Key::Delete, true), 0);
+        assert_eq!(press(&mut client, Key::Delete, false), 1);
+        assert_eq!(press(&mut client, Key::Down, true), 1, "se déplacer");
+        focus(&mut client.ui, field);
+        assert_eq!(press(&mut client, Key::Delete, true), 1, "effacer");
+        assert_eq!(press(&mut client, Key::Enter, true), 0);
+    }
+
+    /// Une entrée, comme `UiClient` la donne, sans dire qu'elle est répétée.
+    fn give<A: App>(ui: &mut Ui<'static, 'static>, app: &mut A, key: jaspe_ui::Key) {
+        let input = Input::KeyDown(key, jaspe_ui::Mods::NONE);
+        if !app.input(ui, input) {
+            let mut work = ui.default_work();
+            ui.dispatch(input, &mut NoClipboard, &mut work).unwrap();
+        }
+        let actions: Vec<Action> = ui.drain_actions().collect();
+        for action in actions {
+            app.action(ui, action);
+        }
+    }
+
+    /// La question que pose `ask` : aucune touche qui a pu l'ouvrir n'y
+    /// répond « oui », tenue ou non, même si la plateforme ne dit ni
+    /// relâchement ni répétition ; Tab puis Entrée, si.
+    fn safe_by_default<A: App, W>(
+        what: &str,
+        ask: impl Fn() -> (Ui<'static, 'static>, A, W),
+        done: impl Fn(&mut A, &W) -> bool,
+    ) {
+        use jaspe_ui::Key;
+        for key in [Key::Enter, Key::Space, Key::Delete] {
+            let (mut ui, mut app, world) = ask();
+            let safe = ui.focused().expect(what);
+            assert!(ui.get::<jaspe_widgets::Button>(safe).is_some(), "{what}");
+            for _ in 0..8 {
+                give(&mut ui, &mut app, key);
+                assert!(!done(&mut app, &world), "{what} : {key:?} tenue");
+            }
+        }
+        for key in [Key::Enter, Key::Space] {
+            let (mut ui, mut app, world) = ask();
+            give(&mut ui, &mut app, Key::Tab);
+            give(&mut ui, &mut app, key);
+            assert!(done(&mut app, &world), "{what} : Tab, {key:?}");
+        }
+    }
+
+    /// Toutes les confirmations destructives du bureau : le choix par défaut
+    /// est le sûr. Un bouton `Danger` posé ailleurs que par
+    /// [`jaspe_widgets::Confirm`] échapperait à la règle : le seul est
+    /// « Effacer et protéger », grisé tant que sa case n'est pas cochée.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "quatre applications, polices entières ; sur l'hôte ; sous Miri, the_safe_answer_has_the_keyboard (jaspe-widgets) parcourt la règle"
+    )]
+    fn every_confirmation_starts_on_the_safe_answer() {
+        use crate::files::Files;
+        use jaspe_reseau::Network;
+        safe_by_default(
+            "Notes, remplacer",
+            crate::notes::asked_to_replace,
+            |_, w| {
+                let mut out = [0; 8];
+                let n = w.borrow_mut().read("a.txt", 0, &mut out).unwrap();
+                out.get(..n) != Some(b"ancien")
+            },
+        );
+        safe_by_default(
+            "Notes, ne pas enregistrer",
+            crate::notes::asked_to_close,
+            |app, ()| core::iter::from_fn(|| app.request()).any(|r| r == ClientRequest::Close),
+        );
+        safe_by_default(
+            "Fichiers, supprimer",
+            crate::explorer::asked_to_delete,
+            |_, w| w.borrow_mut().stat("photos").is_err(),
+        );
+        safe_by_default(
+            "Réseau, oublier",
+            crate::settings::tests::asked_to_forget,
+            |_, w| {
+                let mut rows = Vec::new();
+                w.borrow_mut().networks(&mut rows).unwrap();
+                !rows.iter().any(|v| v.known)
+            },
+        );
+        let power = || {
+            let mut ui = crate::notes::bench();
+            let app = crate::power::PowerApp::open(&mut ui, unlock::Wake::default()).unwrap();
+            (ui, app, ())
+        };
+        safe_by_default("Éteindre", power, |app, ()| {
+            core::iter::from_fn(|| app.request()).any(|r| r == ClientRequest::PowerOff)
+        });
+        let sources = [
+            ("apps", include_str!("apps.rs")),
+            ("explorer", include_str!("explorer.rs")),
+            ("help", include_str!("help.rs")),
+            ("notes", include_str!("notes.rs")),
+            ("power", include_str!("power.rs")),
+            ("settings", include_str!("settings.rs")),
+            ("terminal", include_str!("terminal/mod.rs")),
+            ("unlock", include_str!("unlock.rs")),
+        ];
+        for (name, source) in sources {
+            let product = source.split("mod tests {").next().unwrap();
+            let count = product.matches("ButtonKind::Danger").count();
+            assert_eq!(count, usize::from(name == "unlock"), "{name}");
+            // « Oublier », dans Réglages, ouvre la question.
+            let count = product.matches("ButtonKind::Destructive").count();
+            assert_eq!(count, usize::from(name == "settings"), "{name}");
+        }
+    }
+
+    /// Montré, un champ ne le reste à travers rien de ce qui interrompt la
+    /// fenêtre, et ses glyphes n'entrent jamais dans le cache.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "police entière ; sur l'hôte ; sous Miri, a_shown_field_masks_itself_when_it_loses_the_keyboard (jaspe-widgets) parcourt le champ"
+    )]
+    fn a_shown_field_survives_nothing_and_never_reaches_the_cache() {
+        let size = Size::new(300, 200);
+        let look = Look::default();
+        type Break = fn(&mut UiClient<Still>, &mut Surface);
+        let breaks: [(&str, Break); 6] = [
+            ("clavier parti", |c, b| {
+                c.event(ClientEvent::Input(Input::Blur), b, Look::default());
+            }),
+            ("clavier rendu", |c, b| {
+                c.event(ClientEvent::Focused, b, Look::default());
+            }),
+            ("fermeture", |c, b| {
+                c.event(ClientEvent::CloseRequested, b, Look::default());
+            }),
+            ("autre taille", |c, b| {
+                let size = ClientEvent::Resized(Size::new(300, 200));
+                c.event(size, b, Look::default());
+            }),
+            ("verrouillage", |c, b| {
+                assert!(!c.volume_locked(true, b, Look::default()).is_empty());
+            }),
+            ("budget épuisé", |c, b| {
+                STARVED.set(true);
+                let drawn = c.volume_locked(true, b, Look::default());
+                STARVED.set(false);
+                assert_eq!(drawn, b.bounds(), "tout est présenté");
+                assert!(b.data().iter().all(|p| p & 0x00FF_FFFF == 0), "effacé");
+                c.event(ClientEvent::Focused, b, Look::default());
+            }),
+        ];
+        for (what, stop) in breaks {
+            let ui = crate::notes::bench();
+            let root = ui.root();
+            let mut client = UiClient::new(ui, Still);
+            let field = SecretField::add(&mut client.ui, root, "Phrase", "").unwrap();
+            let mut buffer = Surface::new(300, 200, jaspe_raster::Color::rgb(0, 0, 0)).unwrap();
+            client.event(ClientEvent::Resized(size), &mut buffer, look);
+            focus(&mut client.ui, field);
+            for c in "pierre-WQ@".chars() {
+                client.event(ClientEvent::Input(Input::Text(c)), &mut buffer, look);
+            }
+            let cache = |c: &UiClient<Still>| {
+                let g = &c.glyphs;
+                (g.len(), g.used_bytes(), g.rasterized())
+            };
+            let (dots, kept) = (buffer.data().to_vec(), cache(&client));
+            SecretField::reveal(&mut client.ui, field, true);
+            client.draw(&mut buffer, look, true);
+            assert!(buffer.data() != dots, "{what} : montré");
+            assert_eq!(cache(&client), kept, "{what} : rien au cache");
+            stop(&mut client, &mut buffer);
+            assert!(!SecretField::any_revealed(&client.ui), "{what}");
+            client.draw(&mut buffer, look, true);
+            assert!(buffer.data() == dots, "{what} : remasqué");
+            assert_eq!(cache(&client), kept, "{what} : toujours rien au cache");
+        }
+    }
+
+    /// Un champ masqué ne dessine que des points : deux secrets de même
+    /// longueur donnent la même image et le même cache de glyphes.
+    #[test]
+    #[cfg_attr(miri, ignore = "police entière ; sur l'hôte")]
+    fn no_glyph_of_a_secret_enters_the_cache() {
+        let seen = |secret: &str| {
+            let ui = crate::notes::bench();
+            let root = ui.root();
+            let mut client = UiClient::new(ui, Still);
+            let field = SecretField::add(&mut client.ui, root, "Phrase", "").unwrap();
+            let mut buffer = Surface::new(300, 200, jaspe_raster::Color::rgb(0, 0, 0)).unwrap();
+            let look = Look::default();
+            client.event(ClientEvent::Resized(Size::new(300, 200)), &mut buffer, look);
+            focus(&mut client.ui, field);
+            for c in secret.chars() {
+                client.event(ClientEvent::Input(Input::Text(c)), &mut buffer, look);
+            }
+            let g = &client.glyphs;
+            let cache = (g.len(), g.used_bytes(), g.rasterized());
+            (cache, buffer.data().to_vec())
+        };
+        assert!(seen("pierre-WQ@") == seen("il1.,;:!'j"));
     }
 
     /// Un champ secret compte dès qu'il est dans la fenêtre, si profond

@@ -1,4 +1,4 @@
-# Protocole d'affichage de Jaspe (version 1)
+# Protocole d'affichage de Jaspe (version 2)
 
 Une application de Silex est un processus isolé. Elle ne touche ni l'écran
 ni le tampon de sa fenêtre : elle dessine dans une **surface** qu'elle a
@@ -38,7 +38,7 @@ lecture seule chez le receveur, une notification.
 | Notification | `wait()` attend le signal | `signal()` : un événement attend |
 
 Un canal par fenêtre. Une application à plusieurs fenêtres ouvre
-plusieurs canaux (non couvert par la version 1 : une application, une
+plusieurs canaux (non couvert par la version 2 : une application, une
 fenêtre).
 
 ## 2. Messages
@@ -54,7 +54,7 @@ Octet bas du mot 0 : l'opération.
 
 | Op. | Nom | Mot 0 | Mot 1 | Mot 2 | Poignée | Réponse |
 |---|---|---|---|---|---|---|
-| 1 | `Hello` | octet 1 : version (1) | 0 | 0 | — | `Ok` + configuration (mots 1 et 2, comme l'événement `Configure`) |
+| 1 | `Hello` | octet 1 : version (2) | 0 | 0 | — | `Ok` + configuration (mots 1 et 2, comme l'événement `Configure`) |
 | 2 | `Attach` | — | largeur, hauteur de la surface en pixels | 0 | mémoire de la surface | `Ok`, `BadMemory`, `BadSize` |
 | 3 | `Commit` | — | x0, y0 | x1, y1 (pixels de la surface) | — | `Ok`, `NoSurface`, `BadSize`, `BadMemory` |
 | 4 | `NextEvent` | — | 0 | 0 | — | `Ok` + événement, ou `Empty` |
@@ -104,7 +104,7 @@ zone cliente :
 | 3 | `PointerUp` | x, y | 0 | bouton |
 | 4 | `PointerLeave` | 0 | 0 | |
 | 5 | `Wheel` | x, y | dx, dy | |
-| 6 | `KeyDown` | caractère (touche 15) ou 0 | 0 | modificateurs : bit 0 Maj, 1 Ctrl, 2 Alt, 3 Silex ; touche : 1 Tab, 2 Entrée, 3 Espace, 4 Échap, 5 Gauche, 6 Droite, 7 Haut, 8 Bas, 9 Début, 10 Fin, 11 Page préc., 12 Page suiv., 13 Retour arrière, 14 Suppr, 15 caractère |
+| 6 | `KeyDown` | caractère (touche 15) ou 0 | 0 | modificateurs : bit 0 Maj, 1 Ctrl, 2 Alt, 3 Silex, 4 appui répété (version 2) ; touche : 1 Tab, 2 Entrée, 3 Espace, 4 Échap, 5 Gauche, 6 Droite, 7 Haut, 8 Bas, 9 Début, 10 Fin, 11 Page préc., 12 Page suiv., 13 Retour arrière, 14 Suppr, 15 caractère |
 | 7 | `Text` | caractère | 0 | |
 | 8 | `Blur` | 0 | 0 | |
 
@@ -168,7 +168,7 @@ Tout ce qui vient d'une application est tenu pour hostile.
   plus 256 demandes déjà arrivées et rend la main. Une application muette
   garde sa dernière image.
 
-Ce que la version 1 ne garantit pas : une application qui ne répond pas à
+Ce que la version 2 ne garantit pas : une application qui ne répond pas à
 `CloseRequested` garde sa fenêtre (au bureau de la tuer — non écrit) ; le
 compositeur ne mesure pas le temps passé à copier une grande surface.
 
@@ -209,7 +209,7 @@ de la mémoire partagée.
 - Titre et icône de la fenêtre, taille minimale souhaitée, fermeture
   refusée par l'application (« un programme tourne encore »), touches
   brutes, presse-papiers, curseur du pointeur, plusieurs fenêtres : pas
-  dans la version 1.
+  dans la version 2.
 
 ## 7. Le bureau et la plateforme
 

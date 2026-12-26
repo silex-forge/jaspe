@@ -31,6 +31,8 @@ use crate::look;
 pub const MAX_FIELD_BYTES: usize = 1024;
 /// Marge intérieure (px), charte 6.5.
 pub const PADDING: i32 = 10;
+/// Place du curseur devant l'indice d'un champ vide.
+const CARET_ROOM: i32 = 2;
 /// Largeur minimale (px).
 pub const MIN_WIDTH: i32 = 96;
 
@@ -529,7 +531,7 @@ impl Widget for TextField {
         let (fill, border) = if s.disabled {
             (Token::Surface, Token::Bordure)
         } else {
-            (Token::Champ, Token::BordureForte)
+            (Token::Champ, look::edge(s.hovered))
         };
         look::control(out, r, fill, border, look::BORDER);
         if self.error && !s.disabled {
@@ -577,16 +579,14 @@ impl Widget for TextField {
         };
         if empty {
             if let Some(hint) = self.hint {
-                // L'indice suit le sens de l'interface.
-                let width = Some(Fixed::from_int(iw));
-                cx.text(
-                    out,
-                    hint,
-                    Point::new(inner.x0(), top),
-                    width,
-                    1,
-                    Token::TexteDoux,
-                );
+                // L'indice suit le sens de l'interface, et laisse sa place
+                // au curseur.
+                let width = Some(Fixed::from_int(iw.saturating_sub(CARET_ROOM).max(0)));
+                let x = match cx.dir() {
+                    Dir::Ltr => inner.x0().saturating_add(CARET_ROOM),
+                    Dir::Rtl => inner.x0(),
+                };
+                cx.text(out, hint, Point::new(x, top), width, 1, Token::TexteDoux);
             }
         } else {
             cx.text(out, self.text, Point::new(x0, top), None, 1, ink);

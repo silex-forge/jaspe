@@ -41,6 +41,7 @@ extern crate alloc;
 mod area;
 mod button;
 mod checkbox;
+mod confirm;
 #[cfg(feature = "engine")]
 mod field;
 mod label;
@@ -64,6 +65,7 @@ mod toolbar;
 pub use area::{STEP, ScrollArea, VirtualContent};
 pub use button::{Button, ButtonKind, ButtonShape};
 pub use checkbox::CheckBox;
+pub use confirm::Confirm;
 #[cfg(feature = "engine")]
 pub use field::{MAX_FIELD_BYTES, TextField};
 pub use label::Label;

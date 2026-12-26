@@ -22,7 +22,7 @@ const ESCAPE: u8 = 0x29;
 const DELETE: u8 = 0x4C;
 const DOWN: u8 = 0x51;
 /// Deuxième ligne du document dans la fenêtre de « Notes ».
-const LINE_2: Point = Point::new(200, 198);
+const LINE_2: Point = Point::new(200, 170);
 const CTRL: u8 = 0xE0;
 const SHIFT: u8 = 0xE1;
 const O: u8 = 0x12;
@@ -359,16 +359,16 @@ fn notes_ask_before_closing_a_modified_text() {
     s.run(&mut bench).unwrap();
     assert_eq!(s.windows(), 1, "annulé");
     assert_digest("notes_800x600_fermer_annule_sombre", &pnm(&bench.display));
-    // Le troisième bouton, « Annuler », fait de même.
+    // Le premier bouton, « Annuler », a le clavier et fait de même.
     close(&mut bench);
-    bench.tap(TAB);
-    bench.tap(TAB);
     bench.tap(ENTER);
     s.run(&mut bench).unwrap();
     assert_eq!(s.windows(), 1, "annulé par son bouton");
-    // « Enregistrer » (le premier bouton a le clavier) : sans fichier, le
-    // chemin est demandé ; une fois écrit, la fenêtre se ferme.
+    // « Enregistrer », le dernier : sans fichier, le chemin est demandé ;
+    // une fois écrit, la fenêtre se ferme.
     close(&mut bench);
+    bench.tap(TAB);
+    bench.tap(TAB);
     bench.tap(ENTER);
     s.run(&mut bench).unwrap();
     assert_eq!(s.windows(), 1, "le chemin d'abord");
@@ -397,6 +397,8 @@ fn notes_ask_before_closing_a_modified_text() {
     bench.type_text("bien trop long pour ce volume");
     bench.tap(ENTER);
     close(&mut bench);
+    bench.tap(TAB);
+    bench.tap(TAB);
     bench.tap(ENTER);
     bench.type_text("a.txt");
     bench.tap(ENTER);
@@ -480,6 +482,8 @@ fn notes_hold_the_shutdown_and_the_opening_of_another_file() {
     bench.type_text("thé");
     bench.tap(ENTER);
     bench.chord(&[CTRL], O);
+    bench.tap(TAB);
+    bench.tap(TAB);
     bench.tap(ENTER);
     bench.type_text("brouillon.txt");
     bench.tap(ENTER);
@@ -661,4 +665,48 @@ fn the_clipboard_is_shared_between_windows() {
     bench.tap(ENTER);
     session.run(&mut bench).unwrap();
     assert_eq!(content(&fs, "copie.txt").unwrap(), "pain\n");
+}
+
+/// Entrée tenue pose la question « remplacer ? » et n'y répond pas « oui »,
+/// que la plateforme dise les relâchements ou rien du tout ; Tab puis Entrée
+/// remplace.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 800 × 600 ; sur l'hôte ; sous Miri, the_safe_answer_has_the_keyboard (jaspe-widgets) parcourt la même règle"
+)]
+fn a_held_enter_never_replaces_a_file() {
+    for silent in [false, true] {
+        let fs: Shared = Rc::new(RefCell::new(MemoryFiles::sample()));
+        let before = content(&fs, "documents/courses.txt").unwrap();
+        let mut session = session(Some(&fs), &[NOTES]);
+        let mut bench = Bench::sized(SMALL);
+        bench.silent = silent;
+        bench.type_text("neuf");
+        bench.tap(ENTER);
+        bench.chord(&[CTRL, SHIFT], S);
+        bench.type_text("documents/courses.txt");
+        bench.hold(ENTER);
+        session.run(&mut bench).unwrap();
+        // Le bureau répète aussi, le clavier se taisant.
+        for _ in 0..6 {
+            bench.time.now += 500;
+            session.run(&mut bench).unwrap();
+        }
+        assert_eq!(content(&fs, "documents/courses.txt").unwrap(), before);
+        if silent {
+            // Chaque Entrée non marquée a répondu « Annuler », ou reposé la
+            // question : la dernière page est l'une des deux.
+            bench.tap(ESCAPE);
+            bench.chord(&[CTRL, SHIFT], S);
+            bench.type_text("documents/courses.txt");
+            bench.tap(ENTER);
+        } else {
+            bench.release(ENTER);
+        }
+        bench.tap(TAB);
+        bench.tap(ENTER);
+        session.run(&mut bench).unwrap();
+        assert_eq!(content(&fs, "documents/courses.txt").unwrap(), "neuf\n");
+    }
 }

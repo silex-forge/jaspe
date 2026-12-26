@@ -9,7 +9,12 @@
 //!
 //! [`SecretField::reveal`] montre les caractères à la place des points, à
 //! la demande de l'utilisateur ; chaque réécriture du texte met d'abord à
-//! zéro les octets qu'il portait.
+//! zéro les octets qu'il portait. **Montré, un champ l'est tant qu'il a le
+//! clavier, pas au-delà** : sans lui il ne se montre pas, il se remasque dès
+//! qu'il le perd, quand on le vide ou prend ce qu'il porte, et par
+//! [`SecretField::mask_all`] quand toute la fenêtre est interrompue
+//! (verrouillage, fermeture, clavier parti ailleurs). Un champ neuf est
+//! masqué.
 //!
 //! Retour arrière efface le dernier caractère, Ctrl+Retour arrière tout ;
 //! Entrée émet [`ActionKind::Submitted`]. Ni copie, ni coupe, ni collage.
@@ -266,14 +271,17 @@ impl SecretField {
             let mut out = Vec::with_capacity(field.alphabet.max());
             out.extend_from_slice(field.secret.as_slice());
             field.secret.clear();
+            field.revealed = false;
             scrub(texts, field.dots);
             (Reply::RELAYOUT, out)
         })
         .ok()
     }
 
-    /// Montre (ou recache) les caractères tapés.
+    /// Montre (ou recache) les caractères tapés. Un champ sans le clavier
+    /// reste masqué.
     pub fn reveal(ui: &mut Ui<'_, '_>, id: WidgetId, shown: bool) {
+        let shown = shown && ui.focused() == Some(id);
         let _ = ui.update::<Self, _>(id, |field, texts| {
             field.revealed = shown;
             scrub(texts, field.dots);
@@ -283,6 +291,45 @@ impl SecretField {
             wipe(&mut text);
             (Reply::RELAYOUT, ())
         });
+    }
+
+    /// Les caractères sont-ils montrés ?
+    #[must_use]
+    pub const fn is_revealed(&self) -> bool {
+        self.revealed
+    }
+
+    /// Les champs masqués de l'interface, si profonds soient-ils.
+    #[must_use]
+    pub fn all(ui: &Ui<'_, '_>) -> Vec<WidgetId> {
+        let mut found = Vec::new();
+        let mut left = alloc::vec![ui.root()];
+        while let Some(id) = left.pop() {
+            if ui.get::<Self>(id).is_some() {
+                found.push(id);
+            }
+            left.extend(ui.children(id));
+        }
+        found
+    }
+
+    /// Un champ de l'interface est-il montré ? Seul celui qui a le clavier
+    /// peut l'être ; un champ devenu inactif ne l'a déjà plus, même si
+    /// l'interface ne le lui dit qu'à l'image suivante.
+    #[must_use]
+    pub fn any_revealed(ui: &Ui<'_, '_>) -> bool {
+        ui.focused()
+            .and_then(|id| ui.get::<Self>(id))
+            .is_some_and(Self::is_revealed)
+    }
+
+    /// Remasque tout champ montré de l'interface.
+    pub fn mask_all(ui: &mut Ui<'_, '_>) {
+        for id in Self::all(ui) {
+            if ui.get::<Self>(id).is_some_and(Self::is_revealed) {
+                Self::reveal(ui, id, false);
+            }
+        }
     }
 
     /// Le texte que le champ donne au rendu : des puces tant qu'il est
@@ -330,8 +377,19 @@ impl SecretField {
         }
     }
 
-    /// Les points qui montrent le secret.
-    fn show(&self, cx: &mut EventCx<'_, '_, '_>) -> Reply {
+    /// Les points qui montrent le secret, après une frappe.
+    fn show(&mut self, cx: &mut EventCx<'_, '_, '_>) -> Reply {
+        // Vidé, il se remasque : ce qui suit est une autre saisie.
+        if self.secret.is_empty() && core::mem::take(&mut self.revealed) {
+            cx.scrub_text(self.dots);
+        }
+        self.rewrite(cx);
+        cx.emit(ActionKind::Changed);
+        Reply::REPAINT
+    }
+
+    /// Récrit ce que l'écran montre.
+    fn rewrite(&self, cx: &mut EventCx<'_, '_, '_>) {
         let mut text = Vec::with_capacity(self.secret.len().saturating_mul(3).max(1));
         self.render(&mut text);
         if let Some(bytes) = cx.text_bytes(self.dots) {
@@ -341,8 +399,6 @@ impl SecretField {
         }
         wipe(&mut text);
         cx.text_changed(self.dots);
-        cx.emit(ActionKind::Changed);
-        Reply::REPAINT
     }
 
     fn key(&mut self, cx: &mut EventCx<'_, '_, '_>, key: Key, ctrl: bool) -> Reply {
@@ -385,7 +441,15 @@ impl Widget for SecretField {
                 if taken { self.show(cx) } else { Reply::HANDLED }
             }
             Event::Text(_) => Reply::HANDLED,
-            Event::FocusIn | Event::FocusOut => Reply::REPAINT,
+            Event::FocusIn => Reply::REPAINT,
+            Event::FocusOut => {
+                if core::mem::take(&mut self.revealed) {
+                    // L'ordre des glyphes montrés part avec eux.
+                    cx.scrub_text(self.dots);
+                    self.rewrite(cx);
+                }
+                Reply::REPAINT
+            }
             _ => Reply::IGNORED,
         }
     }

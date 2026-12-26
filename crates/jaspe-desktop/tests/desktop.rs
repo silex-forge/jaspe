@@ -12,8 +12,8 @@ use common::{
     Env, SCREEN, click, drag_window, hold_alt_tab, key, look, pnm, release_alt, screen, tap_silex,
 };
 use jaspe_desktop::{
-    ClientEvent, Desktop, DesktopError, DesktopEvent, FrameButton, LayerId, Look, MAX_WINDOWS,
-    Mode, RawInput, Screen, WindowId, WindowSpec,
+    ClientEvent, Desktop, DesktopError, DesktopEvent, Exposure, FrameButton, LayerId, Look,
+    MAX_WINDOWS, Mode, RawInput, Screen, WindowId, WindowSpec,
 };
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_raster::{Color, Pixels, Surface};
@@ -132,9 +132,9 @@ fn a_window_is_decorated_as_the_charter_says() {
     assert_eq!(at(590, 104), token(l, Token::Systeme));
     assert_eq!(at(400, 135), token(l, Token::Bordure));
     // Contour de 1 px, coins à pans de 6 px : le coin est au bureau.
-    assert_eq!(at(200, 300), token(l, Token::Bordure));
-    assert_eq!(at(601, 300), token(l, Token::Bordure));
-    assert_eq!(at(400, 436), token(l, Token::Bordure));
+    assert_eq!(at(200, 300), token(l, Token::BordureForte));
+    assert_eq!(at(601, 300), token(l, Token::BordureForte));
+    assert_eq!(at(400, 436), token(l, Token::BordureForte));
     assert_eq!(at(201, 101), token(l, Token::Bureau));
     assert_eq!(at(601, 436), token(l, Token::Bureau));
     // Strate : l'aplat décalé de 4 px sous la fenêtre, sans dégradé.
@@ -160,7 +160,7 @@ fn a_window_is_decorated_as_the_charter_says() {
     // La fenêtre de derrière n'a pas d'arête ; son titre est en retrait.
     let rb = d.seat().stack().rect(back).unwrap();
     assert_eq!(at(rb.x0() + 200, rb.y0() + 1), token(l, Token::Systeme));
-    assert_eq!(at(rb.x0() + 200, rb.y0()), token(l, Token::Bordure));
+    assert_eq!(at(rb.x0() + 200, rb.y0()), token(l, Token::BordureForte));
     // Fermer survolé : fond `danger`.
     let close = d.seat().stack().button_rect(w, FrameButton::Close).unwrap();
     d.handle(RawInput::PointerMove(Point::new(
@@ -514,6 +514,75 @@ fn desktop_scenes_match_their_digest() {
     assert_digest("bureau_rtl_clair", &pnm(&s));
 }
 
+/// Le sélecteur montre-t-il la couleur d'une fenêtre réduite (lui seul le
+/// pourrait) dont l'application dit `said` ?
+fn the_switcher_shows(said: Option<Exposure>) -> bool {
+    const MARK: u32 = 0xFF12_AB34;
+    let env = Env::new();
+    let mut d = env.desktop(Size::new(160, 100), light());
+    let a = d.open_window(&spec("Clé", 40, 24)).unwrap();
+    let buffer = d.buffer(a).unwrap();
+    let all = buffer.bounds();
+    buffer.canvas().fill_rect(all, Color::from_argb(MARK));
+    d.damage_client(a, all);
+    if let Some(said) = said {
+        d.set_exposure(a, said);
+    }
+    let stack = d.seat().stack();
+    let button = stack.button_rect(a, FrameButton::Minimize).unwrap();
+    click(&mut d, Point::new(button.x0() + 5, button.y0() + 5));
+    assert!(d.seat().stack().is_minimized(a));
+    hold_alt_tab(&mut d);
+    assert_eq!(d.seat().mode(), Mode::Switcher);
+    full(&mut d).data().contains(&MARK)
+}
+
+/// Une fenêtre protégée n'a pas d'aperçu : aucun de ses pixels n'est dans le
+/// sélecteur. Un cas par essai, chacun assez court pour tenir sous Miri.
+#[test]
+fn a_protected_window_has_no_preview() {
+    assert!(!the_switcher_shows(Some(Exposure::Protected)));
+}
+
+/// Une fenêtre dont personne n'a rien dit est protégée.
+#[test]
+fn an_undeclared_window_has_no_preview() {
+    assert!(!the_switcher_shows(None));
+}
+
+/// Témoin : la même fenêtre, déclarée montrable, se voit.
+#[test]
+fn a_shareable_window_has_a_preview() {
+    assert!(the_switcher_shows(Some(Exposure::Shareable)));
+}
+
+/// Un aperçu réduit fait la moyenne de ce qu'il couvre : des raies d'un
+/// pixel y font un gris, pas un des deux tons au hasard.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "rend cinq écrans de 1280 × 720 ; sur l'hôte ; sous Miri, a_small_desktop_composes_every_layer prend et dessine les mêmes aperçus"
+)]
+fn a_reduced_preview_averages_what_it_covers() {
+    let env = Env::new();
+    let mut d = env.desktop(SCREEN, light());
+    let a = d.open_window(&spec("Ardoise", 640, 400)).unwrap();
+    let buffer = d.buffer(a).unwrap();
+    let all = buffer.bounds();
+    let mut canvas = buffer.canvas();
+    canvas.fill_rect(all, Color::rgb(0, 0, 0));
+    for x in (0..640).step_by(2) {
+        canvas.fill_rect(Rect::from_ltrb(x, 0, x + 1, 400), Color::rgb(200, 100, 50));
+    }
+    d.damage_client(a, all);
+    d.set_exposure(a, Exposure::Shareable);
+    let _b = d.open_window(&spec("Terminal", 320, 200)).unwrap();
+    hold_alt_tab(&mut d);
+    let s = full(&mut d);
+    let mean = |p: &u32| *p == 0xFF64_3219;
+    assert_eq!(s.data().iter().filter(|p| mean(p)).count(), 158 * 98);
+}
+
 /// L'aperçu d'une fenêtre dans le sélecteur est une image fixe, prise à
 /// l'ouverture : ce que l'application redessine ensuite n'y paraît pas.
 #[test]
@@ -533,6 +602,7 @@ fn switcher_previews_are_still_images_taken_at_opening() {
         let all = buffer.bounds();
         buffer.canvas().fill_rect(all, Color::from_argb(argb));
         d.damage_client(a, all);
+        d.set_exposure(a, Exposure::Shareable);
     };
     paint(&mut d, BEFORE);
     let mut s = screen(SCREEN);

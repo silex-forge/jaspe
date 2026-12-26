@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::{Bench, pnm, setup_for};
-use jaspe_bureau::{HARDWARE, Keeping, SETTINGS, Services, Settings, TERMINAL};
+use jaspe_bureau::{DeviceEvent, HARDWARE, Keeping, SETTINGS, Services, Settings, TERMINAL};
 use jaspe_geom::Size;
 use jaspe_reglages::silex::{
     CLOCK, DESKTOP, LEVEL, POINTER_SPEED, SCALE, SCHEMAS, SCHEME, SETTINGS_APP, TERMINAL_BLINK,
@@ -454,6 +454,51 @@ fn wifi_asks_a_passphrase_refuses_a_wrong_one_and_connects() {
     let mut seen = Vec::new();
     net.borrow_mut().networks(&mut seen).unwrap();
     assert!(seen[0].known, "« Retenir ce réseau » est coché par défaut");
+}
+
+/// La phrase demandée, la fenêtre est protégée : le sélecteur n'en montre que
+/// l'icône ; revenue à la liste des réseaux, il la montre de nouveau.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur un écran de 1280 × 720, comparé à des images ; sur l'hôte ; sous Miri, a_protected_window_has_no_preview (jaspe-desktop) prend et dessine les mêmes aperçus"
+)]
+fn a_window_that_asks_a_passphrase_has_no_preview() {
+    let net: Rc<RefCell<dyn jaspe_reseau::Network>> =
+        Rc::new(RefCell::new(jaspe_reseau::fake::SimNetwork::new()));
+    let mut session = settings_session(
+        Theme::Dark,
+        Services {
+            network: Some(net),
+            ..Services::default()
+        },
+    );
+    let mut bench = Bench::sized(SCREEN);
+    session.run(&mut bench).unwrap();
+    for key in [FIRST, DOWN, ENTER, ENTER] {
+        bench.tap(key);
+    }
+    session.run(&mut bench).unwrap();
+    bench.type_text("pierre");
+    let switcher = |bench: &mut Bench, session: &mut jaspe_bureau::Session<'_, '_>| {
+        let alt = |pressed| DeviceEvent::Key {
+            usage: 0xE2,
+            pressed,
+        };
+        bench.events.push_back(alt(true));
+        bench.tap(0x2B);
+        session.run(bench).unwrap();
+        let shown = pnm(&bench.display);
+        bench.events.push_back(alt(false));
+        session.run(bench).unwrap();
+        shown
+    };
+    let asked = switcher(&mut bench, &mut session);
+    assert_digest("reglages_reseau_phrase_selecteur", &asked);
+    bench.tap(ESCAPE);
+    session.run(&mut bench).unwrap();
+    let after = switcher(&mut bench, &mut session);
+    assert_digest("reglages_reseau_selecteur", &after);
 }
 
 /// Sans service réseau, le panneau le dit.

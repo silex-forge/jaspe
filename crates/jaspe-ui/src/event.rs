@@ -31,6 +31,9 @@ pub struct Mods {
     pub alt: bool,
     /// Touche système (réservée au compositeur : jamais livrée seule).
     pub logo: bool,
+    /// La touche était déjà tenue : une répétition, pas une pression. Elle
+    /// déplace et efface dans un champ ; elle ne confirme jamais rien.
+    pub repeat: bool,
 }
 
 impl Mods {
@@ -40,6 +43,7 @@ impl Mods {
         ctrl: false,
         alt: false,
         logo: false,
+        repeat: false,
     };
     /// Majuscule seule.
     pub const SHIFT: Self = Self {

@@ -242,7 +242,7 @@ static TOPICS: &[Topic] = &[
             SUPER_KEY,
             "",
             "Sur « Oui », appuyer sur la touche Silex seule ouvre le lanceur. Le logo du panneau l'ouvre toujours.",
-            "Le logo du panneau ouvre toujours le lanceur. Alt-Tab passe d'une fenêtre à l'autre.",
+            "Le logo du panneau ouvre toujours le lanceur. Alt+Tab passe d'une fenêtre à l'autre.",
             "touche seule ; les combinaisons Silex + touche restent",
         ),
     ),
@@ -329,7 +329,7 @@ static TOPICS: &[Topic] = &[
         "",
         "Agrandissez-le si vous avez du mal à lire. La fenêtre montrera alors un peu moins de lignes.",
         "À taille de fenêtre égale, un texte plus grand laisse voir moins de lignes et de colonnes.",
-        "unités (px à 100 %) ; mémoire par fenêtre : 40 Mio au plus, image à part (4 octets par pixel) ; au-delà, moins de lignes",
+        "unités (px à 100 %) ; mémoire par fenêtre : 42 Mio au plus, image à part (4 octets par pixel) ; au-delà, moins de lignes",
     ),
     all(
         TERMINAL_COLORS,

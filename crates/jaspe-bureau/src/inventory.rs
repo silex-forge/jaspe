@@ -117,21 +117,6 @@ impl Section {
             Self::Firmware => "Micrologiciel",
         }
     }
-
-    /// Icône de l'atlas qui marque le titre.
-    pub(crate) const fn icon(self) -> &'static str {
-        match self {
-            Self::Processor => "cpu",
-            Self::Memory => "memory",
-            Self::Screen => "computer",
-            Self::Pci => "network-tree",
-            Self::Acpi => "file-cabinet",
-            Self::Usb => "transfer-data",
-            Self::Storage => "hard-disk",
-            Self::Input => "adjustment",
-            Self::Firmware => "setting-two",
-        }
-    }
 }
 
 /// Un inventaire de la machine. L'appel est borné : il rend la main sans
@@ -541,7 +526,7 @@ mod tests {
             let number = u8::try_from(i).unwrap() + 1;
             assert_eq!(section.number(), number);
             assert_eq!(Section::from_number(number), Some(*section));
-            assert!(!section.title().is_empty() && !section.icon().is_empty());
+            assert!(!section.title().is_empty());
             assert_eq!(Section::ALL.iter().filter(|s| *s == section).count(), 1);
         }
         assert_eq!(Section::from_number(0), None);

@@ -409,6 +409,13 @@ pub trait Platform {
     fn screen(&mut self) -> &mut dyn Screen;
     /// L'heure, lue une fois par tour de la boucle.
     fn time(&mut self) -> Time;
+    /// La plateforme envoie-t-elle un relâchement pour chaque touche
+    /// relâchée ? Un second appui sans relâchement est alors la répétition
+    /// d'une touche tenue, et le bureau répète lui-même les autres. Par
+    /// défaut : non, ce n'est pas déclaré, et le bureau ne répète rien.
+    fn sends_releases(&self) -> bool {
+        false
+    }
     /// Attend le prochain événement (le bureau n'a plus rien à faire), au
     /// plus tard jusqu'à l'instant `deadline` de l'horloge monotone
     /// ([`Time::now`]) ; `None` : sans limite. Revenir à l'échéance sans
@@ -517,15 +524,13 @@ pub struct Setup {
 pub struct Session<'f, 'a> {
     desktop: Desktop<'f, 'a>,
     devices: Devices,
-    /// Fenêtre à qui allaient les touches au dernier relevé
-    /// ([`Session::hand_over`]).
-    typing: Option<WindowId>,
+    /// À qui allaient les touches au dernier relevé
+    /// ([`Session::hand_over`]) : le mode du poste et la fenêtre au clavier.
+    typing: (Mode, Option<WindowId>),
     shell: Box<dyn Shell>,
     /// Fenêtres des applications, avec le rang de celles que le bureau a
     /// lancées lui-même (lanceur, démarrage, [`Session::launch`]).
     clients: Vec<(WindowId, Option<usize>, Box<dyn Client>)>,
-    /// Le moteur de rendu peut servir : les applications disent ce qui sort.
-    serves: bool,
     /// Demandes au système, pas encore lues.
     requests: Vec<Request>,
     /// Lancements demandés par les applications, pas encore faits.
@@ -650,10 +655,9 @@ impl<'f, 'a> Session<'f, 'a> {
         let mut session = Self {
             desktop,
             devices,
-            typing: None,
+            typing: (Mode::Normal, None),
             shell,
             clients: Vec::new(),
-            serves: false,
             requests: Vec::new(),
             asked: Vec::new(),
             powering: false,
@@ -811,15 +815,14 @@ impl<'f, 'a> Session<'f, 'a> {
         &mut self.desktop
     }
 
-    /// Les touches vont à une autre fenêtre qu'au dernier relevé (ou à
-    /// aucune) : celles qui sont encore enfoncées ne comptent pas pour elle
+    /// Les touches vont ailleurs qu'au dernier relevé (autre fenêtre, aucune,
+    /// lanceur, sélecteur) : celles qui sont encore enfoncées ne comptent pas pour elle
     /// ([`Devices::hand_over`]). Relevé avant chaque lecture des
-    /// périphériques, d'où que vienne le changement. Le lanceur et le
-    /// sélecteur n'en sont pas un : Tab tenu y fait défiler les fenêtres.
+    /// périphériques, d'où que vienne le changement.
     fn hand_over(&mut self) {
         let seat = self.desktop.seat();
-        let typing = seat.stack().focused();
-        if seat.mode() == Mode::Normal && typing != self.typing {
+        let typing = (seat.mode(), seat.stack().focused());
+        if typing != self.typing {
             self.typing = typing;
             self.devices.hand_over();
         }
@@ -1045,6 +1048,7 @@ impl<'f, 'a> Session<'f, 'a> {
 
     fn turns(&mut self, platform: &mut dyn Platform) -> Result<(), DesktopError> {
         let mut output = Output::new(MAX_CARD);
+        self.devices.set_releases(platform.sends_releases());
         loop {
             while let Some(event) = platform.next_event() {
                 // L'heure du dernier tour est celle d'avant l'attente : un
@@ -1134,9 +1138,11 @@ impl<'f, 'a> Session<'f, 'a> {
     /// est ouvert ; fermé, sans rien demander, si le moteur ne sert pas. Une
     /// fenêtre sans application reste protégée.
     fn expose(&mut self, serves: bool) {
-        self.serves = serves;
         self.desktop
             .set_shut(!serves || self.locked || self.shell.closed());
+        if !serves {
+            return;
+        }
         let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
         for window in windows {
             self.declare(window);
@@ -1144,10 +1150,11 @@ impl<'f, 'a> Session<'f, 'a> {
     }
 
     /// L'application vient de toucher son tampon, protégé depuis
-    /// ([`Desktop::buffer`]) : ce qu'elle en dit maintenant.
+    /// ([`Desktop::buffer`]) : ce qu'elle en dit maintenant, pour le moteur
+    /// de rendu et pour le sélecteur, qui ne montre pas une protégée.
     fn declare(&mut self, window: WindowId) {
         let client = self.clients.iter().find(|c| c.0 == window);
-        if let Some((_, _, client)) = client.filter(|_| self.serves) {
+        if let Some((_, _, client)) = client {
             self.desktop.set_exposure(window, client.exposure());
         }
     }
@@ -1403,10 +1410,16 @@ impl<'f, 'a> Session<'f, 'a> {
         }
         self.locked = locked;
         self.shell.volume_notice(locked);
+        // Un bouton pressé avant ne fait rien, relâché après.
+        let interrupted = if locked {
+            self.desktop.interrupt()
+        } else {
+            Ok(())
+        };
         let windows: Vec<WindowId> = self.clients.iter().map(|c| c.0).collect();
         // Une fenêtre en erreur n'empêche pas les suivantes d'être prévenues :
         // la première erreur est rendue à la fin.
-        let mut failed = None;
+        let mut failed = interrupted.err();
         for window in windows {
             if let Err(e) = self.tell_volume(window, locked)
                 && failed.is_none()

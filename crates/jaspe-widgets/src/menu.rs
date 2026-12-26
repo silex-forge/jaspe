@@ -228,7 +228,7 @@ impl Widget for Menu {
             rect: r,
             pan: p,
             width: look::BORDER,
-            color: Token::Bordure,
+            color: Token::BordureForte,
         });
     }
 }

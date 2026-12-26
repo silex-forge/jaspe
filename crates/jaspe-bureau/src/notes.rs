@@ -19,8 +19,8 @@
 //!
 //! Un texte modifié n'est pas perdu sans qu'on le demande : fermer la
 //! fenêtre, arrêter le bureau ou ouvrir un autre fichier pose la question
-//! « Enregistrer », « Ne pas enregistrer », « Annuler ». Le titre de la
-//! fenêtre porte le nom du fichier et « (modifié) ».
+//! « Annuler » (qui a le clavier), « Ne pas enregistrer », « Enregistrer ».
+//! Le titre de la fenêtre porte le nom du fichier et « (modifié) ».
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -34,9 +34,12 @@ use jaspe_desktop::Exposure;
 use jaspe_geom::Size;
 use jaspe_theme::{Token, font};
 use jaspe_ui::{
-    Action, ActionKind, Axis, Group, Input, Key, Kind, Reply, Space, Style, Ui, UiError, WidgetId,
+    Action, ActionKind, Align, Axis, Dim, Group, Input, Key, Kind, Reply, Space, Style, Ui,
+    UiError, WidgetId,
 };
-use jaspe_widgets::{Button, ButtonKind, Label, List, MAX_FIELD_BYTES, TextField, Toolbar};
+use jaspe_widgets::{
+    Button, ButtonKind, Confirm, Label, List, MAX_FIELD_BYTES, TextField, Toolbar,
+};
 
 use crate::apps::{App, LOCKED, LOCKED_NOTE, Rows, wipe_string};
 use crate::files::{Files, FilesError, MAX_PREVIEW, read_start, text_of, valid_path};
@@ -52,6 +55,8 @@ pub(crate) const MAX_LINES: usize = 4096;
 const UNTITLED: &str = "Sans titre";
 /// Ni « enregistré » ni « pas enregistré » ([`Kept::Unsure`]).
 const UNCONFIRMED: &str = "Enregistrement non confirmé : il a peut-être eu lieu. Vérifiez le fichier avant de recommencer.";
+/// Un document sans ligne : par où commencer.
+const EMPTY: &str = "Note vide : écrivez une ligne, puis Entrée.";
 const NO_SERVICE: &str = "Aucun service de fichiers : le texte reste dans cette fenêtre.";
 
 /// Un chemin que le champ attend.
@@ -72,7 +77,19 @@ enum Mode {
     Ask(Asking),
     /// Les trois boutons de la question « enregistrer ? ».
     Confirm,
+    /// Les deux réponses à « remplacer ? », pour le chemin de `replace`.
+    Replace,
 }
+
+impl Mode {
+    /// Une question attend sa réponse : ni outil, ni raccourci.
+    fn is_question(self) -> bool {
+        matches!(self, Self::Confirm | Self::Replace)
+    }
+}
+
+/// La demande d'un chemin où enregistrer.
+const SAVE_AS: &str = "Chemin où enregistrer, puis Entrée. Échap annule.";
 
 /// Ce qui attend la réponse à « enregistrer ? ».
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +163,11 @@ pub(crate) struct Notes {
     kept: Kept,
     mode: Mode,
     after: Option<After>,
+    /// Le chemin d'un fichier qui existe déjà, dont on demande s'il faut le
+    /// remplacer.
+    replace: Option<String>,
+    /// Les réponses à cette question.
+    over: Option<Confirm>,
     /// Titre de la fenêtre, tel que demandé au bureau.
     title: String,
     /// Demandes au bureau, la plus ancienne en tête.
@@ -222,11 +244,15 @@ impl Notes {
             kept: Kept::Saved,
             mode: Mode::Write,
             after: None,
+            replace: None,
+            over: None,
             title: String::new(),
             asks: Vec::new(),
             locked: false,
         };
         notes.retool(ui, Mode::Write, "");
+        notes.say(ui, EMPTY);
+        notes.mark(ui);
         if let Some(path) = open {
             notes.load(ui, path);
         }
@@ -264,6 +290,10 @@ impl Notes {
         let mark = self.kept.mark();
         let name = format!("{}{mark}", self.path.as_deref().unwrap_or(UNTITLED));
         set_label(ui, self.name, &name);
+        // Le nom seul est déjà dans la barre de titre : le chemin ne se
+        // montre que s'il en dit plus.
+        let nested = self.path.as_deref().is_some_and(|p| p.contains('/'));
+        let _ = ui.set_hidden(self.name, !nested);
         // Dans la barre de titre, le nom du fichier sans son dossier ; un
         // document neuf et intact n'a pas de titre.
         let title = match &self.path {
@@ -289,13 +319,18 @@ impl Notes {
     }
 
     /// Refait la rangée du bas pour `mode` ; `value` est le texte de
-    /// départ du champ. Un budget épuisé laisse la rangée vide : les
+    /// départ du champ, ou la question à poser. Un budget épuisé laisse la rangée vide : les
     /// raccourcis du clavier restent.
     fn retool(&mut self, ui: &mut Ui<'static, 'static>, mode: Mode, value: &str) {
         for id in self.content.drain(..) {
             let _ = ui.remove(id);
         }
-        (self.field, self.ok, self.choices) = (None, None, None);
+        (self.field, self.ok, self.choices, self.over) = (None, None, None, None);
+        self.replace = None;
+        // La question posée attend sa réponse, pas un outil.
+        for tool in self.tools {
+            let _ = ui.set_disabled(tool, mode.is_question());
+        }
         // Volume verrouillé : seule la question « enregistrer ? » a un
         // contrôle ; aucun champ où taper (la frappe n'entrerait nulle part).
         if self.locked && mode != Mode::Confirm {
@@ -304,7 +339,8 @@ impl Notes {
         }
         self.mode = mode;
         let made = match mode {
-            Mode::Confirm => self.choice_row(ui),
+            Mode::Confirm => self.choice_row(ui, value),
+            Mode::Replace => self.replace_row(ui, value),
             Mode::Write => {
                 self.field_row(ui, "Nouvelle ligne", "Écrire, puis Entrée", "", "Ajouter")
             }
@@ -316,7 +352,7 @@ impl Notes {
                 ui,
                 "Chemin du fichier",
                 "documents/liste.txt",
-                "",
+                value,
                 "Enregistrer",
             ),
         };
@@ -334,31 +370,69 @@ impl Notes {
         value: &str,
         ok: &str,
     ) -> Result<WidgetId, UiError> {
-        let field = TextField::add(ui, self.row, name, hint, value)?;
-        self.content.push(field);
-        self.field = Some(field);
-        let ok = Button::add(ui, self.row, ok, ButtonKind::Primary, false)?;
-        self.content.push(ok);
-        self.ok = Some(ok);
-        Ok(field)
-    }
-
-    /// Les trois réponses à « enregistrer ? » ; rend la première.
-    fn choice_row(&mut self, ui: &mut Ui<'static, 'static>) -> Result<WidgetId, UiError> {
-        let group = ui.add(
+        let row = ui.add(
             self.row,
             Style {
                 gap: Space::S,
+                align: Align::Center,
                 ..Style::new(Kind::Stack(Axis::Horizontal))
             },
             Group::default(),
         )?;
-        self.content.push(group);
-        let save = Button::add(ui, group, "Enregistrer", ButtonKind::Primary, false)?;
-        let drop = Button::add(ui, group, "Ne pas enregistrer", ButtonKind::Normal, false)?;
-        let cancel = Button::add(ui, group, "Annuler", ButtonKind::Normal, false)?;
-        self.choices = Some([save, drop, cancel]);
-        Ok(save)
+        self.content.push(row);
+        let field = TextField::add(ui, row, name, hint, value)?;
+        let mut style = ui.style(field)?;
+        style.width = Dim::Fill(1);
+        ui.set_style(field, style)?;
+        self.field = Some(field);
+        let ok = Button::add(ui, row, ok, ButtonKind::Primary, false)?;
+        self.ok = Some(ok);
+        Ok(field)
+    }
+
+    /// La question « enregistrer ? », puis ses trois réponses ; rend la
+    /// première.
+    fn choice_row(
+        &mut self,
+        ui: &mut Ui<'static, 'static>,
+        question: &str,
+    ) -> Result<WidgetId, UiError> {
+        let question = Label::add(ui, self.row, question, font::CORPS_FORT, Token::Texte)?;
+        self.content.push(question);
+        let answers = Confirm::add(ui, self.row, "Annuler", "Ne pas enregistrer", false)?;
+        self.content.push(answers.row);
+        let save = Button::add(ui, answers.row, "Enregistrer", ButtonKind::Primary, false)?;
+        self.choices = Some([save, answers.danger, answers.safe]);
+        Ok(answers.safe)
+    }
+
+    /// La question « remplacer ? », puis ses réponses ; rend la sûre.
+    fn replace_row(
+        &mut self,
+        ui: &mut Ui<'static, 'static>,
+        question: &str,
+    ) -> Result<WidgetId, UiError> {
+        let question = Label::add(ui, self.row, question, font::CORPS_FORT, Token::Texte)?;
+        self.content.push(question);
+        let answers = Confirm::add(ui, self.row, "Annuler", "Remplacer", false)?;
+        self.content.push(answers.row);
+        self.over = Some(answers);
+        Ok(answers.safe)
+    }
+
+    /// Répond à « remplacer ? ». Rien d'écrit, le chemin se corrige.
+    fn answer(&mut self, ui: &mut Ui<'static, 'static>, yes: bool) {
+        let Some(path) = self.replace.take() else {
+            return;
+        };
+        if yes && self.store(ui, &path) {
+            self.proceed(ui);
+            return;
+        }
+        self.retool(ui, Mode::Ask(Asking::SaveAs), &path);
+        if !yes {
+            self.say(ui, SAVE_AS);
+        }
     }
 
     /// Texte du champ.
@@ -395,7 +469,7 @@ impl Notes {
             ui,
             match asking {
                 Asking::Open => "Chemin du fichier à ouvrir, puis Entrée. Échap annule.",
-                Asking::SaveAs => "Chemin où enregistrer, puis Entrée. Échap annule.",
+                Asking::SaveAs => SAVE_AS,
             },
         );
         true
@@ -404,20 +478,18 @@ impl Notes {
     /// Pose « enregistrer ? » avant `after`.
     fn confirm(&mut self, ui: &mut Ui<'static, 'static>, after: After) {
         self.after = Some(after);
-        self.retool(ui, Mode::Confirm, "");
-        self.say(
-            ui,
-            match (self.kept, after) {
-                (Kept::Unsure, After::Close) => {
-                    "Enregistrement non confirmé : enregistrer avant de fermer ?"
-                }
-                (Kept::Unsure, After::Open) => {
-                    "Enregistrement non confirmé : enregistrer avant d'en ouvrir un autre ?"
-                }
-                (_, After::Close) => "Texte modifié : l'enregistrer avant de fermer ?",
-                (_, After::Open) => "Texte modifié : l'enregistrer avant d'en ouvrir un autre ?",
-            },
-        );
+        let question = match (self.kept, after) {
+            (Kept::Unsure, After::Close) => {
+                "Enregistrement non confirmé : enregistrer avant de fermer ?"
+            }
+            (Kept::Unsure, After::Open) => {
+                "Enregistrement non confirmé : enregistrer avant d'en ouvrir un autre ?"
+            }
+            (_, After::Close) => "Texte modifié : l'enregistrer avant de fermer ?",
+            (_, After::Open) => "Texte modifié : l'enregistrer avant d'en ouvrir un autre ?",
+        };
+        self.retool(ui, Mode::Confirm, question);
+        self.say(ui, " ");
     }
 
     /// Abandonne la question ou la correction en cours : tout reste.
@@ -573,7 +645,7 @@ impl Notes {
             return;
         };
         match self.mode {
-            Mode::Confirm => {}
+            Mode::Confirm | Mode::Replace => {}
             // Un refus laisse la question ouverte.
             Mode::Ask(Asking::Open) => {
                 if self.load(ui, typed.trim()) {
@@ -582,7 +654,21 @@ impl Notes {
                 }
             }
             Mode::Ask(Asking::SaveAs) => {
-                if self.store(ui, typed.trim()) {
+                let path = typed.trim();
+                let taken = match self.taken(path) {
+                    Ok(taken) => taken,
+                    // Peut-être pris : ne rien écrire.
+                    Err(e) => {
+                        self.say(ui, &format!("Pas enregistré. {}", e.text()));
+                        return;
+                    }
+                };
+                if taken {
+                    let question = format!("« {path} » existe déjà. Le remplacer ?");
+                    self.retool(ui, Mode::Replace, &question);
+                    self.replace = Some(String::from(path));
+                    self.say(ui, " ");
+                } else if self.store(ui, path) {
                     self.proceed(ui);
                 }
             }
@@ -612,6 +698,21 @@ impl Notes {
                 self.retool(ui, Mode::Write, "");
                 self.say(ui, " ");
             }
+        }
+    }
+
+    /// Un autre fichier que celui du document est-il déjà à ce chemin ? Seule
+    /// une absence dite par le service vaut « non » ; tout autre refus est
+    /// rendu.
+    fn taken(&self, path: &str) -> Result<bool, FilesError> {
+        // Un mauvais nom est refusé, et dit, à l'écriture.
+        if self.path.as_deref() == Some(path) || path.is_empty() || !valid_path(path) {
+            return Ok(false);
+        }
+        match self.with(|f| f.stat(path)) {
+            Ok(_) => Ok(true),
+            Err(FilesError::NotFound) => Ok(false),
+            Err(e) => Err(e),
         }
     }
 
@@ -686,9 +787,13 @@ impl Notes {
         for id in self.content.drain(..) {
             let _ = ui.remove(id);
         }
-        (self.field, self.ok, self.choices) = (None, None, None);
+        (self.field, self.ok, self.choices, self.over) = (None, None, None, None);
         self.mode = Mode::Write;
         self.after = None;
+        // Le chemin que la question de remplacement gardait.
+        if let Some(mut path) = self.replace.take() {
+            wipe_string(&mut path);
+        }
         let rows = (self.banner()).map(|line| (String::from(line), None));
         let rows = rows.collect();
         let _ = ui.update::<List, _>(self.list, |list, texts| {
@@ -697,6 +802,7 @@ impl Notes {
             (Reply::REPAINT, ())
         });
         set_label(ui, self.name, LOCKED);
+        let _ = ui.set_hidden(self.name, false);
         self.say(ui, LOCKED_NOTE);
         if !self.title.is_empty() {
             wipe_string(&mut self.title);
@@ -765,6 +871,7 @@ impl App for Notes {
             Key::Escape if self.mode != Mode::Write => self.cancel(ui),
             Key::Char(c) if mods.ctrl => match (c.to_ascii_lowercase(), mods.shift) {
                 // La question posée attend sa réponse.
+                ('o' | 's', _) if self.mode == Mode::Replace => {}
                 ('o', false) if self.mode != Mode::Confirm => self.open_other(ui),
                 ('o', false) => {}
                 ('s', false) => self.save(ui),
@@ -800,7 +907,11 @@ impl App for Notes {
             ActionKind::Activated if id == self.ok => self.submit(ui),
             ActionKind::Activated if action.id == self.list => self.edit(ui),
             ActionKind::Activated => {
-                if let Some([yes, no, cancel]) = self.choices {
+                if let Some(over) = self.over {
+                    if action.id == over.danger || action.id == over.safe {
+                        self.answer(ui, action.id == over.danger);
+                    }
+                } else if let Some([yes, no, cancel]) = self.choices {
                     if action.id == yes {
                         self.save(ui);
                     } else if action.id == no {
@@ -845,6 +956,36 @@ pub(crate) fn read(ui: &Ui<'static, 'static>, label: WidgetId) -> String {
     String::from(core::str::from_utf8(ui.texts().get(text).unwrap()).unwrap())
 }
 
+/// « Notes » qui demande s'il faut enregistrer avant de fermer.
+#[cfg(test)]
+pub(crate) fn asked_to_close() -> (Ui<'static, 'static>, Notes, ()) {
+    let files = Rc::new(RefCell::new(crate::fake::MemoryFiles::new()));
+    let mut ui = bench();
+    let mut app = Notes::open(&mut ui, Some(files), None).unwrap();
+    app.lines.push(String::from("pain"));
+    app.touch(&mut ui, None);
+    assert!(!app.closing(&mut ui));
+    (ui, app, ())
+}
+
+/// « Notes » qui demande s'il faut remplacer « a.txt ».
+#[cfg(test)]
+pub(crate) fn asked_to_replace() -> (
+    Ui<'static, 'static>,
+    Notes,
+    Rc<RefCell<crate::fake::MemoryFiles>>,
+) {
+    let files = Rc::new(RefCell::new(crate::fake::MemoryFiles::new()));
+    files.borrow_mut().write("a.txt", b"ancien").unwrap();
+    let mut ui = bench();
+    let mut app = Notes::open(&mut ui, Some(files.clone()), None).unwrap();
+    app.lines.push(String::from("pain"));
+    app.touch(&mut ui, None);
+    app.retool(&mut ui, Mode::Ask(Asking::SaveAs), "a.txt");
+    app.submit(&mut ui);
+    (ui, app, files)
+}
+
 /// Tout ce que la fenêtre montre.
 #[cfg(test)]
 pub(crate) fn tree(ui: &mut Ui<'static, 'static>) -> String {
@@ -860,6 +1001,154 @@ pub(crate) fn tree(ui: &mut Ui<'static, 'static>) -> String {
 mod tests {
     use super::*;
     use crate::fake::MemoryFiles;
+
+    /// « Enregistrer sous » ne remplace pas un fichier sans le dire, et la
+    /// question « enregistrer ? » grise les outils.
+    #[test]
+    fn saving_over_another_file_asks_first() {
+        let files = Rc::new(RefCell::new(MemoryFiles::new()));
+        files.borrow_mut().write("a.txt", b"ancien").unwrap();
+        let mut ui = bench();
+        let mut app = Notes::open(&mut ui, Some(files.clone()), None).unwrap();
+        app.lines.push(String::from("pain"));
+        app.touch(&mut ui, None);
+        let held = || {
+            let mut out = [0; 16];
+            let n = files.borrow_mut().read("a.txt", 0, &mut out).unwrap();
+            out[..n].to_vec()
+        };
+        assert!(app.ask(&mut ui, Asking::SaveAs));
+        let name = |ui: &mut Ui<'static, 'static>, app: &Notes| {
+            let field = app.field.unwrap();
+            let text = ui.get::<TextField>(field).unwrap().text();
+            ui.set_text(field, text, b"a.txt").unwrap();
+        };
+        name(&mut ui, &app);
+        app.submit(&mut ui);
+        assert!(tree(&mut ui).contains("existe déjà"));
+        assert_eq!(held(), b"ancien");
+        // Abandonner oublie la question : elle se repose.
+        app.cancel(&mut ui);
+        assert!(app.ask(&mut ui, Asking::SaveAs));
+        name(&mut ui, &app);
+        app.submit(&mut ui);
+        assert_eq!(held(), b"ancien");
+        // « Annuler » rend le chemin à corriger.
+        let activate = |app: &mut Notes, ui: &mut Ui<'static, 'static>, id| {
+            let kind = ActionKind::Activated;
+            app.action(ui, Action { id, kind });
+        };
+        let safe = app.over.unwrap().safe;
+        activate(&mut app, &mut ui, safe);
+        assert_eq!(app.typed(&ui).as_deref(), Some("a.txt"));
+        assert_eq!(held(), b"ancien");
+        app.submit(&mut ui);
+        let danger = app.over.unwrap().danger;
+        activate(&mut app, &mut ui, danger);
+        assert_eq!(held(), b"pain\n");
+        // Son propre fichier se réécrit sans question.
+        app.touch(&mut ui, None);
+        assert!(!app.closing(&mut ui));
+        assert!(app.tools.iter().all(|t| ui.state(*t).unwrap().disabled));
+        app.cancel(&mut ui);
+        app.save(&mut ui);
+        assert!(!app.dirty());
+        assert!(app.tools.iter().all(|t| !ui.state(*t).unwrap().disabled));
+    }
+
+    /// Un service qui ne sait pas dire si le fichier est là : rien n'est
+    /// écrit, et la question reste ouverte.
+    #[test]
+    fn a_failed_look_never_counts_as_an_absence() {
+        struct Blind(MemoryFiles, Rc<core::cell::Cell<bool>>);
+        impl Files for Blind {
+            fn stat(&mut self, path: &str) -> Result<crate::files::Meta, FilesError> {
+                if self.1.get() {
+                    return Err(FilesError::Unavailable);
+                }
+                self.0.stat(path)
+            }
+            fn list(
+                &mut self,
+                path: &str,
+                entry: &mut dyn FnMut(&str, crate::files::Meta) -> bool,
+            ) -> Result<(), FilesError> {
+                self.0.list(path, entry)
+            }
+            fn read(&mut self, p: &str, at: u64, out: &mut [u8]) -> Result<usize, FilesError> {
+                self.0.read(p, at, out)
+            }
+            fn write(&mut self, path: &str, data: &[u8]) -> Result<(), FilesError> {
+                Files::write(&mut self.0, path, data)
+            }
+            fn create_file(&mut self, path: &str) -> Result<(), FilesError> {
+                self.0.create_file(path)
+            }
+            fn create_dir(&mut self, path: &str) -> Result<(), FilesError> {
+                self.0.create_dir(path)
+            }
+            fn rename(&mut self, from: &str, to: &str) -> Result<(), FilesError> {
+                self.0.rename(from, to)
+            }
+            fn remove(&mut self, path: &str) -> Result<(), FilesError> {
+                self.0.remove(path)
+            }
+        }
+        let blind = Rc::new(core::cell::Cell::new(true));
+        let mut inner = MemoryFiles::new();
+        inner.write("a.txt", b"ancien").unwrap();
+        let files = Rc::new(RefCell::new(Blind(inner, blind.clone())));
+        let mut ui = bench();
+        let mut app = Notes::open(&mut ui, Some(files.clone()), None).unwrap();
+        app.lines.push(String::from("pain"));
+        app.touch(&mut ui, None);
+        assert!(app.ask(&mut ui, Asking::SaveAs));
+        let field = app.field.unwrap();
+        let text = ui.get::<TextField>(field).unwrap().text();
+        ui.set_text(field, text, b"a.txt").unwrap();
+        let held = || {
+            let mut out = [0; 16];
+            let n = files.borrow_mut().read("a.txt", 0, &mut out).unwrap();
+            out[..n].to_vec()
+        };
+        for _ in 0..3 {
+            app.submit(&mut ui);
+            assert_eq!(held(), b"ancien");
+            assert!(read(&ui, app.status).contains("Pas enregistré."));
+            assert!(app.dirty() && app.mode == Mode::Ask(Asking::SaveAs));
+        }
+        // Il répond de nouveau : la question d'abord.
+        blind.set(false);
+        app.submit(&mut ui);
+        assert_eq!(held(), b"ancien");
+        app.submit(&mut ui);
+        assert_eq!(held(), b"ancien", "Entrée ne répond pas");
+        app.answer(&mut ui, true);
+        assert_eq!(held(), b"pain\n");
+    }
+
+    /// Verrouillé pendant la question de remplacement, le chemin que la
+    /// question gardait est effacé.
+    #[test]
+    fn locking_wipes_the_path_of_the_question() {
+        let mut inner = MemoryFiles::new();
+        inner.write("motif-secret.txt", b"ancien").unwrap();
+        let mut ui = bench();
+        let files = Rc::new(RefCell::new(inner));
+        let mut app = Notes::open(&mut ui, Some(files), None).unwrap();
+        app.lines.push(String::from("pain"));
+        app.touch(&mut ui, None);
+        assert!(app.ask(&mut ui, Asking::SaveAs));
+        let field = app.field.unwrap();
+        let text = ui.get::<TextField>(field).unwrap().text();
+        ui.set_text(field, text, b"motif-secret.txt").unwrap();
+        app.submit(&mut ui);
+        assert_eq!(app.replace.as_deref(), Some("motif-secret.txt"));
+        jaspe_wipe::witness::reset();
+        assert!(app.volume_locked(&mut ui, true));
+        assert_eq!(app.replace, None);
+        assert!(jaspe_wipe::witness::count(b"motif-secret.txt") >= 1);
+    }
 
     /// Un enregistrement sans réponse n'est dit ni fait ni manqué ; le
     /// document reste modifié, et le suivant l'enregistre.
@@ -886,7 +1175,7 @@ mod tests {
         assert_eq!(app.lines, ["pain"]);
         // Fermer pose la question, sans parler d'un texte modifié.
         assert!(!app.closing(&mut ui));
-        assert!(read(&ui, app.status).contains("non confirmé"));
+        assert!(tree(&mut ui).contains("non confirmé"));
         app.cancel(&mut ui);
         // Un refus franc ne tranche pas l'enregistrement d'avant.
         files.borrow_mut().set_locked(true);

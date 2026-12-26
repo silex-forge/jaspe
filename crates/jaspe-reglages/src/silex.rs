@@ -300,7 +300,7 @@ pub static DESKTOP_SCHEMA: Schema = Schema {
             initial: Initial::Bool(false),
             label: label(
                 "reglages-terminal-suit-sortie",
-                "Revenir en bas quand le programme écrit",
+                "Suivre le texte qui arrive",
             ),
             keywords: &["terminal", "défilement", "sortie", "console"],
         },

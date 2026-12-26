@@ -384,7 +384,8 @@ mod tests {
                     shift: true,
                     alt: true,
                     ctrl: true,
-                    logo: false
+                    logo: false,
+                    repeat: false
                 },
                 false
             ),

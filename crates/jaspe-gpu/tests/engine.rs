@@ -12,6 +12,7 @@ use jaspe_gpu::{Card, engine::BlobFault};
 
 const RED: u32 = 0xFFFF_0000;
 const BLUE: u32 = 0xFF00_00FF;
+const GREEN: u32 = 0xFF00_FF00;
 
 fn ask(engine: &mut FakeEngine, ask: Ask) -> Outcome {
     let words = engine.send(ask.words(), ask.joined()).unwrap().unwrap();
@@ -348,14 +349,71 @@ fn a_shared_surface_is_painted_in_place() {
     assert!(engine.paint(1, place.at(0, 0, 0), place.stride, 1, &[BLUE]));
     assert_eq!(engine.torn(), 0);
     assert!(engine.paint(1, place.at(1, 0, 0), place.stride, 1, &[BLUE]));
-    assert_eq!(engine.torn(), 1);
+    assert_eq!((engine.torn(), engine.reused()), (1, 1));
     assert!(engine.holds(RED) && !engine.holds(BLUE));
+    // Lue, l'issue rend le tampon.
+    assert!(engine.outcome().unwrap().is_some_and(|o| o[0] == 0));
+    assert!(engine.paint(1, place.at(1, 0, 0), place.stride, 1, &[BLUE]));
+    assert_eq!((engine.torn(), engine.reused()), (1, 2));
+    // Hors de la mémoire, vide ou incomplet : refusé, rien n'est peint.
+    let stride = place.stride;
+    for (at, stride, width, count) in [
+        (0, stride, 0, 4),
+        (0, stride, 4, 0),
+        (0, stride, 4, 6),
+        (2, stride, 4, 4),
+        (0, 12, 4, 4),
+        (place.bytes(), stride, 1, 1),
+        (place.bytes() - 4, stride, 2, 2),
+        (u64::MAX - 3, stride, 1, 1),
+    ] {
+        let pixels = [GREEN; 8];
+        let painted = engine.paint(1, at, stride, width, &pixels[..count]);
+        assert!(!painted, "{at} {stride} {width} {count}");
+    }
+    assert!(!engine.received(GREEN));
     engine.revoke();
     assert!(!engine.paint(1, 0, place.stride, 1, &[BLUE]));
     assert!(ok(ask(&mut engine, Ask::Wipe)));
     assert_eq!(engine.shared().0, 0);
-    assert!(engine.unmap(None));
-    assert_eq!(engine.mapped(), 0);
+    engine.stuck();
+    assert!(!engine.unmap(Some(1)) && !engine.unmap(None));
+    assert!(engine.unmap(Some(2)), "rien n'y est projeté");
+    assert_eq!(engine.mapped(), 1);
+}
+
+/// Rendre une surface prend ses zones, et laisse celles des autres à l'image
+/// suivante.
+#[test]
+fn giving_one_surface_back_leaves_the_zones_of_the_others() {
+    let size = Size::new(8, 4);
+    let mut engine = FakeEngine::new(1024);
+    engine.sharing();
+    let ok = |o| matches!(o, Outcome::Done(_));
+    assert!(ok(ask(&mut engine, Ask::Open(Size::new(16, 8)))));
+    let place = Shared::of(size).unwrap();
+    for (number, color) in [(1, RED), (2, BLUE)] {
+        let create = Ask::Surface {
+            number,
+            owner: 1,
+            size,
+            protected: false,
+        };
+        assert!(ok(ask(&mut engine, create)));
+        assert!(ok(ask(&mut engine, Ask::Share { number, size })));
+        assert!(engine.map(number, place.bytes()));
+        assert!(engine.paint(number, 0, place.stride, 8, &[color; 8]));
+        let damage = Ask::Damage {
+            number,
+            buffer: 0,
+            zone: Rect::from_ltrb(0, 0, 8, 1),
+        };
+        assert!(ok(ask(&mut engine, damage)));
+    }
+    assert!(ok(ask(&mut engine, Ask::Unshare(1))));
+    assert!(engine.holds(RED) && !engine.holds(BLUE));
+    assert!(ok(ask(&mut engine, Ask::Draw(None))));
+    assert!(engine.holds(BLUE));
 }
 
 /// Écrêter d'abord : un rectangle qui sort de l'écran par la gauche n'y a

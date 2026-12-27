@@ -6,14 +6,17 @@ Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et s
 
 Avec un moteur de rendu qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau peint les fenêtres directement dans une mémoire que la carte lit, et ne dit plus que les zones changées. Rien ne change sans moteur, ni tant que l'assemblage n'a pas branché le partage (`Engine::shares`).
 
-- **Défilement d'une grande fenêtre** : l'image reste au moteur au lieu de repasser au processeur. Avec un moteur simulé, 16 à 21 ms au lieu de 24 à 43 en 3 840 × 2 160 selon les passages, 3 appels au lieu de 60, et aucun pixel dessiné par le processeur au lieu de l'écran entier. En 1 360 × 768, la durée ne change pas nettement ; 3 appels au lieu de 10. Le simulacre ne compte ni le noyau ni la carte.
-- **Au moindre refus, la copie d'avant**, sans rien perdre à l'écran : moteur plus ancien, mémoire refusée, absente ou de mauvaise taille, projection manquée.
-- **Une fenêtre recouverte ou réduite rend sa mémoire** avant qu'une autre en demande.
+- **Défilement d'une grande fenêtre** : l'image reste au moteur au lieu de repasser au processeur. Un cran de molette dans un terminal agrandi, jusqu'à l'image du moteur, avec un moteur simulé (médianes de 60 images, trois passages) : 25 à 27 ms peinte en place contre 42 à 44 copiée en 3 840 × 2 160, 3 appels au lieu de 60, et aucun pixel présenté par le chemin du processeur au lieu de l'écran entier. En 1 360 × 768, 2,4 à 3,0 ms contre 3,3 à 4,2 ; 3 appels au lieu de 10. Le processeur compose toujours chaque fenêtre et en écrit les pixels. Le moteur simulé ne compte ni le noyau ni la carte.
+- **Une image montre un seul instant de chaque fenêtre partagée** : tout ce qui a changé y est peint d'un seul geste, jamais moitié avant, moitié après.
+- **Au moindre refus, la copie d'avant**, sans rien perdre à l'écran : moteur plus ancien, mémoire refusée, absente ou de mauvaise taille, projection manquée. Quatre zones au plus par image : le moteur n'en refuse pas faute de place.
+- **Une fenêtre réduite, ou recouverte par une ou plusieurs autres, rend sa mémoire** avant qu'une autre en demande, même pendant qu'elle change.
 - **Une fenêtre protégée n'est jamais partagée** : phrase, clé de secours, coffre, champ masqué. Un seul endroit en décide, `Desktop::may_share`. Au verrouillage, toutes les projections sont retirées avant l'écran de verrouillage ; la borne de 5 s et l'ordre de l'arrêt ne changent pas.
-- **Un moteur qui meurt pendant que le bureau peint** ne l'emporte plus : l'écriture rend un refus, le processeur reprend l'écran.
-- **Nouvelle crate `jaspe-lent`** : tout le code `unsafe` de cette voie. Elle n'entre pas dans l'image de démarrage.
+- **Un retrait que le noyau ne confirme pas n'est jamais tenu pour fait** : plus rien n'est peint dans la mémoire prêtée, le moteur ne sert plus jusqu'au prochain démarrage du bureau, et le journal le dit.
+- **Un moteur qui meurt pendant que le bureau peint** ne l'emporte plus : l'écriture rend un refus, la projection est retirée aussitôt, les fenêtres se copient, et le journal le dit.
+- **Nouvelle crate `jaspe-lent`** : tout le code `unsafe` de cette voie ; du dehors, seule l'étagère `Shelf` s'emploie. Elle n'entre pas dans l'image de démarrage.
+- **Rendu par le processeur inchangé** : sur les 11 images de référence qui changent depuis la 0.87.0, seuls les pixels du numéro de version diffèrent, dans un rectangle de 25 × 13 pixels au plus ; les autres sont identiques.
 - **Mesure** : `cargo run --release -p jaspe-mesure-peinture --bin partage`.
-- **Limites** : essayé avec un faux moteur et un faux noyau, pas encore sous Silex. La copie gardée est en assembleur x86-64.
+- **Limites** : essayé avec un faux moteur et un faux noyau, pas encore sous Silex. La copie gardée est en assembleur x86-64 : le relais de faute doit connaître l'instruction arrêtée, ce que Rust ne dit pas.
 
 ## 0.87.0 — 2026-12-27 · « Tout se lit, tout répond »
 

@@ -2,7 +2,8 @@
 //! fausse carte, un faux moteur et l'heure. Commun à `accel` et à `shared`.
 #![allow(dead_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::common::{Env, look, screen, stones};
@@ -55,6 +56,23 @@ pub struct Orders {
     pub flashes: Cell<bool>,
     /// Elle seule porte un secret.
     pub alone: Cell<bool>,
+    /// L'application 1 ne repeint que des morceaux, loin les uns des autres.
+    pub quilt: Cell<bool>,
+    /// Chaque état du tampon de l'application 1.
+    pub states: RefCell<BTreeSet<u64>>,
+}
+
+/// L'empreinte d'une zone cliente, ses bords (coins coupés) à part.
+fn print_of(pixels: impl Fn(usize, usize) -> u32, size: Size) -> u64 {
+    const EDGE: usize = 8;
+    let (w, h) = (size.width as usize, size.height as usize);
+    let mut hash = 0xCBF2_9CE4_8422_2325_u64;
+    for y in EDGE..h - EDGE {
+        for x in EDGE..w - EDGE {
+            hash = (hash ^ u64::from(pixels(x, y) & 0xFF_FFFF)).wrapping_mul(0x0100_0000_01B3);
+        }
+    }
+    hash
 }
 
 pub struct Painted(Rc<Orders>, u32, usize, bool);
@@ -74,8 +92,20 @@ impl Painted {
                 + if self.2 == 0 { SECRET } else { 0 }
                 + if self.3 { FLASH } else { 0 }
         };
-        buffer.canvas().fill_rect(all, Color::from_argb(color));
-        all
+        let quilted = self.0.quilt.get() && self.2 == 1;
+        let part = match (quilted, self.1 % 4) {
+            (false, _) | (true, 0) => all,
+            (_, 1) => Rect::from_ltrb(all.x0(), all.y0(), all.x1(), all.y0() + 40),
+            (_, 2) => Rect::from_ltrb(all.x0(), all.y1() - 40, all.x1(), all.y1()),
+            _ => Rect::from_ltrb(all.x0() + 90, all.y0() + 90, all.x0() + 97, all.y0() + 95),
+        };
+        buffer.canvas().fill_rect(part, Color::from_argb(color));
+        if self.2 == 1 {
+            let (size, data) = (all.size(), buffer.data());
+            let at = |x: usize, y: usize| data[y * size.width as usize + x];
+            self.0.states.borrow_mut().insert(print_of(at, size));
+        }
+        part
     }
 }
 
@@ -175,6 +205,14 @@ pub struct Bench<'s> {
     pub stale: Option<u64>,
     pub stalest: u64,
     pub news: Vec<EngineNews>,
+    /// L'écran à la fin du dernier tour, avant tout ce que fait la sortie.
+    pub last: Vec<u32>,
+    /// Et les surfaces alors partagées.
+    pub sharing: usize,
+    /// À suivre : la zone cliente de l'application 1, à l'écran.
+    pub client: Option<(Rc<Orders>, Rect)>,
+    /// Images du moteur qui n'étaient aucun de ses états, et toutes.
+    pub mixed: (u32, u32),
 }
 
 impl<'s> Bench<'s> {
@@ -198,7 +236,34 @@ impl<'s> Bench<'s> {
             stale: None,
             stalest: 0,
             news: Vec::new(),
+            last: Vec::new(),
+            sharing: 0,
+            client: None,
+            mixed: (0, 0),
         }
+    }
+    /// Un transfert de `room` mots.
+    pub fn room(mut self, room: usize) -> Self {
+        let engine = FakeEngine::new(room);
+        self.card = FakeCard::new(self.card_size()).with_engine(engine.offers());
+        self.engine = Some(engine);
+        self
+    }
+    fn card_size(&self) -> Option<Size> {
+        Some(Screen::size(&self.firmware))
+    }
+    /// Ce que l'écran montre de l'application 1 est-il un de ses états,
+    /// entier ?
+    fn check_client(&mut self) {
+        let Some((orders, at)) = self.client.as_ref().filter(|_| self.card.shows_engine()) else {
+            return;
+        };
+        let width = Screen::size(&self.firmware).width as usize;
+        let from = at.y0() as usize * width + at.x0() as usize;
+        let screen = self.card.screen();
+        let shown = print_of(|x, y| screen[from + y * width + x], at.size());
+        self.mixed.0 += u32::from(!orders.states.borrow().contains(&shown));
+        self.mixed.1 += 1;
     }
     pub fn watch(mut self, orders: &Rc<Orders>) -> Self {
         self.watch = Some(Rc::clone(orders));
@@ -269,6 +334,9 @@ impl Platform for Bench<'_> {
         if current {
             self.stale = None;
         }
+        self.check_client();
+        self.last = self.card.screen().to_vec();
+        self.sharing = self.engine.as_ref().map_or(0, |e| e.shared().0);
         if let Some(mut script) = self.script.take() {
             script(self, self.waits);
             self.script = Some(script);
@@ -342,7 +410,7 @@ pub fn by_the_processor(s: &mut Session<'_, '_>, size: Size) -> Surface {
 
 pub fn assert_true_image(bench: &Bench<'_>, s: &mut Session<'_, '_>, size: Size, what: &str) {
     let want = by_the_processor(s, size);
-    let (shown, want) = (bench.card.screen(), want.data());
+    let (shown, want) = (&bench.last, want.data());
     let opaque = |p: u32| p | 0xFF00_0000;
     // Hors du bureau, les pixels que l'échelle laisse : une fenêtre qui
     // déborde y continue chez le moteur, le processeur y met le fond.

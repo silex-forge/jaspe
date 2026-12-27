@@ -135,9 +135,10 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
         engine.is_some_and(|e| e.map(number, bytes))
     }
 
-    /// Retire la projection d'une surface, ou toutes.
+    /// Retire la projection d'une surface qui en a une. Faux : rien ne le
+    /// confirme, ou il n'y a plus de moteur à qui le demander.
     pub(crate) fn unmap(&mut self, number: Option<u32>) -> bool {
-        self.platform.engine().is_none_or(|e| e.unmap(number))
+        self.platform.engine().is_some_and(|e| e.unmap(number))
     }
 
     /// [`Exit::pixels`], droit dans la mémoire partagée `to`.
@@ -167,6 +168,8 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
                 let rows = band.len().checked_div(width).unwrap_or(0);
                 next = next.saturating_add(u32::try_from(rows).unwrap_or(0));
             }
+            // Une fenêtre ordinaire, mais ses pixels ne restent pas dans le tas.
+            jaspe_wipe::zero_words(band);
             band.clear();
             good
         };
@@ -203,10 +206,13 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
     }
 
     /// Plus rien au moteur : les projections des surfaces partagées retirées,
-    /// puis le transfert effacé.
-    pub(crate) fn retire(&mut self) {
-        self.unmap(None);
+    /// puis le transfert effacé. `held` : le bureau en tient. Faux : le retrait
+    /// n'est pas confirmé.
+    pub(crate) fn retire(&mut self, held: bool) -> bool {
+        let there = self.platform.engine().is_some();
+        let gone = if there { self.unmap(None) } else { !held };
         self.wipe();
+        gone
     }
 
     /// Montre une image du moteur : c'est le pilote qui juge la ressource. La

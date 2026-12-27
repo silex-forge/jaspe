@@ -10,19 +10,27 @@
 //! - une projection refusée en route est défaite ; une place dont le retrait
 //!   n'est pas confirmé **ne ressert pas** tant qu'il ne l'est pas ;
 //! - on n'y écrit que par [`Shelf::paint`], dont la copie rend
-//!   [`Fault::Reclaimed`] au lieu de mourir. On n'y lit jamais.
+//!   [`Fault::Reclaimed`] au lieu de mourir. On n'y lit jamais ;
+//! - si le noyau ne confirme pas le retrait du relais de faute, on n'y peint
+//!   **plus jamais** ([`Fault::Relay`]).
 //!
 //! Le noyau est derrière [`Kernel`] : rien ici ne dépend de Silex. Tout le
-//! `unsafe` de cette voie est dans le module `copy` et dans [`Shelf::new`],
-//! [`Shelf::paint`].
+//! `unsafe` de cette voie est dans le module `copy`, que rien n'atteint du
+//! dehors, et dans [`Shelf::new`], [`Shelf::paint`].
 //!
 //! La copie gardée vient d'Opale 0.14.0 (`silex/memoire/src/pretee.rs`, MIT OR
 //! Apache-2.0, même auteur), dont c'est le modèle à recopier.
 #![cfg_attr(not(test), no_std)]
 
 mod copy;
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod fault_tests;
+#[cfg(test)]
+mod shelf_tests;
 
-pub use copy::{Copier, Guarded, Stack};
+use copy::{Copier, Guarded};
+
+pub use copy::Stack;
 
 /// Octets d'une page.
 pub const PAGE: u64 = 4096;
@@ -49,7 +57,8 @@ pub unsafe trait Kernel {
     fn unmap(&mut self, va: u64, count: u64) -> Option<u64>;
     /// Ferme `handle`. Reprise par son auteur, elle est déjà morte.
     fn close(&mut self, handle: u64);
-    /// Pose le relais de faute de ce fil, ou le retire (`0, 0`).
+    /// Pose le relais de faute de ce fil, ou le retire (`0, 0`). Faux : rien
+    /// n'est confirmé.
     fn relay(&mut self, entry: u64, stack: u64) -> bool;
     /// Pages qu'un appel de [`Kernel::map`] peut prendre, au plus.
     fn most(&self) -> u64;
@@ -62,7 +71,8 @@ pub enum Fault {
     Unknown,
     /// La zone n'y tient pas, ou des pixels manquent. Rien n'est écrit.
     Bounds,
-    /// Le noyau n'a pas posé le relais. Rien n'est écrit.
+    /// Le noyau n'a pas posé le relais, et rien n'est écrit ; ou il n'a pas
+    /// confirmé son retrait, et plus rien ne le sera.
     Relay,
     /// La mémoire a été reprise : sa projection est à retirer.
     Reclaimed,
@@ -90,11 +100,14 @@ pub struct Shelf {
     base: u64,
     span: u64,
     slots: [Slot; SLOTS],
+    stack: &'static mut Stack,
+    /// Un relais est peut-être resté : on ne peint plus.
+    left: bool,
 }
 
 impl Shelf {
     /// Des places de `span` octets à partir de `base`. Une mémoire en laisse au
-    /// moins une page libre : la garde.
+    /// moins une page libre : la garde. `stack` sert de pile au relais de faute.
     ///
     /// # Safety
     ///
@@ -102,11 +115,13 @@ impl Shelf {
     /// d'autre tant que vit cette valeur : aucune référence de Rust n'en
     /// désigne un seul. `base` et `span` sont des multiples de [`PAGE`].
     #[must_use]
-    pub const unsafe fn new(base: u64, span: u64) -> Self {
+    pub const unsafe fn new(base: u64, span: u64, stack: &'static mut Stack) -> Self {
         Self {
             base,
             span,
             slots: [Slot::Free; SLOTS],
+            stack,
+            left: false,
         }
     }
 
@@ -161,7 +176,7 @@ impl Shelf {
     /// # Errors
     /// [`Fault`].
     pub fn paint(
-        &self,
+        &mut self,
         kernel: &mut impl Kernel,
         number: u32,
         place: (u64, u64),
@@ -175,9 +190,8 @@ impl Shelf {
     ///
     /// # Errors
     /// [`Fault`].
-    #[doc(hidden)]
-    pub fn paint_by<C: Copier>(
-        &self,
+    fn paint_by<C: Copier>(
+        &mut self,
         kernel: &mut impl Kernel,
         number: u32,
         (at, stride): (u64, u64),
@@ -202,9 +216,13 @@ impl Shelf {
         if end.is_none_or(|end| end > bytes) {
             return Err(Fault::Bounds);
         }
+        if self.left {
+            return Err(Fault::Relay);
+        }
         let va = self.va(rank);
-        let mut stack = copy::Stack::new(va, va.saturating_add(bytes));
-        if !kernel.relay(C::entry(), stack.top()) {
+        self.stack.arm(va, va.saturating_add(bytes));
+        if !kernel.relay(C::entry(), self.stack.top()) {
+            self.stack.rest();
             return Err(Fault::Relay);
         }
         let mut to = va.saturating_add(at);
@@ -214,17 +232,19 @@ impl Shelf {
             // SAFETY: la rangée tient dans cette projection, jugée ci-dessus ;
             // `Kernel` la dit inscriptible, `Shelf::new` que rien d'autre ne
             // la désigne. Le relais vient d'être posé pour cette pile.
-            if !unsafe { C::copy(there, row, &mut stack) } {
+            if !unsafe { C::copy(there, row, self.stack) } {
                 // Le noyau l'a retiré en s'en servant.
+                self.stack.rest();
                 return Err(Fault::Reclaimed);
             }
             to = to.saturating_add(stride);
         }
         C::fence();
-        // Refusé, il n'agirait qu'une fois, et arrêterait le processus : le
-        // relais ne reprend que la copie.
-        kernel.relay(0, 0);
-        Ok(())
+        self.stack.rest();
+        // Resté, il n'agirait qu'une fois, et arrêterait le processus comme
+        // sans lui : sa pile vit toujours, et n'a plus rien à rattraper.
+        self.left = !kernel.relay(0, 0);
+        if self.left { Err(Fault::Relay) } else { Ok(()) }
     }
 
     /// Retire la mémoire de la surface `number`. Faux : le noyau ne l'a pas

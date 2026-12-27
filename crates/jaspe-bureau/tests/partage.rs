@@ -13,7 +13,7 @@ use std::rc::Rc;
 use common::{Bench, setup_for};
 use jaspe_bureau::fake::{MemoryFiles, MemoryKeys, SAMPLE_RECOVERY};
 use jaspe_bureau::{Services, Session};
-use jaspe_desktop::{DeviceEvent, EngineNews, Exposure, Platform, Request, Screen, Time};
+use jaspe_desktop::{DeviceEvent, EngineNews, Platform, Request, Screen, Time};
 use jaspe_geom::Size;
 use jaspe_gpu::Card;
 use jaspe_gpu::engine::{Engine, OP_SHARE, OP_SURFACE};
@@ -34,6 +34,8 @@ const SECURITY: usize = jaspe_bureau::UNLOCK + 2;
 
 type Desk = Session<'static, 'static>;
 
+type Act = fn(&mut Bench);
+
 /// Les pilotes d'essai, une carte et un moteur qui sait partager.
 struct Accelerated<'b> {
     bench: &'b mut Bench,
@@ -41,6 +43,11 @@ struct Accelerated<'b> {
     engine: FakeEngine,
     turns: u32,
     news: Vec<EngineNews>,
+    /// À ce tour, ces événements.
+    at: Option<(usize, Act)>,
+    /// À la fin de chaque tour : surfaces partagées, projections, et si le
+    /// moteur a l'écran.
+    seen: Vec<(usize, usize, bool)>,
 }
 
 impl<'b> Accelerated<'b> {
@@ -53,6 +60,8 @@ impl<'b> Accelerated<'b> {
             engine,
             turns: 40,
             news: Vec::new(),
+            at: None,
+            seen: Vec::new(),
         }
     }
 }
@@ -74,6 +83,12 @@ impl Platform for Accelerated<'_> {
         self.bench.time.now += 50;
         self.engine.offers().borrow_mut().now = self.bench.time.now;
         self.card.follow_engine();
+        let (shared, _) = self.engine.shared();
+        let seen = (shared, self.engine.mapped(), self.card.shows_engine());
+        self.seen.push(seen);
+        if let Some((_, act)) = self.at.filter(|(turn, _)| *turn == self.seen.len()) {
+            act(self.bench);
+        }
         self.turns -= 1;
         self.turns > 0
     }
@@ -180,17 +195,36 @@ fn no_protected_surface_is_ever_shared() {
         assert_eq!(engine.asked(OP_SURFACE), 0, "{what} : rien n'est confié");
         assert_eq!((engine.mapped(), engine.shared()), (0, (0, 0)), "{what}");
     }
-    // Rien de tel à l'écran : Notes est partagée, et déclarée telle.
-    let (mut s, mut bench) = desk(opened());
-    turns(&mut s, &mut bench);
-    let mut on = Accelerated::new(&mut bench);
-    s.run(&mut on).unwrap();
-    assert!(on.engine.shared().1 > 0 && on.card.shows_engine());
-    assert_eq!(on.news, []);
-    // La même, protégée le temps d'un secret : plus rien.
-    let id = s.desktop().seat().stack().focused().unwrap();
-    s.desktop_mut().set_exposure(id, Exposure::Protected);
-    let mut on = Accelerated::new(&mut bench);
-    s.run(&mut on).unwrap();
-    assert_eq!(on.engine.asked(OP_SHARE), 0, "une fenêtre qui se protège");
+}
+
+/// Notes est partagée ; puis quelque chose de protégé paraît, **la même boucle,
+/// la même plateforme, le même moteur** : la mémoire est rendue et tout est
+/// oublié, avant que le bureau ne finisse. Rien n'est repartagé tant que cela
+/// dure.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt le refus de partager une surface protégée"
+)]
+fn what_becomes_protected_takes_back_what_was_shared() {
+    let cases: [(&str, Act); 2] = [
+        ("l'arrêt demandé", |b| b.chord(&[0xE3, 0xE1], 0x04)),
+        ("le verrouillage", |b| b.chord(&[0xE3], 0x0F)),
+    ];
+    for (what, protect) in cases {
+        let (mut s, mut bench) = desk(MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY));
+        turns(&mut s, &mut bench);
+        let mut on = Accelerated::new(&mut bench);
+        on.turns = 80;
+        on.at = Some((40, protect));
+        s.run(&mut on).unwrap();
+        let shared: Vec<usize> = on.seen.iter().map(|seen| seen.0).collect();
+        assert!(shared[30..40].iter().all(|n| *n > 0), "{what} : {shared:?}");
+        assert!(
+            on.seen[41..].iter().all(|seen| *seen == (0, 0, false)),
+            "{what} : {:?}",
+            on.seen
+        );
+        assert_eq!(on.news, [], "{what}");
+    }
 }

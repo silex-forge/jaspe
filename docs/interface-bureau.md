@@ -523,21 +523,27 @@ Le processeur dessine le bureau par défaut. Si la plateforme donne un moteur (`
 
 ## Les surfaces partagées (0.88.0)
 
-Avec un moteur qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau peint les zones changées d'une fenêtre directement là où la carte les lit, puis dit lesquelles (`OP_DAMAGE`). Plus de tranches de 1 Mio : le défilement d'une fenêtre agrandie reste au moteur, au lieu de repasser au processeur. Essayé ici avec un faux moteur et un faux noyau seulement.
+Avec un moteur qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau peint les zones changées d'une fenêtre directement là où la carte les lit, puis dit lesquelles (`OP_DAMAGE`). Le défilement d'une fenêtre agrandie reste au moteur, au lieu de repasser au processeur. Ce qui n'est pas partagé se copie toujours, par tranches de 1 Mio au plus. Essayé ici avec un faux moteur et un faux noyau seulement.
 
 **Demandé, jamais supposé.** La plateforme dit si elle sait projeter (`Engine::shares`, faux par défaut). `OP_SHARE` refusé, issue inexacte, mémoire absente ou trop petite, projection manquée, moteur plus ancien : la surface est copiée comme avant, et plus rien n'est demandé jusqu'à la prochaine ouverture. La taille des tampons se déduit de celle de la surface : une issue qui en dit une autre est refusée.
 
-**Quoi.** Les plus grandes fenêtres visibles, huit au plus, chacune d'au moins 256 Kio, dans les 192 Mio de la carte moins trois écrans. En 3 840 × 2 160, une seule fenêtre plein écran. Une fenêtre entièrement recouverte ou réduite rend ses tampons (`OP_UNSHARE`), toujours avant qu'une autre en demande.
+**Quoi.** Les plus grandes fenêtres visibles, quatre au plus, chacune d'au moins 256 Kio, dans les 192 Mio de la carte moins trois écrans. En 3 840 × 2 160, une seule fenêtre plein écran. Une fenêtre réduite, ou recouverte par une ou plusieurs autres ensemble, rend ses tampons (`OP_UNSHARE`), toujours avant qu'une autre en demande. Le choix est revu à chaque image ; quand il change, cette image-là est au processeur.
 
-**Deux tampons.** Le bureau peint l'un, demande l'image, puis passe à l'autre. Seules les zones dites y sont justes, le moteur ne lit qu'elles. On n'y relit jamais rien.
+**Deux tampons.** Le bureau peint l'un, demande l'image, puis passe à l'autre une fois l'image rendue. Seules les zones dites y sont justes, le moteur ne lit qu'elles. On n'y relit jamais rien.
 
-**Une fenêtre protégée n'est jamais partagée.** `Desktop::may_share` est seul à en décider : une fenêtre, déclarée `Exposure::Shareable`, d'un bureau dont rien n'est protégé (`may_leave`). Il est demandé avant de partager et avant chaque peinture. Fond, panneau, lanceur, sélecteur : créés avec le drapeau `PROTEGEE`, jamais partagés. `crates/jaspe-bureau/tests/partage.rs` parcourt les surfaces protégées.
+**Un seul instant par image.** Tout ce qui a changé dans les fenêtres partagées est peint d'un seul geste, au tour où l'écran est décrit, avant qu'une application ne redessine. Les zones se disent ensuite, sur plusieurs tours s'il le faut. Quand l'écran est au processeur, rien n'y est peint : les dégâts s'accumulent. Les fenêtres copiées gardent la conduite de la 0.84.0.
+
+**Quatre zones par image, toutes fenêtres confondues.** Au-delà, une seule couvre toutes celles d'une fenêtre : deux petits dégâts éloignés peuvent donc en repeindre un grand morceau. Le moteur en garde 64 en attente. S'il en refuse une, la surface est refaite et repartagée ; au second refus sans image entre les deux, tout se copie.
+
+**Une fenêtre protégée n'est jamais partagée.** `Desktop::may_share` est seul à en décider : une fenêtre, déclarée `Exposure::Shareable`, d'un bureau dont rien n'est protégé (`may_leave`). Il est demandé avant de partager et avant chaque peinture. Dans une séance, ce que l'application déclare fait foi : c'est redit à chaque tour, par-dessus ce que quiconque aurait écrit. Fond, panneau, lanceur, sélecteur ne sont jamais partagés, et portent le drapeau `PROTEGEE` tant que le partage est en marche. `crates/jaspe-bureau/tests/partage.rs` parcourt les surfaces protégées, dont une qui le devient en pleine séance.
 
 **Au verrouillage**, et à tout arrêt : les projections sont retirées, l'oubli demandé sans être attendu, puis le processeur présente l'écran. Le reste de `Accel::stop` est inchangé, borne de 5 s comprise.
 
-**Mémoire reprise pendant qu'on y peint** (moteur mort) : l'écriture fautive rend un refus au lieu de tuer le bureau, la projection est retirée, le processeur garde l'écran. Cette copie et tout le `unsafe` de cette voie sont dans `jaspe-lent`. Une place dont le retrait n'est pas confirmé ne ressert pas.
+**Un retrait qui n'est pas confirmé n'est jamais tenu pour fait.** Le bureau ne peint plus rien dans la mémoire prêtée, ne se sert plus du moteur jusqu'à son prochain démarrage, et le dit (`EngineFault::Held`, une fois). L'arrêt garde son ordre. La place ne ressert pas.
 
-**Mesure** : `cargo run --release -p jaspe-mesure-peinture --bin partage`. Un cran de molette dans un terminal agrandi, jusqu'à l'image du moteur, avec un moteur simulé qui dessine en un temps nul (médiane de 60 images) : 16 à 21 ms au lieu de 24 à 43 en 3 840 × 2 160 selon les passages, 3 appels au lieu de 60, et aucun pixel dessiné par le processeur au lieu de l'écran entier. En 1 360 × 768, la durée ne change pas nettement ; 3 appels au lieu de 10. Le simulacre ne compte ni le noyau ni la carte.
+**Mémoire reprise pendant qu'on y peint** (moteur mort) : l'écriture fautive rend un refus au lieu de tuer le bureau, la projection est retirée aussitôt, les fenêtres se copient jusqu'à la prochaine séance, et c'est dit (`EngineNews::Unshared`). Si le noyau ne confirme pas le retrait du relais de faute, `jaspe-lent` ne peint plus jamais ; ce relais désigne une pile qui vit autant que le processus et n'a plus rien à rattraper. Cette copie et tout le `unsafe` de cette voie sont dans `jaspe-lent`.
+
+**Mesure** : `cargo run --release -p jaspe-mesure-peinture --bin partage`. Un cran de molette dans un terminal agrandi, jusqu'à l'image du moteur, avec un moteur simulé (médianes de 60 images, trois passages) : 25 à 27 ms peinte en place contre 42 à 44 copiée en 3 840 × 2 160, 3 appels au lieu de 60, et aucun pixel présenté par le chemin du processeur au lieu de l'écran entier. En 1 360 × 768, 2,4 à 3,0 ms contre 3,3 à 4,2 ; 3 appels au lieu de 10. Le processeur compose toujours chaque fenêtre et en écrit les pixels. Le simulacre lit ce que le bureau lui copie, mais accepte les zones dites sans les lire ; il dessine en un temps nul, et ne compte ni le noyau ni la carte.
 
 ## Reconnaître le système (0.76.0)
 

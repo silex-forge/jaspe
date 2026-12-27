@@ -130,11 +130,22 @@ pub struct FakeEngine {
     owed: Option<u32>,
     /// Zones dites, pas encore dessinées : surface, tampon, zone.
     said: Vec<(u32, u32, Rect)>,
-    /// Tampons lus par la dernière image : plus sévère que le protocole, qui
-    /// les rend à sa bonne issue.
+    /// Tampons que lit l'image demandée, jusqu'à ce que sa bonne issue soit lue.
     reading: Vec<(u32, u32)>,
+    /// L'issue en cours est celle d'une image.
+    drawing: bool,
+    /// Ceux qu'a lus la dernière image, même finie.
+    read: Vec<(u32, u32)>,
     /// Peintures dans un tampon que la carte lisait.
     torn: u32,
+    /// Peintures dans un tampon que la dernière image a lu.
+    reused: u32,
+    /// Peintures reçues, bonnes ou non.
+    paints: u32,
+    /// Millisecondes que prend chacune.
+    brush: u64,
+    /// Le noyau ne confirme plus aucun retrait.
+    stuck: bool,
     /// Surfaces partagées à la fois, au plus haut.
     most: usize,
 }
@@ -194,7 +205,13 @@ impl FakeEngine {
             owed: None,
             said: Vec::new(),
             reading: Vec::new(),
+            drawing: false,
+            read: Vec::new(),
             torn: 0,
+            reused: 0,
+            paints: 0,
+            brush: 0,
+            stuck: false,
             most: 0,
         }
     }
@@ -213,6 +230,16 @@ impl FakeEngine {
     /// La plateforme refuse désormais de projeter.
     pub const fn unmappable(&mut self) {
         self.unmappable = true;
+    }
+
+    /// Le noyau ne confirme plus le retrait d'une projection.
+    pub const fn stuck(&mut self) {
+        self.stuck = true;
+    }
+
+    /// Chaque peinture en place prend `ms` millisecondes.
+    pub const fn brush(&mut self, ms: u64) {
+        self.brush = ms;
     }
 
     /// Il reprend toutes les mémoires prêtées, sans prévenir.
@@ -234,10 +261,24 @@ impl FakeEngine {
         self.lent_out.values().filter(|l| l.mapped).count()
     }
 
-    /// Peintures dans un tampon que la dernière image a lu.
+    /// Peintures dans un tampon que la carte lisait : l'image demandée, son
+    /// issue pas encore lue. Le protocole l'interdit.
     #[must_use]
     pub const fn torn(&self) -> u32 {
         self.torn
+    }
+
+    /// Peintures dans un tampon que la dernière image a lu, même finie. Le
+    /// protocole le permet ; Jaspe alterne, et n'en fait aucune.
+    #[must_use]
+    pub const fn reused(&self) -> u32 {
+        self.reused
+    }
+
+    /// Peintures reçues.
+    #[must_use]
+    pub const fn paints(&self) -> u32 {
+        self.paints
     }
 
     /// Propriétaires des surfaces protégées, et des autres.
@@ -546,11 +587,17 @@ impl FakeEngine {
         [STATUS_OK, 0, 0, 0]
     }
 
-    /// La carte prend les zones dites, et rien d'autre.
-    fn take_said(&mut self) {
-        self.reading.clear();
-        for (number, buffer, zone) in core::mem::take(&mut self.said) {
-            self.reading.push((number, buffer));
+    /// La carte prend les zones dites de cette surface, ou de toutes, et rien
+    /// d'autre. Rend les tampons lus.
+    fn take_said(&mut self, only: Option<u32>) -> Vec<(u32, u32)> {
+        let mut read = Vec::new();
+        let (said, others) = core::mem::take(&mut self.said)
+            .into_iter()
+            .partition(|(n, ..)| only.is_none_or(|o| o == *n));
+        self.said = others;
+        let said: Vec<_> = said;
+        for (number, buffer, zone) in said {
+            read.push((number, buffer));
             let (Some(lent), Some(surface)) =
                 (self.lent_out.get(&number), self.surfaces.get_mut(&number))
             else {
@@ -565,11 +612,12 @@ impl FakeEngine {
                 }
             }
         }
+        read
     }
 
     fn unshare(&mut self, number: u32) -> [u64; 4] {
         // Les zones déjà dites sont prises d'abord.
-        self.take_said();
+        self.take_said(Some(number));
         match self.surfaces.get_mut(&number) {
             None => BAD(4),
             Some(s) if !s.shared => BAD(REASON_SHARED),
@@ -664,7 +712,9 @@ impl FakeEngine {
             return [STATUS_BUSY, 0, 0, 0];
         };
         self.fresh = false;
-        self.take_said();
+        self.reading = self.take_said(None);
+        self.read.clone_from(&self.reading);
+        self.drawing = true;
         self.generation += 1;
         self.out.push((resource, self.generation));
         let image = self.compose();
@@ -815,6 +865,10 @@ impl Engine for FakeEngine {
         }
         // La mémoire ne vient qu'avec la première lecture.
         self.arrived = self.owed.take().or(self.arrived);
+        if core::mem::take(&mut self.drawing) {
+            // Bonne et lue : ses tampons sont rendus.
+            self.reading.clear();
+        }
         // Relisible tant qu'aucune autre demande n'est prise.
         Ok(Some(self.outcome.unwrap_or(BAD(0))))
     }
@@ -852,10 +906,20 @@ impl Engine for FakeEngine {
     }
 
     fn paint(&mut self, number: u32, at: u64, stride: u32, width: usize, pixels: &[u32]) -> bool {
+        self.paints += 1;
+        self.offers.borrow_mut().clock += self.brush;
         let Some(lent) = self.lent_out.get_mut(&number).filter(|l| l.mapped) else {
             return false;
         };
-        if lent.revoked {
+        // Les bornes du produit (`jaspe-lent`) : tout ou rien.
+        let line = width as u64 * 4;
+        let whole = width != 0 && !pixels.is_empty() && pixels.len().is_multiple_of(width);
+        let placed = at.is_multiple_of(4) && stride.is_multiple_of(4) && u64::from(stride) >= line;
+        let end = (pixels.len() as u64 * 4)
+            .checked_div(line)
+            .and_then(|rows| rows.checked_sub(1)?.checked_mul(stride.into()))
+            .and_then(|b| b.checked_add(line)?.checked_add(at));
+        if lent.revoked || !whole || !placed || end.is_none_or(|end| end > lent.place.bytes()) {
             return false;
         }
         // Mort, il ne lit plus rien, mais sa mémoire est encore là.
@@ -863,6 +927,9 @@ impl Engine for FakeEngine {
         let buffer = u32::try_from(at / lent.place.step).unwrap_or(BUFFERS);
         if self.reading.contains(&(number, buffer)) {
             self.torn += 1;
+        }
+        if self.read.contains(&(number, buffer)) {
+            self.reused += 1;
         }
         let word = |v: u64| usize::try_from(v / 4).unwrap_or(usize::MAX);
         for (row, line) in pixels.chunks_exact(width).enumerate() {
@@ -874,6 +941,11 @@ impl Engine for FakeEngine {
 
     fn unmap(&mut self, number: Option<u32>) -> bool {
         self.arrived = None;
+        if self.stuck {
+            // Rien n'est tenu pour cette surface : rien à retirer.
+            let held = |n: &u32| self.lent_out.get(n).is_some_and(|l| l.mapped);
+            return number.map_or(self.mapped() == 0, |n| !held(&n));
+        }
         let held = self.lent_out.iter_mut();
         for (_, lent) in held.filter(|(n, l)| l.mapped && number.is_none_or(|w| w == **n)) {
             lent.mapped = false;

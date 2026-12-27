@@ -3,10 +3,11 @@
 //! molette), dessinée par la carte : ses pixels copiés, puis peints en place.
 //!
 //! Compté : du cran de molette à l'image du moteur montrée, attentes du bureau
-//! comprises, et les pixels que le processeur a dû dessiner lui-même entre-temps.
+//! comprises, et les pixels présentés par le chemin du processeur entre-temps.
+//! Dans les deux cas, le processeur compose la fenêtre et en écrit les pixels.
 //! Le moteur est ici un simulacre : il recopie le transfert comme Opale le
-//! fait, dessine en un temps nul, et ne compte ni les appels du noyau ni la
-//! carte. Les durées réelles se mesurent sur Silex.
+//! fait, accepte les zones dites sans les lire, dessine en un temps nul, et ne
+//! compte ni les appels du noyau ni la carte. Les durées réelles se mesurent sur Silex.
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -394,7 +395,7 @@ fn main() {
             let mut took = core::mem::take(&mut machine.took);
             took.sort_unstable();
             println!(
-                "  {name:<16} {:>8.2} ms  {:>8.2} ms  {:>3} appels  {:>9} px par le processeur",
+                "  {name:<16} {:>8.2} ms  {:>8.2} ms  {:>3} appels  {:>9} px présentés par le processeur",
                 took[IMAGES / 2].as_secs_f64() * 1e3,
                 took[IMAGES * 9 / 10].as_secs_f64() * 1e3,
                 (machine.engine.calls - machine.calls) as usize / IMAGES,

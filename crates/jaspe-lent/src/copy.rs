@@ -1,22 +1,51 @@
 //! La copie gardée : une faute d'écriture **dans la projection** y revient par
 //! un refus ; toute autre arrête le processus, comme sans elle.
+//!
+//! Rien d'ici ne sort de la crate : seul [`crate::Shelf`] copie, une fois la
+//! place jugée. **Pourquoi de l'assembleur** : pas pour aller vite. Le noyau
+//! fait reprendre le fil au relais, qui doit savoir à quelle instruction la
+//! copie s'est arrêtée et quels registres rendre ; Rust ne le dit d'aucune
+//! boucle.
 
-/// La pile du relais. La copie y range la sienne, au mot où le noyau fait
-/// commencer le relais (huit octets sous un multiple de seize) ; au-dessus, la
-/// première adresse de la projection, et celle qui la suit.
+use core::sync::atomic::{Ordering, compiler_fence};
+
+/// La pile du relais de faute. La copie y range la sienne, au mot où le noyau
+/// fait commencer le relais (huit octets sous un multiple de seize) ;
+/// au-dessus, la première adresse de la projection qu'on peint, et celle qui la
+/// suit : les mêmes, donc rien à rattraper, hors d'une peinture.
+///
+/// Elle vit autant que le processus : un relais que le noyau n'aurait pas
+/// retiré désigne toujours une pile, et n'y trouve rien à rattraper.
 #[derive(Debug)]
 #[repr(C, align(16))]
 pub struct Stack([u64; 4]);
 
+impl Default for Stack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Stack {
-    /// Pour une projection qui va de l'adresse `from` à `until`, exclue.
+    /// Une pile au repos.
     #[must_use]
-    pub const fn new(from: u64, until: u64) -> Self {
-        Self([0, 0, from, until])
+    pub const fn new() -> Self {
+        Self([0; 4])
+    }
+
+    /// On va peindre de l'adresse `from` à `until`, exclue.
+    pub(crate) fn arm(&mut self, from: u64, until: u64) {
+        self.0 = [0, 0, from, until];
+        compiler_fence(Ordering::SeqCst);
+    }
+
+    /// Plus aucune faute n'est à rattraper.
+    pub(crate) fn rest(&mut self) {
+        self.arm(0, 0);
     }
 
     /// Le haut de la pile à donner au noyau.
-    pub fn top(&mut self) -> u64 {
+    pub(crate) fn top(&mut self) -> u64 {
         (&raw mut self.0)
             .cast::<u64>()
             .wrapping_add(2)
@@ -33,8 +62,9 @@ impl Stack {
 ///
 /// # Safety
 ///
-/// [`Copier::copy`] n'écrit que les `row.len()` pixels à `to`.
-pub unsafe trait Copier {
+/// [`Copier::copy`] n'écrit que les `row.len()` pixels à `to` ; aucun si la
+/// rangée est vide.
+pub(crate) unsafe trait Copier {
     /// L'entrée du relais.
     fn entry() -> u64;
     /// Copie `row` à `to` ; faux si une faute l'a arrêtée.
@@ -51,7 +81,7 @@ pub unsafe trait Copier {
 
 /// La copie du produit, en assembleur : elle seule sait où une faute l'arrête.
 #[derive(Clone, Copy, Debug)]
-pub struct Guarded;
+pub(crate) struct Guarded;
 
 core::arch::global_asm!(
     ".pushsection .text.jaspe_lent, \"ax\", @progbits",
@@ -66,6 +96,8 @@ core::arch::global_asm!(
     "push r14",
     "push r15",
     "mov [rcx], rsp",
+    "test rdx, rdx",
+    "jz 4f",
     // Un pixel seul jusqu'à huit octets, puis deux à la fois.
     "test dil, 4",
     "jz 2f",

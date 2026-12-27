@@ -296,6 +296,8 @@
 2 jaspe-charts --test=bricks the_newest_value_is_at_the_right_edge_and_short_series_start_late
 7 jaspe-charts --test=bricks trends_arrows_and_text_line_up
 0 jaspe-desktop --doc 
+8 jaspe-desktop --lib accel::tests::several_layers_hide_a_window_together
+2 jaspe-desktop --lib accel::tests::the_zones_of_a_shared_surface_are_few
 55 jaspe-desktop --test=curseur no_pointer_no_hardware_cursor
 114 jaspe-desktop --test=desktop a_protected_window_has_no_preview
 130 jaspe-desktop --test=desktop a_shareable_window_has_a_preview
@@ -400,6 +402,7 @@
 1 jaspe-gpu --test=engine an_older_engine_refuses_the_flag
 1 jaspe-gpu --test=engine every_ask_has_its_own_refusals
 1 jaspe-gpu --test=engine every_ask_has_the_words_of_the_protocol
+2 jaspe-gpu --test=engine giving_one_surface_back_leaves_the_zones_of_the_others
 2 jaspe-gpu --test=engine the_place_of_shared_pixels_is_deduced_from_the_size
 1 jaspe-gpu --test=engine what_an_opening_announces_is_bounded
 1 jaspe-gpu --test=engine what_the_engine_says_is_judged
@@ -509,11 +512,12 @@
 1 jaspe-layout --test=shed a_root_can_take_its_natural_size
 5 jaspe-layout --test=shed shedding_follows_the_width_and_matches_a_fresh_tree
 0 jaspe-lent --doc 
-3 jaspe-lent --test=shelf a_memory_is_taken_painted_and_given_back
-2 jaspe-lent --test=shelf a_place_not_confirmed_empty_is_not_used_again
-4 jaspe-lent --test=shelf a_refused_memory_leaves_nothing
-2 jaspe-lent --test=shelf places_are_bounded
-2 jaspe-lent --test=shelf what_does_not_fit_writes_nothing_and_asks_for_no_relay
+3 jaspe-lent --lib shelf_tests::a_memory_is_taken_painted_and_given_back
+2 jaspe-lent --lib shelf_tests::a_place_not_confirmed_empty_is_not_used_again
+4 jaspe-lent --lib shelf_tests::a_refused_memory_leaves_nothing
+3 jaspe-lent --lib shelf_tests::a_relay_that_may_have_stayed_ends_all_painting
+2 jaspe-lent --lib shelf_tests::places_are_bounded
+2 jaspe-lent --lib shelf_tests::what_does_not_fit_writes_nothing_and_asks_for_no_relay
 0 jaspe-raster --doc 
 1 jaspe-raster --test=canvas a_canvas_starts_at_scale_one_and_a_surface_gives_its_own
 1 jaspe-raster --test=canvas a_scaled_canvas_leaves_pixel_operations_alone

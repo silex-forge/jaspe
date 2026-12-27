@@ -1,9 +1,29 @@
 //! Les mémoires prêtées : ce qui est pris, refusé, peint et retiré. Un faux
 //! noyau dit ce qui est projeté ; la copie est ici en Rust, pour Miri (celle
-//! du produit : `tests/fault.rs`).
+//! du produit : `fault_tests.rs`).
 #![allow(clippy::cast_possible_truncation)]
 
-use jaspe_lent::{Copier, Fault, Kernel, PAGE, SLOTS, Shelf, Stack};
+use std::boxed::Box;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicPtr;
+use std::vec::Vec;
+
+use crate::copy::Copier;
+use crate::{Fault, Kernel, PAGE, SLOTS, Shelf, Stack};
+
+/// Sous la pile, de la place pour le signal de l'hôte : une faute du relais y
+/// range son contexte. Le noyau de Silex a sa propre pile.
+#[repr(C, align(16))]
+struct Roomy([u8; 64 << 10], Stack);
+
+/// Une pile qui vit autant que le processus, comme celle du produit.
+pub fn stack() -> &'static mut Stack {
+    static KEPT: Mutex<Vec<AtomicPtr<Roomy>>> = Mutex::new(Vec::new());
+    let roomy = Box::into_raw(Box::new(Roomy([0; 64 << 10], Stack::new())));
+    KEPT.lock().unwrap().push(AtomicPtr::new(roomy));
+    // SAFETY: neuve, jamais rendue, donnée une seule fois.
+    unsafe { &mut (*roomy).1 }
+}
 
 /// Pages d'une place, garde comprise.
 const SPAN: u64 = 4 * PAGE;
@@ -46,6 +66,8 @@ struct Fake {
     /// Appels de projection acceptés avant un refus.
     maps: u32,
     relays_set: bool,
+    /// Il ne confirme pas le retrait du relais.
+    keeps: bool,
 }
 
 impl Fake {
@@ -54,7 +76,7 @@ impl Fake {
         let base = memory.as_mut_ptr().expose_provenance() as u64;
         // SAFETY: ces pages ne sont touchées, tant que vit l'étagère, que par
         // elle et par des lectures brutes.
-        let shelf = unsafe { Shelf::new(base, SPAN) };
+        let shelf = unsafe { Shelf::new(base, SPAN, stack()) };
         let mapped = vec![false; memory.len()];
         let fake = Self {
             memory,
@@ -67,6 +89,7 @@ impl Fake {
             pace: Some(2),
             maps: u32::MAX,
             relays_set: true,
+            keeps: false,
         };
         (fake, shelf)
     }
@@ -118,7 +141,7 @@ unsafe impl Kernel for Fake {
     }
     fn relay(&mut self, entry: u64, stack: u64) -> bool {
         self.relays.push((entry, stack));
-        self.relays_set
+        self.relays_set && !(self.keeps && entry == 0)
     }
     fn most(&self) -> u64 {
         self.most
@@ -249,4 +272,27 @@ fn what_does_not_fit_writes_nothing_and_asks_for_no_relay() {
         .paint_by::<Plain>(&mut k, 1, (PAGE - 8, 64), 2, &pixels[..2])
         .unwrap();
     assert_eq!(k.pixel(0, 1023), 7);
+}
+
+/// Le relais peut-être resté : la peinture n'est pas dite faite, et il n'y en a
+/// plus d'autre, même si le noyau se reprend. Rendre, lui, marche toujours.
+#[test]
+fn a_relay_that_may_have_stayed_ends_all_painting() {
+    let (mut k, mut shelf) = Fake::new();
+    assert!(shelf.take(&mut k, 1, 10, PAGE) && shelf.take(&mut k, 2, 20, PAGE));
+    k.keeps = true;
+    let painted = shelf.paint_by::<Plain>(&mut k, 1, (0, 64), 1, &[7]);
+    assert_eq!(painted, Err(Fault::Relay));
+    k.keeps = false;
+    let relays = k.relays.len();
+    for number in [1, 2] {
+        let again = shelf.paint_by::<Plain>(&mut k, number, (64, 64), 1, &[8]);
+        assert_eq!(again, Err(Fault::Relay));
+    }
+    assert_eq!(
+        (k.relays.len(), k.pixel(0, 16), k.pixel(1, 16)),
+        (relays, 0, 0)
+    );
+    assert!(shelf.clear(&mut k));
+    assert_eq!(k.count(), 0);
 }

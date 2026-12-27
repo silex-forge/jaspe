@@ -586,6 +586,9 @@ pub enum EngineFault {
     /// Pas d'accélération sur cette machine, ou une mémoire de transfert que
     /// le protocole ne permet pas.
     Unsupported,
+    /// Une mémoire du moteur projetée chez le bureau, dont le retrait n'est pas
+    /// confirmé : plus rien n'y est peint, mais elle est peut-être encore là.
+    Held,
 }
 
 /// Ce qui arrive au moteur de rendu ([`Platform::engine_news`]).
@@ -599,6 +602,10 @@ pub enum EngineNews {
     /// Un doute sur ce que le moteur garde du bureau : plus rien ne lui est
     /// confié avant le prochain démarrage du bureau. Pourquoi.
     Condemned(EngineFault),
+    /// Une peinture dans la mémoire du moteur n'a pas eu lieu (reprise, ou le
+    /// noyau n'y veille plus) : les fenêtres se copient, jusqu'à la prochaine
+    /// séance.
+    Unshared,
 }
 
 /// Où en est le moteur de rendu ([`Shell::engine`]).

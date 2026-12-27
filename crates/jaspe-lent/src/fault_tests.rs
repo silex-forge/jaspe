@@ -2,13 +2,14 @@
 //! revient au lieu d'arrêter le processus. Un signal joue le noyau de Silex :
 //! il fait reprendre le fil à l'entrée donnée, sur la pile donnée, `rdi`
 //! l'adresse, `rsi` l'instruction, tous les autres registres brouillés.
-#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #![allow(clippy::cast_possible_truncation)]
 
 use std::cell::Cell;
 use std::ffi::c_void;
 
-use jaspe_lent::{Copier, Fault, Guarded, Kernel, PAGE, SLOTS, Shelf, Stack};
+use crate::copy::{Copier, Guarded};
+use crate::shelf_tests::stack;
+use crate::{Fault, Kernel, PAGE, SLOTS, Shelf};
 
 #[repr(C)]
 struct Action {
@@ -55,6 +56,29 @@ extern "C" fn kernel(_: i32, info: *mut c_void, context: *mut u64) {
 
 struct Host;
 
+/// Un noyau qui ne retire pas le relais.
+struct Keeper;
+
+// SAFETY: celle de `Host`, le relais restant posé.
+unsafe impl Kernel for Keeper {
+    fn bytes(&mut self, handle: u64) -> Option<u64> {
+        Host.bytes(handle)
+    }
+    fn map(&mut self, handle: u64, va: u64, first: u64, count: u64) -> bool {
+        Host.map(handle, va, first, count)
+    }
+    fn unmap(&mut self, va: u64, count: u64) -> Option<u64> {
+        Host.unmap(va, count)
+    }
+    fn close(&mut self, _: u64) {}
+    fn relay(&mut self, entry: u64, stack: u64) -> bool {
+        entry != 0 && Host.relay(entry, stack)
+    }
+    fn most(&self) -> u64 {
+        u64::MAX
+    }
+}
+
 // SAFETY: la réserve de `shelf` est projetée en entier, et le signal ci-dessus
 // tient la promesse du relais.
 unsafe impl Kernel for Host {
@@ -94,7 +118,7 @@ fn shelf() -> (Shelf, *mut u8) {
     let base = unsafe { mmap(core::ptr::null_mut(), len, 3, 0x22, -1, 0) };
     assert!(!base.is_null() && base.addr() != usize::MAX);
     // SAFETY: la projection ci-dessus, que rien d'autre ne désigne.
-    let mut shelf = unsafe { Shelf::new(base.expose_provenance() as u64, SPAN) };
+    let mut shelf = unsafe { Shelf::new(base.expose_provenance() as u64, SPAN, stack()) };
     assert!(shelf.take(&mut Host, 1, 10, 2 * PAGE));
     (shelf, base)
 }
@@ -102,11 +126,11 @@ fn shelf() -> (Shelf, *mut u8) {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "assembleur, mmap et signal ; sur l'hôte ; sous Miri, tests/shelf.rs passe par le même chemin avec une copie en Rust"
+    ignore = "assembleur, mmap et signal ; sur l'hôte ; sous Miri, shelf_tests.rs passe par le même chemin avec une copie en Rust"
 )]
 fn every_width_and_place_lands_exactly() {
     let source: Vec<u32> = (1..=64).collect();
-    let (shelf, base) = shelf();
+    let (mut shelf, base) = shelf();
     for x in 0..5_usize {
         for width in 1..9 {
             for rows in 1..4 {
@@ -131,10 +155,10 @@ fn every_width_and_place_lands_exactly() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "assembleur, mmap et signal ; sur l'hôte ; sous Miri, tests/shelf.rs passe par le même chemin avec une copie en Rust"
+    ignore = "assembleur, mmap et signal ; sur l'hôte ; sous Miri, shelf_tests.rs passe par le même chemin avec une copie en Rust"
 )]
 fn a_memory_taken_back_under_the_copy_is_a_refusal() {
-    let (shelf, base) = shelf();
+    let (mut shelf, base) = shelf();
     // La seconde page est reprise.
     // SAFETY: la nôtre.
     assert_eq!(unsafe { mprotect(base.add(4096), 4096, 0) }, 0);
@@ -161,17 +185,17 @@ fn a_memory_taken_back_under_the_copy_is_a_refusal() {
 #[test]
 #[cfg_attr(
     miri,
-    ignore = "assembleur, mmap et signal ; sur l'hôte ; sous Miri, tests/shelf.rs passe par le même chemin avec une copie en Rust"
+    ignore = "assembleur, mmap et signal ; sur l'hôte ; sous Miri, shelf_tests.rs passe par le même chemin avec une copie en Rust"
 )]
 fn a_fault_elsewhere_still_kills() {
     const CHILD: &str = "JASPE_LENT_CHILD";
     let Ok(case) = std::env::var(CHILD) else {
-        for case in ["copy", "elsewhere"] {
+        for case in ["copy", "elsewhere", "left"] {
             let own = std::env::current_exe().unwrap();
             let ended = std::process::Command::new(own)
                 .args([
                     "--exact",
-                    "a_fault_elsewhere_still_kills",
+                    "fault_tests::a_fault_elsewhere_still_kills",
                     "--test-threads=1",
                 ])
                 .env(CHILD, case)
@@ -181,23 +205,59 @@ fn a_fault_elsewhere_still_kills() {
         }
         return;
     };
-    let (_shelf, base) = shelf();
+    let (mut shelf, base) = shelf();
     let missing = base.wrapping_add(3 * 4096);
     // SAFETY: la page de garde, à nous.
     assert_eq!(unsafe { mprotect(missing, 4096, 0) }, 0);
+    if case == "left" {
+        // Le relais d'une peinture finie, resté chez le noyau : il n'a plus rien
+        // à rattraper, pas même la copie dans la projection.
+        let painted = shelf.paint(&mut Keeper, 1, (0, 64), 1, &[1]);
+        assert_eq!(painted, Err(Fault::Relay));
+        assert_ne!(RELAY.get(), (0, 0));
+        // SAFETY: la nôtre, interdite exprès : le processus doit en mourir.
+        let done = unsafe {
+            assert_eq!(mprotect(base, 4096, 0), 0);
+            Guarded::copy(base.cast(), &[1], shelf.stack)
+        };
+        panic!("vraie faute masquée : {done:?}");
+    }
     let from = base.addr() as u64;
-    let mut stack = Stack::new(from, from + 2 * PAGE);
+    let stack = stack();
+    stack.arm(from, from + 2 * PAGE);
     RELAY.set((Guarded::entry(), stack.top()));
     // Hors de la projection : par la copie elle-même, puis hors d'elle.
     // SAFETY: exprès : cette page est interdite, et le processus doit en
     // mourir ici.
     let done = unsafe {
         if case == "copy" {
-            Guarded::copy(missing.cast(), &[1], &mut stack)
+            Guarded::copy(missing.cast(), &[1], stack)
         } else {
             missing.write_volatile(1);
             true
         }
     };
     panic!("vraie faute masquée : {done:?}");
+}
+
+/// Une rangée vide n'est ni lue ni écrite, où que tombe sa place.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "assembleur, mmap et signal ; sur l'hôte ; sous Miri, shelf_tests.rs passe par le même chemin avec une copie en Rust"
+)]
+fn an_empty_row_touches_nothing() {
+    let (_shelf, base) = shelf();
+    let stack = stack();
+    let from = base.addr() as u64;
+    stack.arm(from, from + 2 * PAGE);
+    for at in 0..4 {
+        // SAFETY: nos deux pages, sans référence ; aucun relais n'est posé, une
+        // faute arrêterait l'essai.
+        let done = unsafe { Guarded::copy(base.cast::<u32>().add(at), &[], stack) };
+        assert!(done, "{at}");
+    }
+    // SAFETY: la première page, que rien n'écrit plus.
+    let got = unsafe { core::slice::from_raw_parts(base.cast::<u32>(), 1024) };
+    assert!(got.iter().all(|p| *p == 0));
 }

@@ -1035,11 +1035,13 @@ impl<'f, 'a> Session<'f, 'a> {
     /// # Errors
     /// Celles de [`Session::feed`] et de [`Session::render`].
     pub fn run(&mut self, platform: &mut dyn Platform) -> Result<(), DesktopError> {
+        let condemned = self.accel.is_condemned();
         self.accel
-            .resume(&mut Exit::new(platform, &mut self.desktop));
+            .resume(&mut Exit::new(platform, &mut self.desktop, condemned));
         let ended = self.turns(platform);
+        let condemned = self.accel.is_condemned();
         self.accel
-            .leave(&mut Exit::new(platform, &mut self.desktop));
+            .leave(&mut Exit::new(platform, &mut self.desktop, condemned));
         self.tell_engine();
         ended
     }
@@ -1106,9 +1108,8 @@ impl<'f, 'a> Session<'f, 'a> {
             self.expose(able && self.accel.is_on() && platform.engine().is_some());
             let (clients, desktop) = (&self.clients, &mut self.desktop);
             let owner = |window| owner(clients, window);
-            let painter = self
-                .accel
-                .turn(&mut Exit::new(platform, desktop), able, &owner)?;
+            let mut exit = Exit::new(platform, desktop, self.accel.is_condemned());
+            let painter = self.accel.turn(&mut exit, able, &owner)?;
             if painter == Painter::Processor {
                 self.render(&mut Shown {
                     output: &mut output,
@@ -1130,7 +1131,7 @@ impl<'f, 'a> Session<'f, 'a> {
                 }
             }
             // L'image est présentée : le reste de ce qu'il y a à dire au moteur.
-            let mut exit = Exit::new(platform, &mut self.desktop);
+            let mut exit = Exit::new(platform, &mut self.desktop, self.accel.is_condemned());
             if let Some(at) = self.accel.after(&mut exit) {
                 deadline = Some(deadline.map_or(at, |d| d.min(at)));
             }

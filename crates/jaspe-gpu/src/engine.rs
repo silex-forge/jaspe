@@ -146,13 +146,11 @@ pub trait Engine {
 
     /// Prend, pour la surface `number`, la mémoire jointe à l'issue
     /// d'[`OP_SHARE`] : la première lecture de cette issue l'apporte, et elle
-    /// seule. Projetée sur `bytes` octets en écriture, reprenable ; faux :
-    /// aucune n'est venue, ou elle ne convient pas, et il n'en reste ni poignée
-    /// ni projection. Une mémoire venue et pas prise est fermée à la demande
+    /// seule. Projetée sur `bytes` octets en écriture, reprenable. Une mémoire venue et pas prise est fermée à la demande
     /// suivante ([`Engine::send`]) ou par [`Engine::unmap`].
-    fn map(&mut self, number: u32, bytes: u64) -> bool {
+    fn map(&mut self, number: u32, bytes: u64) -> Mapping {
         let _ = (number, bytes);
-        false
+        Mapping::Refused
     }
 
     /// Peint des rangées de `width` pixels, bout à bout dans `pixels`, dans la
@@ -165,11 +163,24 @@ pub trait Engine {
     }
 
     /// Retire la projection de la surface `number`, ou toutes. Faux : le noyau
-    /// ne l'a pas confirmé.
+    /// ne l'a pas confirmé. Vrai si aucune n'est tenue, sauf si le retrait
+    /// d'une précédente n'a pas été confirmé.
     fn unmap(&mut self, number: Option<u32>) -> bool {
         let _ = number;
         true
     }
+}
+
+/// Ce qu'est devenue une mémoire à projeter ([`Engine::map`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mapping {
+    /// Projetée en entier.
+    Done,
+    /// Aucune n'est venue, ou elle ne convient pas : il n'en reste ni poignée
+    /// ni projection.
+    Refused,
+    /// Pas projetée, et le retrait de ce qui l'était n'est pas confirmé.
+    Left,
 }
 
 /// Où sont les pixels d'une surface partagée. Tout s'en déduit de sa taille :

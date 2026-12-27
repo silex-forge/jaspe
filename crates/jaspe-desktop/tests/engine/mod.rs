@@ -58,6 +58,11 @@ pub struct Orders {
     pub alone: Cell<bool>,
     /// L'application 1 ne repeint que des morceaux, loin les uns des autres.
     pub quilt: Cell<bool>,
+    /// Elle ne repeint que son coin du bas, au bout.
+    pub corner: Cell<bool>,
+    /// Les autres que l'application 1 s'ouvrent trop petites pour être
+    /// partagées.
+    pub tiny: Cell<bool>,
     /// Chaque état du tampon de l'application 1.
     pub states: RefCell<BTreeSet<u64>>,
 }
@@ -98,6 +103,11 @@ impl Painted {
             (_, 1) => Rect::from_ltrb(all.x0(), all.y0(), all.x1(), all.y0() + 40),
             (_, 2) => Rect::from_ltrb(all.x0(), all.y1() - 40, all.x1(), all.y1()),
             _ => Rect::from_ltrb(all.x0() + 90, all.y0() + 90, all.x0() + 97, all.y0() + 95),
+        };
+        let part = if self.0.corner.get() && self.2 == 1 {
+            Rect::from_ltrb(all.x1() - 4, all.y1() - 4, all.x1(), all.y1())
+        } else {
+            part
         };
         buffer.canvas().fill_rect(part, Color::from_argb(color));
         if self.2 == 1 {
@@ -154,6 +164,8 @@ impl Shell for Post {
             icon: None,
             size: if app == 1 && self.0.large.get() {
                 Size::new(1000, 600)
+            } else if app != 1 && self.0.tiny.get() {
+                Size::new(200, 150)
             } else {
                 Size::new(300, 200)
             },
@@ -213,6 +225,12 @@ pub struct Bench<'s> {
     pub client: Option<(Rc<Orders>, Rect)>,
     /// Images du moteur qui n'étaient aucun de ses états, et toutes.
     pub mixed: (u32, u32),
+    /// L'écran entier à la fin de chaque tour, en une empreinte, et si le
+    /// moteur le montre.
+    pub frames: Vec<(u64, bool)>,
+    /// Le verrouillage est demandé au bout de tant de peintures en place, donc
+    /// au milieu de l'une d'elles.
+    pub lock_at: Option<(u32, Rc<Orders>)>,
 }
 
 impl<'s> Bench<'s> {
@@ -240,6 +258,8 @@ impl<'s> Bench<'s> {
             sharing: 0,
             client: None,
             mixed: (0, 0),
+            frames: Vec::new(),
+            lock_at: None,
         }
     }
     /// Un transfert de `room` mots.
@@ -314,10 +334,12 @@ impl Platform for Bench<'_> {
         &mut self.firmware
     }
     fn time(&mut self) -> Time {
-        Time {
-            now: self.clock(),
-            day: None,
+        let now = self.clock();
+        let paints = self.engine.as_ref().map_or(0, FakeEngine::paints);
+        if let Some((_, orders)) = self.lock_at.take_if(|(at, _)| paints >= *at) {
+            orders.locked.set(true);
         }
+        Time { now, day: None }
     }
     fn wait(&mut self, deadline: Option<u64>) -> bool {
         self.waits += 1;
@@ -336,6 +358,9 @@ impl Platform for Bench<'_> {
         }
         self.check_client();
         self.last = self.card.screen().to_vec();
+        let whole = Screen::size(&self.firmware);
+        let print = print_of(|x, y| self.last[y * whole.width as usize + x], whole);
+        self.frames.push((print, self.card.shows_engine()));
         self.sharing = self.engine.as_ref().map_or(0, |e| e.shared().0);
         if let Some(mut script) = self.script.take() {
             script(self, self.waits);

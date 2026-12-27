@@ -3,8 +3,8 @@
 
 use jaspe_geom::{Rect, Size};
 use jaspe_gpu::engine::{
-    Ask, Engine, Image, Joined, Limits, OWNER_DESKTOP, OWNER_SYSTEM, Outcome, Residue, SceneLayer,
-    Shadow, Shared, is_transfer, pack, unpack,
+    Ask, Engine, Image, Joined, Limits, Mapping, OWNER_DESKTOP, OWNER_SYSTEM, Outcome, Residue,
+    SceneLayer, Shadow, Shared, is_transfer, pack, unpack,
 };
 use jaspe_gpu::fake::FakeCard;
 use jaspe_gpu::fake_engine::FakeEngine;
@@ -324,11 +324,15 @@ fn a_shared_surface_is_painted_in_place() {
     assert_eq!(ask(&mut engine, share(2)), Outcome::Apart);
     assert!(ok(ask(&mut engine, share(1))));
     let place = Shared::of(size).unwrap();
-    assert!(!engine.map(1, place.bytes() + 4096), "taille refusée");
+    assert_eq!(
+        engine.map(1, place.bytes() + 4096),
+        Mapping::Refused,
+        "taille refusée"
+    );
     assert_eq!(ask(&mut engine, share(1)), Outcome::Unsure);
     assert!(ok(ask(&mut engine, Ask::Unshare(1))));
     assert!(ok(ask(&mut engine, share(1))));
-    assert!(engine.map(1, place.bytes()));
+    assert_eq!(engine.map(1, place.bytes()), Mapping::Done);
     assert_eq!((engine.shared(), engine.mapped()), ((1, 1), 1));
     assert!(engine.paint(1, place.at(1, 0, 0), place.stride, 8, &[RED; 16]));
     let zone = Rect::from_ltrb(0, 0, 8, 1);
@@ -359,6 +363,7 @@ fn a_shared_surface_is_painted_in_place() {
     let stride = place.stride;
     for (at, stride, width, count) in [
         (0, stride, 0, 4),
+        (0, stride, usize::MAX, 4),
         (0, stride, 4, 0),
         (0, stride, 4, 6),
         (2, stride, 4, 4),
@@ -401,7 +406,7 @@ fn giving_one_surface_back_leaves_the_zones_of_the_others() {
         };
         assert!(ok(ask(&mut engine, create)));
         assert!(ok(ask(&mut engine, Ask::Share { number, size })));
-        assert!(engine.map(number, place.bytes()));
+        assert_eq!(engine.map(number, place.bytes()), Mapping::Done);
         assert!(engine.paint(number, 0, place.stride, 8, &[color; 8]));
         let damage = Ask::Damage {
             number,

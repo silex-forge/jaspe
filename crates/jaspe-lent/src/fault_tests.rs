@@ -119,7 +119,7 @@ fn shelf() -> (Shelf, *mut u8) {
     assert!(!base.is_null() && base.addr() != usize::MAX);
     // SAFETY: la projection ci-dessus, que rien d'autre ne désigne.
     let mut shelf = unsafe { Shelf::new(base.expose_provenance() as u64, SPAN, stack()) };
-    assert!(shelf.take(&mut Host, 1, 10, 2 * PAGE));
+    assert_eq!(shelf.take(&mut Host, 1, 10, 2 * PAGE), Ok(()));
     (shelf, base)
 }
 
@@ -252,10 +252,12 @@ fn an_empty_row_touches_nothing() {
     let from = base.addr() as u64;
     stack.arm(from, from + 2 * PAGE);
     for at in 0..4 {
-        // SAFETY: nos deux pages, sans référence ; aucun relais n'est posé, une
-        // faute arrêterait l'essai.
+        // Rattrapée, une faute rendrait un refus.
+        RELAY.set((Guarded::entry(), stack.top()));
+        // SAFETY: nos deux pages, sans référence, et le relais est posé.
         let done = unsafe { Guarded::copy(base.cast::<u32>().add(at), &[], stack) };
         assert!(done, "{at}");
+        assert_ne!(RELAY.replace((0, 0)), (0, 0), "{at} : une faute");
     }
     // SAFETY: la première page, que rien n'écrit plus.
     let got = unsafe { core::slice::from_raw_parts(base.cast::<u32>(), 1024) };

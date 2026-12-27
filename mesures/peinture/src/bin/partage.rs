@@ -20,9 +20,9 @@ use jaspe_bureau::{DeviceEvent, Layout, Look, Services, Session, Setup, TERMINAL
 use jaspe_desktop::{EngineNews, FrameButton, Platform, Request, Screen};
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_gpu::engine::{
-    BlobFault, Engine, Joined, OP_CLOSE, OP_DAMAGE, OP_DRAW, OP_FORGET, OP_KEEP, OP_OPEN, OP_SHARE,
-    OP_SURFACE, OP_UNSHARE, OP_UPDATE, OP_WIPE, STATUS_OK, STATUS_PENDING, Shared, Unreachable,
-    pack, unpack,
+    BlobFault, Engine, Joined, Mapping, OP_CLOSE, OP_DAMAGE, OP_DRAW, OP_FORGET, OP_KEEP, OP_OPEN,
+    OP_SHARE, OP_SURFACE, OP_UNSHARE, OP_UPDATE, OP_WIPE, STATUS_OK, STATUS_PENDING, Shared,
+    Unreachable, pack, unpack,
 };
 use jaspe_gpu::{CAP_CURSOR, CAP_SCANOUT, Card, Fault, Offer};
 use jaspe_mesure_peinture::SCREENS;
@@ -149,10 +149,10 @@ impl Engine for Still {
     fn shares(&self) -> bool {
         self.shares
     }
-    fn map(&mut self, number: u32, bytes: u64) -> bool {
+    fn map(&mut self, number: u32, bytes: u64) -> Mapping {
         let words = usize::try_from(bytes / 4).unwrap_or(0);
         self.lent.insert(number, vec![0; words]);
-        true
+        Mapping::Done
     }
     fn paint(&mut self, number: u32, at: u64, stride: u32, width: usize, pixels: &[u32]) -> bool {
         let Some(memory) = self.lent.get_mut(&number) else {

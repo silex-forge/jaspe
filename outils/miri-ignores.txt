@@ -773,3 +773,17 @@ jaspe-desktop --test=shared what_was_not_painted_yet_is_copied_once_given_back
 jaspe-lent --lib fault_tests::an_empty_row_touches_nothing
 # Ignoré sous Miri seulement — bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt le refus de partager une surface protégée
 jaspe-bureau --test=partage what_becomes_protected_takes_back_what_was_shared
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared every_image_is_the_whole_desktop_at_one_instant
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared what_changes_off_the_screen_waits_there
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared a_condemned_engine_receives_nothing_more
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared a_memory_projected_halfway_condemns_at_once
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared a_large_painting_does_not_hold_the_lock
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared a_painting_that_is_too_long_ends_the_sharing
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared a_refusal_counts_in_its_own_session_only

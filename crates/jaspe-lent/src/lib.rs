@@ -67,6 +67,11 @@ pub unsafe trait Kernel {
 /// Pourquoi rien, ou pas tout, n'est peint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
+    /// Cette mémoire ne convient pas, ou le noyau ne la projette pas.
+    Refused,
+    /// Elle n'a pas pu être projetée en entier, et le retrait de ce qui l'était
+    /// n'est pas confirmé.
+    Left,
     /// Aucune mémoire n'est tenue pour cette surface. Rien n'est écrit.
     Unknown,
     /// La zone n'y tient pas, ou des pixels manquent. Rien n'est écrit.
@@ -136,8 +141,17 @@ impl Shelf {
     }
 
     /// Prend la mémoire `handle` pour la surface `number` et en projette
-    /// `bytes` octets. Refusé, il n'en reste ni poignée ni projection.
-    pub fn take(&mut self, kernel: &mut impl Kernel, number: u32, handle: u64, bytes: u64) -> bool {
+    /// `bytes` octets. Une erreur : la poignée est fermée.
+    ///
+    /// # Errors
+    /// [`Fault::Refused`], rien n'est projeté ; [`Fault::Left`].
+    pub fn take(
+        &mut self,
+        kernel: &mut impl Kernel,
+        number: u32,
+        handle: u64,
+        bytes: u64,
+    ) -> Result<(), Fault> {
         let free = self.slots.iter().position(|s| matches!(s, Slot::Free));
         let good = bytes != 0
             && bytes.is_multiple_of(PAGE)
@@ -146,7 +160,7 @@ impl Shelf {
             && kernel.bytes(handle).is_some_and(|held| held >= bytes);
         let Some(rank) = free.filter(|_| good) else {
             kernel.close(handle);
-            return false;
+            return Err(Fault::Refused);
         };
         let (va, pages) = (self.va(rank), bytes / PAGE);
         let mut done = 0;
@@ -156,7 +170,10 @@ impl Shelf {
             if !kernel.map(handle, at, done, count) {
                 self.slots[rank] = clear(kernel, va, done.saturating_mul(PAGE));
                 kernel.close(handle);
-                return false;
+                return Err(match self.slots[rank] {
+                    Slot::Stuck { .. } => Fault::Left,
+                    Slot::Free | Slot::Held { .. } => Fault::Refused,
+                });
             }
             done = done.saturating_add(count);
         }
@@ -165,7 +182,7 @@ impl Shelf {
             handle,
             bytes,
         };
-        true
+        Ok(())
     }
 
     /// Peint des rangées de `width` pixels, bout à bout dans `pixels`, à

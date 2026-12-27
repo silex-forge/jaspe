@@ -21,6 +21,7 @@ use jaspe_gpu::fake::FakeCard;
 use jaspe_gpu::fake_engine::FakeEngine;
 use jaspe_reglages::silex::{ACCELERATION, DESKTOP_SCHEMA};
 use jaspe_reglages::{Client, Local, Service, Settings, Store, Value};
+use jaspe_reseau::fake::SimNetwork;
 use jaspe_theme::Theme;
 
 const TAB: u8 = 0x2B;
@@ -105,17 +106,22 @@ impl Platform for Accelerated<'_> {
 
 /// Un bureau qui a choisi le dessin par la carte, et Notes ouverte.
 fn desk(keys: MemoryKeys) -> (Desk, Bench) {
+    desk_with(keys, &[jaspe_bureau::NOTES])
+}
+
+fn desk_with(keys: MemoryKeys, apps: &'static [usize]) -> (Desk, Bench) {
     let store = Store::new(&[&DESKTOP_SCHEMA]).unwrap();
     let service = Rc::new(RefCell::new(Service::new(store, None)));
     let mut client = Client::new(Local::new(service, DESKTOP_SCHEMA.owner));
     client.set(ACCELERATION, &Value::Bool(true)).unwrap();
     let settings: Rc<RefCell<dyn Settings>> = Rc::new(RefCell::new(client));
     let mut setup = setup_for(SCREEN, Theme::Dark);
-    setup.autostart = &[jaspe_bureau::NOTES];
+    setup.autostart = apps;
     let services = Services {
         keys: Some(Rc::new(RefCell::new(keys))),
         settings: Some(settings),
         files: Some(Rc::new(RefCell::new(MemoryFiles::sample()))),
+        network: Some(Rc::new(RefCell::new(SimNetwork::new()))),
         ..Services::default()
     };
     let session = jaspe_bureau::session_with(setup, services).unwrap();
@@ -197,29 +203,47 @@ fn no_protected_surface_is_ever_shared() {
     }
 }
 
-/// Notes est partagée ; puis quelque chose de protégé paraît, **la même boucle,
-/// la même plateforme, le même moteur** : la mémoire est rendue et tout est
-/// oublié, avant que le bureau ne finisse. Rien n'est repartagé tant que cela
-/// dure.
+/// Une fenêtre est partagée ; puis quelque chose de protégé paraît, **la même
+/// boucle, la même plateforme, le même moteur** : une surface du système, ou
+/// cette fenêtre elle-même, quand « Réglages » demande la phrase du Wi-Fi. Dès
+/// ce tour, plus de projection et l'écran au processeur ; au suivant, tout est
+/// oublié. Rien n'est repartagé tant que cela dure.
 #[test]
 #[cfg_attr(
     miri,
     ignore = "bureau complet sur 1360 × 768 ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt le refus de partager une surface protégée"
 )]
 fn what_becomes_protected_takes_back_what_was_shared() {
-    let cases: [(&str, Act); 2] = [
-        ("l'arrêt demandé", |b| b.chord(&[0xE3, 0xE1], 0x04)),
-        ("le verrouillage", |b| b.chord(&[0xE3], 0x0F)),
+    let cases: [(&str, &[usize], Act); 3] = [
+        ("l'arrêt demandé", &[jaspe_bureau::NOTES], |b| {
+            b.chord(&[0xE3, 0xE1], 0x04)
+        }),
+        ("le verrouillage", &[jaspe_bureau::NOTES], |b| {
+            b.chord(&[0xE3], 0x0F)
+        }),
+        ("la phrase du Wi-Fi", &[jaspe_bureau::SETTINGS], |b| {
+            b.tap(ENTER)
+        }),
     ];
-    for (what, protect) in cases {
-        let (mut s, mut bench) = desk(MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY));
+    for (what, apps, protect) in cases {
+        let keys = MemoryKeys::unlocked(PHRASE, SAMPLE_RECOVERY);
+        let (mut s, mut bench) = desk_with(keys, apps);
         turns(&mut s, &mut bench);
+        if apps == [jaspe_bureau::SETTINGS] {
+            // Réseau, puis la liste ; Entrée y demandera la phrase.
+            for key in [0x4A, 0x51, ENTER] {
+                bench.tap(key);
+            }
+            turns(&mut s, &mut bench);
+        }
         let mut on = Accelerated::new(&mut bench);
         on.turns = 80;
         on.at = Some((40, protect));
         s.run(&mut on).unwrap();
         let shared: Vec<usize> = on.seen.iter().map(|seen| seen.0).collect();
         assert!(shared[30..40].iter().all(|n| *n > 0), "{what} : {shared:?}");
+        let (_, mapped, by_engine) = on.seen[40];
+        assert_eq!((mapped, by_engine), (0, false), "{what} : dès ce tour");
         assert!(
             on.seen[41..].iter().all(|seen| *seen == (0, 0, false)),
             "{what} : {:?}",

@@ -15,17 +15,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use common::Env;
-use engine::{Bench, CONTENT, Orders, SECRET, SMALL, assert_true_image, session};
+use engine::{Bench, CONTENT, Orders, SECRET, SMALL, assert_true_image, drag_out, session};
 use jaspe_desktop::{
     DeviceEvent, EngineFault, EngineNews, EngineState, Exposure, FrameButton, LayerId, Scale,
     Session,
 };
 use jaspe_geom::{Rect, Size};
 use jaspe_gpu::engine::{
-    OP_DAMAGE, OP_DRAW, OP_OPEN, OP_SHARE, OP_SURFACE, OP_UNSHARE, OP_UPDATE, OP_WIPE,
+    OP_CLOSE, OP_DAMAGE, OP_DRAW, OP_OPEN, OP_SHARE, OP_SURFACE, OP_UNSHARE, OP_UPDATE, OP_WIPE,
     OWNER_DESKTOP, OWNER_SYSTEM, Shared,
 };
-use jaspe_gpu::fake_engine::{PRESENTED, SHOWN, Trouble, UNMAPPED};
+use jaspe_gpu::fake_engine::{KEPT, PRESENTED, SHOWN, Trouble, UNMAPPED};
 use jaspe_ui::Button;
 
 fn sharing<'s>(size: Size, turns: u32) -> Bench<'s> {
@@ -419,7 +419,8 @@ fn a_memory_taken_back_does_not_stop_the_desktop() {
         let mut bench = sharing(SMALL, 120).watch(&orders).script(move |b, wait| {
             if case == 0 && wait > 30 && b.engine().paints() > painted.get() {
                 // Retirée au tour même où la peinture a échoué.
-                assert_eq!(b.engine().mapped(), 0, "tour {wait}");
+                // L'autre, pas encore peinte, se rend aux tours suivants.
+                assert!(b.engine().mapped() < 2, "tour {wait}");
                 painted.set(u32::MAX);
             }
             if wait == 30 {
@@ -491,6 +492,9 @@ fn an_image_never_mixes_two_states_of_a_window() {
         assert!(bench.sharing > 0);
         assert_eq!((bench.engine().torn(), bench.engine().reused()), (0, 0));
         assert_eq!(bench.news, []);
+        // Prises par chaque image, les zones ne s'accumulent pas : jamais rendue.
+        assert_eq!(bench.engine().asked(OP_SHARE), 2);
+        assert!(bench.engine().waiting() <= 4);
         assert_true_image(&bench, &mut s, size, "peinte lentement");
     }
 }
@@ -523,7 +527,7 @@ fn the_zones_of_an_image_stay_few() {
         }
         assert!(damages - mark.get().0 <= 4, "tour {wait}");
         if (60..140).contains(&wait) {
-            o.color.set(wait);
+            o.tint.set((1, wait));
         }
     });
     bench.engine().sharing();
@@ -832,4 +836,320 @@ fn what_was_not_painted_yet_is_copied_once_given_back() {
         assert_eq!(bench.sharing, 0, "jusqu'au tour {last}");
         assert_true_image(&bench, &mut s, SMALL, &format!("jusqu'au tour {last}"));
     }
+}
+
+/// **L'écran entier, à chaque tour** : ce que montre le moteur est ce que le
+/// processeur a montré à un tour, pas un mélange de deux, et jamais un tour
+/// d'avant celui déjà montré. Une fenêtre est partagée, l'autre copiée, et les
+/// deux changent ensemble ; les appels et la peinture prennent leur temps.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn every_image_is_the_whole_desktop_at_one_instant() {
+    let env = Env::new();
+    let size = Size::new(1360, 768);
+    for (case, brush, copy) in [(0, 0, 0), (1, 1, 0), (2, 1, 60), (3, 0, 60), (4, 0, 60)] {
+        let show = |accelerated: bool| {
+            let orders = Rc::new(Orders::default());
+            orders.large.set(true);
+            orders.tiny.set(true);
+            orders.quilt.set(case % 2 == 1);
+            let mut s = session(&env, &orders, size, None);
+            orders.accelerated.set(Some(accelerated));
+            if case == 4 {
+                // Deux fenêtres copiées, et une partagée.
+                orders.wants.set(Some(2));
+            }
+            // À deux copies, l'image est au processeur : le temps d'une autre.
+            let every = if case == 4 { 40 } else { 7 };
+            let o = Rc::clone(&orders);
+            let mut bench = sharing(size, 200).script(move |_, wait| {
+                // Sans repos, puis de loin en loin.
+                if wait >= 40 && (wait < 100 || wait % every == 0) {
+                    o.color.set(wait);
+                }
+            });
+            bench.engine().brush(brush);
+            bench.engine().work(copy, 0);
+            s.run(&mut bench).unwrap();
+            (bench.frames.clone(), bench.sharing, bench.news.clone())
+        };
+        let (states, ..) = show(false);
+        let (frames, shared, news) = show(true);
+        assert_eq!((shared, news), (1, vec![]), "cas {case}");
+        let (mut past, mut seen) = (0, 0);
+        for (turn, (print, by_engine)) in frames.iter().enumerate() {
+            if !by_engine {
+                continue;
+            }
+            // Le dernier tour où le processeur a montré cet écran.
+            let state = states[..=turn].iter().rposition(|(p, _)| p == print);
+            let state = state.unwrap_or_else(|| panic!("cas {case}, tour {turn} : un mélange"));
+            assert!(state >= past, "cas {case}, tour {turn} : en arrière");
+            (past, seen) = (state, seen + 1);
+        }
+        assert!(seen > 40, "cas {case} : {seen}");
+    }
+}
+
+/// Une application qui ne change que hors de l'écran, sans fin et sans que rien
+/// n'ait à se redessiner : rien n'est dit, et rien n'est perdu quand la fenêtre
+/// revient.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn what_changes_off_the_screen_waits_there() {
+    let env = Env::new();
+    let orders = Rc::new(Orders::default());
+    orders.corner.set(true);
+    let mut s = session(&env, &orders, SMALL, None);
+    drag_out(&mut s);
+    let top = s.desktop().seat().stack().focused().unwrap();
+    let home = s.desktop().seat().stack().rect(top).unwrap();
+    let from = s.pointer();
+    let grip = (home.x0() + 30 - from.x, home.y0() + 12 - from.y);
+    s.feed(DeviceEvent::Motion {
+        dx: grip.0,
+        dy: grip.1,
+    })
+    .unwrap();
+    let o = Rc::clone(&orders);
+    let said = Rc::new(Cell::new(0));
+    let mark = Rc::clone(&said);
+    let mut bench = sharing(SMALL, 300).script(move |b, wait| {
+        match wait {
+            40 => {
+                assert_eq!(b.engine().shared().0, 2);
+                mark.set(b.engine().asked(OP_DAMAGE));
+            }
+            260 => {
+                assert_eq!(b.engine().asked(OP_DAMAGE), mark.get(), "rien à dire");
+                assert!(b.card.shows_engine());
+                press(b, true);
+            }
+            261 => b.events.push(DeviceEvent::Motion { dx: -300, dy: -300 }),
+            262 => press(b, false),
+            _ => {}
+        }
+        if (40..250).contains(&wait) {
+            o.tint.set((1, wait));
+        }
+    });
+    s.run(&mut bench).unwrap();
+    assert!(
+        bench.engine().waiting() <= 4,
+        "{}",
+        bench.engine().waiting()
+    );
+    assert_eq!((bench.sharing, bench.news.len()), (2, 0));
+    assert_true_image(&bench, &mut s, SMALL, "revenue");
+}
+
+/// Après un retrait que rien ne confirme, le moteur ne reçoit plus que l'oubli
+/// et la fermeture, **dès l'instant même** : ni une peinture, ni une demande,
+/// alors que deux fenêtres ont chacune de quoi peindre.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn a_condemned_engine_receives_nothing_more() {
+    let env = Env::new();
+    for case in 0..3 {
+        let what = format!("cas {case}");
+        let orders = Rc::new(Orders::default());
+        let mut s = session(&env, &orders, SMALL, None);
+        point_at_maximize(&mut s);
+        let o = Rc::clone(&orders);
+        let paints = Rc::new(Cell::new(0));
+        let mark = Rc::clone(&paints);
+        let mut bench = sharing(SMALL, 90).script(move |b, wait| {
+            if wait == 30 {
+                assert_eq!(b.engine().mapped(), 2);
+                mark.set(b.engine().paints());
+                b.engine().stuck();
+                match case {
+                    // La première peinture échoue, et son retrait aussi.
+                    0 => b.engine().revoke(),
+                    1 => click(b),
+                    _ => o.leave.set(true),
+                }
+            }
+            if wait >= 30 {
+                o.color.set(wait);
+            }
+        });
+        s.run(&mut bench).unwrap();
+        let trace = bench.trace();
+        let at = trace.iter().position(|e| *e == KEPT).unwrap();
+        let after = &trace[at..];
+        let allowed = [KEPT, OP_WIPE, OP_CLOSE, PRESENTED];
+        assert!(
+            after.iter().all(|e| allowed.contains(e)),
+            "{what} : {after:?}"
+        );
+        assert!(after.contains(&OP_WIPE), "{what}");
+        if case == 0 {
+            assert_eq!(bench.engine().paints(), paints.get() + 1, "{what}");
+        }
+        assert_eq!(orders.engine.get(), EngineState::Condemned, "{what}");
+        assert_true_image(&bench, &mut s, SMALL, &what);
+    }
+}
+
+/// Projeter s'arrête en route, et le retrait n'est pas confirmé : dit aussitôt,
+/// pas au prochain verrouillage.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn a_memory_projected_halfway_condemns_at_once() {
+    let env = Env::new();
+    let orders = Rc::new(Orders::default());
+    let mut s = session(&env, &orders, SMALL, None);
+    let mut bench = sharing(SMALL, 60).script(|b, _| {
+        // Au tour même du refus.
+        let kept = b.trace().contains(&KEPT);
+        assert_eq!(kept, !b.news.is_empty());
+    });
+    bench.engine().halfway();
+    s.run(&mut bench).unwrap();
+    assert_eq!(bench.news, [EngineNews::Condemned(EngineFault::Held)]);
+    let engine = bench.engine();
+    assert_eq!(
+        (engine.paints(), engine.surfaces(), engine.asked(OP_SHARE)),
+        (0, 0, 1)
+    );
+    assert_eq!(orders.engine.get(), EngineState::Condemned);
+    assert_true_image(&bench, &mut s, SMALL, "à moitié");
+}
+
+/// Le verrouillage demandé au milieu d'une grande peinture très lente : elle
+/// s'arrête à sa borne, et l'écran est fermé, tout rendu, bien avant qu'elle
+/// n'aurait fini.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn a_large_painting_does_not_hold_the_lock() {
+    let env = Env::new();
+    let size = Size::new(1360, 768);
+    let orders = Rc::new(Orders::default());
+    let mut s = session(&env, &orders, size, None);
+    point_at_maximize(&mut s);
+    let o = Rc::clone(&orders);
+    let closed = Rc::new(Cell::new(None));
+    let start = Rc::new(Cell::new(0));
+    let asked = Rc::clone(&start);
+    let mark = Rc::clone(&closed);
+    let mut bench = sharing(size, 90).script(move |b, wait| {
+        match wait {
+            20 => click(b),
+            50 => {
+                assert_eq!(b.engine().shared().0, 1);
+                // Soixante bandes : 240 ms.
+                b.engine().brush(4);
+                o.color.set(wait);
+                let at = b.engine().paints() + 1;
+                b.lock_at = Some((at, Rc::clone(&o)));
+            }
+            // Le début du tour qui a peint.
+            51 => asked.set(b.turned),
+            _ => {}
+        }
+        if wait > 50 && mark.get().is_none() && !b.card.shows_engine() && o.locked.get() {
+            let done = (b.engine().mapped(), b.engine().asked(OP_WIPE));
+            if done == (0, 1) {
+                mark.set(Some((b.clock(), b.engine().paints())));
+            }
+        }
+    });
+    s.run(&mut bench).unwrap();
+    assert!(bench.lock_at.is_none(), "jamais demandé");
+    let (at, paints) = closed.get().expect("jamais fermé");
+    assert_eq!(bench.engine().paints(), paints, "peinte sous le verrou");
+    // Cinquante, une tranche de seize bandes, et les appels de l'arrêt.
+    let took = at - start.get();
+    assert!(took <= 50 + 64 + 30, "{took} ms");
+}
+
+/// Une peinture trop longue laisse l'image au processeur ; deux de suite, tout
+/// se copie jusqu'à la prochaine séance.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn a_painting_that_is_too_long_ends_the_sharing() {
+    let env = Env::new();
+    let size = Size::new(1360, 768);
+    let orders = Rc::new(Orders::default());
+    let mut s = session(&env, &orders, size, None);
+    point_at_maximize(&mut s);
+    let o = Rc::clone(&orders);
+    let mut bench = sharing(size, 160).script(move |b, wait| {
+        match wait {
+            20 => click(b),
+            // Une seule : la suivante aboutit, et le partage tient.
+            50 | 90 => b.engine().brush(4),
+            51 => b.engine().brush(0),
+            89 => assert_eq!(b.engine().shared().0, 1, "une seule fois"),
+            _ => {}
+        }
+        if wait % 10 == 0 && wait <= 100 {
+            o.color.set(wait);
+        }
+    });
+    s.run(&mut bench).unwrap();
+    assert_eq!(
+        (bench.sharing, bench.news.as_slice()),
+        (0, &[EngineNews::Unshared][..])
+    );
+    assert!(bench.card.shows_engine());
+    assert_true_image(&bench, &mut s, size, "trop lente");
+}
+
+/// Un refus d'une séance ne compte pas dans la suivante : une zone refusée,
+/// verrouillé puis rouvert, une autre refusée, et le partage tient.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn a_refusal_counts_in_its_own_session_only() {
+    let env = Env::new();
+    let orders = Rc::new(Orders::default());
+    let mut s = session(&env, &orders, SMALL, None);
+    let o = Rc::clone(&orders);
+    let mut bench = sharing(SMALL, 200).script(move |b, wait| {
+        match wait {
+            30 => {
+                assert_eq!(b.engine().shared().0, 2);
+                b.engine().trouble(OP_DAMAGE, 1, Trouble::Refuse(1, 6));
+                o.color.set(wait);
+            }
+            // Avant qu'une image ne paraisse.
+            32 => {
+                assert!(!b.card.shows_engine());
+                o.locked.set(true);
+            }
+            50 => {
+                o.locked.set(false);
+                b.engine().trouble(OP_DAMAGE, 1, Trouble::Refuse(1, 6));
+            }
+            // Avant la première image de la seconde séance.
+            51..=120 => o.color.set(wait),
+            _ => {}
+        }
+    });
+    s.run(&mut bench).unwrap();
+    assert_eq!(bench.engine().asked(OP_OPEN), 2);
+    assert_eq!((bench.sharing, bench.news.len()), (2, 0));
+    assert_true_image(&bench, &mut s, SMALL, "deux séances");
 }

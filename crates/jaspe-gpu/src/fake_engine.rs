@@ -11,8 +11,8 @@ use core::cell::RefCell;
 use jaspe_geom::{Rect, Size};
 
 use crate::engine::{
-    BUFFERS, Engine, Joined, LAYER_WORDS, MAX_SHARED, MAX_ZONES, OP_CLOSE, OP_DAMAGE, OP_DRAW,
-    OP_FORGET, OP_KEEP, OP_OPEN, OP_SCENE, OP_SHARE, OP_SURFACE, OP_TRANSFER, OP_UNSHARE,
+    BUFFERS, Engine, Joined, LAYER_WORDS, MAX_SHARED, MAX_ZONES, Mapping, OP_CLOSE, OP_DAMAGE,
+    OP_DRAW, OP_FORGET, OP_KEEP, OP_OPEN, OP_SCENE, OP_SHARE, OP_SURFACE, OP_TRANSFER, OP_UNSHARE,
     OP_UPDATE, OP_WIPE, OWNER_SYSTEM, REASON_BUDGET, REASON_PLACES, REASON_PROTECTED,
     REASON_SHARED, STATUS_BAD_REQUEST, STATUS_BUSY, STATUS_DEVICE, STATUS_OK, STATUS_PENDING,
     Shared, Unreachable, unpack,
@@ -46,6 +46,8 @@ pub const PRESENTED: u64 = 100;
 pub const SHOWN: u64 = 101;
 /// Dans [`Offers::trace`] : la projection d'une surface partagée retirée.
 pub const UNMAPPED: u64 = 102;
+/// Dans [`Offers::trace`] : un retrait que rien ne confirme.
+pub const KEPT: u64 = 103;
 
 /// Un travers du faux moteur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +150,8 @@ pub struct FakeEngine {
     stuck: bool,
     /// Surfaces partagées à la fois, au plus haut.
     most: usize,
+    halfway: bool,
+    peak: usize,
 }
 
 impl core::fmt::Debug for FakeEngine {
@@ -212,6 +216,8 @@ impl FakeEngine {
             paints: 0,
             brush: 0,
             stuck: false,
+            halfway: false,
+            peak: 0,
             most: 0,
         }
     }
@@ -235,6 +241,18 @@ impl FakeEngine {
     /// Le noyau ne confirme plus le retrait d'une projection.
     pub const fn stuck(&mut self) {
         self.stuck = true;
+    }
+
+    /// Projeter s'arrête désormais en route, et le retrait n'est pas confirmé.
+    pub const fn halfway(&mut self) {
+        self.halfway = true;
+        self.stuck = true;
+    }
+
+    /// Zones en attente, au plus haut.
+    #[must_use]
+    pub const fn waiting(&self) -> usize {
+        self.peak
     }
 
     /// Chaque peinture en place prend `ms` millisecondes.
@@ -583,6 +601,7 @@ impl FakeEngine {
             return BAD(REASON_PLACES);
         }
         self.said.push((number, buffer, zone));
+        self.peak = self.peak.max(self.said.len());
         self.fresh = true;
         [STATUS_OK, 0, 0, 0]
     }
@@ -896,13 +915,22 @@ impl Engine for FakeEngine {
         self.shares
     }
 
-    fn map(&mut self, number: u32, bytes: u64) -> bool {
+    fn map(&mut self, number: u32, bytes: u64) -> Mapping {
         let came = self.arrived.take() == Some(number) && !self.unmappable;
         let Some(lent) = self.lent_out.get_mut(&number).filter(|l| !l.revoked) else {
-            return false;
+            return Mapping::Refused;
         };
         lent.mapped = came && bytes == lent.place.bytes();
-        lent.mapped
+        if lent.mapped && self.halfway {
+            // Projetée à moitié, et pas retirée.
+            self.offers.borrow_mut().trace.push(KEPT);
+            return Mapping::Left;
+        }
+        if lent.mapped {
+            Mapping::Done
+        } else {
+            Mapping::Refused
+        }
     }
 
     fn paint(&mut self, number: u32, at: u64, stride: u32, width: usize, pixels: &[u32]) -> bool {
@@ -912,7 +940,9 @@ impl Engine for FakeEngine {
             return false;
         };
         // Les bornes du produit (`jaspe-lent`) : tout ou rien.
-        let line = width as u64 * 4;
+        let Some(line) = (width as u64).checked_mul(4) else {
+            return false;
+        };
         let whole = width != 0 && !pixels.is_empty() && pixels.len().is_multiple_of(width);
         let placed = at.is_multiple_of(4) && stride.is_multiple_of(4) && u64::from(stride) >= line;
         let end = (pixels.len() as u64 * 4)
@@ -944,7 +974,11 @@ impl Engine for FakeEngine {
         if self.stuck {
             // Rien n'est tenu pour cette surface : rien à retirer.
             let held = |n: &u32| self.lent_out.get(n).is_some_and(|l| l.mapped);
-            return number.map_or(self.mapped() == 0, |n| !held(&n));
+            let gone = number.map_or(self.mapped() == 0, |n| !held(&n));
+            if !gone {
+                self.offers.borrow_mut().trace.push(KEPT);
+            }
+            return gone;
         }
         let held = self.lent_out.iter_mut();
         for (_, lent) in held.filter(|(n, l)| l.mapped && number.is_none_or(|w| w == **n)) {

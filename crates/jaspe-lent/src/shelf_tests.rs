@@ -151,8 +151,8 @@ unsafe impl Kernel for Fake {
 #[test]
 fn a_memory_is_taken_painted_and_given_back() {
     let (mut k, mut shelf) = Fake::new();
-    assert!(shelf.take(&mut k, 7, 70, PAGES * PAGE));
-    assert!(shelf.take(&mut k, 8, 80, PAGE));
+    assert_eq!(shelf.take(&mut k, 7, 70, PAGES * PAGE), Ok(()));
+    assert_eq!(shelf.take(&mut k, 8, 80, PAGE), Ok(()));
     assert_eq!((k.count(), k.closed.len()), (4, 0));
     // Deux rangées de trois pixels, au pixel 5, un pas de 16 pixels.
     let pixels = [1, 2, 3, 4, 5, 6];
@@ -191,13 +191,17 @@ fn a_refused_memory_leaves_nothing() {
     for (rank, (set, bytes)) in cases.into_iter().enumerate() {
         let (mut k, mut shelf) = Fake::new();
         set(&mut k);
-        assert!(!shelf.take(&mut k, 7, 70, bytes), "cas {rank}");
+        assert_eq!(
+            shelf.take(&mut k, 7, 70, bytes),
+            Err(Fault::Refused),
+            "cas {rank}"
+        );
         assert_eq!((k.count(), k.closed.as_slice()), (0, &[70][..]), "{rank}");
         // La place sert encore.
         (k.maps, k.bytes) = (u32::MAX, Some(PAGE));
-        assert!(shelf.take(&mut k, 7, 71, PAGE));
+        assert_eq!(shelf.take(&mut k, 7, 71, PAGE), Ok(()));
         // Une surface n'a qu'une mémoire.
-        assert!(!shelf.take(&mut k, 7, 72, PAGE));
+        assert_eq!(shelf.take(&mut k, 7, 72, PAGE), Err(Fault::Refused));
         assert_eq!(k.closed, [70, 72]);
     }
 }
@@ -206,9 +210,9 @@ fn a_refused_memory_leaves_nothing() {
 fn places_are_bounded() {
     let (mut k, mut shelf) = Fake::new();
     for number in 1..=SLOTS as u32 {
-        assert!(shelf.take(&mut k, number, number.into(), PAGE));
+        assert_eq!(shelf.take(&mut k, number, number.into(), PAGE), Ok(()));
     }
-    assert!(!shelf.take(&mut k, 99, 99, PAGE));
+    assert_eq!(shelf.take(&mut k, 99, 99, PAGE), Err(Fault::Refused));
     assert_eq!(k.closed, [99]);
 }
 
@@ -219,7 +223,7 @@ fn a_place_not_confirmed_empty_is_not_used_again() {
     // Refus, appel qui n'avance pas, noyau qui dit plus que demandé.
     for pace in [None, Some(0), Some(1000)] {
         let (mut k, mut shelf) = Fake::new();
-        assert!(shelf.take(&mut k, 1, 10, PAGES * PAGE));
+        assert_eq!(shelf.take(&mut k, 1, 10, PAGES * PAGE), Ok(()));
         k.pace = pace;
         assert!(!shelf.drop(&mut k, 1), "{pace:?}");
         assert_eq!(k.closed, [10]);
@@ -228,20 +232,20 @@ fn a_place_not_confirmed_empty_is_not_used_again() {
         assert_eq!(gone, Err(Fault::Unknown));
         // Toutes les autres places servent, pas celle-là.
         for number in 2..=SLOTS as u32 {
-            assert!(shelf.take(&mut k, number, 20, PAGE));
+            assert_eq!(shelf.take(&mut k, number, 20, PAGE), Ok(()));
         }
-        assert!(!shelf.take(&mut k, 99, 99, PAGE));
+        assert_eq!(shelf.take(&mut k, 99, 99, PAGE), Err(Fault::Refused));
         k.pace = Some(1);
         assert!(shelf.clear(&mut k));
         assert_eq!(k.count(), 0);
-        assert!(shelf.take(&mut k, 99, 99, PAGE));
+        assert_eq!(shelf.take(&mut k, 99, 99, PAGE), Ok(()));
     }
 }
 
 #[test]
 fn what_does_not_fit_writes_nothing_and_asks_for_no_relay() {
     let (mut k, mut shelf) = Fake::new();
-    assert!(shelf.take(&mut k, 1, 10, PAGE));
+    assert_eq!(shelf.take(&mut k, 1, 10, PAGE), Ok(()));
     let pixels = [7_u32; 2048];
     for (place, width, count) in [
         ((0, 64), 0, 4),
@@ -279,7 +283,8 @@ fn what_does_not_fit_writes_nothing_and_asks_for_no_relay() {
 #[test]
 fn a_relay_that_may_have_stayed_ends_all_painting() {
     let (mut k, mut shelf) = Fake::new();
-    assert!(shelf.take(&mut k, 1, 10, PAGE) && shelf.take(&mut k, 2, 20, PAGE));
+    assert_eq!(shelf.take(&mut k, 1, 10, PAGE), Ok(()));
+    assert_eq!(shelf.take(&mut k, 2, 20, PAGE), Ok(()));
     k.keeps = true;
     let painted = shelf.paint_by::<Plain>(&mut k, 1, (0, 64), 1, &[7]);
     assert_eq!(painted, Err(Fault::Relay));
@@ -293,6 +298,24 @@ fn a_relay_that_may_have_stayed_ends_all_painting() {
         (k.relays.len(), k.pixel(0, 16), k.pixel(1, 16)),
         (relays, 0, 0)
     );
+    assert!(shelf.clear(&mut k));
+    assert_eq!(k.count(), 0);
+}
+
+/// Arrêtée en route, une projection dont le retrait n'est pas confirmé se dit
+/// tout de suite, et à chaque retrait général jusqu'à ce qu'il le soit.
+#[test]
+fn a_projection_left_halfway_is_told_at_once() {
+    let (mut k, mut shelf) = Fake::new();
+    (k.maps, k.pace) = (1, None);
+    assert_eq!(shelf.take(&mut k, 7, 70, PAGES * PAGE), Err(Fault::Left));
+    assert_eq!(k.closed, [70]);
+    assert_eq!(
+        shelf.paint_by::<Plain>(&mut k, 7, (0, 4), 1, &[9]),
+        Err(Fault::Unknown)
+    );
+    assert!(!shelf.clear(&mut k));
+    k.pace = Some(1);
     assert!(shelf.clear(&mut k));
     assert_eq!(k.count(), 0);
 }

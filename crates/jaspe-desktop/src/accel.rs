@@ -21,8 +21,7 @@
 //!
 //! **Les grandes fenêtres visibles sont partagées** ([`Accel::share`]) : le
 //! bureau les peint dans une mémoire de la carte et ne dit que les zones
-//! repeintes. Ce n'est qu'un raccourci : tout refus ramène à la copie, sans
-//! rien perdre à l'écran. Un seul prédicat dit ce qui peut l'être
+//! repeintes. Ce n'est qu'un raccourci : tout refus ramène à la copie. Un seul prédicat dit ce qui peut l'être
 //! ([`Desktop::may_share`](crate::Desktop::may_share)).
 //!
 //! Perdre le droit d'accélérer (verrou, secret, réglage coupé, taille changée,
@@ -35,11 +34,12 @@ use alloc::vec::Vec;
 
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_gpu::engine::{
-    Ask, BUFFERS, BlobFault, Image, Limits, MAX_SIDE, OWNER_DESKTOP, OWNER_SYSTEM, Outcome,
+    Ask, BlobFault, Image, Limits, MAX_SIDE, Mapping, OWNER_DESKTOP, OWNER_SYSTEM, Outcome,
     Residue, SYSTEM_PLACES, SceneLayer, Shadow, Shared, Unreachable, is_transfer,
 };
 
 use crate::exit::{Exit, Reclaimed, Target};
+use crate::held::{Announce, Held, SHARED_MOST, few, is_seen};
 use crate::session::{EngineFault, EngineNews, EngineState};
 use crate::{DesktopError, Layer, LayerId, WindowId};
 
@@ -54,14 +54,17 @@ const POLL_MS: u64 = 4;
 const TURN_MS: u64 = 8;
 /// Le temps du moteur pour une image, depuis que l'écran a été décrit : scène
 /// et dessin, précédés au plus de quelques petites copies ([`COPIES_MS`]).
-/// Ce qui se peint en place l'est avant, d'un seul geste, comme le processeur
-/// compose. Le reste, jusqu'à la visée de 250 ms, est au processeur, dont la composition n'a pas
+/// Ce qui se peint en place y est compté. Le reste, jusqu'à la visée de 250 ms, est au processeur, dont la composition n'a pas
 /// de borne : une visée, pas une garantie.
 const FRAME_MS: u64 = 200;
 /// Ce que ces copies, et les zones à dire, peuvent en prendre, d'après la durée
 /// des dernières. Avec plus, plus d'une tranche ou une surface neuve, le processeur dessine
 /// d'abord : une copie lente ne fait pas manquer l'image.
 const COPIES_MS: u64 = 80;
+/// Ce que peindre en place peut prendre d'un tour, à une tranche ([`SLICE`])
+/// près : pendant ce temps, ni les entrées ni le verrouillage ne sont lus.
+/// Au-delà, l'image est au processeur ; deux fois de suite, tout se copie.
+const PAINT_MS: u64 = 50;
 /// Battement où la dernière image est redemandée au pilote.
 const BEAT_MS: u64 = crate::HEARTBEAT_MS;
 /// Premier repos après un échec ; quatre fois plus long à chaque suivant.
@@ -95,14 +98,6 @@ const SLICE: u64 = 1 << 20;
 
 /// Octets d'une fenêtre à partir desquels la partager vaut les appels.
 const SHARED_FLOOR: u64 = 256 << 10;
-/// Fenêtres partagées à la fois, au plus : une image dit au moins une zone de
-/// chacune.
-const SHARED_MOST: usize = SHARED_ZONES;
-/// Zones dites pour une image, au plus, toutes fenêtres confondues : au-delà,
-/// une seule couvre toutes celles d'une fenêtre. Le moteur en garde 64 en
-/// attente ; les échecs de suite étant comptés, elles n'y arrivent pas.
-const SHARED_ZONES: usize = 4;
-
 /// Ombre d'une fenêtre (valeurs du bureau d'essai d'Opale).
 const WINDOW_SHADOW: Shadow = Shadow {
     strength: 120,
@@ -159,6 +154,7 @@ enum Described {
     Fill,
     /// Cette scène dépasse ce que le moteur peut porter.
     Unfit,
+    Fault(EngineFault),
 }
 
 /// Ce qu'il reste à envoyer pour une image.
@@ -167,8 +163,8 @@ enum Work {
     Create(Texture),
     Share(Texture),
     Fill(Texture, Rect),
-    /// Dire cette zone, peinte dans ce tampon d'une surface partagée.
-    Say(Target, Rect),
+    /// Dire cette zone, peinte en place.
+    Say(Announce),
     /// Rendre la mémoire de cette surface, qui garde son image.
     Unshare(u32),
     /// La scène du moteur, sans les couches dont la surface va être oubliée.
@@ -213,33 +209,6 @@ fn bytes(size: Size) -> u64 {
     u64::from(size.width)
         .saturating_mul(u64::from(size.height))
         .saturating_mul(4)
-}
-
-/// Une surface partagée.
-#[derive(Debug)]
-struct Held {
-    /// Où la peindre : le tampon qu'aucune image en cours ne lit.
-    to: Target,
-    /// Ce qui y a changé et n'est pas encore peint.
-    dirty: Vec<Rect>,
-}
-
-impl Held {
-    fn soil(&mut self, zone: Rect) {
-        if !zone.is_empty() && !self.dirty.iter().any(|d| d.contains_rect(&zone)) {
-            self.dirty.push(zone);
-        }
-        if self.dirty.len() > SHARED_ZONES {
-            self.gather();
-        }
-    }
-
-    /// Une seule zone couvre toutes les siennes. Rien n'est peint encore : elle
-    /// le sera en entier.
-    fn gather(&mut self) {
-        let all = self.dirty.drain(..).reduce(|a, b| a.union(&b));
-        self.dirty.extend(all);
-    }
 }
 
 /// Ce que le moteur tient, et l'image en préparation ou à l'écran. Tout abandon
@@ -325,8 +294,9 @@ pub(crate) struct Accel {
     say: u64,
     /// La plateforme sait partager, et rien ne l'a refusé dans cette séance.
     shares: bool,
-    /// Une zone dite a été refusée depuis la dernière image montrée.
-    refused: bool,
+    /// Une zone refusée, ou une peinture trop longue, depuis la dernière image
+    /// montrée de cette séance.
+    struck: bool,
     /// Une projection est restée, et c'est dit.
     remains: bool,
     /// Plus petite génération que la prochaine image peut porter.
@@ -366,7 +336,7 @@ impl Accel {
             copy: 0,
             say: 0,
             shares: false,
-            refused: false,
+            struck: false,
             remains: false,
             floor: 1,
             on_screen: 0,
@@ -491,6 +461,7 @@ impl Accel {
                         self.pause(exit, now, REST_MS);
                         Ok(Painter::Processor)
                     }
+                    Described::Fault(fault) => Err(fault),
                     Described::Same => self.beat(exit, now).map(|()| Painter::Engine),
                 }
             }
@@ -507,7 +478,7 @@ impl Accel {
     fn lost(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) {
         if self.phase != Phase::Closed {
             if self.frame.trusted || self.is_wiping() {
-                self.condemn(EngineFault::Unreachable);
+                self.condemn(exit, EngineFault::Unreachable);
             } else if !self.closing {
                 self.count(EngineFault::Unreachable, now);
             }
@@ -745,7 +716,7 @@ impl Accel {
             return Ok(Step::Done);
         }
         let answer = if self.taken {
-            exit.outcome()?
+            exit.outcome(self.ask)?
         } else {
             exit.send(self.ask)?
         };
@@ -824,6 +795,7 @@ impl Accel {
                 self.floor = 1;
                 self.lent = false;
                 self.shares = exit.shares();
+                self.struck = false;
                 self.phase = Phase::Idle;
             }
             Ask::Lend(_) => {
@@ -855,17 +827,18 @@ impl Accel {
             Ask::Share { number, size } => {
                 self.phase = Phase::Making;
                 let place = Shared::of(size).ok_or(EngineFault::Lied)?;
-                if exit.map(number, place.bytes()) {
-                    let to = Target {
+                match exit.map(number, place.bytes()) {
+                    Mapping::Done => self.frame.shared.push(Held::new(Target {
                         number,
                         place,
                         buffer: 0,
-                    };
-                    let dirty = Vec::new();
-                    self.frame.shared.push(Held { to, dirty });
-                } else {
+                    })),
                     // Le moteur la croit partagée : elle ne se copie pas ainsi.
-                    self.unshare(number);
+                    Mapping::Refused => self.unshare(number),
+                    Mapping::Left => {
+                        self.remains(exit);
+                        return Err(EngineFault::Held);
+                    }
                 }
             }
             Ask::Damage { .. } => {
@@ -890,6 +863,8 @@ impl Accel {
         words: [u64; 3],
         now: u64,
     ) -> Result<(), EngineFault> {
+        // Montrée ou non, « rien de neuf » compris : ses zones sont prises.
+        self.frame.shared.iter_mut().for_each(Held::taken);
         let frame = &mut self.frame;
         let Some(image) = Image::of(words, self.floor).map_err(|_| EngineFault::Lied)? else {
             if frame.late.is_some() {
@@ -922,7 +897,7 @@ impl Accel {
                 frame.shown = true;
                 frame.left = false;
                 frame.seen = frame.entrusted;
-                self.refused = false;
+                self.struck = false;
                 self.on_screen = image.resource;
                 self.beat = now.saturating_add(BEAT_MS);
                 self.state = EngineState::Ready;
@@ -1046,7 +1021,7 @@ impl Accel {
             // Chaque copie est un appel : petites, une seule les couvre.
             let around = [(l.damage.iter()).fold(Rect::default(), |all, d| all.union(d))];
             let mut shared = self.frame.shared.iter_mut();
-            let shared = shared.find(|h| h.to.number == texture.number);
+            let shared = shared.find(|h| h.number() == texture.number);
             let changed = if known != Some(&texture) {
                 &whole
             } else if shared.is_none() && bytes(around[0].size()) <= SLICE && !around[0].is_empty()
@@ -1094,8 +1069,10 @@ impl Accel {
         }
         let frame = &mut self.frame;
         frame.next = scene;
-        let clean = frame.shared.iter().all(|h| h.dirty.is_empty());
-        if frame.next == frame.scene && frame.work.is_empty() && clean && frame.shown {
+        // Ce qui change hors de l'écran attend, sans être dit, qu'une image en
+        // ait besoin.
+        let still = frame.next == frame.scene && zone.is_empty();
+        if still && frame.work.is_empty() && frame.shown {
             if !self.share(exit, &layers) {
                 return Ok(Described::Same);
             }
@@ -1138,60 +1115,118 @@ impl Accel {
             // Rien ne la mesurera tant que l'écran est au processeur.
             self.say = self.say.saturating_mul(3) / 4;
         }
-        let quick = !frame.filling && short && !forgets;
+        // Dès qu'une fenêtre est partagée, une image n'a que des pixels de cet
+        // instant : le transfert n'en tient qu'une copie.
+        let once = frame.shared.is_empty() || copies <= 1;
+        let quick = !frame.filling && short && !forgets && once;
         self.behind(now);
         self.phase = Phase::Making;
         // Prendre et rendre retarderaient l'image : elle est au processeur.
-        if self.share(exit, &layers) || !quick || !self.paint(exit, now) {
+        if self.share(exit, &layers) || !quick {
             return Ok(Described::Fill);
         }
-        self.frame.late = Some(exit.now().saturating_add(FRAME_MS));
-        Ok(Described::Image)
+        Ok(match self.capture(exit, now) {
+            Ok(true) => Described::Image,
+            Ok(false) => Described::Fill,
+            Err(fault) => Described::Fault(fault),
+        })
     }
 
-    /// Peint **d'un seul geste** tout ce qui a changé dans les surfaces
-    /// partagées : aucune application ne dessine entre-temps, et une image du
-    /// moteur montre donc un seul état de chaque fenêtre. Les zones se disent
-    /// ensuite. Faux : il en manque, et l'écran est au processeur.
-    fn paint(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) -> bool {
-        let shared = self.frame.shared.iter_mut();
-        let all: Vec<_> = shared
-            .map(|h| (h.to, core::mem::take(&mut h.dirty)))
-            .collect();
-        let mut whole = true;
-        for (to, dirty) in all {
+    /// Prend **dans ce tour**, avant qu'une application ne redessine, tous les
+    /// pixels de l'image décrite : ce qui se peint en place, puis la première
+    /// copie. Ils partent ensuite, sur plusieurs tours s'il le faut. Faux : il
+    /// en manque, et l'écran est au processeur.
+    fn capture(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) -> Result<bool, EngineFault> {
+        if !self.paint(exit, now)? {
+            return Ok(false);
+        }
+        self.frame.late = Some(now.saturating_add(FRAME_MS));
+        if matches!(self.frame.work.front(), Some(Work::Fill(..))) {
+            self.next(exit, now)?;
+        }
+        // Une copie qui n'a pas pu se faire l'a rendue au processeur.
+        Ok(self.frame.late.is_some())
+    }
+
+    /// Peint tout ce qui a changé dans les surfaces partagées, en
+    /// [`PAINT_MS`] au plus. Faux : il en manque.
+    fn paint(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) -> Result<bool, EngineFault> {
+        let by = exit.now().saturating_add(PAINT_MS);
+        let all: Vec<_> = self.frame.shared.iter().map(Held::number).collect();
+        for number in all {
             let mut held = self.frame.textures.iter();
-            let Some(t) = held.find(|t| t.number == to.number).copied() else {
+            let Some(t) = held.find(|t| t.number == number).copied() else {
                 continue;
             };
-            for zone in dirty {
-                let mut good = true;
-                for tile in self.split(zone, usize::MAX) {
-                    match exit.paint(t.layer, t.size, tile, to) {
-                        Ok(Some(sources)) => self.record(t.number, sources),
-                        Ok(None) => good = false,
-                        Err(Reclaimed) => {
-                            // Le bureau continue sans.
-                            if core::mem::take(&mut self.shares) {
-                                self.news.push(EngineNews::Unshared);
-                            }
-                            self.release(exit, t.number);
-                            good = false;
-                        }
+            let dirty = self.held(number).map(Held::take).unwrap_or_default();
+            for (rank, zone) in dirty.iter().enumerate() {
+                if !self.paint_zone(exit, t, *zone, by, now)? {
+                    // Rendue ou refaite, elle n'y est plus ; sinon, le reste
+                    // attend la prochaine image.
+                    if let Some(held) = self.held(number) {
+                        dirty.iter().skip(rank).for_each(|d| held.soil(*d));
                     }
-                    if !good {
-                        break;
-                    }
+                    return Ok(false);
                 }
-                if !good {
-                    self.spoil(t.number, now);
-                    whole = false;
-                    break;
-                }
-                self.frame.work.push_back(Work::Say(to, zone));
             }
         }
-        whole
+        Ok(true)
+    }
+
+    fn held(&mut self, number: u32) -> Option<&mut Held> {
+        self.frame.shared.iter_mut().find(|h| h.number() == number)
+    }
+
+    fn paint_zone(
+        &mut self,
+        exit: &mut Exit<'_, '_, '_>,
+        t: Texture,
+        zone: Rect,
+        by: u64,
+        now: u64,
+    ) -> Result<bool, EngineFault> {
+        let Some(to) = self.held(t.number).map(|h| h.target()) else {
+            return Ok(false);
+        };
+        let slice = usize::try_from(SLICE / 4).unwrap_or(1);
+        for tile in self.split(zone, slice) {
+            if exit.now() >= by {
+                if self.strike() {
+                    self.news.push(EngineNews::Unshared);
+                }
+                return Ok(false);
+            }
+            match exit.paint(t.layer, t.size, tile, to) {
+                Ok(Some(sources)) => self.record(t.number, sources),
+                Ok(None) => {
+                    self.spoil(t.number, now);
+                    return Ok(false);
+                }
+                Err(Reclaimed) => {
+                    // Le bureau continue sans.
+                    self.shares = false;
+                    self.news.push(EngineNews::Unshared);
+                    self.spoil(t.number, now);
+                    self.release(exit, t.number)?;
+                    return Ok(false);
+                }
+            }
+        }
+        if let Some(said) = self.held(t.number).and_then(|h| h.announce(zone)) {
+            self.frame.work.push_back(Work::Say(said));
+            return Ok(true);
+        }
+        // Trop de zones attendent une image : la rendre les prend toutes.
+        self.frame.work.push_back(Work::Unshare(t.number));
+        Ok(false)
+    }
+
+    /// Une zone refusée, ou une peinture trop longue. Vrai : la seconde sans
+    /// image montrée entre elles, et tout se copie.
+    fn strike(&mut self) -> bool {
+        let again = core::mem::replace(&mut self.struck, true) && self.shares;
+        self.shares &= !again;
+        again
     }
 
     /// Cette surface porte désormais des pixels de ces fenêtres.
@@ -1238,11 +1273,11 @@ impl Accel {
         wanted.truncate(SHARED_MOST);
         let frame = &mut self.frame;
         let before = frame.work.len();
-        let is = |t: &Texture, h: &Held| t.number == h.to.number;
+        let is = |t: &Texture, h: &Held| t.number == h.number();
         for h in &frame.shared {
             // Oubliée, elle est rendue avec le reste.
             if frame.textures.iter().any(|t| is(t, h)) && !wanted.iter().any(|t| is(t, h)) {
-                frame.work.push_back(Work::Unshare(h.to.number));
+                frame.work.push_back(Work::Unshare(h.number()));
             }
         }
         for t in wanted {
@@ -1263,9 +1298,11 @@ impl Accel {
     /// sa surface, refaite ; à la seconde sans image entre elles, tout se copie.
     fn part(&mut self, unsure: bool, now: u64) {
         self.phase = Phase::Making;
-        let zone = matches!(self.ask, Ask::Damage { .. });
-        self.shares &= zone && !self.refused;
-        self.refused |= zone;
+        if matches!(self.ask, Ask::Damage { .. }) {
+            self.strike();
+        } else {
+            self.shares = false;
+        }
         match self.ask {
             Ask::Share { number, .. } if unsure => self.unshare(number),
             // Un moteur plus ancien : la même demande, sans le drapeau.
@@ -1298,16 +1335,21 @@ impl Accel {
     /// Le bureau ne peint plus dans cette surface : sa projection est retirée,
     /// avant que le moteur ne reprenne la mémoire. Rend ce qui n'y était pas
     /// encore peint.
-    fn release(&mut self, exit: &mut Exit<'_, '_, '_>, number: u32) -> Vec<Rect> {
+    fn release(
+        &mut self,
+        exit: &mut Exit<'_, '_, '_>,
+        number: u32,
+    ) -> Result<Vec<Rect>, EngineFault> {
         let mut held = self.frame.shared.iter();
-        let Some(rank) = held.position(|h| h.to.number == number) else {
-            return Vec::new();
+        let Some(rank) = held.position(|h| h.number() == number) else {
+            return Ok(Vec::new());
         };
-        let held = self.frame.shared.remove(rank);
-        if !exit.unmap(Some(number)) {
-            self.remains();
+        let mut held = self.frame.shared.remove(rank);
+        if !exit.unmap(number) {
+            self.remains(exit);
+            return Err(EngineFault::Held);
         }
-        held.dirty
+        Ok(held.take())
     }
 
     /// Toutes les projections retirées, le transfert effacé.
@@ -1315,22 +1357,21 @@ impl Accel {
         let held = !self.frame.shared.is_empty();
         self.frame.shared.clear();
         if !exit.retire(held) {
-            self.remains();
+            self.remains(exit);
         }
     }
 
     /// Le retrait d'une projection n'est pas confirmé. **Il n'est jamais tenu
-    /// pour fait** : plus rien n'est peint dans la mémoire du moteur, qui ne
-    /// sert plus jusqu'au prochain démarrage du bureau, et c'est dit. L'arrêt
+    /// pour fait** : la sortie ne laisse plus passer que l'oubli et la
+    /// fermeture, jusqu'au prochain démarrage du bureau, et c'est dit. L'arrêt
     /// garde son ordre : l'oubli, puis l'image du processeur.
-    fn remains(&mut self) {
-        self.shares = false;
+    fn remains(&mut self, exit: &mut Exit<'_, '_, '_>) {
         let told = core::mem::replace(&mut self.remains, true);
         if !told && self.right == Acceleration::Condemned {
             // Condamné pour autre chose : ceci se dit aussi.
             self.news.push(EngineNews::Failed(EngineFault::Held));
         }
-        self.condemn(EngineFault::Held);
+        self.condemn(exit, EngineFault::Held);
     }
 
     /// Cette scène tient-elle dans ce que le moteur a annoncé ? Les surfaces
@@ -1445,7 +1486,7 @@ impl Accel {
             },
             Some(Work::Unshare(number)) => {
                 // Ce qui n'y était pas peint se copiera, une fois rendue.
-                let left = self.release(exit, number);
+                let left = self.release(exit, number)?;
                 let mut held = self.frame.textures.iter();
                 if let Some(t) = held.find(|t| t.number == number).copied() {
                     let room = exit.room();
@@ -1453,14 +1494,9 @@ impl Accel {
                 }
                 Ask::Unshare(number)
             }
-            Some(Work::Say(to, zone)) => Ask::Damage {
-                number: to.number,
-                buffer: to.buffer,
-                zone,
-            },
+            Some(Work::Say(said)) => said.ask(),
             Some(Work::Fill(t, zone)) => {
-                let mut shared = self.frame.shared.iter_mut();
-                if let Some(held) = shared.find(|h| h.to.number == t.number) {
+                if let Some(held) = self.held(t.number) {
                     // Partagée depuis : peinte avec le reste, à la prochaine
                     // description.
                     held.soil(zone);
@@ -1492,7 +1528,7 @@ impl Accel {
                 self.describe_as(exit, kept)?
             }
             Some(Work::Forget(number)) => {
-                self.release(exit, number);
+                self.release(exit, number)?;
                 Ask::Forget(number)
             }
             None if self.frame.late.is_none() => {
@@ -1517,11 +1553,7 @@ impl Accel {
             None => {
                 let frame = &mut self.frame;
                 frame.quiet = frame.shown && !frame.left && frame.entrusted == frame.seen;
-                // La carte lit les tampons peints jusqu'à la bonne issue de ce
-                // dessin : la suite se peint dans l'autre.
-                for h in &mut frame.shared {
-                    h.to.buffer = h.to.buffer.saturating_add(1) % BUFFERS;
-                }
+                frame.shared.iter_mut().for_each(Held::flip);
                 Ask::Draw(frame.owed.take())
             }
         };
@@ -1562,6 +1594,8 @@ impl Accel {
     fn start_wipe(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) {
         self.retire(exit);
         self.frame = Frame::default();
+        // Condamné, l'oubli finit par la fermeture.
+        self.closing |= self.right == Acceleration::Condemned;
         self.ask(Ask::Wipe, now, WIPE_MS);
     }
 
@@ -1639,10 +1673,10 @@ impl Accel {
         let leaving = asked && self.ask == Ask::Close;
         let doubt = matches!(
             fault,
-            EngineFault::Lied | EngineFault::Device(Residue::Mapped)
+            EngineFault::Lied | EngineFault::Held | EngineFault::Device(Residue::Mapped)
         );
         if wiping || doubt {
-            self.condemn(fault);
+            self.condemn(exit, fault);
         } else if !leaving {
             self.count(fault, now);
         }
@@ -1658,7 +1692,13 @@ impl Accel {
         }
     }
 
-    fn condemn(&mut self, why: EngineFault) {
+    /// Est-il condamné ? À la sortie de le savoir dès sa naissance.
+    pub(crate) fn is_condemned(&self) -> bool {
+        self.right == Acceleration::Condemned
+    }
+
+    fn condemn(&mut self, exit: &mut Exit<'_, '_, '_>, why: EngineFault) {
+        exit.bar();
         if self.right != Acceleration::Condemned {
             self.right = Acceleration::Condemned;
             self.news.push(EngineNews::Condemned(why));
@@ -1701,30 +1741,6 @@ impl From<Unreachable> for EngineFault {
     }
 }
 
-/// Combien de zones à dire pour cette image, une fois réunies s'il le faut.
-fn few(shared: &mut [Held]) -> usize {
-    let count = |shared: &[Held]| shared.iter().map(|h| h.dirty.len()).sum();
-    if count(shared) > SHARED_ZONES {
-        shared.iter_mut().for_each(Held::gather);
-    }
-    count(shared)
-}
-
-/// Reste-t-il quelque chose à voir de `seen`, derrière toutes ces couches
-/// ensemble ? Trop morcelé pour le dire : oui.
-fn is_seen(seen: Rect, above: &[Layer]) -> bool {
-    const PIECES: usize = 64;
-    let mut left = alloc::vec![seen];
-    for a in above {
-        left = left.iter().flat_map(|r| r.without(&a.rect)).collect();
-        left.retain(|r| !r.is_empty());
-        if left.len() > PIECES {
-            return true;
-        }
-    }
-    left.iter().any(|r| !r.is_empty())
-}
-
 /// Les couches qui diffèrent d'une scène à l'autre, avant et après : parues,
 /// parties, changées, ou qui se sont croisées.
 fn changes<'s>(old: &'s [SceneLayer], new: &'s [SceneLayer]) -> Vec<&'s SceneLayer> {
@@ -1738,74 +1754,4 @@ fn changes<'s>(old: &'s [SceneLayer], new: &'s [SceneLayer]) -> Vec<&'s SceneLay
         out.extend([was, is]);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn layer(x0: i32, y0: i32, x1: i32, y1: i32) -> Layer {
-        Layer {
-            id: LayerId::Panel,
-            rect: Rect::from_ltrb(x0, y0, x1, y1),
-            opacity: 255,
-            damage: Vec::new(),
-            system: false,
-        }
-    }
-
-    #[test]
-    fn several_layers_hide_a_window_together() {
-        let window = Rect::from_ltrb(10, 10, 110, 90);
-        let (left, right) = (layer(0, 0, 60, 100), layer(60, 0, 120, 100));
-        assert!(is_seen(window, &[]));
-        assert!(is_seen(window, core::slice::from_ref(&left)));
-        assert!(!is_seen(window, &[left.clone(), right]));
-        // Une colonne reste entre les deux.
-        assert!(is_seen(window, &[left, layer(61, 0, 120, 100)]));
-        assert!(!is_seen(Rect::default(), &[]), "hors de l'écran");
-        // Trop morcelé pour le dire : elle se voit.
-        let dots: Vec<_> = (0..40)
-            .map(|n| layer(11 + n * 2, 20, 12 + n * 2, 21))
-            .collect();
-        assert!(is_seen(window, &dots));
-    }
-
-    /// Au-delà de quatre, une seule zone couvre tout, avant d'être peinte.
-    #[test]
-    fn the_zones_of_a_shared_surface_are_few() {
-        let held = || Held {
-            to: Target {
-                number: 1,
-                place: Shared {
-                    stride: 64,
-                    step: 4096,
-                },
-                buffer: 0,
-            },
-            dirty: Vec::new(),
-        };
-        let mut all = [held(), held(), held()];
-        let mut held = held();
-        let dot = |n: i32| Rect::from_ltrb(n * 10, n * 10, n * 10 + 1, n * 10 + 1);
-        held.soil(Rect::default());
-        assert!(held.dirty.is_empty());
-        for n in 0..4 {
-            held.soil(dot(n));
-            held.soil(dot(n));
-        }
-        assert_eq!(held.dirty.len(), 4);
-        held.soil(dot(4));
-        assert_eq!(held.dirty, [Rect::from_ltrb(0, 0, 41, 41)]);
-        // De même pour toutes ensemble : quatre passent, cinq se réunissent.
-        all[0].soil(dot(0));
-        all[0].soil(dot(1));
-        all[1].soil(dot(2));
-        all[1].soil(dot(3));
-        assert_eq!(few(&mut all), 4);
-        all[1].soil(dot(4));
-        assert_eq!(few(&mut all), 2);
-        assert_eq!(all[0].dirty, [Rect::from_ltrb(0, 0, 11, 11)]);
-        assert_eq!(all[1].dirty, [Rect::from_ltrb(20, 20, 41, 41)]);
-    }
 }

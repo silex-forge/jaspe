@@ -26,6 +26,7 @@ mod accel;
 mod chrome;
 mod desktop;
 mod exit;
+mod held;
 mod input;
 mod remote;
 mod scene;

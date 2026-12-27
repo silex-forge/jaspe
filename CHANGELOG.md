@@ -2,6 +2,16 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.89.0 — 2026-12-27 · « Droit au but »
+
+Sous Silex, partager une fenêtre avec le moteur coûtait plus qu'il ne rapportait : un Terminal agrandi en 3 840 × 2 160 passait de 17 à 12 images par seconde. La fenêtre était peinte dans le tampon arrière, relue, copiée, puis l'écran recomposé à cet endroit.
+
+- **Une fenêtre va de son tampon à la mémoire du moteur**, sans passer par le tampon arrière ni rien recomposer. La barre de titre, le contour et les coins se peignent dans de petites images à part. La copie vers le transfert suit le même chemin. Mêmes pixels, comparés à ceux du processeur à trois échelles, dans les deux sens.
+- **Le banc disait faux.** Il attendait l'image du moteur, alors que sans partage le processeur montre la sienne bien avant. Il mesure maintenant aussi la cadence : 62 crans par seconde, toute image compte, avec les durées de dessin et de présentation relevées sous Silex. Il retrouve la perte. Les 22 ms annoncées en 0.88.0 étaient justes, mais ne disaient rien de la fluidité.
+- **Mesure**, Terminal agrandi en 3 840 × 2 160, moteur simulé, trois passages, compilé sans calcul vectoriel comme Silex : 15 à 16 images par seconde avant, 20 à 21 après ; peindre une image, réponses aux crans déduites, 27 à 29 ms avant, 12 à 13 après. En 1 360 × 768, 62 avant et après, une par cran.
+- **Limites** : en 3 840 × 2 160, la cadence du banc reste sous celle de la copie (27 à 32), dont il ne compte pas tout le prix : Silex en montre 17. Le Terminal se redessine à chaque cran, soit près de trois fois par image, 18 ms sur 31 : c'est ce qui reste de plus cher. À mesurer sous Silex.
+- **Mémoire** : un brouillon d'environ 1 Mio au plus, le temps d'une tranche ; s'il manque, l'image est au processeur.
+
 ## 0.88.0 — 2026-12-27 · « Peint là où la carte lit »
 
 Avec un moteur de rendu qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau peint les fenêtres directement dans une mémoire que la carte lit, et ne dit plus que les zones changées. Rien ne change sans moteur, ni tant que l'assemblage n'a pas branché le partage (`Engine::shares`).

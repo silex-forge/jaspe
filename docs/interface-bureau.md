@@ -521,13 +521,15 @@ Le processeur dessine le bureau par défaut. Si la plateforme donne un moteur (`
 
 `Shell::engine(state)` dit au poste où en est le moteur. `Preference::Accelerated` suit la clé `bureau.rendu-accelere`, **éteinte au départ**, lue **une fois**, au premier tour du bureau. Service muet ou occupé, réglages gardés sur un disque qui ne se lit pas (volume chiffré encore fermé compris) : éteint, et Réglages le dit. Ensuite le magasin n'est plus relu pour cette clé : seul l'interrupteur de Réglages la change. **Conséquence** : sur un volume chiffré ouvert après le démarrage du bureau, il faut l'allumer à chaque démarrage.
 
-## Les surfaces partagées (0.88.0)
+## Les surfaces partagées (0.88.0, peintes sans détour en 0.89.0)
 
 Avec un moteur qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau peint les zones changées d'une fenêtre directement là où la carte les lit, puis dit lesquelles (`OP_DAMAGE`). Le défilement d'une fenêtre agrandie reste au moteur, au lieu de repasser au processeur. Ce qui n'est pas partagé se copie toujours, par tranches de 1 Mio au plus. Essayé ici avec un faux moteur et un faux noyau seulement.
 
 **Demandé, jamais supposé.** La plateforme dit si elle sait projeter (`Engine::shares`, faux par défaut). `OP_SHARE` refusé, issue inexacte, mémoire absente ou trop petite, projection manquée, moteur plus ancien : la surface est copiée comme avant, et plus rien n'est demandé jusqu'à la prochaine ouverture. La taille des tampons se déduit de celle de la surface : une issue qui en dit une autre est refusée.
 
 **Quoi.** Les plus grandes fenêtres visibles, quatre au plus, chacune d'au moins 256 Kio, dans les 192 Mio de la carte moins trois écrans. En 3 840 × 2 160, une seule fenêtre plein écran. Une fenêtre réduite, ou recouverte par une ou plusieurs autres ensemble, rend ses tampons (`OP_UNSHARE`), toujours avant qu'une autre en demande. Le choix est revu à chaque image ; quand il change, cette image-là est au processeur.
+
+**Droit de l'application au moteur** (0.89.0). Les pixels de l'application vont de son tampon à la mémoire prêtée, ou au transfert quand ils se copient, rendus opaques en chemin par bandes de 16 384 pixels ; le tampon arrière n'y sert pas et rien n'est recomposé. La barre de titre, le contour et les coins, à deux unités près, se peignent dans des images à leur taille, effacées aussitôt : environ 1 Mio au plus, le temps d'une tranche. Un tampon que l'application n'a pas encore refait à la bonne échelle passe tout entier par là. Mémoire refusée : la zone n'est pas peinte et l'image est au processeur. Les autres couches (fond, panneau, lanceur, sélecteur), jamais partagées, se peignent toujours dans le tampon arrière, recomposé ensuite.
 
 **Deux tampons.** Le bureau peint l'un, demande l'image, puis passe à l'autre une fois l'image rendue. Seules les zones dites y sont justes, le moteur ne lit qu'elles. On n'y relit jamais rien.
 
@@ -545,7 +547,17 @@ Avec un moteur qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau p
 
 **Mémoire reprise pendant qu'on y peint** (moteur mort) : l'écriture fautive rend un refus au lieu de tuer le bureau, la projection est retirée aussitôt, les fenêtres se copient jusqu'à la prochaine séance, et c'est dit (`EngineNews::Unshared`). Si le noyau ne confirme pas le retrait du relais de faute, `jaspe-lent` ne peint plus jamais ; ce relais désigne une pile qui vit autant que le processus et n'a plus rien à rattraper. Cette copie et tout le `unsafe` de cette voie sont dans `jaspe-lent`.
 
-**Mesure** : `cargo run --release -p jaspe-mesure-peinture --bin partage`. Un cran de molette dans un terminal agrandi, jusqu'à l'image du moteur, avec un moteur simulé (médianes de 60 images, cinq passages, cœurs réservés) : 22 ms peinte en place contre 40 à 41 copiée en 3 840 × 2 160, 3 appels au lieu de 60, et aucun pixel présenté par le chemin du processeur au lieu de l'écran entier. En 1 360 × 768, 2,1 à 2,2 ms contre 3,1 à 3,2 ; 3 appels au lieu de 10. Le processeur compose toujours chaque fenêtre et en écrit les pixels. Le simulacre lit ce que le bureau lui copie, mais accepte les zones dites sans les lire ; il dessine en un temps nul, et ne compte ni le noyau ni la carte.
+**Mesure** : `cargo run --release -p jaspe-mesure-peinture --bin partage`, avec un moteur simulé ; `RUSTFLAGS="-C no-vectorize-loops -C no-vectorize-slp"` pour approcher Silex, compilé sans calcul vectoriel. Terminal agrandi en 3 840 × 2 160, trois passages, cœurs réservés, 0.88.0 puis 0.89.0 :
+
+| | 0.88.0 | 0.89.0 |
+|---|---|---|
+| cadence, peinte en place | 15 à 16 images/s | 20 à 21 |
+| bureau par image | 45 à 47 ms | 30 à 31 |
+| dont réponses du Terminal aux crans | 17 à 18 ms | 18 à 19 |
+| cadence, copiée | 27 à 32 images/s | 29 à 31 |
+| un cran seul, jusqu'à l'image du moteur, en place | 29 ms | 13 à 15 |
+
+La **cadence** est ce qu'on voit : 62 crans par seconde, toute image compte, du processeur ou du moteur. Le moteur y dessine en 17 ms et la carte montre en 3,5 ms, relevés sous Silex dans cette taille ; ailleurs, au prorata des pixels, une hypothèse. Le banc ne compte ni les appels du noyau, ni le transfert de l'écran à la carte quand le processeur dessine : il montre 27 à 32 images par seconde en copie là où Silex en montrait 17. Il ne permet donc pas de dire si partager gagne sous Silex. Tant qu'une image est en route, chaque cran fait redessiner le Terminal, près de trois fois par image.
 
 ## Reconnaître le système (0.76.0)
 

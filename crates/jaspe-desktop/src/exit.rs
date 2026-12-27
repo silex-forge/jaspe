@@ -20,10 +20,6 @@ use jaspe_gpu::engine::{Ask, BlobFault, Mapping, SceneLayer, Shared, Unreachable
 use crate::session::{EngineNews, Platform};
 use crate::{Desktop, DesktopError, Exposure, Layer, LayerId, WindowId};
 
-/// Pixels peints d'un coup dans une mémoire partagée, à une rangée près : ce
-/// qui tient en cache, pour un seul relais de faute.
-const BAND: usize = 16 << 10;
-
 /// Où peindre : la surface, la place de ses pixels, et le tampon que la carte
 /// ne lit pas.
 #[derive(Clone, Copy, Debug)]
@@ -200,10 +196,11 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
             return None;
         }
         let engine = self.gate.engine()?;
-        let width = usize::try_from(zone.width()).unwrap_or(0);
-        let painted = self.desktop.paint_layer(id, size, zone, &mut |row, line| {
-            let row = usize::try_from(row).unwrap_or(usize::MAX);
-            engine.write(row.saturating_mul(width), line);
+        let mut at = 0_usize;
+        let painted = self.desktop.paint_layer(id, size, zone, &mut |rows| {
+            engine.write(at, rows);
+            at = at.saturating_add(rows.len());
+            true
         });
         painted.then(|| self.desktop.sources(id))
     }
@@ -248,27 +245,14 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
         let side = |v: i32| u32::try_from(v).unwrap_or(0);
         let width = usize::try_from(zone.width()).unwrap_or(0);
         let (mut next, mut good) = (side(zone.y0()), true);
-        let mut band = Vec::with_capacity(BAND.saturating_add(width));
-        // Le relais de faute coûte deux appels au noyau : une bande à la fois.
-        let mut flush = |band: &mut Vec<u32>| {
-            if good && !band.is_empty() {
-                let at = to.place.at(to.buffer, side(zone.x0()), next);
-                good = engine.paint(to.number, at, to.place.stride, width, band);
-                let rows = band.len().checked_div(width).unwrap_or(0);
-                next = next.saturating_add(u32::try_from(rows).unwrap_or(0));
-            }
-            // Une fenêtre ordinaire, mais ses pixels ne restent pas dans le tas.
-            jaspe_wipe::zero_words(band);
-            band.clear();
+        let painted = self.desktop.paint_layer(id, size, zone, &mut |rows| {
+            let at = to.place.at(to.buffer, side(zone.x0()), next);
+            good = engine.paint(to.number, at, to.place.stride, width, rows);
+            let count = rows.len().checked_div(width).unwrap_or(0);
+            next = next.saturating_add(u32::try_from(count).unwrap_or(0));
             good
-        };
-        let painted = self.desktop.paint_layer(id, size, zone, &mut |_, line| {
-            band.extend_from_slice(line);
-            if band.len() >= BAND {
-                flush(&mut band);
-            }
         });
-        if !flush(&mut band) {
+        if !good {
             return Err(Reclaimed);
         }
         Ok(painted.then(|| self.desktop.sources(id)))

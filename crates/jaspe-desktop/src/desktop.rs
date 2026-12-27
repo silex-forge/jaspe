@@ -11,6 +11,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use jaspe_geom::{Fixed, PanRect, Point, Rect, Region, Scale, Size};
 use jaspe_gpu::CURSOR_SIDE;
@@ -2123,19 +2124,19 @@ impl<'f, 'a> Desktop<'f, 'a> {
     }
 
     /// Peint la zone `zone` (pixels, repère de la couche) de la couche `id`
-    /// **seule**, et en donne les rangées à `out` : opaques, ou transparentes
-    /// (0) hors de la forme d'une fenêtre. Le tampon arrière sert de
-    /// brouillon, recomposé ensuite : ce que le processeur a à repeindre ne
+    /// **seule**, et en donne les rangées à `out`, bout à bout, quelques-unes à
+    /// la fois : opaques, ou transparentes (0) hors de la forme d'une fenêtre.
+    /// `out` rend faux pour arrêter. Ce que le processeur a à repeindre ne
     /// change pas.
     ///
     /// `false`, et rien n'est donné : la couche n'est plus là, n'a plus la
-    /// taille `size`, ou la zone sort d'elle ou du brouillon.
+    /// taille `size`, la zone sort d'elle, ou la mémoire manque.
     pub(crate) fn paint_layer(
         &mut self,
         id: LayerId,
         size: Size,
         zone: Rect,
-        out: &mut dyn FnMut(u32, &[u32]),
+        out: &mut dyn FnMut(&[u32]) -> bool,
     ) -> bool {
         let layer = self.layer_rect(id);
         let whole = Rect::from_origin_size(Point::ORIGIN, size);
@@ -2144,111 +2145,128 @@ impl<'f, 'a> Desktop<'f, 'a> {
             return false;
         }
         self.note_painted(id);
+        if let LayerId::Window(window) = id {
+            return self.paint_alone(window, zone, out);
+        }
+        // Une couche à la taille de l'écran, ou qui y tient : peinte à sa
+        // place dans le tampon arrière, recomposé ensuite.
         let origin = layer.map_or(Point::ORIGIN, |r| r.origin());
-        let LayerId::Window(window) = id else {
-            // Une couche à la taille de l'écran, ou qui y tient : peinte à
-            // sa place.
-            let at = zone.translate(origin.x, origin.y);
-            let draft = self.scale.cover(&at);
-            self.paint_flat(id, draft);
-            let read = self.read_back(at, |_| None, out);
-            self.mend(draft);
-            return read;
-        };
-        let (Some(rect), Some(client)) = (
-            self.seat.stack().rect(window),
-            self.seat.stack().client_rect(window),
-        ) else {
-            return false;
-        };
-        // La zone, ramenée au coin du brouillon.
-        let part = self.scale.cover(&zone);
-        let (dx, dy) = (
-            rect.x0().saturating_add(part.x0()).saturating_neg(),
-            rect.y0().saturating_add(part.y0()).saturating_neg(),
-        );
-        let place = Placed {
-            rect: rect.translate(dx, dy),
-            client: client.translate(dx, dy),
-            chrome: self.seat.chrome(window),
-        };
-        let Some(f) = self
-            .frames
-            .get(window.slot())
-            .and_then(Option::as_ref)
-            .filter(|f| f.id == window)
+        let at = zone.translate(origin.x, origin.y);
+        let draft = self.scale.cover(&at);
+        self.paint_flat(id, draft);
+        let pixels = self.back.pixels();
+        let good = pixels.bounds().contains_rect(&at);
+        if good {
+            in_bands(&at, out, |y, band| {
+                add_row(band, &pixels, at, y, &(at.x0()..at.x1()));
+            });
+        }
+        self.mend(draft);
+        good
+    }
+
+    /// [`Desktop::paint_layer`] d'une fenêtre : ce que l'application a peint va
+    /// de son tampon à `out`, sans passer par le tampon arrière. Le reste
+    /// (barre de titre, contour, coins) se peint dans des brouillons à sa
+    /// taille.
+    fn paint_alone(
+        &mut self,
+        id: WindowId,
+        zone: Rect,
+        out: &mut dyn FnMut(&[u32]) -> bool,
+    ) -> bool {
+        let stack = self.seat.stack();
+        let (Some(rect), Some(client), Some(f)) =
+            (stack.rect(id), stack.client_rect(id), self.frame(id))
         else {
             return false;
         };
+        let (dx, dy) = (rect.x0().saturating_neg(), rect.y0().saturating_neg());
+        let place = Placed {
+            rect: rect.translate(dx, dy),
+            client: client.translate(dx, dy),
+            chrome: self.seat.chrome(id),
+        };
+        let own = own_pixels(f, place, self.scale).intersect(&zone);
+        let [top, left, right, bottom] = zone.without(&own);
+        // De gauche à droite : une rangée se fait bout à bout.
+        let mut pieces = Vec::with_capacity(5);
+        for (part, drawn) in [
+            (top, true),
+            (left, true),
+            (own, false),
+            (right, true),
+            (bottom, true),
+        ] {
+            if part.is_empty() {
+                continue;
+            }
+            let draft = if drawn {
+                let Some(draft) = self.draft(id, place, part) else {
+                    return false;
+                };
+                Some(draft)
+            } else {
+                None
+            };
+            pieces.push((part, draft));
+        }
+        let Some(f) = self.frame(id) else {
+            return false;
+        };
+        let shape = self.scale.pan_rect(&PanRect::new(place.rect, WINDOW_PAN));
+        let strate = shape.translate(0, self.scale.point(Point::new(0, STRATE)).y);
+        let corner = self.scale.point(place.client.origin());
+        in_bands(&zone, out, |y, band| {
+            // Hors de la fenêtre et de sa strate, rien : ce que l'application
+            // a écrit n'en décide pas.
+            let solid = match (shape.row_span(y), strate.row_span(y)) {
+                (Some(a), Some(b)) => a.x0.min(b.x0)..a.x1.max(b.x1),
+                (Some(a), None) | (None, Some(a)) => a.x0..a.x1,
+                (None, None) => 0..0,
+            };
+            for (part, draft) in &pieces {
+                if y < part.y0() || y >= part.y1() {
+                    continue;
+                }
+                let (from, at) = match draft {
+                    Some((image, at)) => (image.pixels(), *at),
+                    None => (f.buffer.pixels(), corner),
+                };
+                let (dx, dy) = (at.x.saturating_neg(), at.y.saturating_neg());
+                let solid = solid.start.saturating_add(dx)..solid.end.saturating_add(dx);
+                let there = part.translate(dx, dy);
+                add_row(band, &from, there, y.saturating_add(dy), &solid);
+            }
+        });
+        for (image, _) in pieces.iter_mut().filter_map(|(_, draft)| draft.as_mut()) {
+            image.wipe();
+        }
+        true
+    }
+
+    /// Peint le morceau `part` (pixels) de la fenêtre `id`, posée en `place`,
+    /// dans une image à sa taille ; et le coin de cette image.
+    fn draft(&mut self, id: WindowId, place: Placed, part: Rect) -> Option<(Surface, Point)> {
+        let scale = self.scale;
+        let units = scale.cover(&part);
+        let (dx, dy) = (units.x0().saturating_neg(), units.y0().saturating_neg());
+        let clear = Color::from_argb(0);
+        let mut image = Surface::scaled(units.size(), scale, clear).ok()?;
+        let place = Placed {
+            rect: place.rect.translate(dx, dy),
+            client: place.client.translate(dx, dy),
+            ..place
+        };
+        let f = self.frames.get(id.slot())?.as_ref()?;
         let mut res = Resources {
             palette: self.palette,
             glyphs: &mut self.glyphs,
             icons: &mut self.icons,
         };
-        let draft = Rect::from_origin_size(Point::ORIGIN, part.size());
-        paint_window(
-            &mut self.back.canvas(),
-            &mut res,
-            f,
-            place,
-            self.look,
-            draft,
-        );
-        let shape = self.scale.pan_rect(&PanRect::new(place.rect, WINDOW_PAN));
-        let strate = shape.translate(0, self.scale.point(Point::new(0, STRATE)).y);
-        let corner = self.scale.point(part.origin());
-        let at = zone.translate(corner.x.saturating_neg(), corner.y.saturating_neg());
-        // Hors de la fenêtre et de sa strate, rien : ce que l'application a
-        // écrit n'en décide pas.
-        let read = self.read_back(
-            at,
-            |y| {
-                Some(match (shape.row_span(y), strate.row_span(y)) {
-                    (Some(a), Some(b)) => (a.x0.min(b.x0), a.x1.max(b.x1)),
-                    (Some(a), None) | (None, Some(a)) => (a.x0, a.x1),
-                    (None, None) => (0, 0),
-                })
-            },
-            out,
-        );
-        self.mend(draft);
-        read
-    }
-
-    /// Donne à `out` les rangées de la zone `at` du brouillon ; `solid` dit
-    /// où une rangée est pleine (`None` : partout).
-    fn read_back(
-        &self,
-        at: Rect,
-        solid: impl Fn(i32) -> Option<(i32, i32)>,
-        out: &mut dyn FnMut(u32, &[u32]),
-    ) -> bool {
-        let pixels = self.back.pixels();
-        if !pixels.bounds().contains_rect(&at) {
-            return false;
-        }
-        let index = |v: i32| usize::try_from(v).unwrap_or(0);
-        let mut line = Vec::with_capacity(index(px(at.width())));
-        for (row, y) in (0..).zip(at.y0()..at.y1()) {
-            let Some(part) = u32::try_from(y)
-                .ok()
-                .and_then(|y| pixels.pixel_row(y))
-                .and_then(|r| r.get(index(at.x0())..index(at.x1())))
-            else {
-                return false;
-            };
-            let solid = solid(y);
-            line.clear();
-            line.extend(part.iter().zip(at.x0()..).map(|(p, x)| {
-                if solid.is_none_or(|(x0, x1)| x >= x0 && x < x1) {
-                    p | 0xFF00_0000
-                } else {
-                    0
-                }
-            }));
-            out(row, &line);
-        }
-        true
+        let all = Rect::from_origin_size(Point::ORIGIN, units.size());
+        paint_window(&mut image.canvas(), &mut res, f, place, self.look, all);
+        Some((image, scale.point(units.origin())))
     }
 
     /// Peint `d` d'une couche pleine à sa place dans le brouillon.
@@ -2460,6 +2478,71 @@ const fn window_foot(rect: Rect) -> Rect {
     )
 }
 
+/// Ce qui, d'une fenêtre posée en `place` au coin de son repère, n'est que les
+/// pixels de son application (pixels, même repère) : ni barre, ni contour ou
+/// cadre (2 unités au plus), ni coins coupés. Rien si son tampon attend d'être
+/// refait à l'échelle `scale`.
+fn own_pixels(f: &Frame<'_, '_>, place: Placed, scale: Scale) -> Rect {
+    if f.buffer.scale() != scale {
+        return Rect::EMPTY;
+    }
+    let Placed { rect, client, .. } = place;
+    let pan = i32::try_from(WINDOW_PAN).unwrap_or(0);
+    let plain = Rect::from_ltrb(
+        rect.x0().saturating_add(2),
+        rect.y0().saturating_add(TITLE_BAR),
+        rect.x1().saturating_sub(2),
+        rect.y1().saturating_sub(pan),
+    );
+    let have = Rect::from_origin_size(client.origin(), f.buffer.logical_size());
+    scale.rect(&have.intersect(&client).intersect(&plain))
+}
+
+/// Pixels donnés d'un coup au moteur, à une rangée près : ce qui tient en
+/// cache, et peu d'appels au noyau pour qui les écrit dans sa mémoire.
+const BAND: usize = 16 << 10;
+
+/// Donne à `out` les rangées de `zone`, que `row` ajoute à une bande. Une
+/// fenêtre ordinaire, mais ses pixels ne restent pas dans le tas.
+fn in_bands(
+    zone: &Rect,
+    out: &mut dyn FnMut(&[u32]) -> bool,
+    mut row: impl FnMut(i32, &mut Vec<u32>),
+) {
+    let width = usize::try_from(zone.width()).unwrap_or(0);
+    let mut band = Vec::with_capacity(BAND.saturating_add(width));
+    let mut most = 0;
+    for y in zone.y0()..zone.y1() {
+        row(y, &mut band);
+        if band.len() >= BAND || y.saturating_add(1) == zone.y1() {
+            most = most.max(band.len());
+            let goes_on = out(&band);
+            band.clear();
+            if !goes_on {
+                break;
+            }
+        }
+    }
+    band.resize(most, 0);
+    jaspe_wipe::zero_words(&mut band);
+}
+
+/// Ajoute à `line` la rangée `y` de la zone `part` de `from`, opaque dans
+/// `solid` et transparente (0) ailleurs.
+fn add_row(line: &mut Vec<u32>, from: &Pixels<'_>, part: Rect, y: i32, solid: &Range<i32>) {
+    const OPAQUE: u32 = 0xFF00_0000;
+    let index = |v: i32| usize::try_from(v).unwrap_or(0);
+    let held = u32::try_from(y).ok().and_then(|y| from.pixel_row(y));
+    let held = held.and_then(|r| r.get(index(part.x0())..index(part.x1())));
+    let held = held.unwrap_or_default();
+    if solid.start <= part.x0() && part.x1() <= solid.end {
+        line.extend(held.iter().map(|p| p | OPAQUE));
+    } else {
+        let placed = held.iter().zip(part.x0()..);
+        line.extend(placed.map(|(p, x)| if solid.contains(&x) { p | OPAQUE } else { 0 }));
+    }
+}
+
 /// Peint la fenêtre `f` à sa place, dans `d` : strate, forme, barre de
 /// titre, pixels de l'application, contour.
 fn paint_window(
@@ -2660,3 +2743,7 @@ fn wallpaper(canvas: &mut Canvas<'_>, screen: Size, dir: Dir, d: Rect, palette: 
     }
     canvas.set_scale(scale);
 }
+
+#[cfg(test)]
+#[path = "paint_tests.rs"]
+mod paint_tests;

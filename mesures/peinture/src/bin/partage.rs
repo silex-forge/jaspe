@@ -8,6 +8,15 @@
 //! Le moteur est ici un simulacre : il recopie le transfert comme Opale le
 //! fait, accepte les zones dites sans les lire, dessine en un temps nul, et ne
 //! compte ni les appels du noyau ni la carte. Les durées réelles se mesurent sur Silex.
+//!
+//! Cette attente ne dit pas ce qu'on voit : sans partage, le processeur montre
+//! son image bien avant celle du moteur. D'où la **cadence** : 62 crans par
+//! seconde comme le banc de Silex, et toute image compte, d'où qu'elle vienne.
+//! Le moteur y met [`DRAW`] à dessiner et la carte [`SHOW`] à montrer, relevés
+//! sous Silex en 3840 × 2160 ; une issue qui n'est pas prête s'attend 5 ms.
+//!
+//! Silex compile pour un processeur sans calcul vectoriel. Pour s'en approcher :
+//! `RUSTFLAGS="-C no-vectorize-loops -C no-vectorize-slp"`.
 #![forbid(unsafe_code)]
 
 use std::cell::RefCell;
@@ -40,6 +49,16 @@ const ROOM: usize = 256 << 10;
 /// Octets de surfaces que le moteur dit avoir encore.
 const LEFT: u64 = 200 << 20;
 
+/// Un cran de molette, comme QEMU les donne au banc de Silex.
+const NOTCH: Duration = Duration::from_micros(16_129);
+/// Durée d'une cadence, après l'installation.
+const STREAM: Duration = Duration::from_secs(4);
+/// Le dessin du moteur, et la présentation d'une image, sous Silex en 4K.
+const DRAW: Duration = Duration::from_millis(17);
+const SHOW: Duration = Duration::from_micros(3500);
+/// Ce que Silex attend une issue, par appel.
+const CALL: Duration = Duration::from_millis(5);
+
 /// Un programme qui a rempli l'historique.
 struct Journal(Vec<u8>);
 
@@ -67,6 +86,10 @@ struct Still {
     outcome: [u64; 4],
     generation: u64,
     calls: u32,
+    /// Il prend son temps, et jusqu'à quand pour la demande en cours.
+    draw: Option<Duration>,
+    until: Option<Instant>,
+    waited: Duration,
 }
 
 const fn low(word: u64) -> u32 {
@@ -117,6 +140,7 @@ impl Engine for Still {
             }
             OP_DRAW => {
                 self.generation += 1;
+                self.until = self.draw.map(|draw| Instant::now() + draw);
                 let whole = pack(Rect::from_ltrb(0, 0, 1, 1));
                 let name = (41 + self.generation % 2) | self.generation << 32;
                 self.outcome = [STATUS_OK, name, whole, 1];
@@ -135,6 +159,15 @@ impl Engine for Still {
     }
     fn outcome(&mut self) -> Result<Option<[u64; 4]>, Unreachable> {
         self.calls += 1;
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            std::thread::sleep(left.min(CALL));
+            self.waited += left.min(CALL);
+            if left > CALL {
+                return Ok(None);
+            }
+            self.until = None;
+        }
         Ok(Some(self.outcome))
     }
     fn room(&self) -> usize {
@@ -183,6 +216,16 @@ struct Panel {
     shown: Option<Instant>,
     /// Pixels du processeur montrés.
     drawn: u64,
+    /// Ce que montrer prend.
+    show: Duration,
+    /// Images du processeur, puis du moteur.
+    images: (u32, u32),
+}
+
+impl Panel {
+    fn show(&self) {
+        std::thread::sleep(self.show);
+    }
 }
 
 impl Card for Panel {
@@ -203,11 +246,15 @@ impl Card for Panel {
     }
     fn present(&mut self, rects: &[Rect]) -> Result<(), Fault> {
         self.drawn += rects.iter().map(Rect::area).sum::<u64>();
+        self.images.0 += 1;
+        self.show();
         Ok(())
     }
     fn show_blob(&mut self, _: u32, rects: &[Rect]) -> Result<(), BlobFault> {
         // Le battement ne montre qu'un pixel.
         if rects.iter().all(|r| r.area() != 1) {
+            self.show();
+            self.images.1 += 1;
             self.shown = Some(Instant::now());
         }
         Ok(())
@@ -234,10 +281,59 @@ struct Machine {
     calls: u32,
     turn: i32,
     news: Vec<EngineNews>,
+    /// Quand le dernier événement a été donné.
+    fed: Option<Instant>,
+    /// La cadence : son début, ses crans, le temps passé à attendre, et celui
+    /// que l'application prend à répondre aux crans.
+    stream: Option<Stream>,
+}
+
+struct Stream {
+    start: Instant,
+    notches: u32,
+    slept: Duration,
+    fed: Duration,
+}
+
+impl Machine {
+    /// Un tour de cadence : les crans dus, ou l'attente du prochain.
+    fn flow(&mut self, deadline: Option<u64>) -> bool {
+        let clock = self.time().now;
+        let Some(stream) = &mut self.stream else {
+            return false;
+        };
+        if stream.start > Instant::now() {
+            std::thread::sleep(Duration::from_millis(1));
+            // Rien de ce qui précède ne compte.
+            (self.card.images, self.engine.waited) = ((0, 0), Duration::ZERO);
+            return true;
+        }
+        let now = stream.start.elapsed();
+        if now >= STREAM {
+            return false;
+        }
+        if NOTCH * stream.notches <= now {
+            while NOTCH * stream.notches <= now {
+                let dy = if stream.notches / 60 % 2 == 0 { -1 } else { 1 };
+                self.events.push(DeviceEvent::Wheel { dx: 0, dy });
+                stream.notches += 1;
+            }
+            return true;
+        }
+        let wake = deadline.map_or(u64::MAX, |at| at.saturating_sub(clock));
+        let left = (NOTCH * stream.notches - now).min(Duration::from_millis(wake));
+        std::thread::sleep(left);
+        stream.slept += left;
+        true
+    }
 }
 
 impl Platform for Machine {
     fn next_event(&mut self) -> Option<DeviceEvent> {
+        if let (Some(stream), Some(at)) = (&mut self.stream, self.fed.take()) {
+            stream.fed += at.elapsed();
+        }
+        self.fed = (!self.events.is_empty()).then(Instant::now);
         (!self.events.is_empty()).then(|| self.events.remove(0))
     }
     fn screen(&mut self) -> &mut dyn Screen {
@@ -248,6 +344,9 @@ impl Platform for Machine {
         Time { now, day: None }
     }
     fn wait(&mut self, deadline: Option<u64>) -> bool {
+        if self.stream.is_some() {
+            return self.flow(deadline);
+        }
         if self.start.elapsed() < WARM {
             // Le remplissage, puis le partage, qui attend le repos.
             std::thread::sleep(Duration::from_millis(1));
@@ -358,38 +457,78 @@ fn desk(screen: Size) -> Session<'static, 'static> {
     s
 }
 
+fn machine(screen: Size, shares: bool, flows: bool) -> Machine {
+    let blank = || Surface::new(screen.width, screen.height, Color::rgb(0, 0, 0)).expect("écran");
+    // Au prorata des pixels : une hypothèse, seul le 4K a été relevé.
+    let most = f64::from(SCREENS[1].width * SCREENS[1].height);
+    let share = f64::from(screen.width * screen.height) / most;
+    let of = |d: Duration| d.mul_f64(share);
+    Machine {
+        start: Instant::now(),
+        events: Vec::new(),
+        firmware: blank(),
+        card: Panel {
+            size: screen,
+            image: blank().data().to_vec(),
+            shown: None,
+            drawn: 0,
+            show: if flows { of(SHOW) } else { Duration::ZERO },
+            images: (0, 0),
+        },
+        engine: Still {
+            shares,
+            transfer: vec![0; ROOM],
+            surfaces: BTreeMap::new(),
+            lent: BTreeMap::new(),
+            outcome: [0; 4],
+            generation: 0,
+            calls: 0,
+            draw: flows.then(|| of(DRAW)),
+            until: None,
+            waited: Duration::ZERO,
+        },
+        asked: None,
+        took: Vec::new(),
+        calls: 0,
+        turn: 0,
+        news: Vec::new(),
+        stream: flows.then(|| Stream {
+            start: Instant::now() + 2 * WARM,
+            notches: 0,
+            slept: Duration::ZERO,
+            fed: Duration::ZERO,
+        }),
+        fed: None,
+    }
+}
+
+/// Toute image compte, et le temps du bureau par image, attentes ôtées.
+fn cadence(screen: Size, shares: bool, name: &str) {
+    let mut desk = desk(screen);
+    let mut machine = machine(screen, shares, true);
+    desk.run(&mut machine).expect("bureau");
+    let (processor, engine) = machine.card.images;
+    let images = f64::from((processor + engine).max(1));
+    let fed = (machine.stream.as_ref()).map_or(Duration::ZERO, |s| s.fed);
+    let idle = machine.stream.map_or(Duration::ZERO, |s| s.slept)
+        + machine.engine.waited
+        + machine.card.show * (processor + engine);
+    println!(
+        "  {name:<16} {:>5.1} images/s ({processor} du processeur, {engine} du moteur), {:>5.1} ms de bureau par image, dont {:.1} pour les crans, {:?}",
+        images / STREAM.as_secs_f64(),
+        STREAM.saturating_sub(idle).as_secs_f64() * 1e3 / images,
+        fed.as_secs_f64() * 1e3 / images,
+        machine.news,
+    );
+}
+
 fn main() {
     for screen in SCREENS {
         println!("{} × {}", screen.width, screen.height);
         for (shares, name) in [(false, "copiée"), (true, "peinte en place")] {
-            let blank =
-                || Surface::new(screen.width, screen.height, Color::rgb(0, 0, 0)).expect("écran");
+            cadence(screen, shares, name);
             let mut desk = desk(screen);
-            let mut machine = Machine {
-                start: Instant::now(),
-                events: Vec::new(),
-                firmware: blank(),
-                card: Panel {
-                    size: screen,
-                    image: blank().data().to_vec(),
-                    shown: None,
-                    drawn: 0,
-                },
-                engine: Still {
-                    shares,
-                    transfer: vec![0; ROOM],
-                    surfaces: BTreeMap::new(),
-                    lent: BTreeMap::new(),
-                    outcome: [0; 4],
-                    generation: 0,
-                    calls: 0,
-                },
-                asked: None,
-                took: Vec::new(),
-                calls: 0,
-                turn: 0,
-                news: Vec::new(),
-            };
+            let mut machine = machine(screen, shares, false);
             let ended = desk.run(&mut machine);
             ended.expect("bureau");
             let mut took = core::mem::take(&mut machine.took);

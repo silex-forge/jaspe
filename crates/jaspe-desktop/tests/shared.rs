@@ -881,14 +881,11 @@ fn every_image_is_the_whole_desktop_at_one_instant() {
         assert_eq!((shared, news), (1, vec![]), "cas {case}");
         let (mut past, mut seen) = (0, 0);
         for (turn, (print, by_engine)) in frames.iter().enumerate() {
-            if !by_engine {
-                continue;
-            }
-            // Le dernier tour où le processeur a montré cet écran.
+            // Le dernier tour où le bureau sans moteur a montré cet écran.
             let state = states[..=turn].iter().rposition(|(p, _)| p == print);
             let state = state.unwrap_or_else(|| panic!("cas {case}, tour {turn} : un mélange"));
             assert!(state >= past, "cas {case}, tour {turn} : en arrière");
-            (past, seen) = (state, seen + 1);
+            (past, seen) = (state, seen + u32::from(*by_engine));
         }
         assert!(seen > 40, "cas {case} : {seen}");
     }
@@ -1152,4 +1149,41 @@ fn a_refusal_counts_in_its_own_session_only() {
     assert_eq!(bench.engine().asked(OP_OPEN), 2);
     assert_eq!((bench.sharing, bench.news.len()), (2, 0));
     assert_true_image(&bench, &mut s, SMALL, "deux séances");
+}
+
+/// Deux petites fenêtres copiées changent sans repos à côté d'une partagée, bien
+/// plus longtemps que les cinq bornes de remplissage : l'écran est au
+/// processeur par choix, rien n'est compté ni dit, et le moteur reprend dès
+/// qu'elles cessent.
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur"
+)]
+fn a_chosen_fallback_is_not_a_failure() {
+    const BUSY: u32 = 200;
+    let env = Env::new();
+    let size = Size::new(1360, 768);
+    let orders = Rc::new(Orders::default());
+    orders.large.set(true);
+    orders.tiny.set(true);
+    orders.wants.set(Some(2));
+    let mut s = session(&env, &orders, size, None);
+    let o = Rc::clone(&orders);
+    let by_processor = Rc::new(Cell::new(0));
+    let count = Rc::clone(&by_processor);
+    let mut bench = sharing(size, BUSY + 60).script(move |b, wait| {
+        if (40..BUSY).contains(&wait) {
+            o.color.set(wait);
+            b.now += 2_000;
+            count.set(count.get() + u32::from(!b.card.shows_engine()));
+        }
+    });
+    s.run(&mut bench).unwrap();
+    assert!(bench.now > 250_000, "{}", bench.now);
+    assert!(by_processor.get() > BUSY / 2, "{}", by_processor.get());
+    assert_eq!((bench.sharing, bench.news.as_slice()), (1, &[][..]));
+    assert_eq!(orders.engine.get(), EngineState::Ready);
+    assert!(bench.card.shows_engine());
+    assert_true_image(&bench, &mut s, size, "reprise");
 }

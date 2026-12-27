@@ -254,6 +254,9 @@ struct Frame {
     /// La fin du remplissage, au plus tard : elle ne recule pas tant qu'aucune
     /// image n'a été montrée, si souvent qu'il recommence.
     until: Option<u64>,
+    /// L'écran est au processeur par choix : trop de copies pour une image d'un
+    /// seul instant. Le moteur, lui, suit ; ce n'est pas un retard.
+    chosen: bool,
     /// Le dessin demandé peut répondre « rien de neuf ».
     quiet: bool,
     /// Une image du moteur est à l'écran.
@@ -1118,11 +1121,12 @@ impl Accel {
         // Dès qu'une fenêtre est partagée, une image n'a que des pixels de cet
         // instant : le transfert n'en tient qu'une copie.
         let once = frame.shared.is_empty() || copies <= 1;
-        let quick = !frame.filling && short && !forgets && once;
+        let quick = !frame.filling && short && !forgets;
+        frame.chosen = quick && !once;
         self.behind(now);
         self.phase = Phase::Making;
         // Prendre et rendre retarderaient l'image : elle est au processeur.
-        if self.share(exit, &layers) || !quick {
+        if self.share(exit, &layers) || !quick || !once {
             return Ok(Described::Fill);
         }
         Ok(match self.capture(exit, now) {
@@ -1535,6 +1539,11 @@ impl Accel {
                 // Tout est parti : l'écran est à décrire de nouveau, et
                 // l'image ne demandera que ce qui a changé depuis.
                 self.phase = Phase::Idle;
+                if core::mem::take(&mut self.frame.chosen) {
+                    // Il a tout reçu : la borne ne vaut que pour qui ne suit
+                    // pas.
+                    self.frame.until = None;
+                }
                 // Des copies manquent ? Il n'a pas abouti.
                 if core::mem::take(&mut self.frame.filling) && self.frame.spoiled.is_empty() {
                     self.cuts = 0;

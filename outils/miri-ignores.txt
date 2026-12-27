@@ -787,3 +787,5 @@ jaspe-desktop --test=shared a_large_painting_does_not_hold_the_lock
 jaspe-desktop --test=shared a_painting_that_is_too_long_ends_the_sharing
 # Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
 jaspe-desktop --test=shared a_refusal_counts_in_its_own_session_only
+# Ignoré sous Miri seulement — bureau entier composé plusieurs fois ; sur l'hôte ; sous Miri, jaspe-gpu (tests/engine.rs) parcourt les mots, la voie et le faux moteur
+jaspe-desktop --test=shared a_chosen_fallback_is_not_a_failure

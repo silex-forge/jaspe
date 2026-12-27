@@ -67,13 +67,15 @@ pub struct Orders {
     pub states: RefCell<BTreeSet<u64>>,
 }
 
-/// L'empreinte d'une zone cliente, ses bords (coins coupés) à part.
-fn print_of(pixels: impl Fn(usize, usize) -> u32, size: Size) -> u64 {
-    const EDGE: usize = 8;
+/// Les bords d'une zone cliente, à part : ses coins sont coupés.
+const EDGE: usize = 8;
+
+/// L'empreinte d'une zone, sans ses `edge` pixels de bord.
+fn print_of(pixels: impl Fn(usize, usize) -> u32, size: Size, edge: usize) -> u64 {
     let (w, h) = (size.width as usize, size.height as usize);
     let mut hash = 0xCBF2_9CE4_8422_2325_u64;
-    for y in EDGE..h - EDGE {
-        for x in EDGE..w - EDGE {
+    for y in edge..h - edge {
+        for x in edge..w - edge {
             hash = (hash ^ u64::from(pixels(x, y) & 0xFF_FFFF)).wrapping_mul(0x0100_0000_01B3);
         }
     }
@@ -113,7 +115,7 @@ impl Painted {
         if self.2 == 1 {
             let (size, data) = (all.size(), buffer.data());
             let at = |x: usize, y: usize| data[y * size.width as usize + x];
-            self.0.states.borrow_mut().insert(print_of(at, size));
+            self.0.states.borrow_mut().insert(print_of(at, size, EDGE));
         }
         part
     }
@@ -281,7 +283,7 @@ impl<'s> Bench<'s> {
         let width = Screen::size(&self.firmware).width as usize;
         let from = at.y0() as usize * width + at.x0() as usize;
         let screen = self.card.screen();
-        let shown = print_of(|x, y| screen[from + y * width + x], at.size());
+        let shown = print_of(|x, y| screen[from + y * width + x], at.size(), EDGE);
         self.mixed.0 += u32::from(!orders.states.borrow().contains(&shown));
         self.mixed.1 += 1;
     }
@@ -359,7 +361,7 @@ impl Platform for Bench<'_> {
         self.check_client();
         self.last = self.card.screen().to_vec();
         let whole = Screen::size(&self.firmware);
-        let print = print_of(|x, y| self.last[y * whole.width as usize + x], whole);
+        let print = print_of(|x, y| self.last[y * whole.width as usize + x], whole, 0);
         self.frames.push((print, self.card.shows_engine()));
         self.sharing = self.engine.as_ref().map_or(0, |e| e.shared().0);
         if let Some(mut script) = self.script.take() {

@@ -6,11 +6,12 @@ Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et s
 
 Sous Silex, partager une fenêtre avec le moteur coûtait plus qu'il ne rapportait : un Terminal agrandi en 3 840 × 2 160 passait de 17 à 12 images par seconde. La fenêtre était peinte dans le tampon arrière, relue, copiée, puis l'écran recomposé à cet endroit.
 
-- **Une fenêtre va de son tampon à la mémoire du moteur**, sans passer par le tampon arrière ni rien recomposer. La barre de titre, le contour et les coins se peignent dans de petites images à part. La copie vers le transfert suit le même chemin. Mêmes pixels, comparés à ceux du processeur à trois échelles, dans les deux sens.
+- **Une fenêtre va de son tampon à la mémoire du moteur**, sans passer par le tampon arrière ni rien recomposer. La barre de titre, le contour et les coins se peignent dans de petites images à part. La copie vers le transfert suit le même chemin. Mêmes pixels que le processeur, comparés sur huit zones d'une fenêtre, à trois échelles, dans les deux sens.
 - **Le banc disait faux.** Il attendait l'image du moteur, alors que sans partage le processeur montre la sienne bien avant. Il mesure maintenant aussi la cadence : 62 crans par seconde, toute image compte, avec les durées de dessin et de présentation relevées sous Silex. Il retrouve la perte. Les 22 ms annoncées en 0.88.0 étaient justes, mais ne disaient rien de la fluidité.
-- **Mesure**, Terminal agrandi en 3 840 × 2 160, moteur simulé, trois passages, compilé sans calcul vectoriel comme Silex : 15 à 16 images par seconde avant, 20 à 21 après ; peindre une image, réponses aux crans déduites, 27 à 29 ms avant, 12 à 13 après. En 1 360 × 768, 62 avant et après, une par cran.
-- **Limites** : en 3 840 × 2 160, la cadence du banc reste sous celle de la copie (27 à 32), dont il ne compte pas tout le prix : Silex en montre 17. Le Terminal se redessine à chaque cran, soit près de trois fois par image, 18 ms sur 31 : c'est ce qui reste de plus cher. À mesurer sous Silex.
-- **Mémoire** : un brouillon d'environ 1 Mio au plus, le temps d'une tranche ; s'il manque, l'image est au processeur.
+- **Mesure**, Terminal agrandi en 3 840 × 2 160, moteur simulé, trois passages, compilé sans calcul vectoriel comme Silex : 15 images par seconde avant, 21 après ; peindre une image, réponses aux crans déduites, 29 ms avant, 12 après. En 1 360 × 768, 62 avant et après, une par cran.
+- **Sous Silex**, relevé par l'assemblage en 3 840 × 2 160, images par seconde : liste de Fichiers, de 28-29 à 33-34 ; Terminal, de 18-20 à 24 ; Terminal agrandi, de 10-11 à 13.
+- **Limites** : au banc, la cadence en 3 840 × 2 160 reste sous celle de la copie (35 à 36), dont il ne compte pas tout le prix. Le Terminal se redessine à chaque cran, soit trois fois par image, 19 ms sur 31 : c'est ce qui reste de plus cher.
+- **Mémoire** : des images de travail d'environ 1 Mio au plus et une bande de 64 Kio à une rangée près, le temps d'une tranche, effacées de quelque façon que la peinture finisse. L'une d'elles refusée, l'image est au processeur et le moteur reprend ensuite ; la bande refusée arrêtait le bureau. `essais/memoire-bureau` refuse chacune à son tour, en partage et en copie.
 
 ## 0.88.0 — 2026-12-27 · « Peint là où la carte lit »
 

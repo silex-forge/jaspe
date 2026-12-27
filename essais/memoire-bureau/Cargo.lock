@@ -9,10 +9,17 @@ dependencies = [
  "jaspe-bureau",
  "jaspe-desktop",
  "jaspe-geom",
+ "jaspe-gpu",
+ "jaspe-iconpark",
+ "jaspe-icons",
  "jaspe-raster",
+ "jaspe-svg-subset",
+ "jaspe-testkit",
  "jaspe-text",
+ "jaspe-theme",
  "jaspe-ui",
  "jaspe-vt",
+ "jaspe-widgets",
 ]
 
 [[package]]
@@ -134,6 +141,10 @@ dependencies = [
  "jaspe-geom",
  "jaspe-raster",
 ]
+
+[[package]]
+name = "jaspe-testkit"
+version = "0.89.0"
 
 [[package]]
 name = "jaspe-text"

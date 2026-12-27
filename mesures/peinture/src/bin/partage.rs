@@ -92,6 +92,15 @@ struct Still {
     waited: Duration,
 }
 
+/// Dort `time`, et rend ce que cela a duré : le réveil vient plus tard.
+fn sleep(time: Duration) -> Duration {
+    let start = Instant::now();
+    if !time.is_zero() {
+        std::thread::sleep(time);
+    }
+    start.elapsed()
+}
+
 const fn low(word: u64) -> u32 {
     (word & 0xFFFF_FFFF) as u32
 }
@@ -161,8 +170,7 @@ impl Engine for Still {
         self.calls += 1;
         if let Some(until) = self.until {
             let left = until.saturating_duration_since(Instant::now());
-            std::thread::sleep(left.min(CALL));
-            self.waited += left.min(CALL);
+            self.waited += sleep(left.min(CALL));
             if left > CALL {
                 return Ok(None);
             }
@@ -220,11 +228,13 @@ struct Panel {
     show: Duration,
     /// Images du processeur, puis du moteur.
     images: (u32, u32),
+    /// Temps passé à montrer.
+    showed: Duration,
 }
 
 impl Panel {
-    fn show(&self) {
-        std::thread::sleep(self.show);
+    fn show(&mut self) {
+        self.showed += sleep(self.show);
     }
 }
 
@@ -292,6 +302,8 @@ struct Stream {
     start: Instant,
     notches: u32,
     slept: Duration,
+    /// Durée effective, jusqu'à la fin du dernier tour.
+    lasted: Duration,
     fed: Duration,
 }
 
@@ -305,11 +317,14 @@ impl Machine {
         if stream.start > Instant::now() {
             std::thread::sleep(Duration::from_millis(1));
             // Rien de ce qui précède ne compte.
-            (self.card.images, self.engine.waited) = ((0, 0), Duration::ZERO);
+            self.card.images = (0, 0);
+            (self.card.showed, self.engine.waited) = (Duration::ZERO, Duration::ZERO);
             return true;
         }
         let now = stream.start.elapsed();
         if now >= STREAM {
+            // Le dernier tour a pu déborder : sa durée compte avec son image.
+            stream.lasted = now;
             return false;
         }
         if NOTCH * stream.notches <= now {
@@ -322,8 +337,7 @@ impl Machine {
         }
         let wake = deadline.map_or(u64::MAX, |at| at.saturating_sub(clock));
         let left = (NOTCH * stream.notches - now).min(Duration::from_millis(wake));
-        std::thread::sleep(left);
-        stream.slept += left;
+        stream.slept += sleep(left);
         true
     }
 }
@@ -474,6 +488,7 @@ fn machine(screen: Size, shares: bool, flows: bool) -> Machine {
             drawn: 0,
             show: if flows { of(SHOW) } else { Duration::ZERO },
             images: (0, 0),
+            showed: Duration::ZERO,
         },
         engine: Still {
             shares,
@@ -496,6 +511,7 @@ fn machine(screen: Size, shares: bool, flows: bool) -> Machine {
             start: Instant::now() + 2 * WARM,
             notches: 0,
             slept: Duration::ZERO,
+            lasted: Duration::ZERO,
             fed: Duration::ZERO,
         }),
         fed: None,
@@ -508,16 +524,18 @@ fn cadence(screen: Size, shares: bool, name: &str) {
     let mut machine = machine(screen, shares, true);
     desk.run(&mut machine).expect("bureau");
     let (processor, engine) = machine.card.images;
-    let images = f64::from((processor + engine).max(1));
-    let fed = (machine.stream.as_ref()).map_or(Duration::ZERO, |s| s.fed);
-    let idle = machine.stream.map_or(Duration::ZERO, |s| s.slept)
-        + machine.engine.waited
-        + machine.card.show * (processor + engine);
+    let stream = machine.stream.expect("une cadence");
+    if processor + engine == 0 {
+        println!("  {name:<16} aucune image, {:?}", machine.news);
+        return;
+    }
+    let images = f64::from(processor + engine);
+    let idle = stream.slept + machine.engine.waited + machine.card.showed;
     println!(
         "  {name:<16} {:>5.1} images/s ({processor} du processeur, {engine} du moteur), {:>5.1} ms de bureau par image, dont {:.1} pour les crans, {:?}",
-        images / STREAM.as_secs_f64(),
-        STREAM.saturating_sub(idle).as_secs_f64() * 1e3 / images,
-        fed.as_secs_f64() * 1e3 / images,
+        images / stream.lasted.as_secs_f64(),
+        stream.lasted.saturating_sub(idle).as_secs_f64() * 1e3 / images,
+        stream.fed.as_secs_f64() * 1e3 / images,
         machine.news,
     );
 }

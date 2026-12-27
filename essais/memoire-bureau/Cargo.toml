@@ -8,7 +8,8 @@
 # l'image de l'écran ne peut pas être allouée, au lieu d'arrêter le
 # processus du bureau (manque J-6 de l'assemblage de Silex) ; et
 # `tests/effacement.rs`, qu'une fenêtre « Terminal » fermée ou verrouillée
-# ne laisse rien de son historique en mémoire.
+# ne laisse rien de son historique en mémoire ; et `tests/peinture.rs`,
+# qu'une image de travail refusée rend l'écran au processeur.
 [package]
 name = "essai-memoire-bureau"
 version = "0.0.0"
@@ -25,6 +26,16 @@ jaspe-raster = { path = "../../crates/jaspe-raster" }
 jaspe-text = { path = "../../crates/jaspe-text" }
 jaspe-ui = { path = "../../crates/jaspe-ui" }
 jaspe-vt = { path = "../../crates/jaspe-vt" }
+
+# Le décor et le faux moteur des essais du bureau (`tests/peinture.rs`).
+[dev-dependencies]
+jaspe-gpu = { path = "../../crates/jaspe-gpu" }
+jaspe-iconpark = { path = "../../crates/jaspe-iconpark" }
+jaspe-icons = { path = "../../crates/jaspe-icons" }
+jaspe-svg-subset = { path = "../../crates/jaspe-svg-subset" }
+jaspe-testkit = { path = "../../crates/jaspe-testkit" }
+jaspe-theme = { path = "../../crates/jaspe-theme" }
+jaspe-widgets = { path = "../../crates/jaspe-widgets" }
 
 # Le témoin lit chaque octet rendu, et un essai dessine des millions de
 # glyphes : optimisé, il dure des secondes au lieu de minutes.

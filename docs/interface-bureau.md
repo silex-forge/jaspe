@@ -529,7 +529,7 @@ Avec un moteur qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau p
 
 **Quoi.** Les plus grandes fenêtres visibles, quatre au plus, chacune d'au moins 256 Kio, dans les 192 Mio de la carte moins trois écrans. En 3 840 × 2 160, une seule fenêtre plein écran. Une fenêtre réduite, ou recouverte par une ou plusieurs autres ensemble, rend ses tampons (`OP_UNSHARE`), toujours avant qu'une autre en demande. Le choix est revu à chaque image ; quand il change, cette image-là est au processeur.
 
-**Droit de l'application au moteur** (0.89.0). Les pixels de l'application vont de son tampon à la mémoire prêtée, ou au transfert quand ils se copient, rendus opaques en chemin par bandes de 16 384 pixels ; le tampon arrière n'y sert pas et rien n'est recomposé. La barre de titre, le contour et les coins, à deux unités près, se peignent dans des images à leur taille, effacées aussitôt : environ 1 Mio au plus, le temps d'une tranche. Un tampon que l'application n'a pas encore refait à la bonne échelle passe tout entier par là. Mémoire refusée : la zone n'est pas peinte et l'image est au processeur. Les autres couches (fond, panneau, lanceur, sélecteur), jamais partagées, se peignent toujours dans le tampon arrière, recomposé ensuite.
+**Droit de l'application au moteur** (0.89.0). Les pixels de l'application vont de son tampon à la mémoire prêtée, ou au transfert quand ils se copient, rendus opaques en chemin par bandes de 16 384 pixels ; le tampon arrière n'y sert pas et rien n'est recomposé. La barre de titre, le contour et les coins, à deux unités près, se peignent dans des images à leur taille, environ 1 Mio au plus, le temps d'une tranche ; elles et la bande sont effacées quand elles sont lâchées, de quelque façon que la peinture finisse. Un tampon que l'application n'a pas encore refait à la bonne échelle passe tout entier par là. Une de ces images ou la bande refusée : la zone n'est pas peinte, l'image est au processeur, et la surface est refaite avant que le moteur reprenne (`essais/memoire-bureau/tests/peinture.rs`). Les autres couches (fond, panneau, lanceur, sélecteur), jamais partagées, se peignent toujours dans le tampon arrière, recomposé ensuite.
 
 **Deux tampons.** Le bureau peint l'un, demande l'image, puis passe à l'autre une fois l'image rendue. Seules les zones dites y sont justes, le moteur ne lit qu'elles. On n'y relit jamais rien.
 
@@ -551,13 +551,13 @@ Avec un moteur qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau p
 
 | | 0.88.0 | 0.89.0 |
 |---|---|---|
-| cadence, peinte en place | 15 à 16 images/s | 20 à 21 |
-| bureau par image | 45 à 47 ms | 30 à 31 |
-| dont réponses du Terminal aux crans | 17 à 18 ms | 18 à 19 |
-| cadence, copiée | 27 à 32 images/s | 29 à 31 |
-| un cran seul, jusqu'à l'image du moteur, en place | 29 ms | 13 à 15 |
+| cadence, peinte en place | 15 images/s | 21 |
+| bureau par image | 46 ms | 30 à 31 |
+| dont réponses du Terminal aux crans | 17 ms | 19 |
+| cadence, copiée | 33 à 34 images/s | 35 à 36 |
+| un cran seul, jusqu'à l'image du moteur, en place | 28 ms | 13 |
 
-La **cadence** est ce qu'on voit : 62 crans par seconde, toute image compte, du processeur ou du moteur. Le moteur y dessine en 17 ms et la carte montre en 3,5 ms, relevés sous Silex dans cette taille ; ailleurs, au prorata des pixels, une hypothèse. Le banc ne compte ni les appels du noyau, ni le transfert de l'écran à la carte quand le processeur dessine : il montre 27 à 32 images par seconde en copie là où Silex en montrait 17. Il ne permet donc pas de dire si partager gagne sous Silex. Tant qu'une image est en route, chaque cran fait redessiner le Terminal, près de trois fois par image.
+La **cadence** est ce qu'on voit : 62 crans par seconde, toute image compte, du processeur ou du moteur. Le moteur y dessine en 17 ms et la carte montre en 3,5 ms, relevés sous Silex dans cette taille ; ailleurs, au prorata des pixels, une hypothèse. Le banc ne compte ni les appels du noyau, ni le transfert de l'écran à la carte quand le processeur dessine : il montre 33 à 36 images par seconde en copie là où Silex en montrait 17. Il ne permet donc pas de dire si partager gagne : cela se mesure sous Silex, où l'assemblage a relevé, en 0.89.0, de 10-11 à 13 images par seconde pour le Terminal agrandi. Tant qu'une image est en route, chaque cran fait redessiner le Terminal, trois fois par image.
 
 ## Reconnaître le système (0.76.0)
 

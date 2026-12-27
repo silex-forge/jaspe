@@ -2129,8 +2129,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
     /// `out` rend faux pour arrêter. Ce que le processeur a à repeindre ne
     /// change pas.
     ///
-    /// `false`, et rien n'est donné : la couche n'est plus là, n'a plus la
-    /// taille `size`, la zone sort d'elle, ou la mémoire manque.
+    /// `false`, et ce qui a été donné ne vaut rien : la couche n'est plus là,
+    /// n'a plus la taille `size`, la zone sort d'elle, la mémoire manque, ou
+    /// `out` a arrêté.
     pub(crate) fn paint_layer(
         &mut self,
         id: LayerId,
@@ -2144,9 +2145,12 @@ impl<'f, 'a> Desktop<'f, 'a> {
         {
             return false;
         }
+        let Some(band) = Band::new(zone.width()) else {
+            return false;
+        };
         self.note_painted(id);
         if let LayerId::Window(window) = id {
-            return self.paint_alone(window, zone, out);
+            return self.paint_alone(window, zone, band, out);
         }
         // Une couche à la taille de l'écran, ou qui y tient : peinte à sa
         // place dans le tampon arrière, recomposé ensuite.
@@ -2155,12 +2159,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let draft = self.scale.cover(&at);
         self.paint_flat(id, draft);
         let pixels = self.back.pixels();
-        let good = pixels.bounds().contains_rect(&at);
-        if good {
-            in_bands(&at, out, |y, band| {
-                add_row(band, &pixels, at, y, &(at.x0()..at.x1()));
-            });
-        }
+        let good = band.give(&at, out, |y, line| {
+            add_row(line, &pixels, at, y, &(at.x0()..at.x1()))
+        });
         self.mend(draft);
         good
     }
@@ -2173,6 +2174,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         &mut self,
         id: WindowId,
         zone: Rect,
+        band: Band,
         out: &mut dyn FnMut(&[u32]) -> bool,
     ) -> bool {
         let stack = self.seat.stack();
@@ -2189,27 +2191,17 @@ impl<'f, 'a> Desktop<'f, 'a> {
         };
         let own = own_pixels(f, place, self.scale).intersect(&zone);
         let [top, left, right, bottom] = zone.without(&own);
-        // De gauche à droite : une rangée se fait bout à bout.
-        let mut pieces = Vec::with_capacity(5);
-        for (part, drawn) in [
-            (top, true),
-            (left, true),
-            (own, false),
-            (right, true),
-            (bottom, true),
-        ] {
-            if part.is_empty() {
+        // De gauche à droite : une rangée se fait bout à bout. Sans brouillon :
+        // l'application.
+        let mut pieces = [top, left, own, right, bottom].map(|part| (part, None));
+        for (rank, (part, draft)) in pieces.iter_mut().enumerate() {
+            if rank == 2 || part.is_empty() {
                 continue;
             }
-            let draft = if drawn {
-                let Some(draft) = self.draft(id, place, part) else {
-                    return false;
-                };
-                Some(draft)
-            } else {
-                None
-            };
-            pieces.push((part, draft));
+            *draft = self.draft(id, place, *part);
+            if draft.is_none() {
+                return false;
+            }
         }
         let Some(f) = self.frame(id) else {
             return false;
@@ -2217,7 +2209,7 @@ impl<'f, 'a> Desktop<'f, 'a> {
         let shape = self.scale.pan_rect(&PanRect::new(place.rect, WINDOW_PAN));
         let strate = shape.translate(0, self.scale.point(Point::new(0, STRATE)).y);
         let corner = self.scale.point(place.client.origin());
-        in_bands(&zone, out, |y, band| {
+        band.give(&zone, out, |y, line| {
             // Hors de la fenêtre et de sa strate, rien : ce que l'application
             // a écrit n'en décide pas.
             let solid = match (shape.row_span(y), strate.row_span(y)) {
@@ -2225,34 +2217,31 @@ impl<'f, 'a> Desktop<'f, 'a> {
                 (Some(a), None) | (None, Some(a)) => a.x0..a.x1,
                 (None, None) => 0..0,
             };
-            for (part, draft) in &pieces {
-                if y < part.y0() || y >= part.y1() {
-                    continue;
-                }
+            let mut crossed = pieces.iter().filter(|(p, _)| (p.y0()..p.y1()).contains(&y));
+            crossed.all(|(part, draft)| {
                 let (from, at) = match draft {
-                    Some((image, at)) => (image.pixels(), *at),
+                    Some(Draft { image, at }) => (image.pixels(), *at),
                     None => (f.buffer.pixels(), corner),
                 };
                 let (dx, dy) = (at.x.saturating_neg(), at.y.saturating_neg());
                 let solid = solid.start.saturating_add(dx)..solid.end.saturating_add(dx);
                 let there = part.translate(dx, dy);
-                add_row(band, &from, there, y.saturating_add(dy), &solid);
-            }
-        });
-        for (image, _) in pieces.iter_mut().filter_map(|(_, draft)| draft.as_mut()) {
-            image.wipe();
-        }
-        true
+                add_row(line, &from, there, y.saturating_add(dy), &solid)
+            })
+        })
     }
 
     /// Peint le morceau `part` (pixels) de la fenêtre `id`, posée en `place`,
-    /// dans une image à sa taille ; et le coin de cette image.
-    fn draft(&mut self, id: WindowId, place: Placed, part: Rect) -> Option<(Surface, Point)> {
+    /// dans une image à sa taille. Rien : la mémoire manque.
+    fn draft(&mut self, id: WindowId, place: Placed, part: Rect) -> Option<Draft> {
         let scale = self.scale;
         let units = scale.cover(&part);
         let (dx, dy) = (units.x0().saturating_neg(), units.y0().saturating_neg());
         let clear = Color::from_argb(0);
-        let mut image = Surface::scaled(units.size(), scale, clear).ok()?;
+        let mut draft = Draft {
+            image: Surface::scaled(units.size(), scale, clear).ok()?,
+            at: scale.point(units.origin()),
+        };
         let place = Placed {
             rect: place.rect.translate(dx, dy),
             client: place.client.translate(dx, dy),
@@ -2265,8 +2254,9 @@ impl<'f, 'a> Desktop<'f, 'a> {
             icons: &mut self.icons,
         };
         let all = Rect::from_origin_size(Point::ORIGIN, units.size());
-        paint_window(&mut image.canvas(), &mut res, f, place, self.look, all);
-        Some((image, scale.point(units.origin())))
+        let mut canvas = draft.image.canvas();
+        paint_window(&mut canvas, &mut res, f, place, self.look, all);
+        Some(draft)
     }
 
     /// Peint `d` d'une couche pleine à sa place dans le brouillon.
@@ -2498,49 +2488,91 @@ fn own_pixels(f: &Frame<'_, '_>, place: Placed, scale: Scale) -> Rect {
     scale.rect(&have.intersect(&client).intersect(&plain))
 }
 
+/// Un morceau de fenêtre peint à part, et la place de son coin. Effacé quand
+/// il est lâché, d'où que l'on sorte.
+struct Draft {
+    image: Surface,
+    at: Point,
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        self.image.wipe();
+    }
+}
+
 /// Pixels donnés d'un coup au moteur, à une rangée près : ce qui tient en
 /// cache, et peu d'appels au noyau pour qui les écrit dans sa mémoire.
 const BAND: usize = 16 << 10;
 
-/// Donne à `out` les rangées de `zone`, que `row` ajoute à une bande. Une
-/// fenêtre ordinaire, mais ses pixels ne restent pas dans le tas.
-fn in_bands(
-    zone: &Rect,
-    out: &mut dyn FnMut(&[u32]) -> bool,
-    mut row: impl FnMut(i32, &mut Vec<u32>),
-) {
-    let width = usize::try_from(zone.width()).unwrap_or(0);
-    let mut band = Vec::with_capacity(BAND.saturating_add(width));
-    let mut most = 0;
-    for y in zone.y0()..zone.y1() {
-        row(y, &mut band);
-        if band.len() >= BAND || y.saturating_add(1) == zone.y1() {
-            most = most.max(band.len());
-            let goes_on = out(&band);
-            band.clear();
-            if !goes_on {
-                break;
+/// Les rangées en route vers le moteur. Une fenêtre ordinaire, mais ses pixels
+/// ne restent pas dans le tas : effacée quand elle est lâchée.
+struct Band {
+    line: Vec<u32>,
+    /// Pixels qu'elle a portés, au plus.
+    most: usize,
+}
+
+impl Band {
+    /// De quoi porter des rangées de `width` pixels. Rien : la mémoire manque.
+    fn new(width: u32) -> Option<Self> {
+        let mut line = Vec::new();
+        let room = BAND.checked_add(usize::try_from(width).ok()?)?;
+        line.try_reserve_exact(room).ok()?;
+        Some(Self { line, most: 0 })
+    }
+
+    /// Donne à `out` les rangées de `zone`, que `row` ajoute une à une. Faux :
+    /// `row` n'a pas pu, ou `out` arrête.
+    fn give(
+        mut self,
+        zone: &Rect,
+        out: &mut dyn FnMut(&[u32]) -> bool,
+        mut row: impl FnMut(i32, &mut Vec<u32>) -> bool,
+    ) -> bool {
+        for y in zone.y0()..zone.y1() {
+            let good = row(y, &mut self.line);
+            self.most = self.most.max(self.line.len());
+            if !good {
+                return false;
+            }
+            if self.line.len() >= BAND || y.saturating_add(1) == zone.y1() {
+                if !out(&self.line) {
+                    return false;
+                }
+                self.line.clear();
             }
         }
+        true
     }
-    band.resize(most, 0);
-    jaspe_wipe::zero_words(&mut band);
+}
+
+impl Drop for Band {
+    fn drop(&mut self) {
+        // Jamais au-delà de sa capacité : rien n'est demandé ici.
+        self.line.resize(self.most, 0);
+        jaspe_wipe::zero_words(&mut self.line);
+    }
 }
 
 /// Ajoute à `line` la rangée `y` de la zone `part` de `from`, opaque dans
-/// `solid` et transparente (0) ailleurs.
-fn add_row(line: &mut Vec<u32>, from: &Pixels<'_>, part: Rect, y: i32, solid: &Range<i32>) {
+/// `solid` et transparente (0) ailleurs. Faux, et rien n'est ajouté : elle
+/// n'est pas toute dans `from`.
+fn add_row(line: &mut Vec<u32>, from: &Pixels<'_>, part: Rect, y: i32, solid: &Range<i32>) -> bool {
     const OPAQUE: u32 = 0xFF00_0000;
-    let index = |v: i32| usize::try_from(v).unwrap_or(0);
+    let index = |v: i32| usize::try_from(v).ok();
     let held = u32::try_from(y).ok().and_then(|y| from.pixel_row(y));
-    let held = held.and_then(|r| r.get(index(part.x0())..index(part.x1())));
-    let held = held.unwrap_or_default();
+    let held = held.and_then(|r| r.get(index(part.x0())?..index(part.x1())?));
+    let Some(held) = held else {
+        return false;
+    };
     if solid.start <= part.x0() && part.x1() <= solid.end {
         line.extend(held.iter().map(|p| p | OPAQUE));
     } else {
         let placed = held.iter().zip(part.x0()..);
         line.extend(placed.map(|(p, x)| if solid.contains(&x) { p | OPAQUE } else { 0 }));
     }
+    true
 }
 
 /// Peint la fenêtre `f` à sa place, dans `d` : strate, forme, barre de

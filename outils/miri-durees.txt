@@ -296,6 +296,7 @@
 2 jaspe-charts --test=bricks the_newest_value_is_at_the_right_edge_and_short_series_start_late
 7 jaspe-charts --test=bricks trends_arrows_and_text_line_up
 0 jaspe-desktop --doc 
+1 jaspe-desktop --lib desktop::paint_tests::a_row_out_of_the_image_is_refused
 5 jaspe-desktop --lib exit::tests::a_barred_gate_only_lets_the_cleaning_through
 7 jaspe-desktop --lib held::tests::no_more_zones_wait_than_the_engine_keeps
 15 jaspe-desktop --lib held::tests::several_layers_hide_a_window_together

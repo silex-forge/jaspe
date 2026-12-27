@@ -73,8 +73,8 @@ fn reference(d: &mut Desktop<'_, '_>, id: WindowId, size: Size) -> Vec<u32> {
         .collect()
 }
 
-/// Toutes les zones d'une fenêtre donnent les pixels du processeur, à chaque
-/// échelle, chaque sens, avec un tampon transparent, trop petit ou d'une autre
+/// Huit zones d'une fenêtre (entière, coins, bords, milieu) donnent les pixels
+/// du processeur, aux trois échelles, chaque sens, avec un tampon transparent, trop petit ou d'une autre
 /// échelle ; et le tampon arrière garde les siens.
 #[test]
 #[cfg_attr(
@@ -167,4 +167,33 @@ fn a_window_is_painted_without_the_back_buffer() {
         }
         assert!(d.back.data() == before, "cas {case} : le tampon arrière");
     }
+}
+
+/// Une rangée qui n'est pas toute dans l'image est refusée : comptée vide, elle
+/// décalerait toutes les suivantes. La peinture s'arrête, et le dit.
+#[test]
+fn a_row_out_of_the_image_is_refused() {
+    let raw = [7; 12];
+    let from = Pixels::new(&raw, 4, 3, 4).unwrap();
+    let row = |x0, x1, y| {
+        let mut line = Vec::new();
+        let part = Rect::from_ltrb(x0, 0, x1, 3);
+        let good = add_row(&mut line, &from, part, y, &(0..4));
+        (good, line.len())
+    };
+    assert_eq!(row(0, 4, 2), (true, 4));
+    for (x0, x1, y) in [(0, 5, 0), (-1, 4, 0), (0, 4, 3), (0, 4, -1)] {
+        assert_eq!(row(x0, x1, y), (false, 0), "{x0} {x1} {y}");
+    }
+    let zone = Rect::from_ltrb(0, 0, 4, 5);
+    let mut given = 0;
+    let good = Band::new(4).unwrap().give(
+        &zone,
+        &mut |rows| {
+            given += rows.len();
+            true
+        },
+        |y, line| add_row(line, &from, zone, y, &(0..4)),
+    );
+    assert!(!good && given == 0);
 }

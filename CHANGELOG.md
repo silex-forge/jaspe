@@ -2,6 +2,19 @@
 
 Jaspe est la boîte à outils graphique de Silex, rendue sur le processeur, et son système de design. Jusqu'à 0.13.0, elle vivait dans le dossier `ui/` de l'arbre de Silex, et ses crates s'appelaient `silex-*`. Depuis 0.14.0, c'est un projet à part et ses crates s'appellent `jaspe-*`. Les entrées antérieures à 0.14.0 sont gardées telles quelles : elles emploient les anciens noms (`silex-geom`, `silex-raster`, `silex-svg-subset`, `silex-theme`, `silex-icons`, `silex-text`, `silex-testkit`, `ui/check.sh`), qui désignent les crates d'aujourd'hui.
 
+## 0.88.0 — 2026-12-27 · « Peint là où la carte lit »
+
+Avec un moteur de rendu qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau peint les fenêtres directement dans une mémoire que la carte lit, et ne dit plus que les zones changées. Rien ne change sans moteur, ni tant que l'assemblage n'a pas branché le partage (`Engine::shares`).
+
+- **Défilement d'une grande fenêtre** : l'image reste au moteur au lieu de repasser au processeur. Avec un moteur simulé, 16 à 21 ms au lieu de 24 à 43 en 3 840 × 2 160 selon les passages, 3 appels au lieu de 60, et aucun pixel dessiné par le processeur au lieu de l'écran entier. En 1 360 × 768, la durée ne change pas nettement ; 3 appels au lieu de 10. Le simulacre ne compte ni le noyau ni la carte.
+- **Au moindre refus, la copie d'avant**, sans rien perdre à l'écran : moteur plus ancien, mémoire refusée, absente ou de mauvaise taille, projection manquée.
+- **Une fenêtre recouverte ou réduite rend sa mémoire** avant qu'une autre en demande.
+- **Une fenêtre protégée n'est jamais partagée** : phrase, clé de secours, coffre, champ masqué. Un seul endroit en décide, `Desktop::may_share`. Au verrouillage, toutes les projections sont retirées avant l'écran de verrouillage ; la borne de 5 s et l'ordre de l'arrêt ne changent pas.
+- **Un moteur qui meurt pendant que le bureau peint** ne l'emporte plus : l'écriture rend un refus, le processeur reprend l'écran.
+- **Nouvelle crate `jaspe-lent`** : tout le code `unsafe` de cette voie. Elle n'entre pas dans l'image de démarrage.
+- **Mesure** : `cargo run --release -p jaspe-mesure-peinture --bin partage`.
+- **Limites** : essayé avec un faux moteur et un faux noyau, pas encore sous Silex. La copie gardée est en assembleur x86-64.
+
 ## 0.87.0 — 2026-12-27 · « Tout se lit, tout répond »
 
 Cette version contient la 0.86.0, publiée avec elle : la 0.86.0 n'a pas d'étiquette à elle, l'intégration continue de son commit ayant échoué.

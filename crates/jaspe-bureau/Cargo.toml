@@ -28,6 +28,7 @@ jaspe-icons = { path = "../jaspe-icons" }
 jaspe-svg-subset = { path = "../jaspe-svg-subset" }
 
 [dev-dependencies]
+jaspe-gpu = { path = "../jaspe-gpu" }
 jaspe-wipe = { path = "../jaspe-wipe", features = ["witness"] }
 jaspe-ui = { path = "../jaspe-ui", features = ["witness"] }
 jaspe-testkit = { path = "../jaspe-testkit" }

@@ -2,6 +2,7 @@
 name = "jaspe-mesure-peinture"
 description = "Banc des temps de peinture du bureau de Jaspe, sur l'hôte"
 version.workspace = true
+default-run = "jaspe-mesure-peinture"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -10,7 +11,9 @@ publish = false
 jaspe-bureau = { path = "../../crates/jaspe-bureau" }
 jaspe-desktop = { path = "../../crates/jaspe-desktop" }
 jaspe-geom = { path = "../../crates/jaspe-geom" }
+jaspe-gpu = { path = "../../crates/jaspe-gpu" }
 jaspe-raster = { path = "../../crates/jaspe-raster" }
+jaspe-reglages = { path = "../../crates/jaspe-reglages" }
 jaspe-theme = { path = "../../crates/jaspe-theme" }
 jaspe-ui = { path = "../../crates/jaspe-ui" }
 

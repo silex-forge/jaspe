@@ -11,9 +11,11 @@ use core::cell::RefCell;
 use jaspe_geom::{Rect, Size};
 
 use crate::engine::{
-    Engine, Joined, LAYER_WORDS, OP_CLOSE, OP_DRAW, OP_FORGET, OP_KEEP, OP_OPEN, OP_SCENE,
-    OP_SURFACE, OP_TRANSFER, OP_UPDATE, OP_WIPE, OWNER_SYSTEM, REASON_BUDGET, STATUS_BAD_REQUEST,
-    STATUS_BUSY, STATUS_DEVICE, STATUS_OK, STATUS_PENDING, Unreachable, unpack,
+    BUFFERS, Engine, Joined, LAYER_WORDS, MAX_SHARED, MAX_ZONES, OP_CLOSE, OP_DAMAGE, OP_DRAW,
+    OP_FORGET, OP_KEEP, OP_OPEN, OP_SCENE, OP_SHARE, OP_SURFACE, OP_TRANSFER, OP_UNSHARE,
+    OP_UPDATE, OP_WIPE, OWNER_SYSTEM, REASON_BUDGET, REASON_PLACES, REASON_PROTECTED,
+    REASON_SHARED, STATUS_BAD_REQUEST, STATUS_BUSY, STATUS_DEVICE, STATUS_OK, STATUS_PENDING,
+    Shared, Unreachable, unpack,
 };
 
 /// Ce que le moteur offre au pilote, partagé avec la fausse carte.
@@ -42,6 +44,8 @@ pub struct Offers {
 pub const PRESENTED: u64 = 100;
 /// Dans [`Offers::trace`] : une image du moteur montrée.
 pub const SHOWN: u64 = 101;
+/// Dans [`Offers::trace`] : la projection d'une surface partagée retirée.
+pub const UNMAPPED: u64 = 102;
 
 /// Un travers du faux moteur.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +70,18 @@ struct Texture {
     owner: u32,
     size: Size,
     pixels: Vec<u32>,
+    protected: bool,
+    shared: bool,
+}
+
+/// Une mémoire prêtée au bureau : ses deux tampons, bout à bout.
+struct Lent {
+    place: Shared,
+    pixels: Vec<u32>,
+    /// Le bureau l'a projetée.
+    mapped: bool,
+    /// Le moteur l'a reprise : y écrire est une faute.
+    revoked: bool,
 }
 
 /// Le faux moteur.
@@ -99,8 +115,28 @@ pub struct FakeEngine {
     /// Il se dit occupé à toute demande de cette sorte.
     busy: Option<u64>,
     counts: BTreeMap<u64, u32>,
-    /// Toute couleur jamais écrite dans le transfert.
+    /// Toute couleur jamais écrite dans le transfert ou une mémoire prêtée.
     received: BTreeSet<u32>,
+    /// Il connaît les surfaces partagées ; la plateforme sait les projeter.
+    shares: bool,
+    /// Lui, pourtant, ne les connaît pas.
+    old: bool,
+    /// La plateforme ne sait plus projeter.
+    unmappable: bool,
+    lent_out: BTreeMap<u32, Lent>,
+    /// La mémoire jointe à l'issue qui vient d'être lue.
+    arrived: Option<u32>,
+    /// Une issue de partage pas encore lue, et sa surface.
+    owed: Option<u32>,
+    /// Zones dites, pas encore dessinées : surface, tampon, zone.
+    said: Vec<(u32, u32, Rect)>,
+    /// Tampons lus par la dernière image : plus sévère que le protocole, qui
+    /// les rend à sa bonne issue.
+    reading: Vec<(u32, u32)>,
+    /// Peintures dans un tampon que la carte lisait.
+    torn: u32,
+    /// Surfaces partagées à la fois, au plus haut.
+    most: usize,
 }
 
 impl core::fmt::Debug for FakeEngine {
@@ -150,7 +186,71 @@ impl FakeEngine {
             busy: None,
             counts: BTreeMap::new(),
             received: BTreeSet::new(),
+            shares: false,
+            old: false,
+            unmappable: false,
+            lent_out: BTreeMap::new(),
+            arrived: None,
+            owed: None,
+            said: Vec::new(),
+            reading: Vec::new(),
+            torn: 0,
+            most: 0,
         }
+    }
+
+    /// Un moteur qui connaît les surfaces partagées.
+    pub const fn sharing(&mut self) {
+        self.shares = true;
+    }
+
+    /// Un moteur plus ancien, derrière une plateforme qui sait projeter.
+    pub const fn older(&mut self) {
+        self.shares = true;
+        self.old = true;
+    }
+
+    /// La plateforme refuse désormais de projeter.
+    pub const fn unmappable(&mut self) {
+        self.unmappable = true;
+    }
+
+    /// Il reprend toutes les mémoires prêtées, sans prévenir.
+    pub fn revoke(&mut self) {
+        for lent in self.lent_out.values_mut() {
+            lent.revoked = true;
+        }
+    }
+
+    /// Surfaces partagées, à cet instant et au plus haut.
+    #[must_use]
+    pub fn shared(&self) -> (usize, usize) {
+        (self.sharers().count(), self.most)
+    }
+
+    /// Projections que tient le bureau.
+    #[must_use]
+    pub fn mapped(&self) -> usize {
+        self.lent_out.values().filter(|l| l.mapped).count()
+    }
+
+    /// Peintures dans un tampon que la dernière image a lu.
+    #[must_use]
+    pub const fn torn(&self) -> u32 {
+        self.torn
+    }
+
+    /// Propriétaires des surfaces protégées, et des autres.
+    #[must_use]
+    pub fn owners(&self, protected: bool) -> Vec<u32> {
+        let held = self.surfaces.values();
+        held.filter(|s| s.protected == protected)
+            .map(|s| s.owner)
+            .collect()
+    }
+
+    fn sharers(&self) -> impl Iterator<Item = &Texture> {
+        self.surfaces.values().filter(|s| s.shared)
     }
 
     /// Ce qu'il offre, à donner à la fausse carte.
@@ -255,7 +355,23 @@ impl FakeEngine {
         offers.calls += 1;
     }
 
+    /// La mémoire de cette surface est reprise, l'image restant au moteur.
+    fn take_back(&mut self, number: u32) {
+        self.said.retain(|(n, ..)| *n != number);
+        self.owed = self.owed.filter(|n| *n != number);
+        if let Some(lent) = self.lent_out.get_mut(&number) {
+            lent.revoked = true;
+            if !lent.mapped {
+                self.lent_out.remove(&number);
+            }
+        }
+    }
+
     fn blank(&mut self) {
+        let held: Vec<u32> = self.surfaces.keys().copied().collect();
+        for number in held {
+            self.take_back(number);
+        }
         self.surfaces.clear();
         self.scene.clear();
         self.out.clear();
@@ -303,11 +419,23 @@ impl FakeEngine {
                 self.lent = true;
                 [STATUS_OK, 0, 0, 0]
             }
-            OP_SURFACE => self.create(low(a), low(a >> 32), Size::new(low(b), low(b >> 32))),
+            OP_SURFACE if c > u64::from(self.shares && !self.old) => BAD(1),
+            OP_SURFACE => {
+                let size = Size::new(low(b), low(b >> 32));
+                self.create(low(a), low(a >> 32), size, c != 0)
+            }
+            // Un moteur plus ancien ne connaît pas ces demandes.
+            OP_SHARE | OP_DAMAGE | OP_UNSHARE if !self.shares || self.old => BAD(0),
+            OP_SHARE => self.share(low(a)),
+            OP_DAMAGE => self.damage(low(a), low(a >> 32), unpack(b)),
+            OP_UNSHARE => self.unshare(low(a)),
             OP_UPDATE if self.lent => self.update(low(a), a >> 32, unpack(b), c),
             OP_FORGET if self.scene.iter().any(|l| u64::from(l[7]) == a) => BAD(8),
             OP_FORGET => match self.surfaces.remove(&low(a)) {
-                Some(_) => [STATUS_OK, self.left(), 0, 0],
+                Some(_) => {
+                    self.take_back(low(a));
+                    [STATUS_OK, self.left(), 0, 0]
+                }
                 None => BAD(4),
             },
             OP_SCENE if self.lent => self.describe(low(a) as usize),
@@ -331,7 +459,7 @@ impl FakeEngine {
         left.min(self.budget.saturating_sub(used).saturating_mul(4) as u64)
     }
 
-    fn create(&mut self, number: u32, owner: u32, size: Size) -> [u64; 4] {
+    fn create(&mut self, number: u32, owner: u32, size: Size, protected: bool) -> [u64; 4] {
         let area = size.width as usize * size.height as usize;
         let used: usize = self.surfaces.values().map(|s| s.pixels.len()).sum();
         if number == 0 || self.surfaces.contains_key(&number) {
@@ -351,9 +479,106 @@ impl FakeEngine {
                 owner,
                 size,
                 pixels,
+                protected,
+                shared: false,
             },
         );
         [STATUS_OK, self.left(), 0, 0]
+    }
+
+    fn share(&mut self, number: u32) -> [u64; 4] {
+        let used: u64 = self
+            .sharers()
+            .filter_map(|s| Shared::of(s.size))
+            .map(|s| s.bytes())
+            .sum();
+        let count = self.sharers().count();
+        let budget = Shared::budget(self.size);
+        let Some(surface) = self.surfaces.get_mut(&number) else {
+            return BAD(4);
+        };
+        if surface.protected || surface.owner == OWNER_SYSTEM {
+            return BAD(REASON_PROTECTED);
+        }
+        if surface.shared {
+            return BAD(REASON_SHARED);
+        }
+        if count >= MAX_SHARED {
+            return BAD(REASON_PLACES);
+        }
+        let Some(place) = Shared::of(surface.size).filter(|p| used + p.bytes() <= budget) else {
+            return BAD(REASON_BUDGET);
+        };
+        surface.shared = true;
+        self.most = self.most.max(count + 1);
+        let words = usize::try_from(place.bytes() / 4).unwrap_or(0);
+        self.lent_out.insert(
+            number,
+            Lent {
+                place,
+                pixels: vec![0; words],
+                mapped: false,
+                revoked: false,
+            },
+        );
+        self.owed = Some(number);
+        let [bytes, shape, step] = place.words();
+        [STATUS_OK, bytes, shape, step]
+    }
+
+    fn damage(&mut self, number: u32, buffer: u32, zone: Rect) -> [u64; 4] {
+        let Some(surface) = self.surfaces.get(&number) else {
+            return BAD(4);
+        };
+        if !surface.shared {
+            return BAD(REASON_SHARED);
+        }
+        let (w, h) = (surface.size.width, surface.size.height);
+        let whole = Rect::from_ltrb(0, 0, w.cast_signed(), h.cast_signed());
+        if zone.is_empty() || !whole.contains_rect(&zone) || buffer >= BUFFERS {
+            return BAD(5);
+        }
+        if self.said.len() >= MAX_ZONES as usize {
+            return BAD(REASON_PLACES);
+        }
+        self.said.push((number, buffer, zone));
+        self.fresh = true;
+        [STATUS_OK, 0, 0, 0]
+    }
+
+    /// La carte prend les zones dites, et rien d'autre.
+    fn take_said(&mut self) {
+        self.reading.clear();
+        for (number, buffer, zone) in core::mem::take(&mut self.said) {
+            self.reading.push((number, buffer));
+            let (Some(lent), Some(surface)) =
+                (self.lent_out.get(&number), self.surfaces.get_mut(&number))
+            else {
+                continue;
+            };
+            let side = |v: i32| u32::try_from(v).unwrap_or(0);
+            for y in side(zone.y0())..side(zone.y1()) {
+                for x in side(zone.x0())..side(zone.x1()) {
+                    let from = usize::try_from(lent.place.at(buffer, x, y) / 4).unwrap_or(0);
+                    let to = y as usize * surface.size.width as usize + x as usize;
+                    surface.pixels[to] = lent.pixels[from];
+                }
+            }
+        }
+    }
+
+    fn unshare(&mut self, number: u32) -> [u64; 4] {
+        // Les zones déjà dites sont prises d'abord.
+        self.take_said();
+        match self.surfaces.get_mut(&number) {
+            None => BAD(4),
+            Some(s) if !s.shared => BAD(REASON_SHARED),
+            Some(s) => {
+                s.shared = false;
+                self.take_back(number);
+                [STATUS_OK, self.left(), 0, 0]
+            }
+        }
     }
 
     fn update(&mut self, number: u32, stride: u64, zone: Rect, at: u64) -> [u64; 4] {
@@ -368,6 +593,9 @@ impl FakeEngine {
         );
         if zone.is_empty() || !whole.contains_rect(&zone) {
             return BAD(5);
+        }
+        if surface.shared {
+            return BAD(REASON_SHARED);
         }
         let words = |v: u64| usize::try_from(v / 4).unwrap_or(usize::MAX / 65536);
         let (stride, at) = (words(stride), words(at));
@@ -436,6 +664,7 @@ impl FakeEngine {
             return [STATUS_BUSY, 0, 0, 0];
         };
         self.fresh = false;
+        self.take_said();
         self.generation += 1;
         self.out.push((resource, self.generation));
         let image = self.compose();
@@ -498,6 +727,7 @@ impl Engine for FakeEngine {
         }
         let op = words[0];
         self.offers.borrow_mut().trace.push(op);
+        self.arrived = None;
         if self.mute {
             return Ok(None);
         }
@@ -549,8 +779,11 @@ impl Engine for FakeEngine {
             done,
             [STATUS_BUSY, ..] | [STATUS_BAD_REQUEST, 0 | 1 | 10, ..]
         );
-        if op == OP_KEEP || at_once {
+        if matches!(op, OP_KEEP | OP_DAMAGE) || at_once {
             return Ok(Some(done));
+        }
+        if op != OP_SHARE {
+            self.owed = None;
         }
         self.outcome = Some(done);
         let cost = match op {
@@ -580,6 +813,8 @@ impl Engine for FakeEngine {
             self.late -= 1;
             return Ok(None);
         }
+        // La mémoire ne vient qu'avec la première lecture.
+        self.arrived = self.owed.take().or(self.arrived);
         // Relisible tant qu'aucune autre demande n'est prise.
         Ok(Some(self.outcome.unwrap_or(BAD(0))))
     }
@@ -601,5 +836,50 @@ impl Engine for FakeEngine {
 
     fn is_alive(&mut self) -> bool {
         !(self.dead && self.told)
+    }
+
+    fn shares(&self) -> bool {
+        self.shares
+    }
+
+    fn map(&mut self, number: u32, bytes: u64) -> bool {
+        let came = self.arrived.take() == Some(number) && !self.unmappable;
+        let Some(lent) = self.lent_out.get_mut(&number).filter(|l| !l.revoked) else {
+            return false;
+        };
+        lent.mapped = came && bytes == lent.place.bytes();
+        lent.mapped
+    }
+
+    fn paint(&mut self, number: u32, at: u64, stride: u32, width: usize, pixels: &[u32]) -> bool {
+        let Some(lent) = self.lent_out.get_mut(&number).filter(|l| l.mapped) else {
+            return false;
+        };
+        if lent.revoked {
+            return false;
+        }
+        // Mort, il ne lit plus rien, mais sa mémoire est encore là.
+        self.received.extend(pixels);
+        let buffer = u32::try_from(at / lent.place.step).unwrap_or(BUFFERS);
+        if self.reading.contains(&(number, buffer)) {
+            self.torn += 1;
+        }
+        let word = |v: u64| usize::try_from(v / 4).unwrap_or(usize::MAX);
+        for (row, line) in pixels.chunks_exact(width).enumerate() {
+            let from = word(at) + row * word(stride.into());
+            lent.pixels[from..from + width].copy_from_slice(line);
+        }
+        true
+    }
+
+    fn unmap(&mut self, number: Option<u32>) -> bool {
+        self.arrived = None;
+        let held = self.lent_out.iter_mut();
+        for (_, lent) in held.filter(|(n, l)| l.mapped && number.is_none_or(|w| w == **n)) {
+            lent.mapped = false;
+            self.offers.borrow_mut().trace.push(UNMAPPED);
+        }
+        self.lent_out.retain(|_, l| l.mapped || !l.revoked);
+        true
     }
 }

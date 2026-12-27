@@ -521,6 +521,24 @@ Le processeur dessine le bureau par défaut. Si la plateforme donne un moteur (`
 
 `Shell::engine(state)` dit au poste où en est le moteur. `Preference::Accelerated` suit la clé `bureau.rendu-accelere`, **éteinte au départ**, lue **une fois**, au premier tour du bureau. Service muet ou occupé, réglages gardés sur un disque qui ne se lit pas (volume chiffré encore fermé compris) : éteint, et Réglages le dit. Ensuite le magasin n'est plus relu pour cette clé : seul l'interrupteur de Réglages la change. **Conséquence** : sur un volume chiffré ouvert après le démarrage du bureau, il faut l'allumer à chaque démarrage.
 
+## Les surfaces partagées (0.88.0)
+
+Avec un moteur qui prête sa mémoire (Opale 0.14.0, Quartz 0.42.0), le bureau peint les zones changées d'une fenêtre directement là où la carte les lit, puis dit lesquelles (`OP_DAMAGE`). Plus de tranches de 1 Mio : le défilement d'une fenêtre agrandie reste au moteur, au lieu de repasser au processeur. Essayé ici avec un faux moteur et un faux noyau seulement.
+
+**Demandé, jamais supposé.** La plateforme dit si elle sait projeter (`Engine::shares`, faux par défaut). `OP_SHARE` refusé, issue inexacte, mémoire absente ou trop petite, projection manquée, moteur plus ancien : la surface est copiée comme avant, et plus rien n'est demandé jusqu'à la prochaine ouverture. La taille des tampons se déduit de celle de la surface : une issue qui en dit une autre est refusée.
+
+**Quoi.** Les plus grandes fenêtres visibles, huit au plus, chacune d'au moins 256 Kio, dans les 192 Mio de la carte moins trois écrans. En 3 840 × 2 160, une seule fenêtre plein écran. Une fenêtre entièrement recouverte ou réduite rend ses tampons (`OP_UNSHARE`), toujours avant qu'une autre en demande.
+
+**Deux tampons.** Le bureau peint l'un, demande l'image, puis passe à l'autre. Seules les zones dites y sont justes, le moteur ne lit qu'elles. On n'y relit jamais rien.
+
+**Une fenêtre protégée n'est jamais partagée.** `Desktop::may_share` est seul à en décider : une fenêtre, déclarée `Exposure::Shareable`, d'un bureau dont rien n'est protégé (`may_leave`). Il est demandé avant de partager et avant chaque peinture. Fond, panneau, lanceur, sélecteur : créés avec le drapeau `PROTEGEE`, jamais partagés. `crates/jaspe-bureau/tests/partage.rs` parcourt les surfaces protégées.
+
+**Au verrouillage**, et à tout arrêt : les projections sont retirées, l'oubli demandé sans être attendu, puis le processeur présente l'écran. Le reste de `Accel::stop` est inchangé, borne de 5 s comprise.
+
+**Mémoire reprise pendant qu'on y peint** (moteur mort) : l'écriture fautive rend un refus au lieu de tuer le bureau, la projection est retirée, le processeur garde l'écran. Cette copie et tout le `unsafe` de cette voie sont dans `jaspe-lent`. Une place dont le retrait n'est pas confirmé ne ressert pas.
+
+**Mesure** : `cargo run --release -p jaspe-mesure-peinture --bin partage`. Un cran de molette dans un terminal agrandi, jusqu'à l'image du moteur, avec un moteur simulé qui dessine en un temps nul (médiane de 60 images) : 16 à 21 ms au lieu de 24 à 43 en 3 840 × 2 160 selon les passages, 3 appels au lieu de 60, et aucun pixel dessiné par le processeur au lieu de l'écran entier. En 1 360 × 768, la durée ne change pas nettement ; 3 appels au lieu de 10. Le simulacre ne compte ni le noyau ni la carte.
+
 ## Reconnaître le système (0.76.0)
 
 **L'indicateur de confiance** est dans le panneau, sous le bouton-logo : le nom de qui reçoit le clavier, sur une ligne. C'est le nom vérifié de l'application (celui du manifeste, abrégé s'il est long), « Bureau » (lanceur ou sélecteur), « — » (personne) ou, **en négatif** (texte clair sur aplat sombre en thème clair, l'inverse en thème sombre), « Système ». Seul le bureau dessine le panneau ; il est devant toutes les fenêtres et hors de leur zone : une application agrandie s'arrête à son bord, une fenêtre poussée contre lui passe dessous, et il n'y a pas d'autre plein écran.

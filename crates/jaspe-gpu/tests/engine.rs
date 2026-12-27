@@ -4,7 +4,7 @@
 use jaspe_geom::{Rect, Size};
 use jaspe_gpu::engine::{
     Ask, Engine, Image, Joined, Limits, OWNER_DESKTOP, OWNER_SYSTEM, Outcome, Residue, SceneLayer,
-    Shadow, is_transfer, pack, unpack,
+    Shadow, Shared, is_transfer, pack, unpack,
 };
 use jaspe_gpu::fake::FakeCard;
 use jaspe_gpu::fake_engine::FakeEngine;
@@ -44,9 +44,29 @@ fn every_ask_has_the_words_of_the_protocol() {
                 number: 9,
                 owner: 3,
                 size,
+                protected: false,
             },
             [8, 9 | 3 << 32, 8 | 4 << 32, 0],
         ),
+        (
+            Ask::Surface {
+                number: 9,
+                owner: 3,
+                size,
+                protected: true,
+            },
+            [8, 9 | 3 << 32, 8 | 4 << 32, 1],
+        ),
+        (Ask::Share { number: 9, size }, [13, 9, 0, 0]),
+        (
+            Ask::Damage {
+                number: 9,
+                buffer: 1,
+                zone,
+            },
+            [14, 9 | 1 << 32, 1 | 2 << 16 | 5 << 32 | 4 << 48, 0],
+        ),
+        (Ask::Unshare(9), [15, 9, 0, 0]),
         (
             Ask::Update { number: 9, zone },
             [9, 9 | 16 << 32, 1 | 2 << 16 | 5 << 32 | 4 << 48, 0],
@@ -82,6 +102,7 @@ fn what_the_engine_says_is_judged() {
         number: 1,
         owner: 1,
         size,
+        protected: false,
     };
     for taken in [false, true] {
         assert_eq!(surface.judge([99; 4], taken), Outcome::Lie);
@@ -124,16 +145,24 @@ fn every_ask_has_its_own_refusals() {
         number: 1,
         owner: 1,
         size,
+        protected: false,
     };
     let update = Ask::Update {
         number: 1,
         zone: Rect::from_ltrb(1, 2, 5, 4),
     };
-    let table: [(Ask, &[u64], &[u64]); 10] = [
+    let damage = Ask::Damage {
+        number: 1,
+        buffer: 1,
+        zone: Rect::from_ltrb(1, 2, 5, 4),
+    };
+    let table: [(Ask, &[u64], &[u64]); 12] = [
         (Ask::Open(size), &[0, 1, 3], &[0, 1, 3]),
         (Ask::Lend(1024), &[0, 1, 3], &[0, 1, 3]),
         (surface, &[0, 1, 4, 5, 6, 7], &[0, 1, 3]),
-        (update, &[0, 1, 2, 4, 5], &[0, 1, 3, 5]),
+        (update, &[0, 1, 2, 4, 5, 12], &[0, 1, 3, 5]),
+        (damage, &[0, 1, 4, 5, 6, 12], &[0, 1, 3]),
+        (Ask::Unshare(1), &[0, 1, 4, 12], &[0, 1, 3]),
         (Ask::Forget(1), &[0, 1, 4, 8], &[0, 1, 3]),
         (Ask::Scene(2), &[0, 1, 2, 9], &[0, 1, 3]),
         (Ask::Draw(None), &[0, 1, 10], &[0, 1, 2, 3, 4]),
@@ -159,6 +188,8 @@ fn every_ask_has_its_own_refusals() {
                 let refused = match word {
                     _ if !reasons.contains(&word) => Outcome::Lie,
                     0 => Outcome::NoSession,
+                    6 | 12 if ask == damage => Outcome::Apart,
+                    12 if ask == Ask::Unshare(1) => Outcome::Apart,
                     6 | 7 => Outcome::Full,
                     _ => Outcome::Refused,
                 };
@@ -191,6 +222,140 @@ fn every_ask_has_its_own_refusals() {
             }
         }
     }
+}
+
+/// Un moteur d'avant le partage refuse le drapeau : ce n'est pas une panne.
+#[test]
+fn an_older_engine_refuses_the_flag() {
+    let surface = |protected| Ask::Surface {
+        number: 1,
+        owner: 1,
+        size: Size::new(8, 4),
+        protected,
+    };
+    for taken in [false, true] {
+        let said = [true, false].map(|p| surface(p).judge([1, 1, 0, 0], taken));
+        assert_eq!(said, [Outcome::Apart, Outcome::Refused]);
+    }
+}
+
+/// Le partage n'est qu'un raccourci : tout refus ramène à la copie, et tout ce
+/// qui n'est pas l'issue attendue, au mot près, à rendre la surface.
+#[test]
+fn a_share_is_exact_or_a_copy() {
+    let size = Size::new(100, 3);
+    let share = Ask::Share { number: 1, size };
+    // Un pas de 448 octets (multiple de 64), une page par tampon.
+    let good = [0, 8192, 448 | 2 << 32, 4096];
+    assert_eq!(
+        share.judge(good, true),
+        Outcome::Done([8192, good[2], 4096])
+    );
+    assert_eq!(share.judge([4, 0, 0, 0], false), Outcome::Pending);
+    assert_eq!(share.judge([5, 0, 0, 0], false), Outcome::Busy);
+    for taken in [false, true] {
+        for reason in [0, 1, 5, 6, 7, 11] {
+            assert_eq!(share.judge([1, reason, 0, 0], taken), Outcome::Apart);
+        }
+        // Déjà partagée, motif inconnu, rang sans objet.
+        for words in [[1, 12, 0, 0], [1, 99, 0, 0], [1, 6, 1, 0]] {
+            assert_eq!(share.judge(words, taken), Outcome::Unsure);
+        }
+        // Une carte en faute, un état inconnu : comme à toute demande.
+        let lost = Outcome::Device(Residue::Mapped);
+        assert_eq!(share.judge([3, 3, 0, 0], taken), lost);
+        assert_eq!(share.judge([99; 4], taken), Outcome::Lie);
+    }
+    assert_eq!(share.judge(good, false), Outcome::Unsure);
+    for at in 1..4 {
+        for off in [-1_i64, 1, 4096, i64::MAX] {
+            let mut words = good;
+            words[at] = words[at].wrapping_add_signed(off);
+            assert_eq!(share.judge(words, true), Outcome::Unsure, "{words:?}");
+        }
+    }
+    let damage = Ask::Damage {
+        number: 1,
+        buffer: 0,
+        zone: Rect::from_ltrb(0, 0, 1, 1),
+    };
+    assert_eq!(damage.judge([0; 4], false), Outcome::Done([0; 3]));
+    assert_eq!(damage.judge([0; 4], true), Outcome::Lie);
+    assert_eq!(damage.judge([4, 0, 0, 0], false), Outcome::Lie);
+}
+
+#[test]
+fn the_place_of_shared_pixels_is_deduced_from_the_size() {
+    let place = Shared::of(Size::new(3840, 2160)).unwrap();
+    assert_eq!((place.stride, place.step), (15_360, 33_177_600));
+    assert_eq!(place.at(1, 2, 3), 33_177_600 + 3 * 15_360 + 8);
+    // Une seule surface de cette taille tient à la fois, pas deux.
+    let budget = Shared::budget(Size::new(3840, 2160));
+    assert!((place.bytes()..2 * place.bytes()).contains(&budget));
+    for (w, h) in [(0, 1), (1, 0), (4097, 1), (1, 4097)] {
+        assert_eq!(Shared::of(Size::new(w, h)), None);
+    }
+    assert_eq!(Shared::budget(Size::new(0, 0)), 0);
+}
+
+/// Contre le faux moteur : peindre en place, dire la zone, dessiner ; seule la
+/// zone dite est prise, une surface protégée ne se partage pas, une mémoire
+/// reprise refuse, et tout oublier reprend tout.
+#[test]
+fn a_shared_surface_is_painted_in_place() {
+    let screen = Size::new(16, 8);
+    let size = Size::new(8, 4);
+    let mut engine = FakeEngine::new(1024);
+    engine.sharing();
+    assert!(engine.shares());
+    let ok = |o| matches!(o, Outcome::Done(_));
+    assert!(ok(ask(&mut engine, Ask::Open(screen))));
+    for (number, protected) in [(1, false), (2, true)] {
+        let create = Ask::Surface {
+            number,
+            owner: 1,
+            size,
+            protected,
+        };
+        assert!(ok(ask(&mut engine, create)));
+    }
+    let share = |number| Ask::Share { number, size };
+    assert_eq!(ask(&mut engine, share(2)), Outcome::Apart);
+    assert!(ok(ask(&mut engine, share(1))));
+    let place = Shared::of(size).unwrap();
+    assert!(!engine.map(1, place.bytes() + 4096), "taille refusée");
+    assert_eq!(ask(&mut engine, share(1)), Outcome::Unsure);
+    assert!(ok(ask(&mut engine, Ask::Unshare(1))));
+    assert!(ok(ask(&mut engine, share(1))));
+    assert!(engine.map(1, place.bytes()));
+    assert_eq!((engine.shared(), engine.mapped()), ((1, 1), 1));
+    assert!(engine.paint(1, place.at(1, 0, 0), place.stride, 8, &[RED; 16]));
+    let zone = Rect::from_ltrb(0, 0, 8, 1);
+    let damage = Ask::Damage {
+        number: 1,
+        buffer: 1,
+        zone,
+    };
+    assert!(ok(ask(&mut engine, damage)));
+    assert_eq!(
+        ask(&mut engine, Ask::Update { number: 1, zone }),
+        Outcome::Refused
+    );
+    assert!(!engine.holds(RED));
+    // La carte lit le tampon 1 jusqu'à l'issue : y peindre se voit.
+    let draw = Ask::Draw(None);
+    engine.send(draw.words(), draw.joined()).unwrap();
+    assert!(engine.paint(1, place.at(0, 0, 0), place.stride, 1, &[BLUE]));
+    assert_eq!(engine.torn(), 0);
+    assert!(engine.paint(1, place.at(1, 0, 0), place.stride, 1, &[BLUE]));
+    assert_eq!(engine.torn(), 1);
+    assert!(engine.holds(RED) && !engine.holds(BLUE));
+    engine.revoke();
+    assert!(!engine.paint(1, 0, place.stride, 1, &[BLUE]));
+    assert!(ok(ask(&mut engine, Ask::Wipe)));
+    assert_eq!(engine.shared().0, 0);
+    assert!(engine.unmap(None));
+    assert_eq!(engine.mapped(), 0);
 }
 
 /// Écrêter d'abord : un rectangle qui sort de l'écran par la gauche n'y a
@@ -258,6 +423,7 @@ fn a_scene_is_composed_shown_and_forgotten() {
             number,
             owner,
             size,
+            protected: false,
         };
         let left = ask(&mut engine, create);
         assert!(

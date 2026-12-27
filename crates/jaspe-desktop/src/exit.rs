@@ -11,10 +11,26 @@
 use alloc::vec::Vec;
 
 use jaspe_geom::{Rect, Size};
-use jaspe_gpu::engine::{Ask, BlobFault, SceneLayer, Unreachable};
+use jaspe_gpu::engine::{Ask, BlobFault, SceneLayer, Shared, Unreachable};
 
 use crate::session::{EngineNews, Platform};
 use crate::{Desktop, DesktopError, Exposure, Layer, LayerId, WindowId};
+
+/// Pixels peints d'un coup dans une mémoire partagée, à une rangée près : ce
+/// qui tient en cache, pour un seul relais de faute.
+const BAND: usize = 16 << 10;
+
+/// Où peindre : la surface, la place de ses pixels, et le tampon que la carte
+/// ne lit pas.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Target {
+    pub(crate) number: u32,
+    pub(crate) place: Shared,
+    pub(crate) buffer: u32,
+}
+
+/// La mémoire partagée ne se peint plus : le moteur l'a reprise.
+pub(crate) struct Reclaimed;
 
 pub(crate) struct Exit<'x, 'f, 'a> {
     platform: &'x mut (dyn Platform + 'x),
@@ -103,6 +119,69 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
         painted.then(|| self.desktop.sources(id))
     }
 
+    /// Cette couche peut-elle être partagée avec le moteur ?
+    pub(crate) fn may_share(&self, id: LayerId) -> bool {
+        self.desktop.may_share(id)
+    }
+
+    /// La plateforme sait-elle projeter une mémoire du moteur ?
+    pub(crate) fn shares(&mut self) -> bool {
+        self.platform.engine().is_some_and(|e| e.shares())
+    }
+
+    /// Projette la mémoire jointe à l'issue qui vient d'être lue.
+    pub(crate) fn map(&mut self, number: u32, bytes: u64) -> bool {
+        let engine = self.platform.engine();
+        engine.is_some_and(|e| e.map(number, bytes))
+    }
+
+    /// Retire la projection d'une surface, ou toutes.
+    pub(crate) fn unmap(&mut self, number: Option<u32>) -> bool {
+        self.platform.engine().is_none_or(|e| e.unmap(number))
+    }
+
+    /// [`Exit::pixels`], droit dans la mémoire partagée `to`.
+    ///
+    /// # Errors
+    /// [`Reclaimed`] ; une partie a pu être peinte.
+    pub(crate) fn paint(
+        &mut self,
+        id: LayerId,
+        size: Size,
+        zone: Rect,
+        to: Target,
+    ) -> Result<Option<Vec<WindowId>>, Reclaimed> {
+        if !self.may_share(id) {
+            return Ok(None);
+        }
+        let engine = self.platform.engine().ok_or(Reclaimed)?;
+        let side = |v: i32| u32::try_from(v).unwrap_or(0);
+        let width = usize::try_from(zone.width()).unwrap_or(0);
+        let (mut next, mut good) = (side(zone.y0()), true);
+        let mut band = Vec::with_capacity(BAND.saturating_add(width));
+        // Le relais de faute coûte deux appels au noyau : une bande à la fois.
+        let mut flush = |band: &mut Vec<u32>| {
+            if good && !band.is_empty() {
+                let at = to.place.at(to.buffer, side(zone.x0()), next);
+                good = engine.paint(to.number, at, to.place.stride, width, band);
+                let rows = band.len().checked_div(width).unwrap_or(0);
+                next = next.saturating_add(u32::try_from(rows).unwrap_or(0));
+            }
+            band.clear();
+            good
+        };
+        let painted = self.desktop.paint_layer(id, size, zone, &mut |_, line| {
+            band.extend_from_slice(line);
+            if band.len() >= BAND {
+                flush(&mut band);
+            }
+        });
+        if !flush(&mut band) {
+            return Err(Reclaimed);
+        }
+        Ok(painted.then(|| self.desktop.sources(id)))
+    }
+
     /// Écrit la scène dans le transfert.
     pub(crate) fn scene(&mut self, scene: &[SceneLayer]) -> bool {
         let words: Vec<u32> = scene.iter().flat_map(SceneLayer::words).collect();
@@ -121,6 +200,13 @@ impl<'x, 'f, 'a> Exit<'x, 'f, 'a> {
         if let Some(engine) = self.platform.engine() {
             engine.wipe();
         }
+    }
+
+    /// Plus rien au moteur : les projections des surfaces partagées retirées,
+    /// puis le transfert effacé.
+    pub(crate) fn retire(&mut self) {
+        self.unmap(None);
+        self.wipe();
     }
 
     /// Montre une image du moteur : c'est le pilote qui juge la ressource. La

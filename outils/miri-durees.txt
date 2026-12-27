@@ -395,8 +395,12 @@
 0 jaspe-gpu --doc 
 1 jaspe-gpu --test=engine a_rectangle_is_clipped_before_it_is_judged_empty
 1 jaspe-gpu --test=engine a_scene_is_composed_shown_and_forgotten
+3 jaspe-gpu --test=engine a_share_is_exact_or_a_copy
+3 jaspe-gpu --test=engine a_shared_surface_is_painted_in_place
+1 jaspe-gpu --test=engine an_older_engine_refuses_the_flag
 1 jaspe-gpu --test=engine every_ask_has_its_own_refusals
 1 jaspe-gpu --test=engine every_ask_has_the_words_of_the_protocol
+2 jaspe-gpu --test=engine the_place_of_shared_pixels_is_deduced_from_the_size
 1 jaspe-gpu --test=engine what_an_opening_announces_is_bounded
 1 jaspe-gpu --test=engine what_the_engine_says_is_judged
 1 jaspe-gpu --test=output a_card_larger_than_the_compositor_holds_is_not_taken
@@ -504,6 +508,12 @@
 1 jaspe-layout --test=shed a_narrow_row_sheds_from_the_end_and_shows_its_marker
 1 jaspe-layout --test=shed a_root_can_take_its_natural_size
 5 jaspe-layout --test=shed shedding_follows_the_width_and_matches_a_fresh_tree
+0 jaspe-lent --doc 
+3 jaspe-lent --test=shelf a_memory_is_taken_painted_and_given_back
+2 jaspe-lent --test=shelf a_place_not_confirmed_empty_is_not_used_again
+4 jaspe-lent --test=shelf a_refused_memory_leaves_nothing
+2 jaspe-lent --test=shelf places_are_bounded
+2 jaspe-lent --test=shelf what_does_not_fit_writes_nothing_and_asks_for_no_relay
 0 jaspe-raster --doc 
 1 jaspe-raster --test=canvas a_canvas_starts_at_scale_one_and_a_surface_gives_its_own
 1 jaspe-raster --test=canvas a_scaled_canvas_leaves_pixel_operations_alone

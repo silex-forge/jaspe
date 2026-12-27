@@ -1476,6 +1476,18 @@ impl<'f, 'a> Desktop<'f, 'a> {
         }
     }
 
+    /// **Le seul prédicat du partage** : le moteur peut-il lire les pixels de
+    /// cette couche dans une mémoire où le bureau les peint ? Une fenêtre
+    /// d'application, déclarée partageable à cet instant, et rien d'autre à
+    /// l'écran qui s'y oppose. Il dit aussi quelles surfaces naissent protégées
+    /// chez le moteur, et se redemande à chaque peinture.
+    #[must_use]
+    pub fn may_share(&self, id: LayerId) -> bool {
+        matches!(id, LayerId::Window(_))
+            && self.may_leave()
+            && self.exposure_of(id) == Exposure::Shareable
+    }
+
     /// Les aperçus peuvent-ils sortir ? Jugé à la sortie, sur chaque fenêtre
     /// source : partie, ou protégée depuis, son aperçu est protégé. Et un
     /// aperçu pris pendant qu'elle l'était le reste, quoi qu'elle devienne :

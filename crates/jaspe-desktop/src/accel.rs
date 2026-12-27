@@ -19,6 +19,12 @@
 //!   neuf » ne vaut que si Jaspe n'a lui-même rien confié de neuf depuis la
 //!   dernière image montrée ([`Frame::entrusted`]).
 //!
+//! **Les grandes fenêtres visibles sont partagées** ([`Accel::share`]) : le
+//! bureau les peint dans une mémoire de la carte et ne dit que les zones
+//! repeintes. Ce n'est qu'un raccourci : tout refus ramène à la copie, sans
+//! rien perdre à l'écran. Un seul prédicat dit ce qui peut l'être
+//! ([`Desktop::may_share`](crate::Desktop::may_share)).
+//!
 //! Perdre le droit d'accélérer (verrou, secret, réglage coupé, taille changée,
 //! condamnation) n'a qu'un chemin, [`Accel::stop`] : l'oubli demandé, l'image
 //! du processeur, puis la fermeture. Le moindre doute sur ce que le moteur
@@ -29,11 +35,11 @@ use alloc::vec::Vec;
 
 use jaspe_geom::{Point, Rect, Size};
 use jaspe_gpu::engine::{
-    Ask, BlobFault, Image, Limits, MAX_SIDE, OWNER_DESKTOP, OWNER_SYSTEM, Outcome, Residue,
-    SYSTEM_PLACES, SceneLayer, Shadow, Unreachable, is_transfer,
+    Ask, BUFFERS, BlobFault, Image, Limits, MAX_SIDE, OWNER_DESKTOP, OWNER_SYSTEM, Outcome,
+    Residue, SYSTEM_PLACES, SceneLayer, Shadow, Shared, Unreachable, is_transfer,
 };
 
-use crate::exit::Exit;
+use crate::exit::{Exit, Target};
 use crate::session::{EngineFault, EngineNews, EngineState};
 use crate::{DesktopError, Layer, LayerId, WindowId};
 
@@ -52,7 +58,8 @@ const TURN_MS: u64 = 8;
 /// jusqu'à la visée de 250 ms, est au processeur, dont la composition n'a pas
 /// de borne : une visée, pas une garantie.
 const FRAME_MS: u64 = 200;
-/// Ce que ces copies peuvent en prendre, d'après la durée des dernières. Avec
+/// Ce que ces copies, et ce qui se peint en place, peuvent en prendre, d'après
+/// la durée des derniers. Avec
 /// plus, plus d'une tranche ou une surface neuve, le processeur dessine
 /// d'abord : une copie lente ne fait pas manquer l'image.
 const COPIES_MS: u64 = 80;
@@ -86,6 +93,15 @@ const MAX_CUTS: u32 = 16;
 
 /// Octets peints et copiés d'un coup, au plus : une tranche.
 const SLICE: u64 = 1 << 20;
+
+/// Octets d'une fenêtre à partir desquels la partager vaut les appels.
+const SHARED_FLOOR: u64 = 256 << 10;
+/// Fenêtres partagées à la fois, au plus.
+const SHARED_MOST: usize = 8;
+/// Zones dites d'une fenêtre partagée pour une image ; au-delà, une seule les
+/// couvre toutes. Le moteur en garde 64 en attente : une de trop est refusée,
+/// et la fenêtre se copie.
+const SHARED_ZONES: usize = 4;
 
 /// Ombre d'une fenêtre (valeurs du bureau d'essai d'Opale).
 const WINDOW_SHADOW: Shadow = Shadow {
@@ -149,10 +165,28 @@ enum Described {
 #[derive(Clone, Copy, Debug)]
 enum Work {
     Create(Texture),
+    Share(Texture),
     Fill(Texture, Rect),
+    /// Rendre la mémoire de cette surface, qui garde son image.
+    Unshare(u32),
     /// La scène du moteur, sans les couches dont la surface va être oubliée.
     Trim,
     Forget(u32),
+}
+
+impl Work {
+    /// L'ordre des changements de partage : rendre avant de prendre, et prendre
+    /// une surface neuve avant de la remplir.
+    const fn rank(&self) -> u8 {
+        match self {
+            Self::Trim => 0,
+            Self::Forget(_) => 1,
+            Self::Unshare(_) => 2,
+            Self::Create(_) => 3,
+            Self::Share(_) => 4,
+            Self::Fill(..) => 5,
+        }
+    }
 }
 
 /// La surface d'une couche chez le moteur.
@@ -185,6 +219,13 @@ fn bytes(size: Size) -> u64 {
 struct Frame {
     textures: Vec<Texture>,
     work: VecDeque<Work>,
+    /// Les surfaces partagées, et le tampon à peindre de chacune : celui
+    /// qu'aucune image en cours ne lit.
+    shared: Vec<Target>,
+    /// Ce qui est peint dans une surface partagée et pas encore dit.
+    unsaid: Rect,
+    /// Les tranches de cette zone, et les millisecondes passées à les peindre.
+    spent: (u64, u64),
     /// De quelles fenêtres une surface, par son numéro, porte des pixels,
     /// copie préparée comprise : relevé à chaque peinture
     /// ([`Desktop::sources`]).
@@ -254,6 +295,10 @@ pub(crate) struct Accel {
     /// Durée d'une copie, de la demande à l'issue : la dernière, ou les trois
     /// quarts de ce qui était retenu si c'est plus.
     copy: u64,
+    /// De même, pour peindre une tranche en place et la dire.
+    paint: u64,
+    /// La plateforme sait partager, et rien ne l'a refusé dans cette séance.
+    shares: bool,
     /// Plus petite génération que la prochaine image peut porter.
     floor: u32,
     /// Ressource de la dernière image montrée.
@@ -289,6 +334,8 @@ impl Accel {
             frame: Frame::default(),
             number: 0,
             copy: 0,
+            paint: 0,
+            shares: false,
             floor: 1,
             on_screen: 0,
             beat: 0,
@@ -630,6 +677,8 @@ impl Accel {
             // Prête : la première image, dès le prochain tour.
             Phase::Idle if self.lent => Some(now),
             Phase::Idle => Some(soon),
+            // Une image à peindre, sans rien attendre du moteur.
+            Phase::Making if self.frame.late.is_some() => Some(now),
             Phase::Making | Phase::Asked => {
                 Some(self.frame.late.map_or(soon, |late| late.min(soon)))
             }
@@ -652,7 +701,7 @@ impl Accel {
         if self.is_over(now) {
             return Err(EngineFault::Late);
         }
-        if let Ask::Update { number, .. } = self.ask
+        if let Ask::Update { number, .. } | Ask::Damage { number, .. } = self.ask
             && !self.taken
             && self.is_spoiled(exit, number)
         {
@@ -690,6 +739,10 @@ impl Accel {
             Some(Outcome::Pending) if !before => Ok(Step::Done),
             None | Some(Outcome::Pending | Outcome::Busy) => Ok(Step::Wait),
             Some(Outcome::Done(words)) => self.done(exit, words, now).map(|()| Step::Done),
+            Some(refusal @ (Outcome::Apart | Outcome::Unsure)) => {
+                self.part(refusal == Outcome::Unsure, now);
+                Ok(Step::Done)
+            }
             Some(Outcome::Full) => {
                 // Une limite normale de la carte, pas une panne.
                 self.pause(exit, now, FULL_MS);
@@ -708,7 +761,9 @@ impl Accel {
             return outcome;
         };
         let possible = match ask {
-            Ask::Surface { .. } | Ask::Forget(_) => words[0] <= self.limits.budget,
+            Ask::Surface { .. } | Ask::Forget(_) | Ask::Unshare(_) => {
+                words[0] <= self.limits.budget
+            }
             Ask::Wipe => words[0] >= u64::from(self.floor),
             Ask::Draw(_) => match Image::of(words, self.floor) {
                 Ok(Some(image)) => image.generation < u32::MAX,
@@ -736,6 +791,7 @@ impl Accel {
                 self.left = self.limits.budget;
                 self.floor = 1;
                 self.lent = false;
+                self.shares = exit.shares();
                 self.phase = Phase::Idle;
             }
             Ask::Lend(_) => {
@@ -760,9 +816,30 @@ impl Accel {
                 self.phase = Phase::Making;
                 return self.drawn(exit, words, now);
             }
-            Ask::Surface { .. } | Ask::Forget(_) => {
+            Ask::Surface { .. } | Ask::Forget(_) | Ask::Unshare(_) => {
                 self.left = words[0];
                 self.phase = Phase::Making;
+            }
+            Ask::Share { number, size } => {
+                self.phase = Phase::Making;
+                let place = Shared::of(size).ok_or(EngineFault::Lied)?;
+                if exit.map(number, place.bytes()) {
+                    self.frame.shared.push(Target {
+                        number,
+                        place,
+                        buffer: 0,
+                    });
+                } else {
+                    // Le moteur la croit partagée : elle ne se copie pas ainsi.
+                    self.unshare(number);
+                }
+            }
+            Ask::Damage { .. } => {
+                self.phase = Phase::Making;
+                let called = now.saturating_add(ASK_MS).saturating_sub(self.deadline);
+                let (tiles, painting) = core::mem::take(&mut self.frame.spent);
+                let took = painting.saturating_add(called).div_ceil(tiles.max(1));
+                self.paint = took.max(self.paint.saturating_mul(3) / 4);
             }
             Ask::Update { .. } => {
                 self.phase = Phase::Making;
@@ -935,9 +1012,10 @@ impl Accel {
             let whole = [Rect::from_origin_size(Point::ORIGIN, size)];
             // Chaque copie est un appel : petites, une seule les couvre.
             let around = [(l.damage.iter()).fold(Rect::default(), |all, d| all.union(d))];
+            let few = self.target(texture.number).is_none() || l.damage.len() <= SHARED_ZONES;
             let changed = if known != Some(&texture) {
                 &whole
-            } else if bytes(around[0].size()) <= SLICE && !around[0].is_empty() {
+            } else if (bytes(around[0].size()) <= SLICE || !few) && !around[0].is_empty() {
                 &around
             } else {
                 l.damage.as_slice()
@@ -978,7 +1056,14 @@ impl Accel {
         let frame = &mut self.frame;
         frame.next = scene;
         if frame.next == frame.scene && frame.work.is_empty() && frame.shown {
-            return Ok(Described::Same);
+            if !self.share(exit, &layers) {
+                return Ok(Described::Same);
+            }
+            // Rien ne presse ni ne change à l'écran, qui garde son image.
+            self.frame.maybe = false;
+            self.frame.late = Some(now.saturating_add(FRAME_MS));
+            self.phase = Phase::Making;
+            return Ok(Described::Image);
         }
         if !frame.shown {
             zone = screen;
@@ -990,10 +1075,14 @@ impl Accel {
         frame.maybe = !frame.zone.is_empty();
         frame.trusted = true;
         let forgets = matches!(frame.work.front(), Some(Work::Trim));
-        let (mut copies, mut copied) = (0_u64, 0_u64);
+        let (mut copies, mut copied, mut paints) = (0_u64, 0_u64, 0_u64);
         for w in &frame.work {
             let more = match w {
-                Work::Trim | Work::Forget(_) => continue,
+                Work::Fill(t, _) if frame.shared.iter().any(|s| s.number == t.number) => {
+                    paints = paints.saturating_add(1);
+                    continue;
+                }
+                Work::Trim | Work::Forget(_) | Work::Share(_) | Work::Unshare(_) => continue,
                 Work::Create(_) => u64::MAX,
                 Work::Fill(_, zone) => bytes(zone.size()),
             };
@@ -1001,15 +1090,139 @@ impl Accel {
             copied = copied.saturating_add(more);
         }
         frame.filling = copied > SLICE;
-        let short = copies.saturating_mul(self.copy) <= COPIES_MS;
+        let copying = copies.saturating_mul(self.copy);
+        let painting = paints.saturating_mul(self.paint);
+        let short = copying.saturating_add(painting) <= COPIES_MS;
         let quick = !frame.filling && short && !forgets;
         self.behind(now);
         self.phase = Phase::Making;
         if !quick {
+            // L'écran est au processeur : prendre et rendre ne le retardent pas.
+            self.share(exit, &layers);
             return Ok(Described::Fill);
         }
         self.frame.late = Some(now.saturating_add(FRAME_MS));
         Ok(Described::Image)
+    }
+
+    fn target(&self, number: u32) -> Option<Target> {
+        let mut held = self.frame.shared.iter();
+        held.find(|s| s.number == number).copied()
+    }
+
+    /// Prépare les changements de partage que demande cette description, s'il y
+    /// en a : partagées, les plus grandes fenêtres visibles, dans ce que la
+    /// carte leur laisse ; rendue, toute autre. Prendre et rendre coûtent
+    /// quelques dizaines de millisecondes : c'est fait quand l'écran n'attend
+    /// rien, ou est au processeur.
+    fn share(&mut self, exit: &mut Exit<'_, '_, '_>, layers: &[Layer]) -> bool {
+        let screen = Rect::from_origin_size(Point::ORIGIN, self.size);
+        let mut wanted: Vec<Texture> = Vec::new();
+        if self.shares {
+            for (rank, l) in layers.iter().enumerate() {
+                let seen = l.rect.intersect(&screen);
+                let above = layers.get(rank.saturating_add(1)..).unwrap_or(&[]);
+                let covered = above.iter().any(|a| a.rect.contains_rect(&seen));
+                let texture = self.frame.textures.iter().find(|t| t.layer == l.id);
+                if let Some(t) = texture
+                    && !seen.is_empty()
+                    && !covered
+                    && t.bytes() >= SHARED_FLOOR
+                    && exit.may_share(l.id)
+                {
+                    wanted.push(*t);
+                }
+            }
+        }
+        wanted.sort_by_key(|t| core::cmp::Reverse(t.bytes()));
+        let mut left = Shared::budget(self.size);
+        wanted.retain(|t| {
+            let bytes = Shared::of(t.size).map_or(u64::MAX, |s| s.bytes());
+            let fits = bytes <= left;
+            if fits {
+                left = left.saturating_sub(bytes);
+            }
+            fits
+        });
+        wanted.truncate(SHARED_MOST);
+        let frame = &mut self.frame;
+        let before = frame.work.len();
+        let is = |t: &Texture, s: &Target| t.number == s.number;
+        for s in &frame.shared {
+            // Oubliée, elle est rendue avec le reste.
+            if frame.textures.iter().any(|t| is(t, s)) && !wanted.iter().any(|t| is(t, s)) {
+                frame.work.push_back(Work::Unshare(s.number));
+            }
+        }
+        for t in wanted {
+            if !frame.shared.iter().any(|s| is(&t, s)) {
+                frame.work.push_back(Work::Share(t));
+            }
+        }
+        if frame.work.len() == before {
+            return false;
+        }
+        // Stable : la suite des tranches d'une surface ne change pas.
+        frame.work.make_contiguous().sort_by_key(Work::rank);
+        true
+    }
+
+    /// Une demande du partage n'a pas eu lieu : la surface se copiera. Refusé
+    /// une fois, le partage ne se redemande pas de la séance.
+    fn part(&mut self, unsure: bool, now: u64) {
+        self.phase = Phase::Making;
+        self.shares = false;
+        match self.ask {
+            Ask::Share { number, .. } if unsure => self.unshare(number),
+            // Un moteur plus ancien : la même demande, sans le drapeau.
+            Ask::Surface { number, .. } => {
+                let mut held = self.frame.textures.iter();
+                if let Some(t) = held.find(|t| t.number == number) {
+                    self.frame.work.push_front(Work::Create(*t));
+                }
+            }
+            // Peinte et pas prise, ou rendue de travers : la surface est à refaire.
+            Ask::Damage { number, .. } | Ask::Unshare(number) => self.spoil(number, now),
+            _ => {}
+        }
+    }
+
+    /// Cette surface est à rendre avant toute autre demande ; le partage ne se
+    /// redemande pas de la séance.
+    fn unshare(&mut self, number: u32) {
+        self.shares = false;
+        self.frame.work.push_front(Work::Unshare(number));
+    }
+
+    /// Un morceau manque à cette surface : la prochaine description l'oubliera
+    /// ou la refera, et l'image de ce tour est au processeur.
+    fn spoil(&mut self, number: u32, now: u64) {
+        self.frame.unsaid = Rect::default();
+        self.frame.spent = (0, 0);
+        self.frame.spoiled.push(number);
+        self.behind(now);
+    }
+
+    /// Le bureau ne peint plus dans cette surface : sa projection est retirée,
+    /// avant que le moteur ne reprenne la mémoire.
+    fn release(&mut self, exit: &mut Exit<'_, '_, '_>, number: u32) {
+        let held = self.frame.shared.len();
+        self.frame.shared.retain(|s| s.number != number);
+        if self.frame.shared.len() != held && !exit.unmap(Some(number)) {
+            self.shares = false;
+        }
+    }
+
+    /// Cette tranche vient d'être peinte en place : la zone à dire, avec celles
+    /// qu'elle continue. `None` : la suivante la continue, elles se diront
+    /// ensemble.
+    fn joins(&mut self, t: Texture, tile: Rect) -> Option<Rect> {
+        let zone = self.frame.unsaid.union(&tile);
+        let below = |z: &Rect| (z.x0(), z.x1(), z.y0()) == (zone.x0(), zone.x1(), zone.y1());
+        let goes_on = matches!(self.frame.work.front(),
+            Some(Work::Fill(next, z)) if next.number == t.number && below(z));
+        self.frame.unsaid = if goes_on { zone } else { Rect::default() };
+        (!goes_on).then_some(zone)
     }
 
     /// Cette scène tient-elle dans ce que le moteur a annoncé ? Les surfaces
@@ -1105,18 +1318,37 @@ impl Accel {
                 number: t.number,
                 owner: t.owner,
                 size: t.size,
+                protected: self.shares && !exit.may_share(t.layer),
             },
+            // Protégée depuis, ou refusée : elle se copie.
+            Some(Work::Share(t)) if !self.shares || !exit.may_share(t.layer) => {
+                return Ok(Step::Done);
+            }
+            Some(Work::Share(t)) => Ask::Share {
+                number: t.number,
+                size: t.size,
+            },
+            Some(Work::Unshare(number)) => {
+                self.release(exit, number);
+                Ask::Unshare(number)
+            }
             Some(Work::Fill(t, zone)) => {
+                let target = self.target(t.number);
                 let painted = if self.is_spoiled(exit, t.number) {
                     None
+                } else if let Some(to) = target {
+                    // Reprise en pleine peinture : le bureau continue sans.
+                    exit.paint(t.layer, t.size, zone, to).unwrap_or_else(|_| {
+                        self.shares = false;
+                        None
+                    })
                 } else {
                     exit.pixels(t.layer, t.size, zone)
                 };
                 let Some(sources) = painted else {
                     // Fermée, d'une autre taille, ou cachée : la prochaine
                     // description oubliera ou refera sa surface.
-                    self.frame.spoiled.push(t.number);
-                    self.behind(now);
+                    self.spoil(t.number, now);
                     return Ok(Step::Done);
                 };
                 for w in sources {
@@ -1124,9 +1356,23 @@ impl Accel {
                         self.frame.sources.push((t.number, w));
                     }
                 }
-                Ask::Update {
-                    number: t.number,
-                    zone,
+                if let Some(to) = target {
+                    let (tiles, painting) = self.frame.spent;
+                    let took = exit.now().saturating_sub(now);
+                    self.frame.spent = (tiles.saturating_add(1), painting.saturating_add(took));
+                    let Some(zone) = self.joins(t, zone) else {
+                        return Ok(Step::Done);
+                    };
+                    Ask::Damage {
+                        number: t.number,
+                        buffer: to.buffer,
+                        zone,
+                    }
+                } else {
+                    Ask::Update {
+                        number: t.number,
+                        zone,
+                    }
                 }
             }
             Some(Work::Trim) => {
@@ -1137,7 +1383,10 @@ impl Accel {
                 let kept = self.frame.scene.iter().filter(held).copied().collect();
                 self.describe_as(exit, kept)?
             }
-            Some(Work::Forget(number)) => Ask::Forget(number),
+            Some(Work::Forget(number)) => {
+                self.release(exit, number);
+                Ask::Forget(number)
+            }
             None if self.frame.late.is_none() => {
                 // Tout est parti : l'écran est à décrire de nouveau, et
                 // l'image ne demandera que ce qui a changé depuis.
@@ -1160,6 +1409,11 @@ impl Accel {
             None => {
                 let frame = &mut self.frame;
                 frame.quiet = frame.shown && !frame.left && frame.entrusted == frame.seen;
+                // La carte lit les tampons peints jusqu'à la bonne issue de ce
+                // dessin : la suite se peint dans l'autre.
+                for s in &mut frame.shared {
+                    s.buffer = s.buffer.saturating_add(1) % BUFFERS;
+                }
                 Ask::Draw(frame.owed.take())
             }
         };
@@ -1195,10 +1449,10 @@ impl Accel {
         }
     }
 
-    /// Efface le transfert et demande au moteur de tout oublier ; le
+    /// Retire les projections, efface le transfert et demande au moteur de tout oublier ; le
     /// processeur reprend l'écran.
     fn start_wipe(&mut self, exit: &mut Exit<'_, '_, '_>, now: u64) {
-        exit.wipe();
+        exit.retire();
         self.frame = Frame::default();
         self.ask(Ask::Wipe, now, WIPE_MS);
     }
@@ -1312,7 +1566,7 @@ impl Accel {
 
     /// Plus de séance.
     fn close(&mut self, exit: &mut Exit<'_, '_, '_>) {
-        exit.wipe();
+        exit.retire();
         self.phase = Phase::Closed;
         self.lent = false;
         self.closing = false;
@@ -1323,7 +1577,7 @@ impl Accel {
 impl From<Outcome> for EngineFault {
     fn from(outcome: Outcome) -> Self {
         match outcome {
-            Outcome::Refused | Outcome::Full => Self::Refused,
+            Outcome::Refused | Outcome::Full | Outcome::Apart | Outcome::Unsure => Self::Refused,
             Outcome::NoSession => Self::NoSession,
             Outcome::Device(left) => Self::Device(left),
             Outcome::Never => Self::Unsupported,

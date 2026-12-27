@@ -35,6 +35,12 @@ pub const OP_FORGET: u64 = 10;
 pub const OP_SCENE: u64 = 11;
 /// Tout oublier, sans fermer la séance.
 pub const OP_WIPE: u64 = 12;
+/// Partager une surface : le bureau peint dans une mémoire de la carte.
+pub const OP_SHARE: u64 = 13;
+/// Dire une zone repeinte d'une surface partagée.
+pub const OP_DAMAGE: u64 = 14;
+/// Rendre la mémoire d'une surface partagée ; elle garde son image.
+pub const OP_UNSHARE: u64 = 15;
 
 /// Fait.
 pub const STATUS_OK: u64 = 0;
@@ -54,6 +60,20 @@ pub const STATUS_BUSY: u64 = 5;
 pub const REASON_PLACES: u64 = 6;
 /// Motif : plus d'octets de carte.
 pub const REASON_BUDGET: u64 = 7;
+/// Motif : surface protégée, ou du système : jamais partagée.
+pub const REASON_PROTECTED: u64 = 11;
+/// Motif : la surface est partagée, ou ne l'est pas, à contresens.
+pub const REASON_SHARED: u64 = 12;
+
+/// Tampons d'une surface partagée : on peint l'un, la carte lit l'autre.
+pub const BUFFERS: u32 = 2;
+/// Surfaces partagées à la fois, au plus.
+pub const MAX_SHARED: usize = 16;
+/// Zones dites et pas encore dessinées, toutes surfaces confondues, au plus.
+pub const MAX_ZONES: u32 = 64;
+/// Ce que la carte laisse à une séance pour ses mémoires visibles du
+/// processeur : trois images de l'écran, puis les surfaces partagées.
+const WINDOW: u64 = 192 << 20;
 
 /// Surfaces gardées au système, sur celles que le moteur annonce.
 pub const SYSTEM_PLACES: usize = 8;
@@ -116,6 +136,92 @@ pub trait Engine {
     /// pilote montre à sa mort. Par défaut : oui.
     fn is_alive(&mut self) -> bool {
         true
+    }
+
+    /// La plateforme sait-elle prendre et projeter une mémoire du moteur ? Par
+    /// défaut : non, et rien n'est jamais partagé.
+    fn shares(&self) -> bool {
+        false
+    }
+
+    /// Prend, pour la surface `number`, la mémoire jointe à l'issue
+    /// d'[`OP_SHARE`] : la première lecture de cette issue l'apporte, et elle
+    /// seule. Projetée sur `bytes` octets en écriture, reprenable ; faux :
+    /// aucune n'est venue, ou elle ne convient pas, et il n'en reste ni poignée
+    /// ni projection. Une mémoire venue et pas prise est fermée à la demande
+    /// suivante ([`Engine::send`]) ou par [`Engine::unmap`].
+    fn map(&mut self, number: u32, bytes: u64) -> bool {
+        let _ = (number, bytes);
+        false
+    }
+
+    /// Peint des rangées de `width` pixels, bout à bout dans `pixels`, dans la
+    /// mémoire de la surface `number`, à partir de l'octet `at`, chacune
+    /// `stride` octets après la précédente. Faux : la mémoire a été reprise, ou
+    /// la zone n'y est pas ; ce qui devait être peint ne l'est pas, ou pas tout.
+    fn paint(&mut self, number: u32, at: u64, stride: u32, width: usize, pixels: &[u32]) -> bool {
+        let _ = (number, at, stride, width, pixels);
+        false
+    }
+
+    /// Retire la projection de la surface `number`, ou toutes. Faux : le noyau
+    /// ne l'a pas confirmé.
+    fn unmap(&mut self, number: Option<u32>) -> bool {
+        let _ = number;
+        true
+    }
+}
+
+/// Où sont les pixels d'une surface partagée. Tout s'en déduit de sa taille :
+/// le moteur, moins fiable, ne choisit pas combien le bureau projette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shared {
+    /// D'une rangée à la suivante, en octets.
+    pub stride: u32,
+    /// D'un tampon au suivant, en octets : des pages entières.
+    pub step: u64,
+}
+
+impl Shared {
+    /// Celle d'une surface de cette taille ; `None` : trop grande, ou vide.
+    #[must_use]
+    pub fn of(size: jaspe_geom::Size) -> Option<Self> {
+        let side = |v: u32| (1..=MAX_SIDE).contains(&v);
+        if !side(size.width) || !side(size.height) {
+            return None;
+        }
+        let stride = size.width.checked_mul(4)?.checked_next_multiple_of(64)?;
+        let bytes = u64::from(stride).checked_mul(size.height.into())?;
+        let step = bytes.checked_next_multiple_of(4096)?;
+        Some(Self { stride, step })
+    }
+
+    /// Octets de ses tampons.
+    #[must_use]
+    pub const fn bytes(&self) -> u64 {
+        self.step.saturating_mul(BUFFERS as u64)
+    }
+
+    /// Où est le pixel (`x`, `y`) du tampon `buffer`, en octets.
+    #[must_use]
+    pub fn at(&self, buffer: u32, x: u32, y: u32) -> u64 {
+        u64::from(buffer)
+            .saturating_mul(self.step)
+            .saturating_add(u64::from(y).saturating_mul(self.stride.into()))
+            .saturating_add(u64::from(x).saturating_mul(4))
+    }
+
+    /// Les trois mots de l'issue d'[`OP_SHARE`], les seuls acceptés.
+    #[must_use]
+    pub const fn words(&self) -> [u64; 3] {
+        [self.bytes(), pair(self.stride, BUFFERS), self.step]
+    }
+
+    /// Octets que les surfaces partagées peuvent prendre pour cet écran.
+    #[must_use]
+    pub fn budget(screen: jaspe_geom::Size) -> u64 {
+        let one = Self::of(screen).map_or(WINDOW, |s| s.step);
+        WINDOW.saturating_sub(one.saturating_mul(3))
     }
 }
 
@@ -210,7 +316,27 @@ pub enum Ask {
         owner: u32,
         /// Sa taille.
         size: jaspe_geom::Size,
+        /// Elle ne se partage pas : le moteur refusera [`OP_SHARE`].
+        protected: bool,
     },
+    /// Partager une surface.
+    Share {
+        /// Son numéro.
+        number: u32,
+        /// Sa taille.
+        size: jaspe_geom::Size,
+    },
+    /// Une zone d'un tampon d'une surface partagée est repeinte.
+    Damage {
+        /// La surface.
+        number: u32,
+        /// Le tampon peint.
+        buffer: u32,
+        /// La zone, dans le repère de la surface.
+        zone: Rect,
+    },
+    /// Rendre la mémoire d'une surface partagée.
+    Unshare(u32),
     /// Copier le début du transfert, rangée contre rangée, dans une zone.
     Update {
         /// La surface.
@@ -267,12 +393,20 @@ impl Ask {
                 number,
                 owner,
                 size,
+                protected,
             } => [
                 OP_SURFACE,
                 pair(number, owner),
                 pair(size.width, size.height),
-                0,
+                protected.into(),
             ],
+            Self::Share { number, .. } => [OP_SHARE, number.into(), 0, 0],
+            Self::Damage {
+                number,
+                buffer,
+                zone,
+            } => [OP_DAMAGE, pair(number, buffer), pack(zone), 0],
+            Self::Unshare(number) => [OP_UNSHARE, number.into(), 0, 0],
             Self::Update { number, zone } => [
                 OP_UPDATE,
                 pair(number, zone.width().saturating_mul(4)),
@@ -326,6 +460,12 @@ pub enum Outcome {
     Full,
     /// Une demande refusée ; la séance vit encore, mais ne sert plus.
     Refused,
+    /// La surface n'est pas partagée, ou ne peut l'être ainsi : la copier.
+    /// La séance n'y perd rien.
+    Apart,
+    /// L'est-elle ? Le moteur a répondu de travers, ou la dit déjà partagée : la
+    /// rendre ([`Ask::Unshare`]), puis la copier.
+    Unsure,
     /// Le moteur n'a pas, ou plus, de séance.
     NoSession,
     /// La carte en faute : la séance est finie, et voici ce qui reste. La
@@ -425,6 +565,10 @@ impl Limits {
     }
 }
 
+const fn rest([_, a, b, c]: [u64; 4]) -> [u64; 3] {
+    [a, b, c]
+}
+
 fn low(word: u64) -> u32 {
     u32::try_from(word & 0xFFFF_FFFF).unwrap_or(0)
 }
@@ -434,14 +578,26 @@ impl Ask {
     #[must_use]
     pub const fn entrusts(&self) -> bool {
         match self {
-            Self::Surface { .. } | Self::Update { .. } | Self::Scene(_) | Self::Draw(_) => true,
+            Self::Surface { .. }
+            | Self::Share { .. }
+            | Self::Damage { .. }
+            | Self::Update { .. }
+            | Self::Scene(_)
+            | Self::Draw(_) => true,
             Self::Open(_)
             | Self::Lend(_)
             | Self::Forget(_)
+            | Self::Unshare(_)
             | Self::Keep
             | Self::Wipe
             | Self::Close => false,
         }
+    }
+
+    /// Faite aussitôt, sans issue à lire ?
+    #[must_use]
+    pub const fn is_immediate(&self) -> bool {
+        matches!(self, Self::Keep | Self::Damage { .. })
     }
 
     /// Juge ces quatre mots, première réponse ou issue (`taken`) d'une demande
@@ -449,8 +605,18 @@ impl Ask {
     #[must_use]
     pub fn judge(&self, words: [u64; 4], taken: bool) -> Outcome {
         match words {
-            // Seul OP_KEEP est fait aussitôt ; il n'a pas d'issue.
-            [STATUS_OK, a, b, c] if taken != matches!(self, Self::Keep) => {
+            // Le partage n'est qu'un raccourci : tout ce qui n'en est pas un, un
+            // mensonge compris, ramène à la copie. Un moteur plus ancien ne
+            // connaît pas la demande (motif 0) ; une séance vraiment finie se
+            // dira à la demande suivante.
+            [STATUS_BAD_REQUEST, reason, 0, 0] if self.may_part(reason) => Outcome::Apart,
+            [STATUS_OK | STATUS_BAD_REQUEST, ..]
+                if matches!(self, Self::Share { .. })
+                    && !(taken && words[0] == STATUS_OK && self.may_yield(rest(words))) =>
+            {
+                Outcome::Unsure
+            }
+            [STATUS_OK, a, b, c] if taken != self.is_immediate() => {
                 if self.may_yield([a, b, c]) {
                     Outcome::Done([a, b, c])
                 } else {
@@ -458,7 +624,7 @@ impl Ask {
                 }
             }
             // L'issue, elle, est finie ou ne vient pas.
-            [STATUS_PENDING, 0, 0, 0] if !taken && !matches!(self, Self::Keep) => Outcome::Pending,
+            [STATUS_PENDING, 0, 0, 0] if !taken && !self.is_immediate() => Outcome::Pending,
             [STATUS_BUSY, 0, 0, 0] => Outcome::Busy,
             [STATUS_BAD_REQUEST, 0, 0, 0] => Outcome::NoSession,
             [STATUS_BAD_REQUEST, reason, rank, 0] if self.may_refuse(reason, rank) => {
@@ -477,6 +643,23 @@ impl Ask {
         }
     }
 
+    /// Ce refus dit-il seulement que la surface n'est pas, ou plus, à peindre
+    /// en place ?
+    const fn may_part(&self, reason: u64) -> bool {
+        match self {
+            Self::Share { .. } => matches!(
+                reason,
+                0 | 1 | 5 | REASON_PLACES | REASON_BUDGET | REASON_PROTECTED
+            ),
+            // Trop de zones en attente, ou plus partagée.
+            Self::Damage { .. } => matches!(reason, REASON_PLACES | REASON_SHARED),
+            Self::Unshare(_) => reason == REASON_SHARED,
+            // Un moteur plus ancien ne connaît pas le drapeau.
+            Self::Surface { protected, .. } => *protected && reason == 1,
+            _ => false,
+        }
+    }
+
     /// Le moteur peut-il refuser cette demande pour ce motif, à ce rang ? La
     /// forme (1), à toutes ; les autres, celles que nomme le protocole. Un rang
     /// n'accompagne que la couche refusée (9), et c'est une de celles envoyées.
@@ -486,7 +669,9 @@ impl Ask {
             (_, 1)
             | (Self::Open(_) | Self::Lend(_), 3)
             | (Self::Surface { .. }, 4 | 5 | REASON_PLACES | REASON_BUDGET)
-            | (Self::Update { .. }, 2 | 4 | 5)
+            | (Self::Update { .. }, 2 | 4 | 5 | REASON_SHARED)
+            | (Self::Damage { .. }, 4 | 5)
+            | (Self::Unshare(_), 4)
             | (Self::Forget(_), 4 | 8)
             | (Self::Scene(_), 2)
             | (Self::Draw(_), 10) => rank == 0,
@@ -508,7 +693,12 @@ impl Ask {
     fn may_yield(&self, words: [u64; 3]) -> bool {
         match (self, words) {
             (Self::Open(size), _) => Limits::of(words, *size).is_some(),
-            (Self::Surface { .. } | Self::Forget(_), [left, 0, 0]) => left <= MAX_BUDGET,
+            (Self::Surface { .. } | Self::Forget(_) | Self::Unshare(_), [left, 0, 0]) => {
+                left <= MAX_BUDGET
+            }
+            (Self::Share { size, .. }, words) => {
+                Shared::of(*size).is_some_and(|s| s.words() == words)
+            }
             (Self::Wipe, [next, 0, 0]) => (1..=u64::from(u32::MAX)).contains(&next),
             // L'image a son propre juge.
             (Self::Draw(_), _) => true,
